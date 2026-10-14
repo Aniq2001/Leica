@@ -1,3 +1,5 @@
+#include <cassert>
+#include <cassert>
 /* knncpp.h
  *
  * Author:     Fabian Meyer
@@ -1724,3 +1726,4 @@ namespace knncpp
 }
 
 #endif
+
