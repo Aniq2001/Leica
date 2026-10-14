@@ -23,7 +23,7 @@
    <bool>false</bool>
   </property>
   <property name="windowTitle">
-   <string>CloudCompare</string>
+   <string>Leica Cloud Mapper</string>
   </property>
   <property name="windowIcon">
    <iconset resource="../icons.qrc">
@@ -60,7 +60,7 @@
    </widget>
    <widget class="QMenu" name="menuDisplay">
     <property name="title">
-     <string>&amp;Display</string>
+     <string>&amp;View</string>
     </property>
     <widget class="QMenu" name="menuToolbars">
      <property name="title">
@@ -100,8 +100,8 @@
     <addaction name="actionRefresh"/>
     <addaction name="actionToggleCenteredPerspective"/>
     <addaction name="actionToggleViewerBasedPerspective"/>
-    <addaction name="actionLockRotationAxis"/>
     <addaction name="actionShowCursor3DCoordinates"/>
+    <addaction name="actionLockRotationAxis"/>
     <addaction name="actionEnterBubbleViewMode"/>
     <addaction name="actionEnableCameraLink"/>
     <addaction name="separator"/>
@@ -128,9 +128,7 @@
     <property name="title">
      <string>&amp;Help</string>
     </property>
-    <addaction name="actionHelp"/>
     <addaction name="actionAbout"/>
-    <addaction name="actionAboutPlugins"/>
     <addaction name="separator"/>
     <addaction name="actionEnableQtWarnings"/>
    </widget>

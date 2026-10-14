@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/CC/plugin/qAniqAI">
+        <file>info.json</file>
+        <file>images/aniq_ai.png</file>
+    </qresource>
+</RCC>

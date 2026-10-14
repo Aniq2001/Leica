@@ -188,5 +188,5 @@ void ccTranslationManager::setLanguagePref(const QString& languageCode)
 
 	QMessageBox::information(nullptr,
 	                         tr("Language Change"),
-	                         tr("Language change will take effect when CloudCompare is restarted"));
+	                         tr("Language change will take effect when Leica Cloud Mapper is restarted"));
 }

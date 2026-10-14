@@ -1,0 +1,291 @@
+//##########################################################################
+//#                                                                        #
+//#                 LEICA CLOUD MAPPER PLUGIN: qAniqAI                     #
+//#                                                                        #
+//##########################################################################
+
+#ifndef CC_ANIQ_AI_DLG_HEADER
+#define CC_ANIQ_AI_DLG_HEADER
+
+#include <QDialog>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+//qCC_db
+#include <ccHObject.h>
+
+class ccGLWindowInterface;
+class ccMainAppInterface;
+class ccPointCloud;
+
+class QCheckBox;
+class QLabel;
+class QLineEdit;
+class QMainWindow;
+class QModelIndex;
+class QNetworkAccessManager;
+class QNetworkReply;
+class QPlainTextEdit;
+class QPushButton;
+class QTextBrowser;
+class QTimer;
+class QWheelEvent;
+
+//! Assistant panel: a conversation that stays open beside the 3D view. Answers questions,
+//! and runs operations straight away (Action), then sums up the result (Assistant).
+class ccAniqAIDlg : public QDialog
+{
+	Q_OBJECT
+
+public:
+	ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent = nullptr );
+
+	//! Called before each question for a description of the current selection
+	void setContextProvider( std::function<QString()> provider );
+
+	//! Puts the cursor in the message box
+	void focusPrompt();
+
+	//! Runs an action straight away (used by the DSM to DTM menu entry); the result shows
+	//! in the conversation as usual. Returns false and fills 'error' when it fails.
+	bool runNow( const QJsonObject& action, QString& error );
+
+	//! Same as runNow, callable by name from another plugin (the DSM to DTM menu entry finds the
+	//! assistant by its object name, so its runs land on the same Undo / Redo list). Shows the
+	//! panel. Returns the error, empty when it worked.
+	Q_INVOKABLE QString runFromMenu( const QJsonObject& action );
+
+	//! Makes this panel's Undo / Redo the application's: Ctrl+Z / Ctrl+Y anywhere in the main
+	//! window, and CloudCompare's Delete (toolbar, Del key, DB tree menu) made undoable. Called
+	//! once, for the main assistant only.
+	void installAppWideUndo();
+
+public slots:
+	//! Deletes the selected entities the way Delete does, but undoably: they leave the DB tree
+	//! and are kept until Undo puts them back (or they drop off the end of the Undo list).
+	void deleteSelectedUndoable();
+
+protected slots:
+	void onAsk();
+	void onRun();
+	void onUndo();
+	void onRedo();
+	void onClear();
+	void onSettings();
+	void onReplyFinished( QNetworkReply* reply );
+
+protected:
+	//! Lets Ctrl+Z / Ctrl+Y through to Undo / Redo while the typing box has nothing of its own to undo
+	bool eventFilter( QObject* watched, QEvent* event ) override;
+
+	//! What a request to Gemini is for
+	enum RequestKind
+	{
+		Question,      //!< the user's message
+		Summary,       //!< summing up an operation that ran
+		FailureReview  //!< explaining an operation that failed (and maybe proposing a fix)
+	};
+
+	void loadSettings();
+	void saveSettings();
+	void setBusy( bool busy, const QString& what = QString() );
+	void updateStatus( const QString& text = QString() );
+
+	//! Adds one block ("You", "Action", "Assistant"...) to the conversation
+	void appendBlock( const QString& who, const QString& colour, const QString& text, bool markdown = false );
+
+	//! Sends a user turn (plus the remembered conversation) to Gemini
+	void sendToGemini( const QString& text, RequestKind kind );
+
+	//! Runs an action now, or waits for Run when running straight away is switched off
+	void handleAction( const QJsonObject& action, bool runNow );
+
+	//! Runs the pending action and reports the result
+	void runPending();
+
+	//! Pulls a fenced JSON block out of the reply, if there is one
+	static QJsonObject extractAction( const QString& text );
+
+	//! Human-readable description of a pending action
+	static QString describeAction( const QJsonObject& action );
+
+	//! Runs one action. Returns false and fills 'error' on failure.
+	bool runAction( const QJsonObject& action, QString& error );
+
+	// individual operations
+	bool opBuild( const QJsonObject& action, QString& error );
+	bool opCreateSphere( double radius, double x, double y, double z, QString& error );
+	bool opCreateBox( double w, double d, double h, double x, double y, double z, QString& error );
+	bool opCreateCylinder( double radius, double height, double x, double y, double z, QString& error );
+	bool opSamplePoints( ccHObject* entity, int count, QString& error );
+	bool opSubsample( ccPointCloud* cloud, int count, QString& error );
+	bool opColorByHeight( ccPointCloud* cloud, const QString& axis, QString& error );
+	bool opMoveToOrigin( ccHObject* entity, QString& error );
+	bool opComputeOctree( ccPointCloud* cloud, QString& error );
+	//! DSM to DTM: CSF ground extraction, then a gridded terrain surface (optionally saved as .asc)
+	bool opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Cut and fill volume: one cloud against a base level, or two clouds against each other
+	bool opVolume( const QJsonObject& action, QString& error );
+	//! Keeps or removes points at / above / below a height
+	bool opSlice( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Saves the selection (or everything, as BIN) in any format CloudCompare can write
+	bool opSave( const QJsonObject& action, QString& error );
+	bool opConvert( const QJsonObject& action, QString& error );
+	bool opSections( const QJsonObject& action, QString& error );
+	bool opOpenRaster( const QJsonObject& action, QString& error );
+	bool opEditDtm( const QJsonObject& action, QString& error );
+	bool opGroundVegetation( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	bool opGroundVegetationView( const QJsonObject& action, QString& error );
+	//! Traces building footprints (LAS class 6, or height above the ground) and saves them as DXF, SHP...
+	bool opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Background colour, point size, standard views, zoom, projection, colour mode
+	bool opDisplay( const QJsonObject& action, QString& error );
+	//! Keeps the points whose scalar field value (e.g. LAS class) is in a range or list
+	bool opFilterByValue( const QJsonObject& action, QString& error );
+	//! CSF: splits a cloud into ground and off-ground points
+	bool opGroundFilter( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Runs a CloudCompare command-line sequence on the selection (this application, in the
+	//! background) and loads the results back into the DB tree
+	bool opCommandLine( const QJsonObject& action, QString& error );
+	//! Automatic classification: ground, low / medium / high vegetation, buildings (LAS classes)
+	bool opClassify( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Manual classification by rules: from classes, heights, a box, inside a polyline, a field range
+	bool opSetClass( const QJsonObject& action, QString& error );
+	//! Finds noise (isolated points, statistical outliers, points below or far above the ground)
+	bool opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Hillshade, slope, aspect and roughness maps of the ground, with optional contours
+	bool opTerrain( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Takes the trees (and other vegetation) out of a cloud, or keeps only them
+	bool opFilterTrees( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Grids the cloud (highest / lowest / mean per cell) into a raster cloud, a surface, an ASC or a PNG
+	bool opRasterize( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! A solid, coloured 3D model (mesh) of the scan: screened Poisson, trimmed back to the scan
+	bool opMakeModel( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Floor plans of an indoor scan: the floors found by height, the walls of each from a cut at
+	//! 1.2 m, doors and windows in them, as lines (and a DXF)
+	bool opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	bool opFootprintLines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	bool opFootprintColour( const QJsonObject& action, QString& error );
+	bool opFootprintPolygons( const QJsonObject& action, QString& error );
+	bool opFootprint3d( const QJsonObject& action, QString& error );
+	bool opPolylinesToPolygons( const QJsonObject& action, QString& error );
+	ccHObject* footprintGroup() const;
+	//! What changed between two scans of one place: the areas that rose or sank, each with its
+	//! area, volume and kind (new building, vegetation cut, stockpile...)
+	bool opCompareScans( const QJsonObject& action, QString& error );
+	//! Splits the selected cloud into square tiles saved as files in a folder
+	bool opSplitTiles( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Runs steps (outlines, tree removal, classification...) on every file of a folder, or on the
+	//! selected cloud tile by tile, saving each result as it goes
+	bool opBatch( const QJsonObject& action, QString& error );
+	//! One batch step on one cloud (the operations that work on a single cloud)
+	bool runStepOnCloud( ccPointCloud* cloud, const QJsonObject& step, QString& error );
+
+	//! Proposes an action without calling Gemini (Run still has to be pressed)
+	void proposeLocally( const QJsonObject& action, const QString& prompt );
+	//! Adds one turn to the remembered conversation
+	void remember( const QString& role, const QString& text );
+
+	//! Every file extension the installed I/O filters can save to (las, e57, ply...)
+	static QStringList savableFormats();
+	//! Adds "glTF binary (*.glb)" to the program's save formats (once; called when the panel is made)
+	static void registerGlbFilter();
+
+	//! Adds a result report on top of the answer box (and to the console)
+	void showReport( const QString& report );
+
+	//! First selected entity, or nullptr
+	ccHObject* firstSelected() const;
+	//! First selected cloud (looking inside a selected file or group), or nullptr
+	ccPointCloud* firstSelectedCloud() const;
+	//! Selection where plain groups (such as a loaded file's entry) are replaced by the clouds and meshes inside them
+	ccHObject::Container resolvedSelection() const;
+
+	ccMainAppInterface* m_app;
+
+	QTextBrowser*   m_chat;
+	QPlainTextEdit* m_promptEdit;
+	QPushButton*    m_askButton;
+	QPushButton*    m_runButton;
+	QPushButton*    m_undoButton;
+	QPushButton*    m_redoButton;
+	QPushButton*    m_clearButton;
+	QPushButton*    m_settingsButton;
+	QCheckBox*      m_includeScene;
+	QLabel*         m_statusLabel;
+
+	QString m_apiKey;
+	QString m_model;
+	bool    m_runAtOnce = true; //!< run actions straight away (no Run button)
+
+	QNetworkAccessManager*   m_network;
+	std::function<QString()> m_contextProvider;
+	QJsonObject              m_pendingAction;
+	QString                  m_lastReport;        //!< the report of the operation that just ran
+	QString                  m_lastError;         //!< why the last operation failed (empty when it worked)
+	RequestKind              m_requestKind = Question;
+	QJsonArray             m_history;       //!< recent turns, so "run it" or "make it white instead" make sense
+	QString                m_lastPrompt;    //!< the question waiting for an answer
+	QByteArray             m_lastBody;      //!< the request sent, for a retry
+	int                    m_attempt = 0;   //!< retries of the request in flight
+	bool                   m_triedLatest = false; //!< the model alias was tried after the chosen model was not found
+	void postRequest();
+	bool                   m_autoRun = false; //!< run the answer as soon as it arrives ("do it for me")
+	bool                   m_nudged = false;    //!< this request was already sent back once for its operation (no loops)
+	QString                m_nudgedFor;         //!< the request that was sent back
+	QString                m_answeredInWords;  //!< the last request Gemini answered in words, not with an action: "do it for me" looks at it again
+
+	// set by a batch while its steps run: where operations that write files put them (no dialogs),
+	// the files they wrote, and (tiles) the part of the cloud a raster covers, in real coordinates
+	QString     m_batchOutputFolder;
+	QString     m_batchJobName;
+	QStringList m_batchFiles;
+	bool        m_rasterClip = false;
+	double      m_rasterClipX0 = 0.0, m_rasterClipY0 = 0.0, m_rasterClipX1 = 0.0, m_rasterClipY1 = 0.0;
+
+private:
+	//! What one action changed, with what is needed to take it back (Undo) and put it back again
+	//! (Redo), like a word processor. Defined in the .cpp; this header only holds pointers to it.
+	struct UndoRecord;
+	std::vector<std::shared_ptr<UndoRecord>> m_undoStack; //!< most recent action last; capped (kMaxUndoSteps)
+	std::vector<std::shared_ptr<UndoRecord>> m_redoStack; //!< actions undone, most recent undo last; cleared by a new action
+
+	//! Enables the Undo / Redo buttons and names the step each would take in its tooltip
+	void refreshUndoButtons();
+
+	//! Adds a finished step to the Undo list (and clears Redo, as a new edit does in Word - a move of the 3D view does not)
+	void pushUndo( const std::shared_ptr<UndoRecord>& step, bool clearRedo = true );
+
+	// ---- Leica Cloud Mapper's own tools and menus (segment, cross section, merge, colours, normals, scalar
+	// fields, moves...) on the same Undo list, like Word: a step is opened just before one of them runs (a menu
+	// entry, a toolbar or tool button, a shortcut), what it is about to touch is kept, and the step is filed
+	// when it has run and changed something ----
+	struct NativeStep;
+	std::shared_ptr<NativeStep> m_native;       //!< the step being watched, until it is filed or found to have changed nothing
+	int                         m_suspendNative = 0; //!< > 0 while the assistant itself changes the DB tree (its actions, Undo, Redo, Delete)
+	QTimer*                     m_nativeTimer   = nullptr;
+	bool                        m_nativeInstalled = false;
+
+	//! Hooks the DB tree model, the menus, toolbars and tool dialogs of the main window
+	void installNativeUndo( QMainWindow* window );
+	//! A tool or menu entry is about to run: keeps what it may change ('heavy': copies of the selected clouds too)
+	void openNativeStep( const QString& label, bool heavy, bool closing );
+	//! Files the watched step if it changed something (now, or once the tool has finished and no dialog is open)
+	void closeNativeStep( bool now );
+	//! What the application's menus, buttons and keys are about to do (the application-wide event filter)
+	void nativeHook( QObject* watched, QEvent* event );
+	bool wheelGuard( QObject* watched, QWheelEvent* wheel ); //!< the wheel over an unclicked drop-down / spin box scrolls the panel instead
+	void onTreeRowsAboutToBeRemoved( const QModelIndex& parent, int first, int last );
+	void onTreeRowsInserted( const QModelIndex& parent, int first, int last );
+	//! The segmentation tool is about to apply: keeps which points leave each cloud (from the tool's own visibility tables)
+	void keepSegmentation( bool deleting );
+	//! Keeps a 3D view's camera as it is now in the watched step (an accidental turn of the view goes back with Ctrl+Z)
+	void watchView( ccGLWindowInterface* win );
+};
+
+#endif

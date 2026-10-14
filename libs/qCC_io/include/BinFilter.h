@@ -28,7 +28,7 @@ class QCC_IO_LIB_API BinFilter : public FileIOFilter
 	// static accessors
 	static inline QString GetFileFilter()
 	{
-		return "CloudCompare entities (*.bin)";
+		return "Leica Cloud Mapper entities (*.bin)";
 	}
 	static inline QString GetDefaultExtension()
 	{

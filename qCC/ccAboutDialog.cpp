@@ -41,7 +41,7 @@ ccAboutDialog::ccAboutDialog(QWidget* parent)
 	compilationInfo += QStringLiteral("</i>");
 
 	QString htmlText         = mUI->labelText->text();
-	QString enrichedHtmlText = htmlText.arg(compilationInfo);
+	QString enrichedHtmlText = htmlText.contains(QStringLiteral("%1")) ? htmlText.arg(compilationInfo) : htmlText;
 
 	mUI->labelText->setText(enrichedHtmlText);
 }

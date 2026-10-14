@@ -145,4 +145,6 @@ plugins/private
 macos_bundle_dependencies.json
 macos_bundle_warnings.json
 *.egg-info
+# Leica Cloud Mapper: build log written by the old install_updateNN.cmd scripts
+/qaniqai_build.txt
 

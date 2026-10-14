@@ -1,5 +1,8 @@
 <RCC>
   <qresource prefix="/CC">
+    <file>leica/leica_dark.qss</file>
+    <file>leica/check.png</file>
+    <file>leica/partial.png</file>
     <file>images/swapIconSmall.png</file>
     <file>images/dbCircle.png</file>
     <file>images/dbCoordinateSystem.png</file>

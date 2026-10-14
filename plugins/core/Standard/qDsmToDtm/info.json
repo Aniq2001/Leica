@@ -1,0 +1,14 @@
+{
+	"type": "Standard",
+	"core": false,
+	"name": "DSM to DTM",
+	"icon": ":/CC/plugin/qDsmToDtm/images/dsm_to_dtm.png",
+	"description": "Turns the selected cloud (ground + buildings + trees) into a bare-earth terrain model: CSF ground extraction, gridding, gap interpolation, optional contour lines, height above ground and LAS / Arc ASCII export. The same routine the Gemini AI Assistant runs, from a settings window.",
+	"authors": [
+		{
+			"name": "Aniq"
+		}
+	],
+	"maintainers": [],
+	"references": []
+}

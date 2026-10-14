@@ -1,2 +1,2 @@
 @set PATH=.
-CloudCompare.exe
+LeicaCloudMapper.exe

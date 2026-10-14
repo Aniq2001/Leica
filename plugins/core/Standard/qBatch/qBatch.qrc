@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/CC/plugin/qBatch">
+        <file>info.json</file>
+        <file>images/batch.png</file>
+    </qresource>
+</RCC>

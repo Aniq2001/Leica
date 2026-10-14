@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>CloudCompare - command line mode</string>
+   <string>Leica Cloud Mapper - command line mode</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
    <item>

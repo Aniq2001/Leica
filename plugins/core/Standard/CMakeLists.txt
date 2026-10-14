@@ -15,7 +15,11 @@ add_subdirectory( qPoissonRecon )
 add_subdirectory( qRANSAC_SD )
 add_subdirectory( qSRA )
 add_subdirectory( qMeshBoolean )
-
+add_subdirectory( qAniqAI )
+add_subdirectory( qDsmToDtm )
+add_subdirectory( qBatch )
+add_subdirectory( qDTM )
+add_subdirectory( qLayout )
 #plugins integrated as submodules
 set( submod_plugins
 		${CMAKE_CURRENT_SOURCE_DIR}/cc3DFin

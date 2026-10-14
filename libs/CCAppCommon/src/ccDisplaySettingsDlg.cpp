@@ -126,6 +126,7 @@ ccDisplaySettingsDlg::ccDisplaySettingsDlg(QWidget* parent)
 
 		m_ui->appStyleComboBox->addItem(QStringLiteral("QDarkStyleSheet::Light"));
 		m_ui->appStyleComboBox->addItem(QStringLiteral("QDarkStyleSheet::Dark"));
+		m_ui->appStyleComboBox->addItem(QStringLiteral("Leica Dark"));
 
 		for (int i = 0; i < m_ui->appStyleComboBox->count(); ++i)
 		{

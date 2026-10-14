@@ -1,0 +1,5748 @@
+//##########################################################################
+//#                                                                        #
+//#                 LEICA CLOUD MAPPER PLUGIN: qAniqAI                     #
+//#                                                                        #
+//##########################################################################
+
+#include "ccBuildingOutlines.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <limits>
+#include <functional>
+#include <map>
+#include <numeric>
+#include <utility>
+
+
+namespace BuildingOutlines
+{
+
+namespace
+{
+	const double PI = 3.14159265358979323846;
+
+	inline bool isNaN( float v ) { return std::isnan( v ); }
+
+	// ------------------------------------------------------------------
+	// Morphology with a 3 x 3 square, done separably. Cells outside the
+	// grid are ignored, so buildings at the edge of the data are not eaten.
+	// ------------------------------------------------------------------
+	void dilate( std::vector<unsigned char>& mask, int cols, int rows )
+	{
+		std::vector<unsigned char> tmp( mask.size(), 0 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			const size_t row = static_cast<size_t>( y ) * cols;
+			for ( int x = 0; x < cols; ++x )
+			{
+				unsigned char v = mask[row + x];
+				if ( x > 0 )        v |= mask[row + x - 1];
+				if ( x + 1 < cols ) v |= mask[row + x + 1];
+				tmp[row + x] = v;
+			}
+		}
+		for ( int y = 0; y < rows; ++y )
+		{
+			const size_t row = static_cast<size_t>( y ) * cols;
+			for ( int x = 0; x < cols; ++x )
+			{
+				unsigned char v = tmp[row + x];
+				if ( y > 0 )        v |= tmp[row - cols + x];
+				if ( y + 1 < rows ) v |= tmp[row + cols + x];
+				mask[row + x] = v;
+			}
+		}
+	}
+
+	void erode( std::vector<unsigned char>& mask, int cols, int rows )
+	{
+		std::vector<unsigned char> tmp( mask.size(), 0 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			const size_t row = static_cast<size_t>( y ) * cols;
+			for ( int x = 0; x < cols; ++x )
+			{
+				unsigned char v = mask[row + x];
+				if ( x > 0 )        v &= mask[row + x - 1];
+				if ( x + 1 < cols ) v &= mask[row + x + 1];
+				tmp[row + x] = v;
+			}
+		}
+		for ( int y = 0; y < rows; ++y )
+		{
+			const size_t row = static_cast<size_t>( y ) * cols;
+			for ( int x = 0; x < cols; ++x )
+			{
+				unsigned char v = tmp[row + x];
+				if ( y > 0 )        v &= tmp[row - cols + x];
+				if ( y + 1 < rows ) v &= tmp[row + cols + x];
+				mask[row + x] = v;
+			}
+		}
+	}
+
+	//! Fills empty regions that do not reach the edge of the grid and are smaller than maxCells
+	size_t fillSmallHoles( std::vector<unsigned char>& mask, int cols, int rows, size_t maxCells, size_t& courtyards,
+	                       const std::vector<unsigned char>* seen = nullptr, size_t maxUnseenCells = 0,
+	                       size_t* unseenFilled = nullptr, int minCourtyardHalfWidth = 0 )
+	{
+		courtyards = 0;
+		// a hole narrower than a courtyard can be (no cell has a full square of hole cells of
+		// the given half width around it): an arcade, a light well, the gap behind a parapet
+		auto isThin = [&]( const std::vector<size_t>& members, const std::vector<int>& regionOf, int id )
+		{
+			if ( minCourtyardHalfWidth <= 0 )
+			{
+				return false;
+			}
+			const int k = minCourtyardHalfWidth;
+			for ( size_t i : members )
+			{
+				const int x = static_cast<int>( i % cols );
+				const int y = static_cast<int>( i / cols );
+				if ( x < k || y < k || x + k >= cols || y + k >= rows )
+				{
+					continue;
+				}
+				bool full = true;
+				for ( int dy = -k; dy <= k && full; ++dy )
+				{
+					for ( int dx = -k; dx <= k; ++dx )
+					{
+						if ( regionOf[static_cast<size_t>( y + dy ) * cols + ( x + dx )] != id )
+						{
+							full = false;
+							break;
+						}
+					}
+				}
+				if ( full )
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+		std::vector<int> region( mask.size(), -1 );
+		std::vector<size_t> stack;
+		std::vector<size_t> members;
+		size_t filled = 0;
+		int    id     = 0;
+
+		for ( size_t start = 0; start < mask.size(); ++start )
+		{
+			if ( mask[start] || region[start] >= 0 )
+			{
+				continue;
+			}
+			bool touchesEdge = false;
+			members.clear();
+			stack.clear();
+			stack.push_back( start );
+			region[start] = id;
+			while ( !stack.empty() )
+			{
+				const size_t i = stack.back();
+				stack.pop_back();
+				members.push_back( i );
+				const int x = static_cast<int>( i % cols );
+				const int y = static_cast<int>( i / cols );
+				if ( x == 0 || y == 0 || x == cols - 1 || y == rows - 1 )
+				{
+					touchesEdge = true;
+				}
+				const int nx[4] = { x - 1, x + 1, x, x };
+				const int ny[4] = { y, y, y - 1, y + 1 };
+				for ( int k = 0; k < 4; ++k )
+				{
+					if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows )
+					{
+						continue;
+					}
+					const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+					if ( !mask[j] && region[j] < 0 )
+					{
+						region[j] = id;
+						stack.push_back( j );
+					}
+				}
+			}
+			++id;
+			if ( touchesEdge )
+			{
+				continue;
+			}
+			// closed in by walls and never seen into (no ground inside): the inside of a building
+			bool unseenInside = false;
+			if ( seen && members.size() >= maxCells && members.size() < maxUnseenCells )
+			{
+				size_t seenCount = 0;
+				for ( size_t i : members )
+				{
+					seenCount += ( *seen )[i] ? 1 : 0;
+				}
+				unseenInside = ( seenCount < 0.35 * members.size() );
+			}
+			if ( members.size() < maxCells || unseenInside || ( seen && members.size() < maxUnseenCells && isThin( members, region, id - 1 ) ) )
+			{
+				for ( size_t i : members )
+				{
+					mask[i] = 1;
+				}
+				filled += members.size();
+				if ( unseenInside && unseenFilled )
+				{
+					++( *unseenFilled );
+				}
+			}
+			else
+			{
+				++courtyards;
+			}
+		}
+		return filled;
+	}
+
+	template <typename Joins>
+	int labelParts( const std::vector<unsigned char>& mask, int cols, int rows, Joins joins, std::vector<int>& labels );
+
+	//! The inside of buildings that were only scanned from outside (ground or mobile scans):
+	//! an area where the ground was never seen, walled in on most of its border. Gaps in the
+	//! walls (a door, a stretch hidden behind a tree) count as open only where the ground
+	//! outside was seen, and narrow leaks (up to 'throat' cells wide) into an unseen yard are
+	//! cut before the border is judged. 'groundSeen' marks the cells where the ground itself
+	//! was seen (not a wall or a roof above it).
+	size_t fillWalledInsides( std::vector<unsigned char>& mask, const std::vector<unsigned char>& groundSeen,
+	                          const std::vector<float>& tall, // top height per cell (NaN = nothing tall): walls rejected as rough still enclose
+	                          int cols, int rows, size_t minCells, size_t maxCells, int throat, double minWallShare,
+	                          std::vector<unsigned char>& filledCells, std::vector<float>& fillHeight,
+	                          const std::vector<float>& tallAbove, double minWallHeight, bool fillYards )
+	{
+		const size_t n = mask.size();
+		filledCells.assign( n, 0 );
+		fillHeight.assign( n, std::numeric_limits<float>::quiet_NaN() );
+		// walls: the building cells, and anything tall. Seen from above a wall's top is ragged, so the
+		// roof test often drops it, but it still closes the building in.
+		std::vector<unsigned char> barrier( mask );
+		if ( tall.size() == n )
+		{
+			for ( size_t i = 0; i < n; ++i )
+			{
+				if ( !isNaN( tall[i] ) ) barrier[i] = 1;
+			}
+		}
+		// where the ground was really seen: a few ground points in a 3 x 3 neighbourhood. A yard
+		// seen from the street passes everywhere; the odd point that got inside a building
+		// through a door or a window does not.
+		std::vector<unsigned char> open( n, 0 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				int count = 0;
+				for ( int dy = -1; dy <= 1; ++dy )
+				{
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int nx = x + dx, ny = y + dy;
+						if ( nx >= 0 && ny >= 0 && nx < cols && ny < rows && groundSeen[static_cast<size_t>( ny ) * cols + nx] )
+						{
+							++count;
+						}
+					}
+				}
+				open[static_cast<size_t>( y ) * cols + x] = ( count >= 4 ) ? 1 : 0;
+			}
+		}
+		// unseen: no wall, no roof, no ground
+		std::vector<unsigned char> unseen( n, 0 );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			unseen[i] = ( !barrier[i] && ( fillYards || !open[i] ) ) ? 1 : 0;
+		}
+		// cut the leaks: only what survives an erosion by 'throat' cells seeds a region
+		std::vector<unsigned char> core( unseen );
+		for ( int i = 0; i < throat; ++i ) erode( core, cols, rows );
+		std::vector<int> region;
+		const int count = labelParts( core, cols, rows, []( size_t, size_t ) { return true; }, region );
+		if ( count == 0 )
+		{
+			return 0;
+		}
+		// grow the regions back inside the unseen cells (each cell to the first region that reaches it)
+		std::vector<size_t> frontier;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			if ( region[i] != 0 ) frontier.push_back( i );
+		}
+		for ( int round = 0; round < throat + 2 && !frontier.empty(); ++round )
+		{
+			std::vector<size_t> next;
+			for ( size_t i : frontier )
+			{
+				const int x = static_cast<int>( i % cols );
+				const int y = static_cast<int>( i / cols );
+				const int nx[4] = { x - 1, x + 1, x, x };
+				const int ny[4] = { y, y, y - 1, y + 1 };
+				for ( int k = 0; k < 4; ++k )
+				{
+					if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+					const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+					if ( unseen[j] && region[j] == 0 )
+					{
+						region[j] = region[i];
+						next.push_back( j );
+					}
+				}
+			}
+			frontier.swap( next );
+		}
+		// size, edge contact and border of every region; the wall cells along each border
+		std::vector<size_t>        cells( count + 1, 0 ), wall( count + 1, 0 ), ground( count + 1, 0 ), perimeter( count + 1, 0 );
+		std::vector<unsigned char> edge( count + 1, 0 );
+		std::vector<std::vector<size_t>> wallCells( count + 1 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				const int    r = region[i];
+				if ( r == 0 ) continue;
+				++cells[r];
+				if ( x == 0 || y == 0 || x == cols - 1 || y == rows - 1 ) edge[r] = 1;
+				const int nx[4] = { x - 1, x + 1, x, x };
+				const int ny[4] = { y, y, y - 1, y + 1 };
+				bool onBorder = false;
+				for ( int k = 0; k < 4; ++k )
+				{
+					if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+					const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+					if ( region[j] == r ) continue;
+					onBorder = true;
+					if ( barrier[j] )
+					{
+						++wall[r];
+						wallCells[r].push_back( j );
+					}
+					else if ( open[j] )
+					{
+						++ground[r];
+					}
+				}
+				if ( onBorder ) ++perimeter[r];
+			}
+		}
+		// candidates: walled in on most of their border
+		std::vector<int> order;
+		for ( int r = 1; r <= count; ++r )
+		{
+			if ( edge[r] || cells[r] < minCells || cells[r] > maxCells ) continue;
+			const size_t border = wall[r] + ground[r];
+			if ( border == 0 || wall[r] < minWallShare * border ) continue;
+			// the walls round it: a yard behind a boundary wall or a fence (walls a person's height) is not a building
+			// seen from outside (walls of a storey or more, 3 m and up)
+			if ( tallAbove.size() == n && minWallHeight > 0.0 )
+			{
+				// the tallest thing within a metre outward of each border cell (the facade stands behind its awning or
+				// five-foot way); a yard's boundary wall or fence has nothing taller behind it
+				std::vector<float> heights;
+				const int reach = std::max( 1, throat * 2 );
+				for ( size_t j : wallCells[r] )
+				{
+					const int x = static_cast<int>( j % cols ), y = static_cast<int>( j / cols );
+					float best = std::numeric_limits<float>::quiet_NaN();
+					for ( int dy = -reach; dy <= reach; ++dy )
+					{
+						for ( int dx = -reach; dx <= reach; ++dx )
+						{
+							const int nx = x + dx, ny = y + dy;
+							if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+							const size_t k = static_cast<size_t>( ny ) * cols + nx;
+							if ( region[k] == r || isNaN( tallAbove[k] ) ) continue;
+							if ( isNaN( best ) || tallAbove[k] > best ) best = tallAbove[k];
+						}
+					}
+					if ( !isNaN( best ) ) heights.push_back( best );
+				}
+				if ( !heights.empty() )
+				{
+					std::nth_element( heights.begin(), heights.begin() + static_cast<long>( heights.size() / 2 ), heights.end() );
+					const float median = heights[heights.size() / 2];
+#ifdef RT_FULL
+					{
+						double cx = 0, cy = 0; size_t maskWalls = 0;
+						for ( size_t i = 0; i < n; ++i ) if ( region[i] == r ) { cx += i % cols; cy += i / cols; }
+						for ( size_t j : wallCells[r] ) if ( mask[j] ) ++maskWalls;
+						fprintf( stderr, "WALLEDIN region %d: %zu cells at (%.0f, %.0f), border %zu (walls %zu, of them building %zu), median wall top %.2f m\n", r, cells[r], cx / cells[r], cy / cells[r], border, wall[r], maskWalls, median );
+					}
+#endif
+					if ( median < minWallHeight ) continue;
+				}
+			}
+			// a building's inside is compact; an unseen yard winding between buildings and
+			// trees is not (a 1 : 10 rectangle scores 0.02)
+			const double compact = static_cast<double>( cells[r] ) / ( static_cast<double>( perimeter[r] ) * perimeter[r] );
+			if ( compact < 0.02 ) continue;
+			order.push_back( r );
+		}
+		std::vector<unsigned char> candidate( count + 1, 0 );
+		for ( int r : order ) candidate[r] = 1;
+		// the unseen gap between two buildings is walled in too, but its walls are the other
+		// buildings' walls: most of its border has another walled-in area right behind it.
+		// A building shares at most a wall or two with its neighbours.
+		std::vector<unsigned char> fill( count + 1, 0 );
+		std::vector<int>           visited( n, -1 );
+		size_t filled = 0;
+		for ( int r : order )
+		{
+			size_t backed = 0;
+			for ( size_t start = 0; start < wallCells[r].size(); ++start )
+			{
+				// walk through the wall (up to 4 m) looking for another walled-in area behind it
+				const int stamp = static_cast<int>( start ) + r * 100000; // unique per start cell
+				std::vector<size_t> walk( 1, wallCells[r][start] );
+				visited[wallCells[r][start]] = stamp;
+				bool found = false;
+				for ( int depth = 0; depth < 4 * throat && !walk.empty() && !found; ++depth )
+				{
+					std::vector<size_t> next;
+					for ( size_t i : walk )
+					{
+						const int x = static_cast<int>( i % cols );
+						const int y = static_cast<int>( i / cols );
+						const int nx[4] = { x - 1, x + 1, x, x };
+						const int ny[4] = { y, y, y - 1, y + 1 };
+						for ( int k = 0; k < 4 && !found; ++k )
+						{
+							if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+							const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+							const int    o = region[j];
+							if ( o != 0 && o != r && candidate[o] )
+							{
+								found = true;
+							}
+							else if ( ( barrier[j] || ( o == 0 && !open[j] ) ) && visited[j] != stamp )
+							{
+								// through the wall and any unseen strip along it
+								visited[j] = stamp;
+								next.push_back( j );
+							}
+						}
+						if ( found ) break;
+					}
+					walk.swap( next );
+				}
+				if ( found ) ++backed;
+			}
+			if ( backed > 0.6 * wall[r] )
+			{
+				continue; // the gap between buildings
+			}
+			fill[r] = 1;
+			++filled;
+		}
+		// pockets of the same building: inner walls, machinery and stairs split the unseen inside
+		// into pieces, and only the big ones pass the tests above. A fully walled-in pocket (next to
+		// no seen ground) within a couple of metres of a filled inside, through walls, joins it,
+		// whatever its size; repeated, so a chain of rooms is taken in.
+		if ( filled )
+		{
+			for ( int round = 0; round < 20; ++round )
+			{
+				// the filled insides, grown by 2 m through walls and unseen cells
+				std::vector<unsigned char> near( n, 0 );
+				std::vector<size_t> front;
+				for ( size_t i = 0; i < n; ++i )
+				{
+					if ( region[i] != 0 && fill[region[i]] ) { near[i] = 1; front.push_back( i ); }
+				}
+				for ( int depth = 0; depth < 2 * throat && !front.empty(); ++depth )
+				{
+					std::vector<size_t> next;
+					for ( size_t i : front )
+					{
+						const int x = static_cast<int>( i % cols );
+						const int y = static_cast<int>( i / cols );
+						const int nx[4] = { x - 1, x + 1, x, x };
+						const int ny[4] = { y, y, y - 1, y + 1 };
+						for ( int k = 0; k < 4; ++k )
+						{
+							if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+							const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+							if ( near[j] || open[j] ) continue;
+							near[j] = 1;
+							next.push_back( j );
+						}
+					}
+					front.swap( next );
+				}
+				std::vector<unsigned char> touches( count + 1, 0 );
+				for ( size_t i = 0; i < n; ++i )
+				{
+					if ( near[i] && region[i] != 0 ) touches[region[i]] = 1;
+				}
+				size_t added = 0;
+				for ( int r = 1; r <= count; ++r )
+				{
+					// rooms only: a big walled-in area next to a building is its own thing (a covered
+					// passage, the gap to the next building) and was judged on its own above
+					if ( fill[r] || !touches[r] || edge[r] || cells[r] >= 2 * minCells ) continue;
+					const size_t border = wall[r] + ground[r];
+					if ( border == 0 || ground[r] > 0.1 * border ) continue; // it sees the yard: not a room
+					fill[r] = 1;
+					++added;
+				}
+				if ( added == 0 ) break;
+			}
+		}
+		if ( filled )
+		{
+			// the height of each filled inside: the middle height of the walls around it, so a
+			// walls-only building joins its own walls and not a neighbour at another height
+			std::vector<float> regionHeight( count + 1, std::numeric_limits<float>::quiet_NaN() );
+			if ( tall.size() == n )
+			{
+				for ( int r = 1; r <= count; ++r )
+				{
+					if ( !fill[r] ) continue;
+					std::vector<float> heights;
+					for ( size_t j : wallCells[r] )
+					{
+						if ( !isNaN( tall[j] ) ) heights.push_back( tall[j] );
+					}
+					if ( heights.empty() ) continue;
+					std::nth_element( heights.begin(), heights.begin() + static_cast<long>( heights.size() / 2 ), heights.end() );
+					regionHeight[r] = heights[heights.size() / 2];
+				}
+			}
+			std::vector<size_t> band;
+			for ( size_t i = 0; i < n; ++i )
+			{
+				if ( region[i] != 0 && fill[region[i]] )
+				{
+					mask[i]        = 1;
+					filledCells[i] = 1;
+					fillHeight[i]  = regionHeight[region[i]];
+					band.push_back( i );
+				}
+			}
+			// the walls around a filled inside belong to the building, rough tops and all
+			for ( int depth = 0; depth < throat + 1 && !band.empty(); ++depth )
+			{
+				std::vector<size_t> next;
+				for ( size_t i : band )
+				{
+					const int x = static_cast<int>( i % cols );
+					const int y = static_cast<int>( i / cols );
+					const int nx[4] = { x - 1, x + 1, x, x };
+					const int ny[4] = { y, y, y - 1, y + 1 };
+					for ( int k = 0; k < 4; ++k )
+					{
+						if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+						const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+						if ( barrier[j] && !mask[j] )
+						{
+							mask[j] = 1;
+							next.push_back( j );
+						}
+					}
+				}
+				band.swap( next );
+			}
+		}
+		return filled;
+	}
+
+	//! 4-connected flood fill of 'mask' into parts. Two neighbours join when
+	//! 'joins(a, b)' says so. Returns the number of parts; labels start at 1.
+	template <typename Joins>
+	int labelParts( const std::vector<unsigned char>& mask, int cols, int rows, Joins joins, std::vector<int>& labels )
+	{
+		labels.assign( mask.size(), 0 );
+		std::vector<size_t> stack;
+		int count = 0;
+		for ( size_t start = 0; start < mask.size(); ++start )
+		{
+			if ( !mask[start] || labels[start] != 0 )
+			{
+				continue;
+			}
+			++count;
+			labels[start] = count;
+			stack.clear();
+			stack.push_back( start );
+			while ( !stack.empty() )
+			{
+				const size_t i = stack.back();
+				stack.pop_back();
+				const int x = static_cast<int>( i % cols );
+				const int y = static_cast<int>( i / cols );
+				const int nx[4] = { x - 1, x + 1, x, x };
+				const int ny[4] = { y, y, y - 1, y + 1 };
+				for ( int k = 0; k < 4; ++k )
+				{
+					if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows )
+					{
+						continue;
+					}
+					const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+					if ( mask[j] && labels[j] == 0 && joins( i, j ) )
+					{
+						labels[j] = count;
+						stack.push_back( j );
+					}
+				}
+			}
+		}
+		return count;
+	}
+
+	int findRoot( std::vector<int>& parent, int a )
+	{
+		while ( parent[a] != a )
+		{
+			parent[a] = parent[parent[a]];
+			a = parent[a];
+		}
+		return a;
+	}
+
+	//! Merges parts that are too small, or boxed in by other parts (a plant room
+	//! on a roof, a tower's lift shaft), into the neighbour they share most border with.
+	//! How thick each part is, per label: the steps from its cells to the part's edge (4-connected),
+	//! taken at the 90th percentile - a strip with one wider corner still counts as a strip
+	std::vector<int> partThickness( const std::vector<int>& labels, int count, int cols, int rows )
+	{
+		std::vector<int> dist( labels.size(), -1 ), thickest( static_cast<size_t>( count ) + 1, 0 );
+		std::vector<size_t> frontier;
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				const int    a = labels[i];
+				if ( a == 0 ) continue;
+				const bool edge = x == 0 || y == 0 || x == cols - 1 || y == rows - 1
+				                  || labels[i - 1] != a || labels[i + 1] != a || labels[i - cols] != a || labels[i + cols] != a;
+				if ( edge ) { dist[i] = 1; frontier.push_back( i ); }
+			}
+		}
+		for ( int d = 1; !frontier.empty(); ++d )
+		{
+			std::vector<size_t> next;
+			for ( size_t i : frontier )
+			{
+				const int a = labels[i];
+				thickest[static_cast<size_t>( a )] = std::max( thickest[static_cast<size_t>( a )], d );
+				const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+				const size_t nb[4] = { i - 1, i + 1, i - cols, i + cols };
+				const bool   ok[4] = { x > 0, x + 1 < cols, y > 0, y + 1 < rows };
+				for ( int k = 0; k < 4; ++k )
+				{
+					if ( ok[k] && labels[nb[k]] == a && dist[nb[k]] < 0 ) { dist[nb[k]] = d + 1; next.push_back( nb[k] ); }
+				}
+			}
+			frontier.swap( next );
+		}
+		std::vector<std::vector<int>> per( static_cast<size_t>( count ) + 1 );
+		for ( size_t i = 0; i < labels.size(); ++i ) if ( labels[i] > 0 && dist[i] > 0 ) per[static_cast<size_t>( labels[i] )].push_back( dist[i] );
+		for ( size_t a = 1; a < per.size(); ++a )
+		{
+			std::vector<int>& v = per[a];
+			if ( v.empty() ) continue;
+			const size_t k = std::min( v.size() - 1, v.size() * 9 / 10 );
+			std::nth_element( v.begin(), v.begin() + static_cast<long>( k ), v.end() );
+			thickest[a] = v[k];
+		}
+		return thickest;
+	}
+
+	size_t mergeParts( std::vector<int>& labels, int& count, const std::vector<unsigned char>& mask,
+	                   int cols, int rows, size_t minCells, int thinCells = 0, const std::vector<float>* height = nullptr,
+	                   double tallerThan = 0.0, const std::vector<float>* ground = nullptr, double lowPart = 0.0 )
+	{
+		size_t merged = 0;
+		for ( int round = 0; round < 50; ++round )
+		{
+			// how high each part stands above the ground (median of its cells): a small part only a car's
+			// height above the ground, beside a building more than twice its height, is a car, a bin or a
+			// bush against the wall - not part of the building (with a low min_height the TSS indoor/outdoor
+			// scan's parked cars joined it, and its walls and side views went round them)
+			std::vector<float> above;
+			if ( ground && height && lowPart > 0.0 && ground->size() == labels.size() && height->size() == labels.size() )
+			{
+				std::vector<std::vector<float>> per( static_cast<size_t>( count ) + 1 );
+				for ( size_t i = 0; i < labels.size(); ++i )
+				{
+					if ( labels[i] > 0 && !isNaN( ( *height )[i] ) && !isNaN( ( *ground )[i] ) )
+						per[static_cast<size_t>( labels[i] )].push_back( ( *height )[i] - ( *ground )[i] );
+				}
+				above.assign( static_cast<size_t>( count ) + 1, std::numeric_limits<float>::quiet_NaN() );
+				for ( size_t a = 1; a < per.size(); ++a )
+				{
+					if ( per[a].empty() ) continue;
+					std::nth_element( per[a].begin(), per[a].begin() + static_cast<long>( per[a].size() / 2 ), per[a].end() );
+					above[a] = per[a][per[a].size() / 2];
+				}
+			}
+			// a part only a few metres thick and at least as tall as the building it touches (a street
+			// facade scanned from the road, standing in front of lower roofs behind it) is the front of
+			// that building, not a building of its own. A car, a canopy or a porch against a wall is
+			// thin too, but lower than the building: it stays apart
+			const std::vector<int> thickness = ( thinCells > 0 && height ) ? partThickness( labels, count, cols, rows ) : std::vector<int>();
+			std::vector<float> partHeight;
+			if ( !thickness.empty() )
+			{
+				std::vector<std::vector<float>> per( static_cast<size_t>( count ) + 1 );
+				for ( size_t i = 0; i < labels.size(); ++i ) if ( labels[i] > 0 && !isNaN( ( *height )[i] ) ) per[static_cast<size_t>( labels[i] )].push_back( ( *height )[i] );
+				partHeight.assign( static_cast<size_t>( count ) + 1, std::numeric_limits<float>::quiet_NaN() );
+				for ( size_t a = 1; a < per.size(); ++a )
+				{
+					if ( per[a].empty() ) continue;
+					std::nth_element( per[a].begin(), per[a].begin() + static_cast<long>( per[a].size() / 2 ), per[a].end() );
+					partHeight[a] = per[a][per[a].size() / 2];
+				}
+			}
+			std::vector<size_t>        cells( count + 1, 0 );
+			std::vector<unsigned char> open( count + 1, 0 ); // touches ground or the edge of the data
+			std::map<std::pair<int, int>, size_t> shared;
+
+			for ( int y = 0; y < rows; ++y )
+			{
+				for ( int x = 0; x < cols; ++x )
+				{
+					const size_t i = static_cast<size_t>( y ) * cols + x;
+					const int    a = labels[i];
+					if ( a == 0 )
+					{
+						continue;
+					}
+					++cells[a];
+					if ( x == 0 || y == 0 || x == cols - 1 || y == rows - 1 )
+					{
+						open[a] = 1;
+					}
+					const int nx[4] = { x - 1, x + 1, x, x };
+					const int ny[4] = { y, y, y - 1, y + 1 };
+					for ( int k = 0; k < 4; ++k )
+					{
+						if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows )
+						{
+							continue;
+						}
+						const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+						const int    b = labels[j];
+						if ( !mask[j] || b == 0 )
+						{
+							open[a] = 1;
+						}
+						else if ( b != a && k % 2 == 1 ) // each pair once per direction
+						{
+							++shared[{ std::min( a, b ), std::max( a, b ) }];
+						}
+					}
+				}
+			}
+
+			// best neighbour of each part
+			std::vector<int>    best( count + 1, 0 );
+			std::vector<size_t> bestLength( count + 1, 0 );
+			for ( const auto& entry : shared )
+			{
+				const int a = entry.first.first;
+				const int b = entry.first.second;
+				if ( entry.second > bestLength[a] ) { bestLength[a] = entry.second; best[a] = b; }
+				if ( entry.second > bestLength[b] ) { bestLength[b] = entry.second; best[b] = a; }
+			}
+
+			std::vector<int> order;
+			for ( int a = 1; a <= count; ++a )
+			{
+				const bool thin = !thickness.empty() && thickness[static_cast<size_t>( a )] <= thinCells
+				                  && !isNaN( partHeight[static_cast<size_t>( a )] ) && !isNaN( partHeight[static_cast<size_t>( best[a] )] )
+				                  && partHeight[static_cast<size_t>( a )] >= partHeight[static_cast<size_t>( best[a] )] - tallerThan;
+				const bool lowBeside = !above.empty() && best[a] != 0 && open[a] && !thin && !isNaN( above[static_cast<size_t>( a )] )
+				                       && !isNaN( above[static_cast<size_t>( best[a] )] ) && above[static_cast<size_t>( a )] < lowPart
+				                       && above[static_cast<size_t>( best[a] )] > 2.0f * above[static_cast<size_t>( a )];
+				if ( best[a] != 0 && ( cells[a] < minCells || !open[a] || thin ) && !lowBeside )
+				{
+					order.push_back( a );
+				}
+			}
+			if ( order.empty() )
+			{
+				break;
+			}
+			std::sort( order.begin(), order.end(), [&]( int a, int b ) { return cells[a] < cells[b]; } );
+
+			std::vector<int> parent( count + 1 );
+			std::iota( parent.begin(), parent.end(), 0 );
+			std::vector<unsigned char> touched( count + 1, 0 );
+			for ( int a : order )
+			{
+				const int b = best[a];
+				if ( touched[a] || touched[b] )
+				{
+					continue; // settle chains over several rounds, with fresh borders
+				}
+				parent[findRoot( parent, a )] = findRoot( parent, b );
+				touched[a] = touched[b] = 1;
+				++merged;
+			}
+
+			// renumber 1..n
+			std::vector<int> renumber( count + 1, 0 );
+			int next = 0;
+			for ( int a = 1; a <= count; ++a )
+			{
+				const int root = findRoot( parent, a );
+				if ( renumber[root] == 0 )
+				{
+					renumber[root] = ++next;
+				}
+			}
+			for ( int& v : labels )
+			{
+				if ( v != 0 )
+				{
+					v = renumber[findRoot( parent, v )];
+				}
+			}
+			count = next;
+		}
+		return merged;
+	}
+
+	// ------------------------------------------------------------------
+	// Boundary tracing along cell edges. Every building cell side that faces
+	// a non-building cell is a directed edge with the building on its left, so
+	// outlines run counter-clockwise and courtyards clockwise. Where two cells
+	// only touch at a corner the trace turns left, keeping them apart.
+	// ------------------------------------------------------------------
+	const int DX[4] = { 1, 0, -1, 0 }; // +x, +y, -x, -y
+	const int DY[4] = { 0, 1, 0, -1 };
+
+	inline int chooseTurn( int dir, unsigned char available )
+	{
+		const int left  = ( dir + 1 ) % 4;
+		const int right = ( dir + 3 ) % 4;
+		if ( available & ( 1 << left ) )  return left;
+		if ( available & ( 1 << dir ) )   return dir;
+		if ( available & ( 1 << right ) ) return right;
+		return -1;
+	}
+
+	std::vector<Ring> traceLabel( const std::vector<int>& labels, int cols, int rows, int label,
+	                              int x0, int y0, int x1, int y1,
+	                              double originX, double originY, double cellSize )
+	{
+		const int w = x1 - x0 + 2; // vertices per row
+		const int h = y1 - y0 + 2;
+		std::vector<unsigned char> out( static_cast<size_t>( w ) * h, 0 );
+
+		auto same = [&]( int x, int y ) -> bool
+		{
+			return x >= 0 && y >= 0 && x < cols && y < rows && labels[static_cast<size_t>( y ) * cols + x] == label;
+		};
+		auto vertex = [&]( int vx, int vy ) -> size_t
+		{
+			return static_cast<size_t>( vy - y0 ) * w + ( vx - x0 );
+		};
+
+		for ( int y = y0; y <= y1; ++y )
+		{
+			for ( int x = x0; x <= x1; ++x )
+			{
+				if ( !same( x, y ) )
+				{
+					continue;
+				}
+				if ( !same( x, y - 1 ) ) out[vertex( x, y )]         |= 1 << 0; // bottom, going +x
+				if ( !same( x + 1, y ) ) out[vertex( x + 1, y )]     |= 1 << 1; // right, going +y
+				if ( !same( x, y + 1 ) ) out[vertex( x + 1, y + 1 )] |= 1 << 2; // top, going -x
+				if ( !same( x - 1, y ) ) out[vertex( x, y + 1 )]     |= 1 << 3; // left, going -y
+			}
+		}
+
+		std::vector<Ring> rings;
+		for ( size_t v = 0; v < out.size(); ++v )
+		{
+			while ( out[v] )
+			{
+				int firstDir = 0;
+				while ( !( out[v] & ( 1 << firstDir ) ) )
+				{
+					++firstDir;
+				}
+				const int sx = static_cast<int>( v % w ) + x0;
+				const int sy = static_cast<int>( v / w ) + y0;
+				out[v] &= static_cast<unsigned char>( ~( 1 << firstDir ) );
+
+				Ring ring;
+				int  cx  = sx + DX[firstDir];
+				int  cy  = sy + DY[firstDir];
+				int  dir = firstDir;
+				bool startIsCorner = true;
+				const size_t guard = out.size() * 4 + 8;
+				for ( size_t steps = 0; steps < guard; ++steps )
+				{
+					const size_t here = vertex( cx, cy );
+					if ( cx == sx && cy == sy )
+					{
+						// back at the start: close if the first edge is the way on
+						const int next = chooseTurn( dir, static_cast<unsigned char>( out[here] | ( 1 << firstDir ) ) );
+						if ( next == firstDir )
+						{
+							startIsCorner = ( dir != firstDir );
+							break;
+						}
+					}
+					const int next = chooseTurn( dir, out[here] );
+					if ( next < 0 )
+					{
+						break; // should not happen: every edge has a successor
+					}
+					if ( next != dir )
+					{
+						ring.push_back( { originX + cx * cellSize, originY + cy * cellSize } );
+					}
+					out[here] &= static_cast<unsigned char>( ~( 1 << next ) );
+					dir = next;
+					cx += DX[dir];
+					cy += DY[dir];
+				}
+				if ( startIsCorner )
+				{
+					ring.insert( ring.begin(), Point{ originX + sx * cellSize, originY + sy * cellSize } );
+				}
+				if ( ring.size() >= 4 )
+				{
+					rings.push_back( std::move( ring ) );
+				}
+			}
+		}
+		return rings;
+	}
+
+	// ------------------------------------------------------------------
+	// Simplification and squaring
+	// ------------------------------------------------------------------
+	double distanceToSegment( const Point& p, const Point& a, const Point& b )
+	{
+		const double vx = b.x - a.x;
+		const double vy = b.y - a.y;
+		const double len2 = vx * vx + vy * vy;
+		double t = 0.0;
+		if ( len2 > 0.0 )
+		{
+			t = std::max( 0.0, std::min( 1.0, ( ( p.x - a.x ) * vx + ( p.y - a.y ) * vy ) / len2 ) );
+		}
+		const double dx = p.x - ( a.x + t * vx );
+		const double dy = p.y - ( a.y + t * vy );
+		return std::sqrt( dx * dx + dy * dy );
+	}
+
+	void douglasPeucker( const Ring& pts, size_t first, size_t last, double tol, std::vector<unsigned char>& keep )
+	{
+		// iterative, so long outlines cannot overflow the stack
+		std::vector<std::pair<size_t, size_t>> todo{ { first, last } };
+		while ( !todo.empty() )
+		{
+			const auto range = todo.back();
+			todo.pop_back();
+			if ( range.second <= range.first + 1 )
+			{
+				continue;
+			}
+			double worst = -1.0;
+			size_t index = range.first;
+			for ( size_t i = range.first + 1; i < range.second; ++i )
+			{
+				const double d = distanceToSegment( pts[i], pts[range.first], pts[range.second] );
+				if ( d > worst )
+				{
+					worst = d;
+					index = i;
+				}
+			}
+			if ( worst > tol )
+			{
+				keep[index] = 1;
+				todo.push_back( { range.first, index } );
+				todo.push_back( { index, range.second } );
+			}
+		}
+	}
+
+	//! Drops points where the outline carries straight on
+	Ring removeCollinear( const Ring& ring, double tol )
+	{
+		if ( ring.size() < 4 )
+		{
+			return ring;
+		}
+		Ring current = ring;
+		bool changed = true;
+		while ( changed && current.size() > 3 )
+		{
+			changed = false;
+			for ( size_t i = 0; i < current.size() && current.size() > 3; ++i )
+			{
+				const Point& a = current[( i + current.size() - 1 ) % current.size()];
+				const Point& b = current[i];
+				const Point& c = current[( i + 1 ) % current.size()];
+				if ( distanceToSegment( b, a, c ) <= tol )
+				{
+					current.erase( current.begin() + static_cast<long>( i ) );
+					changed = true;
+					--i;
+				}
+			}
+		}
+		return current;
+	}
+
+	Ring simplifyRing( const Ring& ring, double tol )
+	{
+		const size_t n = ring.size();
+		if ( n <= 4 )
+		{
+			return ring;
+		}
+		// split the loop at two far-apart points and simplify each half
+		size_t a = 0;
+		for ( size_t i = 1; i < n; ++i )
+		{
+			if ( ring[i].x < ring[a].x || ( ring[i].x == ring[a].x && ring[i].y < ring[a].y ) )
+			{
+				a = i;
+			}
+		}
+		Ring rotated( ring.begin() + static_cast<long>( a ), ring.end() );
+		rotated.insert( rotated.end(), ring.begin(), ring.begin() + static_cast<long>( a ) );
+
+		size_t b = 0;
+		double far = -1.0;
+		for ( size_t i = 1; i < n; ++i )
+		{
+			const double dx = rotated[i].x - rotated[0].x;
+			const double dy = rotated[i].y - rotated[0].y;
+			if ( dx * dx + dy * dy > far )
+			{
+				far = dx * dx + dy * dy;
+				b = i;
+			}
+		}
+		Ring closed = rotated;
+		closed.push_back( rotated[0] );
+		std::vector<unsigned char> keep( closed.size(), 0 );
+		keep[0] = keep[b] = keep[closed.size() - 1] = 1;
+		douglasPeucker( closed, 0, b, tol, keep );
+		douglasPeucker( closed, b, closed.size() - 1, tol, keep );
+
+		Ring result;
+		for ( size_t i = 0; i + 1 < closed.size(); ++i )
+		{
+			if ( keep[i] )
+			{
+				result.push_back( closed[i] );
+			}
+		}
+		result = removeCollinear( result, tol * 0.25 );
+		return result.size() >= 3 ? result : ring;
+	}
+
+	double ringLength( const Ring& ring )
+	{
+		double length = 0.0;
+		for ( size_t i = 0; i < ring.size(); ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % ring.size()];
+			length += std::hypot( b.x - a.x, b.y - a.y );
+		}
+		return length;
+	}
+
+	//! Main direction of an outline in radians, in [0, pi/2): long edges vote most
+	double mainDirection( const Ring& ring )
+	{
+		double c = 0.0;
+		double s = 0.0;
+		for ( size_t i = 0; i < ring.size(); ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % ring.size()];
+			const double dx = b.x - a.x;
+			const double dy = b.y - a.y;
+			const double len2 = dx * dx + dy * dy;
+			const double angle = std::atan2( dy, dx );
+			c += len2 * std::cos( 4.0 * angle );
+			s += len2 * std::sin( 4.0 * angle );
+		}
+		double theta = std::atan2( s, c ) / 4.0;
+		while ( theta < 0.0 )        theta += PI / 2.0;
+		while ( theta >= PI / 2.0 )  theta -= PI / 2.0;
+		return theta;
+	}
+
+	bool segmentsCross( const Point& a, const Point& b, const Point& c, const Point& d )
+	{
+		auto orient = []( const Point& p, const Point& q, const Point& r )
+		{
+			const double v = ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x );
+			return ( v > 1e-12 ) - ( v < -1e-12 );
+		};
+		const int o1 = orient( a, b, c );
+		const int o2 = orient( a, b, d );
+		const int o3 = orient( c, d, a );
+		const int o4 = orient( c, d, b );
+		return o1 * o2 < 0 && o3 * o4 < 0;
+	}
+
+	bool selfIntersects( const Ring& ring )
+	{
+		const size_t n = ring.size();
+		for ( size_t i = 0; i < n; ++i )
+		{
+			for ( size_t j = i + 2; j < n; ++j )
+			{
+				if ( i == 0 && j == n - 1 )
+				{
+					continue; // neighbours through the closing edge
+				}
+				if ( segmentsCross( ring[i], ring[( i + 1 ) % n], ring[j], ring[( j + 1 ) % n] ) )
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	double distanceToRing( const Point& p, const Ring& ring )
+	{
+		double best = std::numeric_limits<double>::max();
+		for ( size_t i = 0; i < ring.size(); ++i )
+		{
+			best = std::min( best, distanceToSegment( p, ring[i], ring[( i + 1 ) % ring.size()] ) );
+		}
+		return best;
+	}
+
+	//! Snaps edges close to the main directions and rebuilds the corners.
+	//! Returns false (leaving 'ring' alone) when the result would not be faithful.
+	bool squareRing( Ring& ring, double theta, double tolRad, double maxShift, double minJog, double minSlant )
+	{
+		const size_t n = ring.size();
+		if ( n < 4 )
+		{
+			return false;
+		}
+
+		struct Line
+		{
+			double px, py;   // a point on the line
+			double ux, uy;   // unit direction
+			double length;
+			bool   snapped;
+		};
+
+		std::vector<Line> lines;
+		lines.reserve( n );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % n];
+			const double dx = b.x - a.x;
+			const double dy = b.y - a.y;
+			const double length = std::hypot( dx, dy );
+			if ( length <= 0.0 )
+			{
+				continue;
+			}
+			double angle = std::atan2( dy, dx );
+			double diff  = std::remainder( angle - theta, PI / 2.0 ); // in [-pi/4, pi/4]
+			Line line{ ( a.x + b.x ) / 2.0, ( a.y + b.y ) / 2.0, dx / length, dy / length, length, false };
+			if ( std::fabs( diff ) <= tolRad )
+			{
+				angle -= diff;
+				line.ux = std::cos( angle );
+				line.uy = std::sin( angle );
+				line.snapped = true;
+			}
+			lines.push_back( line );
+		}
+
+		const double parallel = std::sin( 3.0 * PI / 180.0 );
+		auto isParallel = [&]( const Line& a, const Line& b )
+		{
+			return std::fabs( a.ux * b.uy - a.uy * b.ux ) <= parallel;
+		};
+
+		// neighbouring edges that are now parallel become one edge
+		auto mergeParallel = [&]()
+		{
+			bool any    = false;
+			bool merged = true;
+			while ( merged && lines.size() >= 3 )
+			{
+				merged = false;
+				for ( size_t i = 0; i < lines.size() && lines.size() >= 3; ++i )
+				{
+					const size_t j = ( i + 1 ) % lines.size();
+					const Line& a = lines[i];
+					const Line& b = lines[j];
+					if ( !isParallel( a, b ) )
+					{
+						continue;
+					}
+					const double total = a.length + b.length;
+					const double dot   = a.ux * b.ux + a.uy * b.uy;
+					Line joined;
+					joined.px = ( a.px * a.length + b.px * b.length ) / total;
+					joined.py = ( a.py * a.length + b.py * b.length ) / total;
+					if ( dot >= 0.0 || a.length >= b.length )
+					{
+						joined.ux = a.ux; joined.uy = a.uy;
+					}
+					else
+					{
+						joined.ux = b.ux; joined.uy = b.uy;
+					}
+					joined.length  = total;
+					joined.snapped = a.snapped || b.snapped;
+					lines[i] = joined;
+					lines.erase( lines.begin() + static_cast<long>( j ) );
+					merged = any = true;
+					break;
+				}
+			}
+			return any;
+		};
+
+		// short edges that are not on a main direction are staircase left-overs, and a
+		// short edge between two parallel ones is a jog: drop them, shortest first
+		auto dropShortEdge = [&]()
+		{
+			if ( lines.size() <= 4 )
+			{
+				return false;
+			}
+			size_t victim = lines.size();
+			double shortest = std::numeric_limits<double>::max();
+			for ( size_t i = 0; i < lines.size(); ++i )
+			{
+				const Line& previous = lines[( i + lines.size() - 1 ) % lines.size()];
+				const Line& next     = lines[( i + 1 ) % lines.size()];
+				const bool  jog      = lines[i].snapped && isParallel( previous, next );
+				const double limit   = !lines[i].snapped ? minSlant : ( jog ? minJog : 0.0 );
+				if ( lines[i].length < limit && lines[i].length < shortest )
+				{
+					shortest = lines[i].length;
+					victim   = i;
+				}
+			}
+			if ( victim == lines.size() )
+			{
+				return false;
+			}
+			lines.erase( lines.begin() + static_cast<long>( victim ) );
+			return true;
+		};
+
+		mergeParallel();
+		while ( lines.size() >= 3 && dropShortEdge() )
+		{
+			mergeParallel();
+		}
+		if ( lines.size() < 3 )
+		{
+			return false;
+		}
+
+		Ring squared;
+		squared.reserve( lines.size() );
+		for ( size_t i = 0; i < lines.size(); ++i )
+		{
+			const Line& a = lines[( i + lines.size() - 1 ) % lines.size()];
+			const Line& b = lines[i];
+			const double cross = a.ux * b.uy - a.uy * b.ux;
+			if ( std::fabs( cross ) < 1e-9 )
+			{
+				return false;
+			}
+			const double t = ( ( b.px - a.px ) * b.uy - ( b.py - a.py ) * b.ux ) / cross;
+			squared.push_back( { a.px + t * a.ux, a.py + t * a.uy } );
+		}
+
+		// faithful? same area, no crossing edges, corners close to the traced outline
+		const double before = SignedArea( ring );
+		const double after  = SignedArea( squared );
+		if ( before == 0.0 || after / before < 0.9 || after / before > 1.1 )
+		{
+			return false;
+		}
+		if ( selfIntersects( squared ) )
+		{
+			return false;
+		}
+		for ( const Point& p : squared )
+		{
+			if ( distanceToRing( p, ring ) > maxShift )
+			{
+				return false;
+			}
+		}
+		ring = squared;
+		return true;
+	}
+
+	// ------------------------------------------------------------------
+	// Regular outlines: the building's cells on a coarse grid turned to its
+	// own main direction. Bumps and ragged edges smaller than a grid step
+	// vanish, every corner comes out square, and staircases along the
+	// building's diagonal become 45 degree chamfers.
+	// ------------------------------------------------------------------
+
+	//! Edges snapped to 0 and 90 degrees (relative to theta) within tolRad, and to 45 degrees
+	//! within tol45Rad, then rebuilt from the intersections of consecutive edges. Edges at other
+	//! angles are kept. Returns false when a corner cannot be built (parallel neighbours after snapping).
+	bool snapEdges( Ring& ring, double theta, double tolRad, double tol45Rad )
+	{
+		const size_t n = ring.size();
+		if ( n < 3 )
+		{
+			return false;
+		}
+		struct Line { double px, py, ux, uy; };
+		std::vector<Line> lines;
+		lines.reserve( n );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % n];
+			const double dx = b.x - a.x, dy = b.y - a.y;
+			const double length = std::hypot( dx, dy );
+			if ( length <= 0.0 ) continue;
+			double angle = std::atan2( dy, dx );
+			const double diff90 = std::remainder( angle - theta, PI / 2.0 ); // to the nearest multiple of 90 degrees
+			const double diff45 = std::remainder( angle - theta, PI / 4.0 ); // to the nearest multiple of 45 degrees
+			if ( std::fabs( diff90 ) <= tolRad )        angle -= diff90;
+			else if ( std::fabs( diff45 ) <= tol45Rad ) angle -= diff45;
+			lines.push_back( { ( a.x + b.x ) / 2.0, ( a.y + b.y ) / 2.0, std::cos( angle ), std::sin( angle ) } );
+		}
+		// consecutive edges that became parallel: keep the longer, drop the other
+		for ( size_t pass = 0; pass < lines.size() && lines.size() > 3; )
+		{
+			bool merged = false;
+			for ( size_t i = 0; i < lines.size() && lines.size() > 3; ++i )
+			{
+				const size_t j = ( i + 1 ) % lines.size();
+				if ( std::fabs( lines[i].ux * lines[j].uy - lines[i].uy * lines[j].ux ) < 1e-6 )
+				{
+					lines.erase( lines.begin() + static_cast<long>( j ) );
+					merged = true;
+					break;
+				}
+			}
+			if ( !merged ) break;
+			++pass;
+		}
+		if ( lines.size() < 3 )
+		{
+			return false;
+		}
+		Ring result;
+		result.reserve( lines.size() );
+		for ( size_t i = 0; i < lines.size(); ++i )
+		{
+			const Line& a = lines[( i + lines.size() - 1 ) % lines.size()];
+			const Line& b = lines[i];
+			const double cross = a.ux * b.uy - a.uy * b.ux;
+			if ( std::fabs( cross ) < 1e-6 )
+			{
+				return false;
+			}
+			const double t = ( ( b.px - a.px ) * b.uy - ( b.py - a.py ) * b.ux ) / cross;
+			result.push_back( { a.px + t * a.ux, a.py + t * a.uy } );
+		}
+		ring = result;
+		return true;
+	}
+
+	//! The rings (outer first, counter-clockwise; holes clockwise) of one building, regularised.
+	//! 'step' is the coarse grid step in grid units (about a metre). Empty when it fails.
+	std::vector<Ring> regularize( const std::vector<int>& labels, int cols, int label,
+	                              int x0, int y0, int x1, int y1, double originX, double originY, double cs,
+	                              double theta, double step, double metre, double minHoleArea )
+	{
+		const double ct = std::cos( theta ), st = std::sin( theta );
+		// the building's cell centres in its own frame (u along theta, v across)
+		double u0 = std::numeric_limits<double>::max(), v0 = u0, u1 = -u0, v1 = -u0;
+		std::vector<std::pair<double, double>> centres;
+		for ( int y = y0; y <= y1; ++y )
+		{
+			for ( int x = x0; x <= x1; ++x )
+			{
+				if ( labels[static_cast<size_t>( y ) * cols + x] != label ) continue;
+				const double wx = originX + ( x + 0.5 ) * cs, wy = originY + ( y + 0.5 ) * cs;
+				const double u = wx * ct + wy * st, v = -wx * st + wy * ct;
+				centres.emplace_back( u, v );
+				u0 = std::min( u0, u ); u1 = std::max( u1, u );
+				v0 = std::min( v0, v ); v1 = std::max( v1, v );
+			}
+		}
+		if ( centres.empty() )
+		{
+			return {};
+		}
+		// coarse grid, one cell of margin around
+		const double gu0 = u0 - 1.5 * step, gv0 = v0 - 1.5 * step;
+		const int    gw  = static_cast<int>( ( u1 - gu0 ) / step ) + 3;
+		const int    gh  = static_cast<int>( ( v1 - gv0 ) / step ) + 3;
+		if ( static_cast<double>( gw ) * gh > 4.0e6 )
+		{
+			return {};
+		}
+		std::vector<double> covered( static_cast<size_t>( gw ) * gh, 0.0 );
+		const double cellArea = cs * cs;
+		for ( const auto& c : centres )
+		{
+			const int gx = static_cast<int>( ( c.first - gu0 ) / step );
+			const int gy = static_cast<int>( ( c.second - gv0 ) / step );
+			if ( gx >= 0 && gy >= 0 && gx < gw && gy < gh ) covered[static_cast<size_t>( gy ) * gw + gx] += cellArea;
+		}
+		std::vector<unsigned char> coarse( covered.size(), 0 );
+		for ( size_t i = 0; i < covered.size(); ++i )
+		{
+			coarse[i] = ( covered[i] >= 0.5 * step * step ) ? 1 : 0;
+		}
+		// one-cell bumps and notches go
+		erode( coarse, gw, gh ); dilate( coarse, gw, gh );
+		dilate( coarse, gw, gh ); erode( coarse, gw, gh );
+		// bumps up to two cells wide go too (a tree against the wall, a porch roof), unless what
+		// goes is big enough to be a wing of the building
+		{
+			std::vector<unsigned char> opened( coarse );
+			for ( int i = 0; i < 2; ++i ) erode( opened, gw, gh );
+			for ( int i = 0; i < 2; ++i ) dilate( opened, gw, gh );
+			std::vector<unsigned char> removed( coarse.size(), 0 );
+			for ( size_t i = 0; i < coarse.size(); ++i ) removed[i] = ( coarse[i] && !opened[i] ) ? 1 : 0;
+			std::vector<int> bits;
+			const int bitCount = labelParts( removed, gw, gh, []( size_t, size_t ) { return true; }, bits );
+			if ( bitCount > 0 )
+			{
+				std::vector<size_t> bitSize( bitCount + 1, 0 );
+				for ( int b : bits ) if ( b ) ++bitSize[b];
+				const size_t wingCells = static_cast<size_t>( std::ceil( 30.0 * metre * metre / ( step * step ) ) ); // 30 m2
+				for ( size_t i = 0; i < coarse.size(); ++i )
+				{
+					if ( removed[i] && bitSize[bits[i]] < wingCells ) coarse[i] = 0;
+				}
+			}
+		}
+		// steps of one cell are jogs of the grid, not of the building: they go; two cells stay
+		const double tolK = 1.1;
+		// the largest part only
+		std::vector<int> parts;
+		const int partCount = labelParts( coarse, gw, gh, []( size_t, size_t ) { return true; }, parts );
+		if ( partCount == 0 )
+		{
+			return {};
+		}
+		std::vector<size_t> sizes( partCount + 1, 0 );
+		for ( int p : parts ) if ( p ) ++sizes[p];
+		const int largest = static_cast<int>( std::max_element( sizes.begin() + 1, sizes.end() ) - sizes.begin() );
+		std::vector<Ring> rings = traceLabel( parts, gw, gh, largest, 0, 0, gw - 1, gh - 1, gu0, gv0, step );
+		if ( rings.empty() )
+		{
+			return {};
+		}
+		// outer ring first
+		size_t outer = 0;
+		double best  = -1.0;
+		for ( size_t i = 0; i < rings.size(); ++i )
+		{
+			const double a = SignedArea( rings[i] );
+			if ( a > best ) { best = a; outer = i; }
+		}
+		std::swap( rings[0], rings[outer] );
+		std::vector<Ring> result;
+		for ( size_t i = 0; i < rings.size(); ++i )
+		{
+			if ( i > 0 && -SignedArea( rings[i] ) < minHoleArea ) continue;
+			// staircases (the building's diagonals and slanted walls) become straight lines,
+			// steps of a whole grid cell stay as jogs
+			Ring ring = simplifyRing( removeCollinear( rings[i], step * 0.01 ), tolK * step );
+			if ( ring.size() < 3 ) continue;
+			if ( snapEdges( ring, 0.0, 20.0 * PI / 180.0, 12.0 * PI / 180.0 ) )
+			{
+				ring = removeCollinear( ring, step * 0.01 ); // corners that fell together
+			}
+			if ( ring.size() < 3 || selfIntersects( ring ) )
+			{
+				ring = removeCollinear( rings[i], step * 0.01 ); // the plain grid outline then
+			}
+			// back to the world
+			for ( Point& p : ring )
+			{
+				const double u = p.x, v = p.y;
+				p.x = u * ct - v * st;
+				p.y = u * st + v * ct;
+			}
+			result.push_back( ring );
+		}
+		return result;
+	}
+
+	// ------------------------------------------------------------------
+	// Straight and smooth lines from the cell steps
+	// ------------------------------------------------------------------
+
+	//! The ring through the middle of every cell side on the outline. Along a
+	//! staircase these middles sit on one straight line, so the steps disappear.
+	Ring midpointRing( const Ring& ring, double cellSize )
+	{
+		Ring result;
+		const size_t n = ring.size();
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % n];
+			const double length = std::hypot( b.x - a.x, b.y - a.y );
+			const int    pieces = std::max( 1, static_cast<int>( std::lround( length / cellSize ) ) );
+			for ( int k = 0; k < pieces; ++k )
+			{
+				const double t = ( k + 0.5 ) / pieces;
+				result.push_back( { a.x + t * ( b.x - a.x ), a.y + t * ( b.y - a.y ) } );
+			}
+		}
+		return result.size() >= 3 ? result : ring;
+	}
+
+	//! Irons out ragged edges without shrinking the shape (Taubin smoothing): each
+	//! round moves every point towards the average of its neighbours along the
+	//! outline (two on each side), then pushes it back out a little, so zigzags
+	//! disappear but straight sides stay where they are. The points must be evenly
+	//! spaced, as midpointRing makes them.
+	Ring smoothRing( const Ring& ring, int rounds )
+	{
+		const size_t n = ring.size();
+		if ( n < 8 || rounds <= 0 )
+		{
+			return ring;
+		}
+		Ring current = ring;
+		Ring next( n );
+		auto step = [&]( double factor )
+		{
+			for ( size_t i = 0; i < n; ++i )
+			{
+				double x = 0.0, y = 0.0;
+				for ( size_t k : { n - 2, n - 1, size_t( 1 ), size_t( 2 ) } )
+				{
+					const Point& q = current[( i + k ) % n];
+					x += q.x;
+					y += q.y;
+				}
+				const Point& p = current[i];
+				next[i] = { p.x + factor * ( x / 4.0 - p.x ), p.y + factor * ( y / 4.0 - p.y ) };
+			}
+			current.swap( next );
+		};
+		for ( int r = 0; r < rounds; ++r )
+		{
+			step( 0.5 );   // smooth
+			step( -0.53 ); // and grow back
+		}
+		return current;
+	}
+
+	//! Corner cutting (Chaikin), with each cut limited to 'radius' so long straight
+	//! walls stay straight and only the corners get rounded. Each pass halves the cut.
+	Ring roundCorners( const Ring& ring, double radius, int passes )
+	{
+		Ring   current = ring;
+		double cut     = radius;
+		for ( int p = 0; p < passes && current.size() >= 3; ++p, cut *= 0.5 )
+		{
+			Ring next;
+			next.reserve( current.size() * 2 );
+			for ( size_t i = 0; i < current.size(); ++i )
+			{
+				const Point& a = current[i];
+				const Point& b = current[( i + 1 ) % current.size()];
+				const double length = std::hypot( b.x - a.x, b.y - a.y );
+				if ( length <= 0.0 )
+				{
+					continue;
+				}
+				const double t = std::min( 0.25, cut / length );
+				next.push_back( { a.x + t * ( b.x - a.x ), a.y + t * ( b.y - a.y ) } );
+				next.push_back( { b.x - t * ( b.x - a.x ), b.y - t * ( b.y - a.y ) } );
+			}
+			current.swap( next );
+		}
+		return current;
+	}
+
+	//! Smallest rectangle (any angle) around the ring, counter-clockwise. Returns its area.
+	//! Convex hull of the ring's points (monotone chain), counter-clockwise
+	Ring convexHull( const Ring& ring )
+	{
+		std::vector<Point> pts( ring.begin(), ring.end() );
+		std::sort( pts.begin(), pts.end(), []( const Point& a, const Point& b ) { return a.x < b.x || ( a.x == b.x && a.y < b.y ); } );
+		auto cross = []( const Point& o, const Point& a, const Point& b ) { return ( a.x - o.x ) * ( b.y - o.y ) - ( a.y - o.y ) * ( b.x - o.x ); };
+		std::vector<Point> hull( 2 * pts.size() );
+		size_t k = 0;
+		for ( size_t i = 0; i < pts.size(); ++i )
+		{
+			while ( k >= 2 && cross( hull[k - 2], hull[k - 1], pts[i] ) <= 0 ) --k;
+			hull[k++] = pts[i];
+		}
+		for ( size_t i = pts.size() - 1, t = k + 1; i > 0; --i )
+		{
+			while ( k >= t && cross( hull[k - 2], hull[k - 1], pts[i - 1] ) <= 0 ) --k;
+			hull[k++] = pts[i - 1];
+		}
+		hull.resize( k > 1 ? k - 1 : k );
+		return hull;
+	}
+
+	double minimumRectangle( const Ring& ring, Ring& rectangle, double& lengthOut, double& widthOut )
+	{
+		// convex hull (monotone chain)
+		std::vector<Point> pts( ring.begin(), ring.end() );
+		std::sort( pts.begin(), pts.end(), []( const Point& a, const Point& b ) { return a.x < b.x || ( a.x == b.x && a.y < b.y ); } );
+		auto cross = []( const Point& o, const Point& a, const Point& b ) { return ( a.x - o.x ) * ( b.y - o.y ) - ( a.y - o.y ) * ( b.x - o.x ); };
+		std::vector<Point> hull( 2 * pts.size() );
+		size_t k = 0;
+		for ( size_t i = 0; i < pts.size(); ++i )
+		{
+			while ( k >= 2 && cross( hull[k - 2], hull[k - 1], pts[i] ) <= 0 ) --k;
+			hull[k++] = pts[i];
+		}
+		for ( size_t i = pts.size() - 1, t = k + 1; i > 0; --i )
+		{
+			while ( k >= t && cross( hull[k - 2], hull[k - 1], pts[i - 1] ) <= 0 ) --k;
+			hull[k++] = pts[i - 1];
+		}
+		hull.resize( k > 1 ? k - 1 : k );
+		if ( hull.size() < 3 )
+		{
+			return 0.0;
+		}
+
+		// the best rectangle has one side along a hull edge
+		double best = std::numeric_limits<double>::max();
+		for ( size_t i = 0; i < hull.size(); ++i )
+		{
+			const Point& a = hull[i];
+			const Point& b = hull[( i + 1 ) % hull.size()];
+			const double len = std::hypot( b.x - a.x, b.y - a.y );
+			if ( len <= 0.0 ) continue;
+			const double ux = ( b.x - a.x ) / len, uy = ( b.y - a.y ) / len;
+			double minU = std::numeric_limits<double>::max(), maxU = -minU, minV = minU, maxV = -minU;
+			for ( const Point& p : hull )
+			{
+				const double u = p.x * ux + p.y * uy;
+				const double v = -p.x * uy + p.y * ux;
+				minU = std::min( minU, u ); maxU = std::max( maxU, u );
+				minV = std::min( minV, v ); maxV = std::max( maxV, v );
+			}
+			const double area = ( maxU - minU ) * ( maxV - minV );
+			if ( area < best )
+			{
+				best = area;
+				auto at = [&]( double u, double v ) { return Point{ u * ux - v * uy, u * uy + v * ux }; };
+				rectangle = { at( minU, minV ), at( maxU, minV ), at( maxU, maxV ), at( minU, maxV ) }; // counter-clockwise
+				lengthOut = std::max( maxU - minU, maxV - minV );
+				widthOut  = std::min( maxU - minU, maxV - minV );
+			}
+		}
+		return best;
+	}
+
+	//! True when every corner of the ring is a right angle (within toleranceDeg)
+	//! Every corner is a right angle; with 'chamfers', 45 degree corners (a cut-off corner,
+	//! a diagonal wall between two square ones) are allowed as well
+	bool allRightAngles( const Ring& ring, double toleranceDeg, bool chamfers = false )
+	{
+		const size_t n = ring.size();
+		if ( n < 4 )
+		{
+			return false;
+		}
+		const double tolerance = toleranceDeg * PI / 180.0;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const Point& p = ring[( i + n - 1 ) % n];
+			const Point& q = ring[i];
+			const Point& r = ring[( i + 1 ) % n];
+			const double a1 = std::atan2( p.y - q.y, p.x - q.x );
+			const double a2 = std::atan2( r.y - q.y, r.x - q.x );
+			const double turn = std::fabs( std::remainder( a1 - a2, PI ) ); // 90 or 270 degrees give pi/2
+			if ( std::fabs( turn - PI / 2.0 ) <= tolerance )
+			{
+				continue;
+			}
+			if ( chamfers && std::fabs( turn - PI / 4.0 ) <= tolerance )
+			{
+				continue; // 45 or 135 degrees
+			}
+			return false;
+		}
+		return true;
+	}
+
+	//! Share of the outline's length that runs along the two directions theta and theta + 90
+	double rectilinearShare( const Ring& ring, double theta, double tolRad )
+	{
+		double along = 0.0;
+		double total = 0.0;
+		for ( size_t i = 0; i < ring.size(); ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % ring.size()];
+			const double length = std::hypot( b.x - a.x, b.y - a.y );
+			total += length;
+			if ( std::fabs( std::remainder( std::atan2( b.y - a.y, b.x - a.x ) - theta, PI / 2.0 ) ) <= tolRad )
+			{
+				along += length;
+			}
+		}
+		return total > 0.0 ? along / total : 0.0;
+	}
+}
+
+// ----------------------------------------------------------------------
+// Public functions
+// ----------------------------------------------------------------------
+double SignedArea( const Ring& ring )
+{
+	double twice = 0.0;
+	for ( size_t i = 0; i < ring.size(); ++i )
+	{
+		const Point& a = ring[i];
+		const Point& b = ring[( i + 1 ) % ring.size()];
+		twice += a.x * b.y - b.x * a.y;
+	}
+	return twice / 2.0;
+}
+
+bool BoundingRectangle( const Ring& ring, Ring& rectangle )
+{
+	rectangle.clear();
+	if ( ring.size() < 3 )
+	{
+		return false;
+	}
+	double length = 0.0, width = 0.0;
+	Ring   rect;
+	if ( minimumRectangle( ring, rect, length, width ) <= 0.0 || rect.size() != 4 )
+	{
+		return false;
+	}
+	// start on a long side
+	const double side0 = std::hypot( rect[1].x - rect[0].x, rect[1].y - rect[0].y );
+	const double side1 = std::hypot( rect[2].x - rect[1].x, rect[2].y - rect[1].y );
+	if ( side1 > side0 )
+	{
+		rect = { rect[1], rect[2], rect[3], rect[0] };
+	}
+	rectangle = rect;
+	return true;
+}
+
+size_t RectangulateSmall( std::vector<Building>& buildings, double unit, double maxArea, double minFill )
+{
+	const double metre = ( unit > 0.0 ) ? unit : 1.0;
+	// every building's direction (mod 90 degrees, as a 4-theta vector) and centre
+	struct Dir { double cx, cy, c4, s4, weight; };
+	std::vector<Dir> dirs;
+	dirs.reserve( buildings.size() );
+	for ( const Building& b : buildings )
+	{
+		Dir d{ 0, 0, 0, 0, 0 };
+		if ( b.rightAngled && b.outer.size() >= 3 )
+		{
+			for ( const Point& p : b.outer ) { d.cx += p.x; d.cy += p.y; }
+			d.cx /= b.outer.size(); d.cy /= b.outer.size();
+			const double a = mainDirection( b.outer );
+			d.weight = std::fabs( SignedArea( b.outer ) );
+			d.c4 = std::cos( 4.0 * a ); d.s4 = std::sin( 4.0 * a );
+		}
+		dirs.push_back( d );
+	}
+	// the rectangle around a ring on a direction, and its area
+	auto directed = [&]( const Ring& ring, double angle, Ring& rect ) -> double
+	{
+		const double c = std::cos( angle ), sn = std::sin( angle );
+		double u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300;
+		for ( const Point& p : ring )
+		{
+			const double u = p.x * c + p.y * sn, v = -p.x * sn + p.y * c;
+			u0 = std::min( u0, u ); u1 = std::max( u1, u ); v0 = std::min( v0, v ); v1 = std::max( v1, v );
+		}
+		auto back = [&]( double u, double v ) { return Point{ u * c - v * sn, u * sn + v * c }; };
+		rect = { back( u0, v0 ), back( u1, v0 ), back( u1, v1 ), back( u0, v1 ) };
+		return ( u1 - u0 ) * ( v1 - v0 );
+	};
+	const double reach2 = ( 60.0 * metre ) * ( 60.0 * metre );
+	size_t redrawn = 0;
+	for ( size_t i = 0; i < buildings.size(); ++i )
+	{
+		Building& b = buildings[i];
+		if ( !b.rightAngled || b.outer.size() < 5 ) continue;
+		const double area = std::fabs( SignedArea( b.outer ) );
+		if ( area <= 0.0 || area >= maxArea ) continue;
+		// the way the buildings around run
+		double c4 = 0.0, s4 = 0.0;
+		for ( const Dir& d : dirs )
+		{
+			if ( d.weight <= 0.0 ) continue;
+			const double dx = d.cx - dirs[i].cx, dy = d.cy - dirs[i].cy;
+			if ( dx * dx + dy * dy > reach2 ) continue;
+			c4 += d.weight * d.c4; s4 += d.weight * d.s4;
+		}
+		Ring street, own;
+		const double streetArea = ( c4 != 0.0 || s4 != 0.0 ) ? directed( b.outer, std::atan2( s4, c4 ) / 4.0, street ) : 0.0;
+		double ownArea = 0.0;
+		if ( BoundingRectangle( b.outer, own ) && own.size() == 4 ) ownArea = std::fabs( SignedArea( own ) );
+		const double streetFill = streetArea > 0.0 ? area / streetArea : 0.0;
+		const double ownFill    = ownArea > 0.0 ? area / ownArea : 0.0;
+		// corners cut off on the slant (unscanned corners closed with a straight line) take a good
+		// part of the rectangle: an outline with a fifth of its length on the diagonal needs to fill
+		// only 0.1 less of it. An L-shaped house has no diagonals and keeps its shape
+		double fill = minFill;
+		{
+			const double angle = ( c4 != 0.0 || s4 != 0.0 ) ? std::atan2( s4, c4 ) / 4.0 : mainDirection( b.outer );
+			double diagonal = 0.0, total = 0.0;
+			for ( size_t k = 0; k < b.outer.size(); ++k )
+			{
+				const Point& p = b.outer[k];
+				const Point& q = b.outer[( k + 1 ) % b.outer.size()];
+				const double len = std::hypot( q.x - p.x, q.y - p.y );
+				double rel = std::fmod( std::fabs( std::atan2( q.y - p.y, q.x - p.x ) - angle ), PI / 2.0 );
+				total += len;
+				if ( rel > PI / 9.0 && rel < PI / 2.0 - PI / 9.0 ) diagonal += len;
+			}
+			if ( total > 0.0 && diagonal >= 0.2 * total ) fill = minFill - 0.1;
+		}
+		// the street's direction unless the building's own rectangle fits it clearly better
+		const bool useStreet = streetFill >= fill && streetFill >= ownFill - 0.05;
+		if ( !useStreet && ownFill < fill ) continue;
+		Ring rect = useStreet ? street : own;
+		if ( SignedArea( rect ) < 0.0 ) std::reverse( rect.begin(), rect.end() );
+		b.outer = rect;
+		b.holes.clear();
+		b.area = std::fabs( SignedArea( rect ) );
+		double perimeter = 0.0;
+		for ( size_t k = 0; k < rect.size(); ++k ) perimeter += std::hypot( rect[( k + 1 ) % 4].x - rect[k].x, rect[( k + 1 ) % 4].y - rect[k].y );
+		b.perimeter = perimeter;
+		++redrawn;
+	}
+	return redrawn;
+}
+
+Ring Silhouette( const std::vector<unsigned char>& occupancyIn, int cols, int rows,
+                 double cellSize, double unit, double closeMetres, bool standOnGround, bool fullWidth )
+{
+	Ring result;
+	if ( cols < 3 || rows < 3 || occupancyIn.size() != static_cast<size_t>( cols ) * rows || cellSize <= 0.0 )
+	{
+		return result;
+	}
+	const double metre = ( unit > 0.0 ) ? unit : 1.0;
+	std::vector<unsigned char> occupancy = occupancyIn;
+	if ( standOnGround )
+	{
+		// lone specks (nothing around them) would stand up as spikes: drop them
+		std::vector<unsigned char> kept( occupancy.size(), 0 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t c = static_cast<size_t>( y ) * cols + x;
+				if ( !occupancy[c] ) continue;
+				int around = 0;
+				for ( int dy = -1; dy <= 1; ++dy )
+				{
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int xx = x + dx, yy = y + dy;
+						if ( ( dx || dy ) && xx >= 0 && yy >= 0 && xx < cols && yy < rows && occupancy[static_cast<size_t>( yy ) * cols + xx] ) ++around;
+					}
+				}
+				if ( around >= 2 ) kept[c] = 1;
+			}
+		}
+		// the skyline: the highest thing in each column
+		std::vector<int> top( static_cast<size_t>( cols ), -1 );
+		for ( int x = 0; x < cols; ++x )
+		{
+			for ( int y = rows - 1; y >= 0; --y ) if ( kept[static_cast<size_t>( y ) * cols + x] ) { top[static_cast<size_t>( x )] = y; break; }
+		}
+		int first = -1, last = -1;
+		for ( int x = 0; x < cols; ++x ) if ( top[static_cast<size_t>( x )] >= 0 ) { if ( first < 0 ) first = x; last = x; }
+		if ( first < 0 ) return result;
+		if ( fullWidth )
+		{
+			// from the first column to the last: the ends take the nearest height seen
+			for ( int x = 0; x < first; ++x ) top[static_cast<size_t>( x )] = top[static_cast<size_t>( first )];
+			for ( int x = last + 1; x < cols; ++x ) top[static_cast<size_t>( x )] = top[static_cast<size_t>( last )];
+			first = 0;
+			last  = cols - 1;
+		}
+		if ( last - first < 2 ) return result;
+		// columns with nothing in them (a gap in the scan) take the line between their neighbours
+		for ( int x = first; x <= last; )
+		{
+			if ( top[static_cast<size_t>( x )] >= 0 ) { ++x; continue; }
+			int y = x; while ( top[static_cast<size_t>( y )] < 0 ) ++y;
+			const int a = top[static_cast<size_t>( x - 1 )], b = top[static_cast<size_t>( y )];
+			for ( int k = x; k < y; ++k ) top[static_cast<size_t>( k )] = a + ( b - a ) * ( k - x + 1 ) / ( y - x + 1 );
+			x = y;
+		}
+		// dips in the skyline narrower than 'closeMetres' x 3 (3 m by default) are gaps in the scan - a tree or a
+		// lamp post in front of the facade, the top of the wall caught only here and there from the street - not
+		// the shape of the building, and are closed up to the lower of their two sides (a 1D closing: the
+		// running maximum, then the running minimum). A real lower wing or a gap between two towers is wider.
+		// (On a street scan the side views went up and down by several metres every half metre.)
+		{
+			const int w = std::max( 1, static_cast<int>( std::lround( 1.5 * closeMetres * metre / cellSize ) ) );
+			std::vector<int> wide( top.begin() + first, top.begin() + last + 1 ), closed( wide.size() );
+			const int n = static_cast<int>( wide.size() );
+			for ( int i = 0; i < n; ++i )
+			{
+				int m = -1;
+				for ( int k = std::max( 0, i - w ); k <= std::min( n - 1, i + w ); ++k ) m = std::max( m, top[static_cast<size_t>( first + k )] );
+				wide[static_cast<size_t>( i )] = m;
+			}
+			for ( int i = 0; i < n; ++i )
+			{
+				int m = std::numeric_limits<int>::max();
+				for ( int k = std::max( 0, i - w ); k <= std::min( n - 1, i + w ); ++k ) m = std::min( m, wide[static_cast<size_t>( k )] );
+				closed[static_cast<size_t>( i )] = m;
+			}
+			for ( int i = 0; i < n; ++i ) top[static_cast<size_t>( first + i )] = std::max( top[static_cast<size_t>( first + i )], closed[static_cast<size_t>( i )] );
+		}
+		// the roof line as a stepped profile, then simplified (Douglas-Peucker) so gentle changes are
+		// straight lines while real steps (a lower wing, a tower, a spire) stay
+		std::vector<Point> profile;
+		for ( int x = first; x <= last; ++x )
+		{
+			const double h = ( top[static_cast<size_t>( x )] + 1 ) * cellSize;
+			profile.push_back( { x * cellSize, h } );
+			profile.push_back( { ( x + 1 ) * cellSize, h } );
+		}
+		const double tolerance = std::max( cellSize, 0.3 * metre );
+		std::vector<char> keep( profile.size(), 0 );
+		keep.front() = keep.back() = 1;
+		std::vector<std::pair<size_t, size_t>> spans( 1, { 0, profile.size() - 1 } );
+		while ( !spans.empty() )
+		{
+			const auto span = spans.back(); spans.pop_back();
+			const Point& a = profile[span.first];
+			const Point& b = profile[span.second];
+			const double dx = b.x - a.x, dy = b.y - a.y, len = std::hypot( dx, dy );
+			double worst = -1.0; size_t at = span.first;
+			for ( size_t i = span.first + 1; i < span.second; ++i )
+			{
+				const double dist = ( len > 0.0 ) ? std::fabs( dy * ( profile[i].x - a.x ) - dx * ( profile[i].y - a.y ) ) / len
+				                                  : std::hypot( profile[i].x - a.x, profile[i].y - a.y );
+				if ( dist > worst ) { worst = dist; at = i; }
+			}
+			if ( worst > tolerance ) { keep[at] = 1; spans.push_back( { span.first, at } ); spans.push_back( { at, span.second } ); }
+		}
+		// counter-clockwise: along the ground, up the far end, back along the roof line, down
+		result.push_back( { profile.front().x, 0.0 } );
+		result.push_back( { profile.back().x, 0.0 } );
+		for ( size_t i = profile.size(); i-- > 0; ) if ( keep[i] ) result.push_back( profile[i] );
+		return result;
+	}
+	Params p;
+	p.cellSize       = cellSize;
+	p.closeCells     = std::max( 1, static_cast<int>( std::ceil( closeMetres * metre / ( 2.0 * cellSize ) - 1e-9 ) ) );
+	p.openCells      = 0;
+	p.minArea        = 4.0 * cellSize * cellSize;      // specks
+	p.holeArea       = 1e15;                           // a facade is solid: fill every hole
+	p.splitByHeight  = false;
+	p.square         = false;
+	p.edges          = 1;                              // straight lines
+	p.squareShare    = 0.0;
+	p.smoothing      = 1;
+	p.rightAngles    = false;
+	p.unit           = metre;
+	p.unseenFillArea = 0.0;
+	std::vector<int> labels;
+	Stats stats;
+	std::vector<Building> shapes = Extract( occupancy, std::vector<float>(), cols, rows, 0.0, 0.0, p, labels, stats );
+	const Building* largest = nullptr;
+	for ( const Building& b : shapes )
+	{
+		if ( b.outer.size() >= 3 && ( !largest || b.area > largest->area ) )
+		{
+			largest = &b;
+		}
+	}
+	if ( largest )
+	{
+		result = largest->outer;
+	}
+	return result;
+}
+
+std::vector<Ring> WallFaces( const Ring& wallsIn, const std::vector<FacePoint>& points,
+                             double cellSize, double unit, double minWall, double depth, double front, double closeMetres )
+{
+	std::vector<Ring> faces;
+	Ring walls = wallsIn;
+	if ( walls.size() < 3 || cellSize <= 0.0 ) return faces;
+	if ( SignedArea( walls ) < 0.0 ) std::reverse( walls.begin(), walls.end() );
+	const double metre = ( unit > 0.0 ) ? unit : 1.0;
+	double height = 0.0;
+	for ( const FacePoint& p : points ) height = std::max( height, p.h );
+	const int rows = static_cast<int>( height / cellSize ) + 2;
+	faces.resize( walls.size() );
+	for ( size_t e = 0; e < walls.size(); ++e )
+	{
+		const Point& A = walls[e];
+		const Point& B = walls[( e + 1 ) % walls.size()];
+		const double L = std::hypot( B.x - A.x, B.y - A.y );
+		if ( L < minWall * metre || rows < 3 ) continue;
+		const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
+		const double nx = ey, ny = -ex; // outward: the ring is counter-clockwise
+		const int cols = std::max( 3, static_cast<int>( std::ceil( L / cellSize - 1e-9 ) ) );
+		if ( static_cast<long long>( cols ) * rows > 20000000LL ) continue;
+		std::vector<unsigned char> occ( static_cast<size_t>( cols ) * rows, 0 );
+		for ( const FacePoint& p : points )
+		{
+			const double px = p.x - A.x, py = p.y - A.y;
+			const double u = px * ex + py * ey, d = px * nx + py * ny;
+			if ( u < 0.0 || u >= L || d > front * metre || d < -depth * metre || p.h < 0.0 ) continue;
+			const int cu = std::min( cols - 1, static_cast<int>( u / cellSize ) ), cv = static_cast<int>( p.h / cellSize );
+			if ( cv >= rows ) continue;
+			occ[static_cast<size_t>( cv ) * cols + cu] = 1;
+		}
+		Ring face = Silhouette( occ, cols, rows, cellSize, unit, closeMetres, true, true );
+		for ( Point& q : face ) q.x = std::min( q.x, L ); // the last column ends at the corner
+		faces[e] = face;
+	}
+	return faces;
+}
+
+//! a strip narrower than this (m) and 2.5 times as tall, found only by being set back, is no window
+static const double kSlotWidth = 1.1;
+//! a closed shutter or a door flush with the wall is darker than this share of the wall's light tone
+static const float kShutterDark = 0.6f;
+
+std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depth,
+                               const std::vector<float>& bright, const std::vector<unsigned char>& front,
+                               int cols, int rows, double cellSize, double unit,
+                               double minSize, double maxWidth, double maxHeight )
+{
+	std::vector<Opening> result;
+	const size_t n = static_cast<size_t>( cols ) * rows;
+	if ( cols < 5 || rows < 5 || wall.size() != n || cellSize <= 0.0 )
+	{
+		return result;
+	}
+	const double metre = ( unit > 0.0 ) ? unit : 1.0;
+	auto cellsOf = [&]( double metres ) { return std::max( 1, static_cast<int>( std::ceil( metres * metre / cellSize - 1e-9 ) ) ); };
+	const bool haveDepth  = ( depth.size() == n );
+	const bool haveBright = ( bright.size() == n );
+
+	// ---- what was seen of the wall: its surface, or something behind it (the back of an arcade,
+	// the room behind a window) ----
+	const float recess = static_cast<float>( -0.10 * metre );
+	std::vector<unsigned char> seen( n, 0 );
+	for ( size_t i = 0; i < n; ++i ) seen[i] = wall[i] || ( haveDepth && !isNaN( depth[i] ) && depth[i] < recess );
+	// the ground line along the wall: the lowest thing seen, taken over 1.5 m either side so the
+	// piers of an arcade carry it across the arches between them
+	std::vector<int> groundRow( static_cast<size_t>( cols ), rows );
+	{
+		std::vector<int> lowestSeen( static_cast<size_t>( cols ), rows );
+		for ( int x = 0; x < cols; ++x )
+		{
+			for ( int y = 0; y < rows; ++y ) if ( seen[static_cast<size_t>( y ) * cols + x] ) { lowestSeen[static_cast<size_t>( x )] = y; break; }
+		}
+		const int reach = cellsOf( 1.5 );
+		for ( int x = 0; x < cols; ++x )
+		{
+			int g = rows;
+			for ( int xx = std::max( 0, x - reach ); xx <= std::min( cols - 1, x + reach ); ++xx ) g = std::min( g, lowestSeen[static_cast<size_t>( xx )] );
+			groundRow[static_cast<size_t>( x )] = g;
+		}
+		{
+			// shopfronts wider than 3 m between piers: the ground line runs straight from pier foot
+			// to pier foot. A column stands on the ground when its lowest point is within half a
+			// metre of the wall's usual foot (the lowest tenth of columns)
+			std::vector<int> have;
+			for ( int v : lowestSeen ) if ( v < rows ) have.push_back( v );
+			if ( !have.empty() )
+			{
+				const size_t k = have.size() / 10;
+				std::nth_element( have.begin(), have.begin() + static_cast<long>( k ), have.end() );
+				const int foot = have[k] + cellsOf( 0.5 );
+				std::vector<int> leftFoot( static_cast<size_t>( cols ), -1 ), rightFoot( static_cast<size_t>( cols ), -1 );
+				for ( int x = 0, last = -1; x < cols; ++x ) { if ( lowestSeen[static_cast<size_t>( x )] <= foot ) last = x; leftFoot[static_cast<size_t>( x )] = last; }
+				for ( int x = cols - 1, last = -1; x >= 0; --x ) { if ( lowestSeen[static_cast<size_t>( x )] <= foot ) last = x; rightFoot[static_cast<size_t>( x )] = last; }
+				for ( int x = 0; x < cols; ++x )
+				{
+					const int a = leftFoot[static_cast<size_t>( x )], b = rightFoot[static_cast<size_t>( x )];
+					int line = rows;
+					if ( a >= 0 && b >= 0 && b > a )
+						line = static_cast<int>( std::lround( lowestSeen[static_cast<size_t>( a )] + ( lowestSeen[static_cast<size_t>( b )] - lowestSeen[static_cast<size_t>( a )] ) * static_cast<double>( x - a ) / ( b - a ) ) );
+					else if ( a >= 0 ) line = lowestSeen[static_cast<size_t>( a )];
+					else if ( b >= 0 ) line = lowestSeen[static_cast<size_t>( b )];
+					groundRow[static_cast<size_t>( x )] = std::min( groundRow[static_cast<size_t>( x )], line );
+				}
+			}
+		}
+	}
+
+	// ---- the wall's extent: what was seen, closed over a metre, holes filled ----
+	std::vector<unsigned char> extent = seen;
+	const int closeBig = std::max( 1, static_cast<int>( std::ceil( 1.0 * metre / ( 2.0 * cellSize ) - 1e-9 ) ) );
+	for ( int i = 0; i < closeBig; ++i ) dilate( extent, cols, rows );
+	for ( int i = 0; i < closeBig; ++i ) erode( extent, cols, rows );
+	{
+		// everything not reachable from the grid's top or sides through empty cells is inside the
+		// wall; below the ground line is outside, but nothing is reached through it - so an arch
+		// or a doorway open to the ground still counts as inside
+		std::vector<unsigned char> outside( n, 0 );
+		for ( int x = 0; x < cols; ++x )
+		{
+			for ( int y = 0; y < groundRow[static_cast<size_t>( x )] && y < rows; ++y )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				if ( !extent[i] ) outside[i] = 1;
+			}
+		}
+		std::vector<size_t> stack;
+		auto push = [&]( size_t i ) { if ( !extent[i] && !outside[i] ) { outside[i] = 1; stack.push_back( i ); } };
+		for ( int x = 0; x < cols; ++x ) push( static_cast<size_t>( rows - 1 ) * cols + x );
+		for ( int y = 0; y < rows; ++y ) { push( static_cast<size_t>( y ) * cols ); push( static_cast<size_t>( y ) * cols + cols - 1 ); }
+		while ( !stack.empty() )
+		{
+			const size_t i = stack.back(); stack.pop_back();
+			const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+			if ( x > 0 ) push( i - 1 );
+			if ( x + 1 < cols ) push( i + 1 );
+			if ( y > 0 ) push( i - cols );
+			if ( y + 1 < rows ) push( i + cols );
+		}
+		for ( size_t i = 0; i < n; ++i ) if ( !outside[i] ) extent[i] = 1;
+	}
+	// only the wall's inside, away from its edge, can hold an opening
+	std::vector<unsigned char> inside = extent;
+	for ( int i = 0; i < 2; ++i ) erode( inside, cols, rows );
+
+	// ---- how light the wall is around each cell (within 3 m sideways, 1.5 m up and down): a
+	// window is much darker than the wall around it, whether that part of the wall is in the sun
+	// or in shade ----
+	std::vector<float> localBright;
+	if ( haveBright )
+	{
+		std::vector<double> sum( ( static_cast<size_t>( cols ) + 1 ) * ( rows + 1 ), 0.0 );
+		std::vector<int>    cnt( sum.size(), 0 );
+		const size_t stride = static_cast<size_t>( cols ) + 1;
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				const bool ok = extent[i] && !isNaN( bright[i] );
+				const size_t t = static_cast<size_t>( y + 1 ) * stride + ( x + 1 );
+				sum[t] = sum[t - 1] + sum[t - stride] - sum[t - stride - 1] + ( ok ? bright[i] : 0.0 );
+				cnt[t] = cnt[t - 1] + cnt[t - stride] - cnt[t - stride - 1] + ( ok ? 1 : 0 );
+			}
+		}
+		const int rx = cellsOf( 3.0 ), ry = cellsOf( 1.5 );
+		localBright.assign( n, std::numeric_limits<float>::quiet_NaN() );
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const int x0 = std::max( 0, x - rx ), x1 = std::min( cols, x + rx + 1 );
+				const int y0 = std::max( 0, y - ry ), y1 = std::min( rows, y + ry + 1 );
+				auto at = [&]( int xx, int yy ) { return static_cast<size_t>( yy ) * stride + xx; };
+				const int    c = cnt[at( x1, y1 )] - cnt[at( x0, y1 )] - cnt[at( x1, y0 )] + cnt[at( x0, y0 )];
+				const double v = sum[at( x1, y1 )] - sum[at( x0, y1 )] - sum[at( x1, y0 )] + sum[at( x0, y0 )];
+				if ( c >= 30 ) localBright[static_cast<size_t>( y ) * cols + x] = static_cast<float>( v / c );
+			}
+		}
+	}
+	// the top of the wall along its length: a shadow under the eave is not a window
+	std::vector<int> topRow( static_cast<size_t>( cols ), -1 );
+	for ( int x = 0; x < cols; ++x )
+	{
+		for ( int y = rows - 1; y >= 0; --y )
+		{
+			if ( extent[static_cast<size_t>( y ) * cols + x] ) { topRow[static_cast<size_t>( x )] = y; break; }
+		}
+	}
+
+	// ---- the wall's points with the scanning speckle closed (gaps up to two cells) ----
+	std::vector<unsigned char> solid = wall;
+	dilate( solid, cols, rows );
+	erode( solid, cols, rows );
+	// ... but not a slot: a gap two cells wide that runs 0.6 m or more up and down is a narrow pane (an open louvre
+	// window 30 cm wide, seen through to nothing), not speckle - the closing had filled those in
+	{
+		std::vector<int> down( n, 0 ), up( n, 0 ), left( n, 0 ), right( n, 0 );
+		for ( int x = 0; x < cols; ++x )
+		{
+			for ( int y = 0; y < rows; ++y ) { const size_t i = static_cast<size_t>( y ) * cols + x; down[i] = wall[i] ? 0 : ( y > 0 ? down[i - cols] : 0 ) + 1; }
+			for ( int y = rows - 1; y >= 0; --y ) { const size_t i = static_cast<size_t>( y ) * cols + x; up[i] = wall[i] ? 0 : ( y + 1 < rows ? up[i + cols] : 0 ) + 1; }
+		}
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x ) { const size_t i = static_cast<size_t>( y ) * cols + x; left[i] = wall[i] ? 0 : ( x > 0 ? left[i - 1] : 0 ) + 1; }
+			for ( int x = cols - 1; x >= 0; --x ) { const size_t i = static_cast<size_t>( y ) * cols + x; right[i] = wall[i] ? 0 : ( x + 1 < cols ? right[i + 1] : 0 ) + 1; }
+		}
+		const int tall = cellsOf( 0.6 );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			if ( wall[i] || !solid[i] ) continue;
+			if ( up[i] + down[i] - 1 >= tall && left[i] + right[i] - 1 >= 2 ) solid[i] = 0;
+		}
+	}
+
+	// ---- opening evidence per cell: dark, recessed, or empty ----
+	// something standing in front of the wall (a tree, a car) hides it: those cells, and empty
+	// cells within half a metre of them, are no evidence of an opening either way
+	std::vector<unsigned char> nearFront = front.empty() ? std::vector<unsigned char>( n, 0 ) : front;
+	for ( int i = 0; i < cellsOf( 0.5 ); ++i ) dilate( nearFront, cols, rows );
+	std::vector<unsigned char> dark( n, 0 ), recessed( n, 0 ), candidate( n, 0 );
+	for ( size_t i = 0; i < n; ++i )
+	{
+		if ( !inside[i] ) continue;
+		if ( !front.empty() && front[i] && !wall[i] ) continue;
+		if ( haveBright && !isNaN( bright[i] ) && !isNaN( localBright[i] ) && bright[i] < 0.66f * localBright[i] ) dark[i] = 1;
+		if ( haveDepth && !isNaN( depth[i] ) && depth[i] < recess ) recessed[i] = 1;
+		const bool empty = !solid[i] && !recessed[i] && !dark[i];
+		candidate[i] = dark[i] || recessed[i] || ( empty && !nearFront[i] );
+	}
+
+#ifdef RT_FULL
+	// the harness: every wall's grids as a picture (RT_WALLDBG=<dir>): wall grey, dark blue, recessed green,
+	// empty candidate red, something in front magenta, the ground line yellow, the extent's edge white
+	std::vector<unsigned char> dbgImage;
+	const char* dbgDir = std::getenv( "RT_WALLDBG" );
+	if ( dbgDir && *dbgDir )
+	{
+		dbgImage.assign( n * 3, 0 );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			unsigned char* px = &dbgImage[i * 3];
+			if ( wall[i] ) px[0] = px[1] = px[2] = 150;
+			if ( !front.empty() && front[i] ) { px[0] = 200; px[1] = 0; px[2] = 200; }
+			if ( recessed[i] ) { px[0] = 0; px[1] = 170; px[2] = 0; }
+			if ( dark[i] ) { px[0] = 40; px[1] = 90; px[2] = 255; }
+			if ( candidate[i] && !dark[i] && !recessed[i] ) { px[0] = 220; px[1] = 40; px[2] = 40; }
+			if ( ( dark[i] || recessed[i] ) && !candidate[i] ) { px[0] = 150; px[1] = 60; px[2] = 200; } // dark or recessed but not a candidate (something in front, or at the edge)
+			if ( !extent[i] && px[0] == 0 && px[1] == 0 && px[2] == 0 ) px[0] = px[1] = px[2] = 25;
+		}
+		for ( int x = 0; x < cols; ++x )
+		{
+			const int g = groundRow[static_cast<size_t>( x )];
+			if ( g >= 0 && g < rows ) { unsigned char* px = &dbgImage[( static_cast<size_t>( g ) * cols + x ) * 3]; px[0] = 255; px[1] = 230; px[2] = 0; }
+		}
+	}
+#endif
+	// ---- the openings: connected patches of a window's or door's size and shape ----
+	std::vector<int> patch( n, 0 );
+	int patches = 0;
+	const int    minCells = cellsOf( minSize );
+	const size_t wideMax  = static_cast<size_t>( cellsOf( maxWidth ) );
+	const size_t tallMax  = static_cast<size_t>( cellsOf( maxHeight ) );
+	// the bottom of the wall along its length, for telling doors (reach the ground) from windows
+	std::vector<int> bottomRow( static_cast<size_t>( cols ), rows );
+	for ( int x = 0; x < cols; ++x )
+	{
+		for ( int y = 0; y < rows; ++y )
+		{
+			if ( extent[static_cast<size_t>( y ) * cols + x] ) { bottomRow[static_cast<size_t>( x )] = y; break; }
+		}
+	}
+	// every patch (and the shopfront cut from one too tall to be an opening)
+	std::vector<std::pair<std::vector<size_t>, int>> pending; // members, times cut
+	std::vector<Opening> atGridEdge; // doorways with wall on one side only, where the grid ends
+	for ( size_t start = 0; start < n; ++start )
+	{
+		if ( patch[start] || !candidate[start] ) continue;
+		++patches;
+		std::vector<size_t> members;
+		std::vector<size_t> stack( 1, start );
+		patch[start] = patches;
+		while ( !stack.empty() )
+		{
+			const size_t i = stack.back(); stack.pop_back();
+			members.push_back( i );
+			const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+			const size_t next[4] = { i - 1, i + 1, i - cols, i + cols };
+			const bool ok[4] = { x > 0, x + 1 < cols, y > 0, y + 1 < rows };
+			for ( int k = 0; k < 4; ++k )
+			{
+				if ( ok[k] && !patch[next[k]] && candidate[next[k]] )
+				{
+					patch[next[k]] = patches;
+					stack.push_back( next[k] );
+				}
+			}
+		}
+		if ( members.size() >= static_cast<size_t>( minCells * minCells ) ) pending.push_back( { std::move( members ), 0 } );
+	}
+	while ( !pending.empty() )
+	{
+		std::vector<size_t> members = std::move( pending.back().first );
+		const int cuts = pending.back().second;
+		pending.pop_back();
+		int minX = cols, maxX = -1, minY = rows, maxY = -1;
+		for ( size_t i : members )
+		{
+			const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+			minX = std::min( minX, x ); maxX = std::max( maxX, x ); minY = std::min( minY, y ); maxY = std::max( maxY, y );
+		}
+#ifdef RT_FULL
+		if ( !dbgImage.empty() )
+			fprintf( stderr, "WALLDBG patch x %d..%d y %d..%d (%.2f x %.2f m, %zu cells, cuts %d)\n", minX, maxX, minY, maxY,
+			         ( maxX - minX + 1 ) * cellSize / metre, ( maxY - minY + 1 ) * cellSize / metre, members.size(), cuts );
+#endif
+		// taller than any opening: first the thin links are cut - the shadow of a ledge or a string
+		// course, a drainpipe, a railing, up to a quarter of a metre thick - that join a whole wall's
+		// windows, doors and the eave line into one patch. What is left of each piece is taken again
+		// (and a ragged patch of any height - under 55 % of its box filled: a window joined by a thin dark link to the
+		// shadow of a sign or a ledge beside it - is cut the same way, and taken when it comes apart)
+		const bool tallPatch = static_cast<size_t>( maxY - minY + 1 ) > tallMax;
+		const bool ragged    = !tallPatch && members.size() * 100 < static_cast<size_t>( maxX - minX + 1 ) * static_cast<size_t>( maxY - minY + 1 ) * 55;
+		if ( cuts == 0 && ( tallPatch || ragged ) )
+		{
+			const int bw = maxX - minX + 3, bh = maxY - minY + 3; // the patch's box, with a border
+			const size_t bn = static_cast<size_t>( bw ) * bh;
+			auto local = [&]( size_t i ) { return static_cast<size_t>( static_cast<int>( i / cols ) - minY + 1 ) * bw + static_cast<size_t>( static_cast<int>( i % cols ) - minX + 1 ); };
+			std::vector<unsigned char> inPatch( bn, 0 );
+			for ( size_t i : members ) inPatch[local( i )] = 1;
+			std::vector<unsigned char> core = inPatch;
+			const int thin = cellsOf( 0.125 );
+			for ( int k = 0; k < thin; ++k ) erode( core, bw, bh );
+			// every core piece, grown back over the patch by as much as was eroded
+			std::vector<int> owner( bn, 0 );
+			int pieces = 0;
+			std::vector<size_t> front;
+			for ( size_t s = 0; s < bn; ++s )
+			{
+				if ( !core[s] || owner[s] ) continue;
+				++pieces;
+				std::vector<size_t> stack( 1, s );
+				owner[s] = pieces;
+				while ( !stack.empty() )
+				{
+					const size_t i = stack.back(); stack.pop_back();
+					front.push_back( i );
+					const size_t next[4] = { i - 1, i + 1, i - bw, i + bw }; // the border keeps these in the box
+					for ( size_t j : next ) if ( core[j] && !owner[j] ) { owner[j] = pieces; stack.push_back( j ); }
+				}
+			}
+			for ( int k = 0; k < thin && !front.empty(); ++k )
+			{
+				std::vector<size_t> grown;
+				for ( size_t i : front )
+				{
+					const size_t next[8] = { i - 1, i + 1, i - bw, i + bw, i - bw - 1, i - bw + 1, i + bw - 1, i + bw + 1 };
+					for ( size_t j : next ) if ( inPatch[j] && !owner[j] ) { owner[j] = owner[i]; grown.push_back( j ); }
+				}
+				front.swap( grown );
+			}
+			if ( pieces >= 2 )
+			{
+				std::vector<std::vector<size_t>> parts( static_cast<size_t>( pieces ) + 1 );
+				for ( size_t i : members ) if ( owner[local( i )] ) parts[static_cast<size_t>( owner[local( i )] )].push_back( i );
+				// taken when it really came apart: most of the patch is now in pieces no taller than an
+				// opening (a shopfront joined to the floors above by a broad set-back strip is not
+				// parted by cutting thin links; the floors are found below)
+				size_t stillTall = 0;
+				for ( const std::vector<size_t>& part : parts )
+				{
+					if ( part.empty() ) continue;
+					int y0 = rows, y1 = -1;
+					for ( size_t i : part ) { const int y = static_cast<int>( i / cols ); y0 = std::min( y0, y ); y1 = std::max( y1, y ); }
+					if ( static_cast<size_t>( y1 - y0 + 1 ) > tallMax ) stillTall += part.size();
+				}
+				if ( stillTall * 2 <= members.size() || ragged )
+				{
+					for ( std::vector<size_t>& part : parts )
+					{
+						if ( part.size() >= static_cast<size_t>( minCells * minCells ) ) pending.push_back( { std::move( part ), 3 } );
+					}
+					continue;
+				}
+			}
+		}
+		// still taller than any opening: a set-back strip running up the wall (the joint between two
+		// shophouses) joins a shopfront to the windows above it. The floors are the rows where most
+		// of its cells lie; the one on the ground is taken on its own, as the shopfront
+		if ( ( cuts == 0 || cuts == 3 ) && static_cast<size_t>( maxY - minY + 1 ) > tallMax )
+		{
+			std::vector<int> perRow( static_cast<size_t>( maxY - minY + 1 ), 0 ), openRow( perRow.size(), 0 );
+			for ( size_t i : members )
+			{
+				const size_t k = static_cast<size_t>( static_cast<int>( i / cols ) - minY );
+				++perRow[k];
+				if ( !recessed[i] || dark[i] ) ++openRow[k];
+			}
+			auto bandsOf = [&]( const std::vector<int>& profile )
+			{
+				std::vector<std::pair<int, int>> bands;
+				const int widest = *std::max_element( profile.begin(), profile.end() );
+				if ( widest <= 0 ) return bands;
+				int startY = -1;
+				for ( size_t k = 0; k <= profile.size(); ++k )
+				{
+					const bool on = ( k < profile.size() ) && ( profile[k] * 3 >= widest );
+					if ( on && startY < 0 ) startY = static_cast<int>( k );
+					if ( !on && startY >= 0 ) { bands.push_back( { minY + startY, minY + static_cast<int>( k ) - 1 } ); startY = -1; }
+				}
+				return bands;
+			};
+			std::vector<std::pair<int, int>> bands = bandsOf( perRow );
+			// one band from top to bottom: two windows one above the other joined by a set-back spandrel panel as wide
+			// as they are (recessed, but not dark or open): the floors are where the open and dark cells lie
+			if ( bands.size() == 1 && bands[0].first == minY && bands[0].second == maxY )
+			{
+				const std::vector<std::pair<int, int>> open = bandsOf( openRow );
+				if ( open.size() >= 2 ) bands = open;
+			}
+			if ( bands.size() >= 2 || ( bands.size() == 1 && ( bands[0].first > minY || bands[0].second < maxY ) ) )
+			{
+				int lowGround = rows;
+				for ( int x = minX; x <= maxX; ++x ) lowGround = std::min( lowGround, groundRow[static_cast<size_t>( x )] );
+				std::vector<unsigned char> taken( members.size(), 0 );
+				for ( const auto& band : bands )
+				{
+					const bool ground = ( band.first <= lowGround + cellsOf( 0.4 ) );
+					std::vector<size_t> part;
+					for ( size_t k = 0; k < members.size(); ++k )
+					{
+						const int y = static_cast<int>( members[k] / cols );
+						if ( y >= band.first && y <= band.second ) { part.push_back( members[k] ); taken[k] = 1; }
+					}
+					// the floors above: a row of windows joined by a ledge's shadow or a drainpipe to
+					// something tall is split up below like any other patch
+					if ( part.size() >= static_cast<size_t>( minCells * minCells ) ) pending.push_back( { std::move( part ), ground ? 1 : 2 } );
+				}
+				// what lies between the floors is not thrown away: a window strip narrower than a third of the shopfronts
+				// below it (one shop's windows over a whole row of shops) is a patch of its own, piece by piece
+				{
+					std::vector<size_t> rest;
+					for ( size_t k = 0; k < members.size(); ++k ) if ( !taken[k] ) rest.push_back( members[k] );
+					if ( rest.size() >= static_cast<size_t>( minCells * minCells ) )
+					{
+						std::sort( rest.begin(), rest.end() );
+						std::vector<unsigned char> used( rest.size(), 0 );
+						auto indexOf = [&]( size_t cell ) -> long
+						{
+							const auto it = std::lower_bound( rest.begin(), rest.end(), cell );
+							return ( it != rest.end() && *it == cell ) ? static_cast<long>( it - rest.begin() ) : -1;
+						};
+						for ( size_t k = 0; k < rest.size(); ++k )
+						{
+							if ( used[k] ) continue;
+							std::vector<size_t> piece, stack( 1, k );
+							used[k] = 1;
+							while ( !stack.empty() )
+							{
+								const size_t j = stack.back();
+								stack.pop_back();
+								const size_t i = rest[j];
+								piece.push_back( i );
+								const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+								const size_t next[4] = { i - 1, i + 1, i - cols, i + cols };
+								const bool ok[4] = { x > 0, x + 1 < cols, y > 0, y + 1 < rows };
+								for ( int q = 0; q < 4; ++q )
+								{
+									if ( !ok[q] ) continue;
+									const long m = indexOf( next[q] );
+									if ( m >= 0 && !used[static_cast<size_t>( m )] ) { used[static_cast<size_t>( m )] = 1; stack.push_back( static_cast<size_t>( m ) ); }
+								}
+							}
+							if ( piece.size() >= static_cast<size_t>( minCells * minCells ) ) pending.push_back( { std::move( piece ), 2 } );
+						}
+					}
+				}
+				continue;
+			}
+		}
+		// two windows side by side with a sliver of wall between them come as one patch: split it
+		// where few of its cells lie in a column (under a third of the fullest one). Shopfronts side
+		// by side are parted by piers set back behind the wall above (a five-foot way, an arcade):
+		// the piers are seen as recessed just like the shopfronts, but the shopfronts are open or
+		// dark and the piers are not - so a piece still wider than any opening is split again,
+		// counting open and dark cells only
+		std::vector<int> columns( static_cast<size_t>( maxX - minX + 1 ), 0 ), openColumns( columns.size(), 0 );
+		for ( size_t i : members )
+		{
+			const size_t k = static_cast<size_t>( static_cast<int>( i % cols ) - minX );
+			++columns[k];
+			if ( !recessed[i] || dark[i] ) ++openColumns[k];
+		}
+		auto splitColumns = [&]( const std::vector<int>& profile )
+		{
+			std::vector<std::pair<int, int>> ranges; // column ranges
+			const int fullest = *std::max_element( profile.begin(), profile.end() );
+			if ( fullest <= 0 ) return ranges;
+			int startX = -1;
+			for ( size_t k = 0; k <= profile.size(); ++k )
+			{
+				const bool on = ( k < profile.size() ) && ( profile[k] * 3 >= fullest );
+				if ( on && startX < 0 ) startX = static_cast<int>( k );
+				if ( !on && startX >= 0 ) { ranges.push_back( { minX + startX, minX + static_cast<int>( k ) - 1 } ); startX = -1; }
+			}
+			// the panes of one window parted by a mullion or a glazing bar (a sliver under 30 cm) are one window: a
+			// pair of louvre panes 30 cm wide each would otherwise be two slots too narrow to count (the shophouses of
+			// Sample-Layout). Two windows have at least 30 cm of wall between them
+			const int barMax = cellsOf( 0.3 ) - 1;
+			for ( size_t k = 1; k < ranges.size(); )
+			{
+				const int gap = ranges[k].first - ranges[k - 1].second - 1;
+				if ( gap <= barMax && static_cast<size_t>( ranges[k].second - ranges[k - 1].first + 1 ) <= wideMax )
+				{
+					ranges[k - 1].second = ranges[k].second;
+					ranges.erase( ranges.begin() + static_cast<long>( k ) );
+				}
+				else ++k;
+			}
+			return ranges;
+		};
+		std::vector<std::pair<int, int>> pieces = splitColumns( columns );
+		bool tooWide = false;
+		for ( const auto& pc : pieces ) tooWide = tooWide || static_cast<size_t>( pc.second - pc.first + 1 ) > wideMax;
+		if ( tooWide )
+		{
+			std::vector<std::pair<int, int>> again = splitColumns( openColumns );
+			if ( !again.empty() ) pieces = again;
+		}
+		for ( const auto& piece : pieces )
+		{
+			int pMinY = rows, pMaxY = -1;
+			std::vector<size_t> part;
+			size_t pFront = 0, pDark = 0, pRecessed = 0;
+			for ( size_t i : members )
+			{
+				const int x = static_cast<int>( i % cols );
+				if ( x < piece.first || x > piece.second ) continue;
+				part.push_back( i );
+				const int y = static_cast<int>( i / cols );
+				pMinY = std::min( pMinY, y ); pMaxY = std::max( pMaxY, y );
+				if ( !front.empty() && front[i] ) ++pFront;
+				pDark += dark[i];
+				pRecessed += recessed[i];
+			}
+			if ( part.empty() ) continue;
+			const int pMinX = piece.first, pMaxX = piece.second;
+			const size_t w = static_cast<size_t>( pMaxX - pMinX + 1 ), hgt = static_cast<size_t>( pMaxY - pMinY + 1 );
+#ifdef RT_FULL
+			// the harness picture: a piece turned down gets a dotted box in a colour for the reason
+			auto reject = [&]( int reason )
+			{
+				if ( dbgImage.empty() ) return;
+				static const unsigned char colours[][3] = { { 120, 0, 0 }, { 255, 120, 0 }, { 255, 0, 255 }, { 0, 200, 200 }, { 255, 255, 0 }, { 255, 255, 255 }, { 255, 128, 128 }, { 128, 128, 255 } };
+				const unsigned char* c = colours[reason % 8];
+				for ( int x = pMinX; x <= pMaxX; x += 2 )
+					for ( int y : { pMinY, pMaxY } ) { unsigned char* px = &dbgImage[( static_cast<size_t>( y ) * cols + x ) * 3]; px[0] = c[0]; px[1] = c[1]; px[2] = c[2]; }
+				for ( int y = pMinY; y <= pMaxY; y += 2 )
+					for ( int x : { pMinX, pMaxX } ) { unsigned char* px = &dbgImage[( static_cast<size_t>( y ) * cols + x ) * 3]; px[0] = c[0]; px[1] = c[1]; px[2] = c[2]; }
+				fprintf( stderr, "WALLDBG piece x %d..%d y %d..%d (%.2f x %.2f m) turned down: %s\n", pMinX, pMaxX, pMinY, pMaxY, w * cellSize / metre, hgt * cellSize / metre,
+				         reason == 0 ? "size" : reason == 1 ? "fill" : reason == 2 ? "front" : reason == 3 ? "shape" : reason == 4 ? "no wall beside" : reason == 5 ? "eave" : reason == 6 ? "too low or narrow" : "slot" );
+			};
+#else
+			auto reject = []( int ) {};
+#endif
+			if ( static_cast<int>( w ) < minCells || static_cast<int>( hgt ) < minCells || w > wideMax || hgt > tallMax ) { reject( 0 ); continue; }
+			const double fill = static_cast<double>( part.size() ) / static_cast<double>( w * hgt );
+			if ( fill < 0.55 ) { reject( 1 ); continue; }                      // a ragged patch, not an opening
+			if ( pFront > part.size() / 2 ) { reject( 2 ); continue; }         // mostly hidden by something in front: the wall is just unseen
+			// a sliver or a band (a shadow under a ledge) is not an opening - but a strip window (a
+			// ribbon of glass along a floor) is: up to five times as wide as tall when it is dark
+			// glass at least 1.2 m tall
+			{
+				const bool ribbon = ( pDark * 2 >= part.size() ) && static_cast<double>( hgt ) * cellSize >= 1.2 * metre && w <= hgt * 5;
+				if ( hgt * 2 > w * 9 || ( w > hgt * 3 && !ribbon ) ) { reject( 3 ); continue; }
+			}
+			// an opening has wall on both sides (or something in front hiding it): a gap at the end of
+			// a wall, or between two wings, is not an opening. Found only by being empty (no dark
+			// glass, nothing seen behind), it needs wall on most of its height; otherwise on a third
+			bool pastGridEdge = false; // wall on one side, the grid (the outline) ends on the other
+#ifdef RT_FULL
+			double ringSolid = -1.0;
+#endif
+			{
+				const bool onlyEmpty = ( pDark + pRecessed ) * 3 < part.size();
+				int groundHere = rows;
+				for ( int x = pMinX; x <= pMaxX; ++x ) groundHere = std::min( groundHere, groundRow[static_cast<size_t>( x )] );
+				const bool emptyDoor = onlyEmpty && pMinY <= groundHere + cellsOf( 0.4 );
+				// the wall is looked for from 0.1 to 0.5 m out: an arcade's pillars can be thin
+				auto wallBeside = [&]( int from, int step ) -> bool
+				{
+					const int span = pMaxY - pMinY + 1;
+					for ( int k = cellsOf( 0.2 ); k <= cellsOf( 0.4 ); ++k )
+					{
+						const int x = from + step * k;
+						// past the end of the grid (the outline edge ended before the wall did): only a
+						// clearly dark or recessed window is given the benefit of the doubt
+						if ( x < 0 || x >= cols )
+						{
+							if ( pDark * 3 >= part.size() ) return true;
+							// or a window that clearly sits back, at least a metre wide, off the ground
+							if ( pRecessed * 3 >= part.size() * 2 && static_cast<double>( w ) * cellSize >= 1.0 * metre
+							     && pMinY > groundHere + cellsOf( 0.4 ) )
+								return true;
+							pastGridEdge = true;
+							return false;
+						}
+						int on = 0, onLow = 0;
+						const int lowTop = pMinY + span / 2;
+						for ( int y = pMinY; y <= pMaxY; ++y )
+						{
+							const size_t i = static_cast<size_t>( y ) * cols + x;
+							const int v = ( seen[i] || ( !front.empty() && front[i] ) ) ? 1 : 0;
+							on += v;
+							if ( y < lowTop ) onLow += v;
+						}
+						// an empty doorway stands between piers that reach the ground; an empty stretch
+						// under a wall whose foot was not scanned has none
+						const bool lowOk = !emptyDoor || onLow * 2 >= ( lowTop - pMinY );
+						if ( lowOk && ( onlyEmpty ? ( on * 2 >= span ) : ( on * 3 >= span ) ) ) return true;
+					}
+					return false;
+				};
+				const bool leftOk = wallBeside( pMinX, -1 ), rightOk = wallBeside( pMaxX, +1 );
+				if ( !leftOk || !rightOk )
+				{
+					// the shopfront at the very end of the outline: kept aside, and taken when it lines up
+					// with the doors of the same wall (below)
+					if ( !( pastGridEdge && ( leftOk || rightOk ) ) ) { reject( 4 ); continue; }
+				}
+				else
+				{
+					pastGridEdge = false;
+				}
+				// it also needs the wall round it seen solidly: on a wall caught at a grazing angle (the back of a block seen
+				// from the next street, 20 points a square metre in stripes) a hole in the points is no window, and a few
+				// points behind the plane no glass. The wall from 0.2 to 0.6 m beside it, on both sides, and above it: at
+				// least 60 % solid for an opening found only by being empty, 35 % for one that is dark or sits back
+				{
+					size_t cells = 0, solidCells = 0;
+					for ( int k = cellsOf( 0.2 ); k <= cellsOf( 0.6 ); ++k )
+					{
+						for ( int y = pMinY; y <= pMaxY; ++y )
+						{
+							for ( int x : { pMinX - k, pMaxX + k } )
+							{
+								if ( x < 0 || x >= cols ) continue;
+								++cells;
+								solidCells += solid[static_cast<size_t>( y ) * cols + x] ? 1 : 0;
+							}
+						}
+						const int y = pMaxY + k;
+						if ( y < rows )
+							for ( int x = pMinX; x <= pMaxX; ++x ) { ++cells; solidCells += solid[static_cast<size_t>( y ) * cols + x] ? 1 : 0; }
+					}
+					if ( cells > 0 && solidCells * 100 < cells * ( onlyEmpty ? 60 : 35 ) ) { reject( 4 ); continue; }
+#ifdef RT_FULL
+					ringSolid = cells > 0 ? static_cast<double>( solidCells ) / cells : -1.0;
+#endif
+				}
+			}
+			// not the shadow under the eave: an opening stays well below the top of the wall
+			int highest = -1;
+			for ( int x = pMinX; x <= pMaxX; ++x ) highest = std::max( highest, topRow[static_cast<size_t>( x )] );
+			if ( pMaxY >= highest - cellsOf( 0.6 ) ) { reject( 5 ); continue; }
+			Opening o;
+			o.width    = w * cellSize;
+			o.height   = hgt * cellSize;
+			o.dark     = ( pDark >= part.size() / 3 );
+			o.recessed = ( pRecessed >= part.size() / 3 );
+			// a door: the patch reaches (nearly) the bottom of the wall
+			int lowest = rows;
+			for ( int x = pMinX; x <= pMaxX; ++x ) lowest = std::min( lowest, groundRow[static_cast<size_t>( x )] );
+			o.door = ( pMinY <= lowest + cellsOf( 0.4 ) );
+			// a shopfront or doorway behind a car (or a van) parked in front of it: what was seen of it ends
+			// half a metre above the car's roof, so it came out as a window sitting on the car (the TSS
+			// indoor/outdoor scan). When the wall from the ground line up to it is hidden by something in
+			// front and hardly any wall shows there, it runs on down behind it to the ground: a door
+			// Only behind something of a car's height (its top 1.2 to 2.6 m up: a hedge, a railing or a low garden
+			// wall in front of a window is lower), with at least a metre of the opening seen above it - or, for an
+			// opening at least 2 m tall that starts within 1.2 m of the ground (a shopfront behind the raised step of
+			// a five-foot way: the TSS indoor/outdoor scan), behind anything: no window is that tall and that low.
+			int behindDown = -1;
+			if ( !o.door && !front.empty() && static_cast<double>( w ) * cellSize >= 2.0 * metre && pMinY - lowest <= cellsOf( 2.6 )
+			     && static_cast<double>( hgt ) * cellSize >= 1.0 * metre && static_cast<size_t>( pMaxY - lowest + 1 ) <= tallMax )
+			{
+				size_t total = 0, hidden = 0, visible = 0, under = 0, underHidden = 0;
+				int    frontTop = -1; // the top of what stands in front
+				for ( int x = pMinX; x <= pMaxX; ++x )
+				{
+					for ( int y = std::max( 0, groundRow[static_cast<size_t>( x )] ); y < pMinY; ++y )
+					{
+						const size_t i = static_cast<size_t>( y ) * cols + x;
+						const bool   h = front[i] || nearFront[i];
+						++total;
+						hidden += h ? 1 : 0;
+						visible += ( !h && solid[i] ) ? 1 : 0;
+						if ( front[i] ) frontTop = std::max( frontTop, y );
+						if ( y >= pMinY - cellsOf( 0.5 ) ) { ++under; underHidden += h ? 1 : 0; }
+					}
+				}
+				const double frontHeight = frontTop >= 0 ? ( frontTop - lowest + 1 ) * cellSize : 0.0;
+				const bool carInFront = frontHeight >= 1.2 * metre && frontHeight <= 2.6 * metre;
+				const bool shopfront  = static_cast<double>( hgt ) * cellSize >= 2.0 * metre && pMinY - lowest <= cellsOf( 1.2 );
+				if ( total > 0 && hidden * 10 >= total * 6 && visible * 10 < total * 3 && underHidden * 2 >= under && ( carInFront || shopfront ) )
+				{
+					o.door     = true;
+					o.behind   = true;
+					behindDown = lowest;
+				}
+			}
+			// a window is at least 0.8 m tall, a door 1.2 m (smaller dark patches are vents, signs,
+			// shadows, a bin by the wall)
+			if ( static_cast<double>( behindDown >= 0 ? static_cast<size_t>( pMaxY - behindDown + 1 ) : hgt ) * cellSize < ( o.door ? 1.2 : 0.8 ) * metre ) { reject( 6 ); continue; }
+			// a narrow one (under half a metre) is a tall slot window, not a door, and not a short gap
+			if ( static_cast<double>( w ) * cellSize < 0.5 * metre && ( o.door || static_cast<double>( hgt ) * cellSize < 1.0 * metre ) ) { reject( 6 ); continue; }
+			// a narrow, tall strip found only by being set back (not dark): the gap beside a stair
+			// flight or a railing, a recess between two wings - a slot window is dark glass
+			if ( !o.dark && !o.door && haveBright && static_cast<double>( w ) * cellSize < kSlotWidth * metre && hgt * 2 >= w * 5 ) { reject( 7 ); continue; }
+			// Always a rectangle (square corners), arched or not: seeing an opening's exact shape
+			// through a scan is unreliable, and a clean box is what the drawings want. The box is the
+			// patch's extent after trimming thin stray edges (scan speckle), so noise does not make
+			// it bigger than the window.
+			int bx0 = pMinX, bx1 = pMaxX, by0 = pMinY, by1 = pMaxY;
+			{
+				std::vector<int> perCol( w, 0 ), perRow( hgt, 0 );
+				for ( size_t i : part )
+				{
+					++perCol[static_cast<size_t>( static_cast<int>( i % cols ) - pMinX )];
+					++perRow[static_cast<size_t>( static_cast<int>( i / cols ) - pMinY )];
+				}
+				const int colMax = *std::max_element( perCol.begin(), perCol.end() );
+				const int rowMax = *std::max_element( perRow.begin(), perRow.end() );
+				while ( bx0 < bx1 && perCol[static_cast<size_t>( bx0 - pMinX )] * 4 < colMax ) ++bx0;
+				while ( bx1 > bx0 && perCol[static_cast<size_t>( bx1 - pMinX )] * 4 < colMax ) --bx1;
+				while ( by1 > by0 && perRow[static_cast<size_t>( by1 - pMinY )] * 4 < rowMax ) --by1;
+				// the bottom edge is kept for a door (it has to reach the ground)
+				if ( !o.door )
+				{
+					while ( by0 < by1 && perRow[static_cast<size_t>( by0 - pMinY )] * 4 < rowMax ) ++by0;
+				}
+			}
+			if ( behindDown >= 0 ) by0 = std::min( by0, behindDown ); // on down behind the car
+			if ( bx1 - bx0 + 1 < minCells || by1 - by0 + 1 < minCells ) continue;
+			{
+				const double x0 = bx0, y0 = by0, x1 = bx1 + 1.0, y1 = by1 + 1.0;
+				o.outline = { { x0 * cellSize, y0 * cellSize }, { x1 * cellSize, y0 * cellSize }, { x1 * cellSize, y1 * cellSize }, { x0 * cellSize, y1 * cellSize } };
+				o.width   = ( x1 - x0 ) * cellSize;
+				o.height  = ( y1 - y0 ) * cellSize;
+			}
+			if ( pastGridEdge )
+			{
+				if ( o.door ) atGridEdge.push_back( o );
+				continue;
+			}
+#ifdef RT_FULL
+			if ( !dbgImage.empty() ) fprintf( stderr, "WALLDBG   %s x %d..%d y %d..%d (%.2f x %.2f m)%s%s ring %.0f%% dark %.0f%% recessed %.0f%%\n", o.door ? "door" : "window", bx0, bx1, by0, by1, o.width / metre, o.height / metre, o.dark ? " dark" : "", o.recessed ? " recessed" : "", 100.0 * ringSolid, 100.0 * pDark / part.size(), 100.0 * pRecessed / part.size() );
+#endif
+			result.push_back( o );
+		}
+	}
+
+	auto boxOf = [&]( const Opening& o, double& x0, double& x1, double& y0, double& y1 )
+	{
+		x0 = x1 = o.outline.front().x; y0 = y1 = o.outline.front().y;
+		for ( const Point& p : o.outline ) { x0 = std::min( x0, p.x ); x1 = std::max( x1, p.x ); y0 = std::min( y0, p.y ); y1 = std::max( y1, p.y ); }
+	};
+
+	// ---- a doorway at the end of the grid (the outline stopped short of the wall's end, so the
+	// pier beyond it is not in the grid) is taken when two or more doors of the same wall share
+	// its foot and head within 0.3 m: shopfronts in a row ----
+	for ( const Opening& e : atGridEdge )
+	{
+		double ex0, ex1, ey0, ey1;
+		boxOf( e, ex0, ex1, ey0, ey1 );
+		std::vector<double> widths;
+		for ( const Opening& o : result )
+		{
+			if ( !o.door ) continue;
+			double x0, x1, y0, y1;
+			boxOf( o, x0, x1, y0, y1 );
+			if ( std::fabs( y0 - ey0 ) <= 0.3 * metre && std::fabs( y1 - ey1 ) <= 0.3 * metre ) widths.push_back( x1 - x0 );
+		}
+		if ( widths.size() < 2 ) continue;
+		// and about as wide as they are (a sliver at the end of the wall is not a shopfront)
+		std::nth_element( widths.begin(), widths.begin() + static_cast<long>( widths.size() / 2 ), widths.end() );
+		if ( ex1 - ex0 >= 0.6 * widths[widths.size() / 2] ) result.push_back( e );
+	}
+
+	// ---- the wall's light tone around each cell: the 85th percentile of the brightness within
+	// 6 m sideways and 1.5 m up and down. The local average above is pulled down by big dark
+	// openings (a shutter 4 to 8 m wide darkens its own surroundings); the light part is not ----
+	const int blk = cellsOf( 0.5 );
+	const int bc = ( cols + blk - 1 ) / blk, br = ( rows + blk - 1 ) / blk;
+	std::vector<float> tone;
+	if ( haveBright )
+	{
+		const int    bins = 64;
+		std::vector<int> hist( static_cast<size_t>( bc ) * br * bins, 0 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				if ( !extent[i] || !wall[i] || isNaN( bright[i] ) ) continue;
+				const int b = std::min( bins - 1, std::max( 0, static_cast<int>( bright[i] / 256.0f * bins ) ) );
+				++hist[( static_cast<size_t>( y / blk ) * bc + x / blk ) * bins + b];
+			}
+		}
+		const int rxb = std::max( 1, cellsOf( 6.0 ) / blk ), ryb = std::max( 1, cellsOf( 1.5 ) / blk );
+		// summed-area tables, one per brightness bin: any window's histogram in 4 look-ups per bin
+		const size_t sw = static_cast<size_t>( bc ) + 1;
+		std::vector<int> sat( sw * ( br + 1 ) * bins, 0 );
+		for ( int by = 0; by < br; ++by )
+		{
+			for ( int bx = 0; bx < bc; ++bx )
+			{
+				const int* h = &hist[( static_cast<size_t>( by ) * bc + bx ) * bins];
+				int* o = &sat[( ( by + 1 ) * sw + bx + 1 ) * bins];
+				const int* up = &sat[( by * sw + bx + 1 ) * bins];
+				const int* left = &sat[( ( by + 1 ) * sw + bx ) * bins];
+				const int* diag = &sat[( by * sw + bx ) * bins];
+				for ( int b = 0; b < bins; ++b ) o[b] = h[b] + up[b] + left[b] - diag[b];
+			}
+		}
+		tone.assign( static_cast<size_t>( bc ) * br, std::numeric_limits<float>::quiet_NaN() );
+		std::vector<int> sum( bins );
+		for ( int by = 0; by < br; ++by )
+		{
+			const int y0 = std::max( 0, by - ryb ), y1 = std::min( br - 1, by + ryb ) + 1;
+			for ( int bx = 0; bx < bc; ++bx )
+			{
+				const int x0 = std::max( 0, bx - rxb ), x1 = std::min( bc - 1, bx + rxb ) + 1;
+				const int* a = &sat[( y1 * sw + x1 ) * bins];
+				const int* b1 = &sat[( y0 * sw + x1 ) * bins];
+				const int* c1 = &sat[( y1 * sw + x0 ) * bins];
+				const int* d = &sat[( y0 * sw + x0 ) * bins];
+				int total = 0;
+				for ( int b = 0; b < bins; ++b ) { sum[b] = a[b] - b1[b] - c1[b] + d[b]; total += sum[b]; }
+				if ( total < 50 ) continue;
+				int acc = 0, b = 0;
+				for ( ; b < bins; ++b ) { acc += sum[b]; if ( acc * 20 >= total * 17 ) break; }
+				tone[static_cast<size_t>( by ) * bc + bx] = ( b + 0.5f ) * 256.0f / bins;
+			}
+		}
+	}
+	auto toneAt = [&]( int x, int y ) -> float { return tone.empty() ? std::numeric_limits<float>::quiet_NaN() : tone[static_cast<size_t>( y / blk ) * bc + x / blk]; };
+
+	// ---- closed shutters and doors flush with the wall: a tall patch reaching the ground, much
+	// darker than the wall's light tone, with light wall on both sides ----
+	if ( haveBright )
+	{
+		// cells already in an opening are not looked at again
+		std::vector<unsigned char> taken( n, 0 );
+		for ( const Opening& o : result )
+		{
+			double x0, x1, y0, y1;
+			boxOf( o, x0, x1, y0, y1 );
+			for ( int y = std::max( 0, static_cast<int>( y0 / cellSize ) ); y < std::min( rows, static_cast<int>( std::ceil( y1 / cellSize ) ) ); ++y )
+				for ( int x = std::max( 0, static_cast<int>( x0 / cellSize ) ); x < std::min( cols, static_cast<int>( std::ceil( x1 / cellSize ) ) ); ++x )
+					taken[static_cast<size_t>( y ) * cols + x] = 1;
+		}
+		std::vector<unsigned char> flushDark( n, 0 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				if ( !inside[i] || !solid[i] || isNaN( bright[i] ) || taken[i] ) continue;
+				const float t = toneAt( x, y );
+				if ( !isNaN( t ) && bright[i] < kShutterDark * t ) flushDark[i] = 1;
+			}
+		}
+		// per column, the dark run up from the ground line (the light lines of a shutter's slats, up
+		// to a quarter of a metre, do not end it)
+		const int gapMax = cellsOf( 0.25 ), footSlack = cellsOf( 0.4 );
+		std::vector<int> runTop( static_cast<size_t>( cols ), -1 ), runFoot( static_cast<size_t>( cols ), -1 );
+		for ( int x = 0; x < cols; ++x )
+		{
+			const int g = std::max( 0, std::min( rows - 1, groundRow[static_cast<size_t>( x )] ) );
+			int y = g;
+			while ( y < rows && y <= g + footSlack && !flushDark[static_cast<size_t>( y ) * cols + x] ) ++y;
+			if ( y >= rows || y > g + footSlack ) continue;
+			runFoot[static_cast<size_t>( x )] = g;
+			int top = y, gap = 0;
+			for ( ++y; y < rows; ++y )
+			{
+				if ( flushDark[static_cast<size_t>( y ) * cols + x] ) { top = y; gap = 0; }
+				else if ( ++gap > gapMax ) break;
+			}
+			runTop[static_cast<size_t>( x )] = top;
+		}
+		const int minRun = cellsOf( 2.0 );
+		auto tall = [&]( int x ) { return runTop[static_cast<size_t>( x )] >= 0 && runTop[static_cast<size_t>( x )] - runFoot[static_cast<size_t>( x )] + 1 >= minRun; };
+		for ( int x = 0; x < cols; )
+		{
+			if ( !tall( x ) ) { ++x; continue; }
+			// columns side by side (a column or two missing is a seam in the shutter)
+			int x1 = x, miss = 0;
+			for ( int xx = x + 1; xx < cols; ++xx )
+			{
+				if ( tall( xx ) ) { x1 = xx; miss = 0; }
+				else if ( ++miss > cellsOf( 0.25 ) ) break;
+			}
+			const int bx0 = x, bx1 = x1;
+			x = x1 + 1;
+			const int w = bx1 - bx0 + 1;
+			const double wm = w * cellSize / metre;
+			if ( wm < 1.5 || wm > maxWidth ) continue;
+			// its top: the median of the runs' tops; its foot: the ground line
+			std::vector<int> tops;
+			int by0 = rows;
+			for ( int xx = bx0; xx <= bx1; ++xx ) if ( tall( xx ) ) { tops.push_back( runTop[static_cast<size_t>( xx )] ); by0 = std::min( by0, runFoot[static_cast<size_t>( xx )] ); }
+			if ( static_cast<int>( tops.size() ) * 5 < w * 4 ) continue; // most columns dark all the way up
+			std::nth_element( tops.begin(), tops.begin() + static_cast<long>( tops.size() / 2 ), tops.end() );
+			const int by1 = tops[tops.size() / 2];
+			const int h = by1 - by0 + 1;
+			const double hm = h * cellSize / metre;
+			if ( hm < 2.0 || hm > maxHeight ) continue;
+			// an even top: a shutter's head is straight (a dark tree trunk or a person is not)
+			int even = 0;
+			for ( int t : tops ) even += ( std::abs( t - by1 ) <= cellsOf( 0.3 ) ) ? 1 : 0;
+			if ( even * 3 < static_cast<int>( tops.size() ) * 2 ) continue;
+			// well below the top of the wall
+			int highest = -1;
+			for ( int xx = bx0; xx <= bx1; ++xx ) highest = std::max( highest, topRow[static_cast<size_t>( xx )] );
+			if ( by1 >= highest - cellsOf( 0.6 ) ) continue;
+			// light wall on both sides (the piers), over the lower two thirds - or the next opening
+			// along (a shutter beside an open garage bay)
+			auto lightBeside = [&]( int from, int step ) -> bool
+			{
+				int on = 0, all = 0;
+				for ( int k = cellsOf( 0.2 ); k <= cellsOf( 0.6 ); ++k )
+				{
+					const int xx = from + step * k;
+					if ( xx < 0 || xx >= cols ) return false;
+					for ( int y = by0; y <= by0 + ( 2 * h ) / 3; ++y )
+					{
+						const size_t i = static_cast<size_t>( y ) * cols + xx;
+						++all;
+						const float t = toneAt( xx, y );
+						if ( taken[i] || ( wall[i] && !isNaN( bright[i] ) && !isNaN( t ) && bright[i] >= 0.8f * t ) ) ++on;
+					}
+				}
+				return all > 0 && on * 2 >= all;
+			};
+			if ( !lightBeside( bx0, -1 ) || !lightBeside( bx1, +1 ) ) continue;
+			Opening o;
+			o.door     = true;
+			o.dark     = true;
+			o.outline  = { { bx0 * cellSize, by0 * cellSize }, { ( bx1 + 1.0 ) * cellSize, by0 * cellSize },
+			               { ( bx1 + 1.0 ) * cellSize, ( by1 + 1.0 ) * cellSize }, { bx0 * cellSize, ( by1 + 1.0 ) * cellSize } };
+			o.width    = w * cellSize;
+			o.height   = h * cellSize;
+			result.push_back( o );
+		}
+	}
+
+	// ---- the head of an open doorway: where the opening below is empty (nothing scanned in it),
+	// rows at its top that stick out of the wall (a ledge or a canopy over the door) or are light
+	// solid wall (the lintel set back over it) are not part of it - they were taken in for the dark
+	// shadow under the ledge or for being set back. A dark fanlight or panel over a door stays ----
+	for ( Opening& o : result )
+	{
+		if ( !o.door || !haveDepth ) continue;
+		double x0, x1, y0, y1;
+		boxOf( o, x0, x1, y0, y1 );
+		const int c0 = std::max( 0, static_cast<int>( std::lround( x0 / cellSize ) ) ), c1 = std::min( cols - 1, static_cast<int>( std::lround( x1 / cellSize ) ) - 1 );
+		const int r0 = std::max( 0, static_cast<int>( std::lround( y0 / cellSize ) ) ), r1 = std::min( rows - 1, static_cast<int>( std::lround( y1 / cellSize ) ) - 1 );
+		if ( c1 - c0 < 2 || r1 - r0 < 4 ) continue;
+		const int lowTop = r0 + ( 3 * ( r1 - r0 + 1 ) ) / 5;
+		int lowSolid = 0;
+		for ( int y = r0; y < lowTop; ++y ) for ( int x = c0; x <= c1; ++x ) lowSolid += solid[static_cast<size_t>( y ) * cols + x] ? 1 : 0;
+		if ( lowSolid > 0.3 * ( lowTop - r0 ) * ( c1 - c0 + 1 ) ) continue; // seen solid (a shutter, a closed door): left alone
+		auto rowIsWall = [&]( int y ) -> bool
+		{
+			int solidCells = 0, out = 0, light = 0, lit = 0;
+			for ( int x = c0; x <= c1; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				if ( !solid[i] ) continue;
+				++solidCells;
+				if ( !isNaN( depth[i] ) && depth[i] >= static_cast<float>( 0.1 * metre ) ) ++out;
+				const float t = toneAt( x, y );
+				if ( !isNaN( bright[i] ) && !isNaN( t ) ) { ++lit; if ( bright[i] >= 0.75f * t ) ++light; }
+			}
+			if ( solidCells < 0.6 * ( c1 - c0 + 1 ) ) return false;
+			return out * 2 >= solidCells || ( lit > 0 && light * 2 >= lit );
+		};
+		int top = r1;
+		while ( top > r0 && rowIsWall( top ) ) --top;
+		// one dark row (the shadow right under the ledge) between wall rows goes with them
+		while ( top - 1 > r0 && rowIsWall( top - 1 ) ) { --top; while ( top > r0 && rowIsWall( top ) ) --top; }
+		const int cut = r1 - top;
+		if ( cut == 0 || cut > 0.4 * ( r1 - r0 + 1 ) || ( top - r0 + 1 ) * cellSize < 1.8 * metre ) continue;
+		const double ny1 = ( top + 1.0 ) * cellSize;
+		o.outline = { { x0, y0 }, { x1, y0 }, { x1, ny1 }, { x0, ny1 } };
+		o.height  = ny1 - y0;
+	}
+
+	// ---- one window in pieces: a wide pane with glazing bars comes out as boxes side by side, a
+	// bar's width apart, at the same height. Windows under a quarter of a metre apart, sharing
+	// most of their height, with no light wall between them, are one window (as long as it stays
+	// within the widest). Doors are left alone: they stand between piers ----
+	{
+		const double gapMax = 0.25 * metre;
+		for ( bool changed = true; changed; )
+		{
+			changed = false;
+			for ( size_t a = 0; a < result.size() && !changed; ++a )
+			{
+				for ( size_t b = 0; b < result.size() && !changed; ++b )
+				{
+					if ( a == b || result[a].door || result[b].door ) continue;
+					double ax0, ax1, ay0, ay1, bx0, bx1, by0, by1;
+					boxOf( result[a], ax0, ax1, ay0, ay1 );
+					boxOf( result[b], bx0, bx1, by0, by1 );
+					if ( bx0 < ax0 || bx0 - ax1 > gapMax ) continue; // b starts just after a
+					const double ha = ay1 - ay0, hb = by1 - by0;
+					const double shared = std::min( ay1, by1 ) - std::max( ay0, by0 );
+					if ( shared < 0.7 * std::min( ha, hb ) || std::min( ha, hb ) < 0.6 * std::max( ha, hb ) ) continue;
+					const double x0 = ax0, x1 = std::max( ax1, bx1 ), y0 = std::min( ay0, by0 ), y1 = std::max( ay1, by1 );
+					if ( x1 - x0 > maxWidth * metre ) continue;
+					// what lies between them has to be darker than the wall around: a pier between two
+					// windows is as light as the wall, a glazing bar is not. Without colours nothing is joined
+					double gapRatio = -1.0;
+					if ( haveBright )
+					{
+						const int c0 = std::max( 0, static_cast<int>( std::floor( ax1 / cellSize ) ) - 1 ), c1 = std::min( cols - 1, static_cast<int>( std::ceil( bx0 / cellSize ) ) );
+						const int r0 = std::max( 0, static_cast<int>( std::max( ay0, by0 ) / cellSize ) ), r1 = std::min( rows - 1, static_cast<int>( std::min( ay1, by1 ) / cellSize ) - 1 );
+						std::vector<double> g, ref;
+						for ( int y = r0; y <= r1; ++y )
+						{
+							for ( int x = c0; x <= c1; ++x )
+							{
+								const size_t i = static_cast<size_t>( y ) * cols + x;
+								if ( !isNaN( bright[i] ) ) g.push_back( bright[i] );
+								if ( !isNaN( localBright[i] ) ) ref.push_back( localBright[i] );
+							}
+						}
+						if ( g.size() >= 3 && !ref.empty() )
+						{
+							std::nth_element( g.begin(), g.begin() + static_cast<long>( g.size() / 2 ), g.end() );
+							std::nth_element( ref.begin(), ref.begin() + static_cast<long>( ref.size() / 2 ), ref.end() );
+							gapRatio = g[g.size() / 2] / std::max( 1e-6, ref[ref.size() / 2] );
+						}
+					}
+					if ( gapRatio < 0.0 || gapRatio > 1.0 ) continue;
+					Opening m = result[a];
+					m.dark     = result[a].dark || result[b].dark;
+					m.recessed = result[a].recessed || result[b].recessed;
+					m.outline  = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+					m.width    = x1 - x0;
+					m.height   = y1 - y0;
+					result[a]  = m;
+					result.erase( result.begin() + static_cast<long>( b ) );
+					changed = true;
+				}
+			}
+		}
+	}
+
+	// ---- rows: windows on one floor share a sill and a head height, and the arches of an
+	// arcade share their tops. Where three or more line up, each is squared to the row's median
+	// (when it is within 0.3 m of it), so a row comes out as one clean line in the drawing ----
+	auto median = []( std::vector<double> v ) { std::nth_element( v.begin(), v.begin() + v.size() / 2, v.end() ); return v[v.size() / 2]; };
+	for ( int kind = 0; kind < 2; ++kind )
+	{
+		const bool doors = ( kind == 1 );
+		std::vector<size_t> members;
+		for ( size_t i = 0; i < result.size(); ++i ) if ( result[i].door == doors && result[i].outline.size() == 4 ) members.push_back( i );
+		std::vector<bool> grouped( result.size(), false );
+		for ( size_t a : members )
+		{
+			if ( grouped[a] ) continue;
+			double ax0, ax1, ay0, ay1;
+			boxOf( result[a], ax0, ax1, ay0, ay1 );
+			std::vector<size_t> row;
+			for ( size_t b : members )
+			{
+				if ( grouped[b] ) continue;
+				double bx0, bx1, by0, by1;
+				boxOf( result[b], bx0, bx1, by0, by1 );
+				const double ha = ay1 - ay0, hb = by1 - by0;
+				if ( std::fabs( ( ay0 + ay1 ) - ( by0 + by1 ) ) / 2.0 <= 0.5 * metre && hb >= 0.65 * ha && hb <= 1.0 / 0.65 * ha ) row.push_back( b );
+			}
+			for ( size_t b : row ) grouped[b] = true;
+			if ( row.size() < 3 ) continue;
+			std::vector<double> bottoms, tops;
+			for ( size_t b : row ) { double x0, x1, y0, y1; boxOf( result[b], x0, x1, y0, y1 ); bottoms.push_back( y0 ); tops.push_back( y1 ); }
+			const double bottom = median( bottoms ), top = median( tops );
+			for ( size_t b : row )
+			{
+				double x0, x1, y0, y1;
+				boxOf( result[b], x0, x1, y0, y1 );
+				if ( !doors && std::fabs( y0 - bottom ) <= 0.3 * metre ) y0 = bottom; // a door keeps its foot on the ground
+				if ( std::fabs( y1 - top ) <= 0.3 * metre ) y1 = top;
+				result[b].outline = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+				result[b].height  = y1 - y0;
+			}
+		}
+	}
+#ifdef RT_FULL
+	if ( !dbgImage.empty() )
+	{
+		static int dbgCount = 0;
+		for ( const Opening& o : result )
+		{
+			double x0, x1, y0, y1;
+			x0 = x1 = o.outline.front().x; y0 = y1 = o.outline.front().y;
+			for ( const Point& p : o.outline ) { x0 = std::min( x0, p.x ); x1 = std::max( x1, p.x ); y0 = std::min( y0, p.y ); y1 = std::max( y1, p.y ); }
+			const int cx0 = std::max( 0, static_cast<int>( x0 / cellSize ) ), cx1 = std::min( cols - 1, static_cast<int>( x1 / cellSize ) );
+			const int cy0 = std::max( 0, static_cast<int>( y0 / cellSize ) ), cy1 = std::min( rows - 1, static_cast<int>( y1 / cellSize ) );
+			for ( int x = cx0; x <= cx1; ++x )
+				for ( int y : { cy0, cy1 } ) { unsigned char* px = &dbgImage[( static_cast<size_t>( y ) * cols + x ) * 3]; px[0] = 255; px[1] = o.door ? 150 : 255; px[2] = o.door ? 0 : 255; }
+			for ( int y = cy0; y <= cy1; ++y )
+				for ( int x : { cx0, cx1 } ) { unsigned char* px = &dbgImage[( static_cast<size_t>( y ) * cols + x ) * 3]; px[0] = 255; px[1] = o.door ? 150 : 255; px[2] = o.door ? 0 : 255; }
+		}
+		char path[1024];
+		snprintf( path, sizeof( path ), "%s/wall_%03d.ppm", dbgDir, ++dbgCount );
+		if ( FILE* f = fopen( path, "wb" ) )
+		{
+			fprintf( f, "P6\n%d %d\n255\n", cols, rows );
+			for ( int y = rows - 1; y >= 0; --y ) fwrite( &dbgImage[static_cast<size_t>( y ) * cols * 3], 1, static_cast<size_t>( cols ) * 3, f );
+			fclose( f );
+		}
+	}
+#endif
+	return result;
+}
+
+WallGrid BuildWallGrid( const std::vector<WallPoint>& points, double length, double height,
+                        double cellSize, double unit, double margin, bool haveBrightness )
+{
+	WallGrid g;
+	g.cellSize = cellSize;
+	const double metre = ( unit > 0.0 ) ? unit : 1.0;
+	if ( cellSize <= 0.0 || length <= 0.0 || height <= 0.0 ) return g;
+	const int cols = static_cast<int>( ( length + 2.0 * margin ) / cellSize ) + 1;
+	const int rows = static_cast<int>( height / cellSize ) + 2;
+	if ( cols < 5 || rows < 5 || static_cast<long long>( cols ) * rows > 4000000LL ) return g;
+	const size_t n = static_cast<size_t>( cols ) * rows;
+
+	// ---- the wall's surface, piece by piece: in each metre along the wall, the most common
+	// distance from the outline edge (5 cm steps, within 2.5 m), from the body of the wall (not
+	// the ground strip, not the cornice). Each metre's count is pooled with its neighbours' so a
+	// metre that is mostly window still finds the wall; then a running median over five metres
+	// keeps a lamp post or a tree trunk from pulling the surface out ----
+	const double range = 2.5 * metre, bin = 0.05 * metre, seg = 1.0 * metre;
+	const int    bins  = static_cast<int>( std::ceil( 2.0 * range / bin ) );
+	const int    segs  = std::max( 1, static_cast<int>( std::ceil( ( length + 2.0 * margin ) / seg ) ) );
+	const double hLow  = 0.3 * metre, hHigh = std::max( 1.5 * metre, height - 1.0 * metre );
+	std::vector<int> hist( static_cast<size_t>( segs ) * bins, 0 );
+	for ( const WallPoint& p : points )
+	{
+		if ( std::fabs( p.d ) >= range || p.h < hLow || p.h > hHigh ) continue;
+		const int s = std::min( segs - 1, std::max( 0, static_cast<int>( ( p.u + margin ) / seg ) ) );
+		const int b = std::min( bins - 1, std::max( 0, static_cast<int>( ( p.d + range ) / bin ) ) );
+		++hist[static_cast<size_t>( s ) * bins + b];
+	}
+	std::vector<double> segSurface( static_cast<size_t>( segs ), std::numeric_limits<double>::quiet_NaN() );
+	for ( int s = 0; s < segs; ++s )
+	{
+		int best = -1, bestCount = 0, total = 0;
+		for ( int b = 0; b < bins; ++b )
+		{
+			// pooled over the metre and its two neighbours (the middle one counts double), and over
+			// three 5 cm steps so a surface on a step boundary is not split in two
+			int c = 0;
+			for ( int ds = -1; ds <= 1; ++ds )
+			{
+				const int ss = s + ds;
+				if ( ss < 0 || ss >= segs ) continue;
+				for ( int db = -1; db <= 1; ++db )
+				{
+					const int bb = b + db;
+					if ( bb < 0 || bb >= bins ) continue;
+					c += hist[static_cast<size_t>( ss ) * bins + bb] * ( ds == 0 ? 2 : 1 );
+				}
+			}
+			total += hist[static_cast<size_t>( s ) * bins + b];
+			if ( c > bestCount ) { bestCount = c; best = b; }
+		}
+		if ( best >= 0 && total >= 20 ) segSurface[static_cast<size_t>( s )] = -range + ( best + 0.5 ) * bin;
+	}
+	{
+		// running median over five metres
+		std::vector<double> smooth = segSurface;
+		for ( int s = 0; s < segs; ++s )
+		{
+			std::vector<double> v;
+			for ( int ds = -2; ds <= 2; ++ds )
+			{
+				const int ss = s + ds;
+				if ( ss >= 0 && ss < segs && !std::isnan( segSurface[static_cast<size_t>( ss )] ) ) v.push_back( segSurface[static_cast<size_t>( ss )] );
+			}
+			if ( v.empty() ) continue;
+			std::nth_element( v.begin(), v.begin() + v.size() / 2, v.end() );
+			smooth[static_cast<size_t>( s )] = v[v.size() / 2];
+		}
+		segSurface.swap( smooth );
+		// metres with too few points: from the nearest ones on either side
+		double last = std::numeric_limits<double>::quiet_NaN();
+		for ( double& v : segSurface ) { if ( std::isnan( v ) ) v = last; else last = v; }
+		last = std::numeric_limits<double>::quiet_NaN();
+		for ( auto it = segSurface.rbegin(); it != segSurface.rend(); ++it ) { if ( std::isnan( *it ) ) *it = last; else last = *it; }
+		for ( double& v : segSurface ) if ( std::isnan( v ) ) v = 0.0;
+	}
+	// per column, between the metres' centres
+	g.surface.assign( static_cast<size_t>( cols ), 0.0 );
+	for ( int x = 0; x < cols; ++x )
+	{
+		const double t  = ( x + 0.5 ) * cellSize / seg - 0.5; // in metres from the first metre's centre
+		const int    s0 = std::min( segs - 1, std::max( 0, static_cast<int>( std::floor( t ) ) ) );
+		const int    s1 = std::min( segs - 1, s0 + 1 );
+		const double f  = std::min( 1.0, std::max( 0.0, t - s0 ) );
+		g.surface[static_cast<size_t>( x )] = ( 1.0 - f ) * segSurface[static_cast<size_t>( s0 )] + f * segSurface[static_cast<size_t>( s1 )];
+	}
+
+	// ---- the grids, against that surface ----
+	g.cols = cols;
+	g.rows = rows;
+	g.wall.assign( n, 0 );
+	g.front.assign( n, 0 );
+	// depth in 10 cm steps from 2.5 m behind the surface (an arcade's back wall, the room behind a
+	// window) to 1 m in front of it
+	const int depthBins = 35;
+	std::vector<unsigned short> depthHist( n * depthBins, 0 );
+	std::vector<float>          brightSum( n, 0.0f );
+	std::vector<unsigned>       brightN( n, 0 );
+	for ( const WallPoint& p : points )
+	{
+		const int cu = static_cast<int>( ( p.u + margin ) / cellSize ), cv = static_cast<int>( p.h / cellSize );
+		if ( cu < 0 || cv < 0 || cu >= cols || cv >= rows ) continue;
+		const size_t c  = static_cast<size_t>( cv ) * cols + cu;
+		const double dd = ( p.d - g.surface[static_cast<size_t>( cu )] ) / metre;
+		if ( std::fabs( dd ) <= 0.3 )                 g.wall[c] = 1;
+		else if ( dd > 0.4 && dd < 2.0 )             g.front[c] = 1;
+		if ( dd >= -2.5 && dd <= 1.0 )
+		{
+			++depthHist[c * depthBins + static_cast<size_t>( std::min( depthBins - 1, std::max( 0, static_cast<int>( ( dd + 2.5 ) / 0.1 ) ) ) )];
+			if ( haveBrightness && !isNaN( p.bright ) && dd <= 0.4 ) { brightSum[c] += p.bright; ++brightN[c]; }
+		}
+	}
+	g.depth.assign( n, std::numeric_limits<float>::quiet_NaN() );
+	if ( haveBrightness ) g.bright.assign( n, std::numeric_limits<float>::quiet_NaN() );
+	for ( size_t c = 0; c < n; ++c )
+	{
+		int top = -1; unsigned short topN = 0;
+		for ( int h = 0; h < depthBins; ++h ) if ( depthHist[c * depthBins + h] > topN ) { topN = depthHist[c * depthBins + h]; top = h; }
+		if ( top >= 0 ) g.depth[c] = static_cast<float>( ( -2.5 + ( top + 0.5 ) * 0.1 ) * metre );
+		if ( haveBrightness && brightN[c] ) g.bright[c] = brightSum[c] / brightN[c];
+	}
+	return g;
+}
+
+std::vector<float> Roughness( const std::vector<float>& topZ, int cols, int rows, double cellSize )
+{
+	// Plane fits over the full 3 x 3 window and over the four 2 x 3 half windows
+	// that contain the centre; the flattest fit wins. A roof ridge, a roof edge or
+	// the step between two roofs is flat on one side, so it scores low, while a
+	// tree canopy is bumpy whichever way it is cut.
+	static const int windows[5][4] = { { -1, 1, -1, 1 },   // dx from, to, dy from, to
+	                                   { -1, 0, -1, 1 },
+	                                   { 0, 1, -1, 1 },
+	                                   { -1, 1, -1, 0 },
+	                                   { -1, 1, 0, 1 } };
+
+	auto det3 = []( const double a[3][3] )
+	{
+		return a[0][0] * ( a[1][1] * a[2][2] - a[1][2] * a[2][1] )
+		     - a[0][1] * ( a[1][0] * a[2][2] - a[1][2] * a[2][0] )
+		     + a[0][2] * ( a[1][0] * a[2][1] - a[1][1] * a[2][0] );
+	};
+
+	std::vector<float> result( topZ.size(), std::numeric_limits<float>::quiet_NaN() );
+	for ( int y = 0; y < rows; ++y )
+	{
+		for ( int x = 0; x < cols; ++x )
+		{
+			const size_t centre = static_cast<size_t>( y ) * cols + x;
+			if ( isNaN( topZ[centre] ) )
+			{
+				continue;
+			}
+			const double z0   = topZ[centre];
+			double       best = std::numeric_limits<double>::max();
+
+			for ( const auto& win : windows )
+			{
+				double zu[9], zv[9], zz[9];
+				int    k = 0;
+				double n = 0, su = 0, sv = 0, suu = 0, svv = 0, suv = 0, sz = 0, suz = 0, svz = 0;
+				for ( int dy = win[2]; dy <= win[3]; ++dy )
+				{
+					for ( int dx = win[0]; dx <= win[1]; ++dx )
+					{
+						const int nx = x + dx;
+						const int ny = y + dy;
+						if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows )
+						{
+							continue;
+						}
+						const float z = topZ[static_cast<size_t>( ny ) * cols + nx];
+						if ( isNaN( z ) )
+						{
+							continue;
+						}
+						const double u = dx * cellSize;
+						const double v = dy * cellSize;
+						const double w = z - z0; // relative, for precision
+						n += 1; su += u; sv += v; suu += u * u; svv += v * v; suv += u * v;
+						sz += w; suz += u * w; svz += v * w;
+						zu[k] = u; zv[k] = v; zz[k] = w; ++k;
+					}
+				}
+				if ( k < 5 )
+				{
+					continue; // too few cells for a meaningful fit
+				}
+				// least squares plane z = a + b*u + c*v, by Cramer's rule
+				const double m[3][3] = { { n, su, sv }, { su, suu, suv }, { sv, suv, svv } };
+				const double r[3]    = { sz, suz, svz };
+				const double d = det3( m );
+				if ( std::fabs( d ) < 1e-12 )
+				{
+					continue; // cells in a line: no plane
+				}
+				double coef[3];
+				for ( int c = 0; c < 3; ++c )
+				{
+					double mc[3][3];
+					for ( int i = 0; i < 3; ++i )
+					{
+						for ( int j = 0; j < 3; ++j )
+						{
+							mc[i][j] = ( j == c ) ? r[i] : m[i][j];
+						}
+					}
+					coef[c] = det3( mc ) / d;
+				}
+				double sum = 0.0;
+				for ( int i = 0; i < k; ++i )
+				{
+					const double e = zz[i] - ( coef[0] + coef[1] * zu[i] + coef[2] * zv[i] );
+					sum += e * e;
+				}
+				best = std::min( best, std::sqrt( sum / ( k - 3 ) ) ); // unbiased: 3 parameters fitted
+			}
+			if ( best < std::numeric_limits<double>::max() )
+			{
+				result[centre] = static_cast<float>( best );
+			}
+		}
+	}
+	return result;
+}
+
+std::vector<unsigned char> Classify( const std::vector<float>& topZ,
+                                     const std::vector<float>& roughness,
+                                     const std::vector<float>& greenness,
+                                     double maxRoughness, double greenLimit,
+                                     size_t& roughCells, size_t& greenCells )
+{
+	roughCells = 0;
+	greenCells = 0;
+	std::vector<unsigned char> mask( topZ.size(), 0 );
+	const bool useGreen = ( greenness.size() == topZ.size() );
+	for ( size_t i = 0; i < topZ.size(); ++i )
+	{
+		if ( isNaN( topZ[i] ) )
+		{
+			continue;
+		}
+		const float rough = roughness[i];
+		if ( !isNaN( rough ) && rough > maxRoughness )
+		{
+			++roughCells;
+			continue;
+		}
+		// green and not quite flat: tree canopy rather than a green roof
+		if ( useGreen && !isNaN( greenness[i] ) && greenness[i] > greenLimit
+		     && !isNaN( rough ) && rough > maxRoughness * 0.5 )
+		{
+			++greenCells;
+			continue;
+		}
+		mask[i] = 1;
+	}
+	return mask;
+}
+
+std::vector<double> GroundBeside( const std::vector<int>& labels, const std::vector<float>& lowZ,
+                                  int cols, int rows, int radius, int labelCount )
+{
+	// grow every building outwards together, each cell remembering the nearest building
+	std::vector<int>           owner( labels.size(), 0 );
+	std::vector<unsigned char> dist( labels.size(), 255 );
+	std::vector<size_t>        frontier;
+	for ( size_t i = 0; i < labels.size(); ++i )
+	{
+		if ( labels[i] != 0 )
+		{
+			owner[i] = labels[i];
+			dist[i]  = 0;
+			frontier.push_back( i );
+		}
+	}
+
+	std::vector<std::vector<float>> samples( labelCount + 1 );
+	for ( int step = 1; step <= radius && !frontier.empty(); ++step )
+	{
+		std::vector<size_t> next;
+		for ( size_t i : frontier )
+		{
+			const int x = static_cast<int>( i % cols );
+			const int y = static_cast<int>( i / cols );
+			const int nx[4] = { x - 1, x + 1, x, x };
+			const int ny[4] = { y, y, y - 1, y + 1 };
+			for ( int k = 0; k < 4; ++k )
+			{
+				if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows )
+				{
+					continue;
+				}
+				const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+				if ( dist[j] != 255 )
+				{
+					continue;
+				}
+				dist[j]  = static_cast<unsigned char>( step );
+				owner[j] = owner[i];
+				next.push_back( j );
+				if ( !isNaN( lowZ[j] ) && owner[j] > 0 && owner[j] <= labelCount )
+				{
+					samples[owner[j]].push_back( lowZ[j] );
+				}
+			}
+		}
+		frontier.swap( next );
+	}
+
+	std::vector<double> base( labelCount + 1, std::numeric_limits<double>::quiet_NaN() );
+	for ( int label = 1; label <= labelCount; ++label )
+	{
+		std::vector<float>& s = samples[label];
+		if ( s.empty() )
+		{
+			continue;
+		}
+		const size_t k = s.size() / 5; // 20th percentile: ground, not cars or hedges
+		std::nth_element( s.begin(), s.begin() + static_cast<long>( k ), s.end() );
+		base[label] = s[k];
+	}
+	return base;
+}
+
+namespace
+{
+	//! The traced cell steps as a smooth line through the middle of the cell sides: the edge
+	//! as it was scanned, with the grid taken out
+	Ring smoothOutline( const Ring& traced, double cs, double metre, int level )
+	{
+		static const int passesFor[4] = { 2, 6, 15, 35 };
+		const double perMetre = std::max( 1.0, metre / cs );
+		const int    rounds   = static_cast<int>( std::min( 800.0, passesFor[std::max( 0, std::min( 3, level ) )] * perMetre * perMetre ) );
+		const double tracedArea = std::fabs( SignedArea( traced ) );
+		const Ring   smoothed   = smoothRing( midpointRing( traced, cs ), rounds );
+		for ( double t : { 0.5 * cs, 0.3 * cs, 0.1 * cs } )
+		{
+			Ring candidate = simplifyRing( smoothed, t );
+			if ( candidate.size() >= 3 && std::fabs( SignedArea( candidate ) ) > 0.6 * tracedArea && !selfIntersects( candidate ) )
+			{
+				candidate = roundCorners( candidate, 1.5 * cs, 3 );
+				return removeCollinear( candidate, cs * 0.01 );
+			}
+		}
+		return removeCollinear( traced, cs * 0.01 );
+	}
+
+	//! Share of the outline's length on edges at 0, 45 or 90 degrees to theta
+	double regularShare( const Ring& ring, double theta, double tolRad )
+	{
+		double total = 0.0, regular = 0.0;
+		for ( size_t i = 0; i < ring.size(); ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % ring.size()];
+			const double length = std::hypot( b.x - a.x, b.y - a.y );
+			if ( length <= 0.0 ) continue;
+			const double diff = std::remainder( std::atan2( b.y - a.y, b.x - a.x ) - theta, PI / 4.0 );
+			total += length;
+			if ( std::fabs( diff ) <= tolRad ) regular += length;
+		}
+		return ( total > 0.0 ) ? regular / total : 0.0;
+	}
+}
+
+std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
+                               const std::vector<float>&         topZ,
+                               int cols, int rows, double originX, double originY,
+                               const Params& params,
+                               std::vector<int>& labels,
+                               Stats& stats,
+                               const std::vector<unsigned char>& seen,
+                               const std::vector<float>& tallAbove )
+{
+	stats = Stats();
+	std::vector<Building> buildings;
+	labels.assign( occupancy.size(), 0 );
+	if ( cols < 2 || rows < 2 || occupancy.size() != static_cast<size_t>( cols ) * rows )
+	{
+		return buildings;
+	}
+
+	const double cs        = params.cellSize;
+	const double cellArea  = cs * cs;
+	const size_t minCells  = static_cast<size_t>( std::ceil( params.minArea / cellArea ) );
+	const size_t holeCells = static_cast<size_t>( std::ceil( params.holeArea / cellArea ) );
+
+	// ---- 1. clean the mask ----
+	std::vector<unsigned char> mask = occupancy;
+	for ( unsigned char v : mask )
+	{
+		stats.occupied += v ? 1 : 0;
+	}
+	const bool   useSeen     = ( params.unseenFillArea > 0.0 && seen.size() == mask.size() );
+	const size_t unseenCells = useSeen ? static_cast<size_t>( std::ceil( params.unseenFillArea / cellArea ) ) : 0;
+	for ( int i = 0; i < params.closeCells; ++i ) dilate( mask, cols, rows );
+	for ( int i = 0; i < params.closeCells; ++i ) erode( mask, cols, rows );
+	std::vector<unsigned char> filledCells; // cells filled as the inside of a walls-only building
+	std::vector<float>         fillHeight;  // and the height of the walls around them
+	if ( useSeen )
+	{
+		// buildings seen only as walls: fill their unseen insides, so the opening below treats
+		// them as solid buildings instead of thin wall lines. Leaks narrower than about a
+		// metre into an unseen yard are cut first.
+		const double metre  = ( params.unit > 0.0 ) ? params.unit : 1.0;
+		const int    throat = std::max( 1, static_cast<int>( std::lround( metre / cs ) ) );
+		stats.wallEnclosed += fillWalledInsides( mask, seen, topZ, cols, rows, std::max<size_t>( minCells, 1 ), unseenCells, throat, 0.75, filledCells, fillHeight,
+		                                         tallAbove.size() == mask.size() ? tallAbove : std::vector<float>(), params.minWallHeight, params.fillYards );
+		if ( stats.wallEnclosed > 0 )
+		{
+			// such a building's walls have gateways and open shop fronts up to a few metres wide:
+			// close them. Only the filled inside and the walls within 3 m of it are grown, so a
+			// fence or a cable running on from a corner is not thickened and nothing nearby is
+			// pulled in.
+			const int radius = std::max( params.closeCells, static_cast<int>( std::lround( 2.0 * metre / cs ) ) );
+			const int reach  = static_cast<int>( std::lround( 3.0 * metre / cs ) );
+			std::vector<unsigned char> walls( filledCells );
+			std::vector<size_t>        frontier;
+			for ( size_t i = 0; i < mask.size(); ++i )
+			{
+				if ( walls[i] ) frontier.push_back( i );
+			}
+			for ( int depth = 0; depth < reach && !frontier.empty(); ++depth )
+			{
+				std::vector<size_t> next;
+				for ( size_t i : frontier )
+				{
+					const int x = static_cast<int>( i % cols );
+					const int y = static_cast<int>( i / cols );
+					const int nx[4] = { x - 1, x + 1, x, x };
+					const int ny[4] = { y, y, y - 1, y + 1 };
+					for ( int k = 0; k < 4; ++k )
+					{
+						if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+						const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+						if ( mask[j] && !walls[j] )
+						{
+							walls[j] = 1;
+							next.push_back( j );
+						}
+					}
+				}
+				frontier.swap( next );
+			}
+			for ( int i = 0; i < radius; ++i ) dilate( walls, cols, rows );
+			for ( int i = 0; i < radius; ++i ) erode( walls, cols, rows );
+			for ( size_t i = 0; i < mask.size(); ++i )
+			{
+				if ( walls[i] ) mask[i] = 1;
+			}
+		}
+	}
+	size_t courtyards = 0;
+	{
+		const double metre = ( params.unit > 0.0 ) ? params.unit : 1.0;
+		const int    halfWidth = useSeen ? std::max( 1, static_cast<int>( std::lround( 1.5 * metre / cs ) ) ) : 0; // courtyards are at least 3 m wide
+		fillSmallHoles( mask, cols, rows, holeCells, courtyards, useSeen ? &seen : nullptr, unseenCells, &stats.wallEnclosed, halfWidth );
+	}
+	for ( int i = 0; i < params.openCells; ++i ) erode( mask, cols, rows );
+	for ( int i = 0; i < params.openCells; ++i ) dilate( mask, cols, rows );
+	for ( unsigned char v : mask )
+	{
+		stats.afterCleanup += v ? 1 : 0;
+	}
+
+	// ---- 2. separate buildings ----
+	int count = 0;
+	const bool split = params.splitByHeight && topZ.size() == mask.size();
+	if ( split )
+	{
+		// cells added by the cleaning have no height yet: borrow the neighbours'
+		std::vector<float>  height( mask.size(), std::numeric_limits<float>::quiet_NaN() );
+		std::vector<size_t> frontier;
+		for ( size_t i = 0; i < mask.size(); ++i )
+		{
+			if ( mask[i] && !isNaN( topZ[i] ) )
+			{
+				height[i] = topZ[i];
+				frontier.push_back( i );
+			}
+		}
+		while ( !frontier.empty() )
+		{
+			std::vector<size_t> next;
+			for ( size_t i : frontier )
+			{
+				const int x = static_cast<int>( i % cols );
+				const int y = static_cast<int>( i / cols );
+				const int nx[4] = { x - 1, x + 1, x, x };
+				const int ny[4] = { y, y, y - 1, y + 1 };
+				for ( int k = 0; k < 4; ++k )
+				{
+					if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows )
+					{
+						continue;
+					}
+					const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+					if ( mask[j] && isNaN( height[j] ) )
+					{
+						height[j] = height[i];
+						next.push_back( j );
+					}
+				}
+			}
+			frontier.swap( next );
+		}
+		// the filled inside of a walls-only building takes the height of its walls, so it stays
+		// with its own walls and splits from a neighbour at another height
+		if ( !filledCells.empty() )
+		{
+			for ( size_t i = 0; i < mask.size(); ++i )
+			{
+				if ( filledCells[i] ) height[i] = fillHeight[i];
+			}
+		}
+
+		const float step = static_cast<float>( params.heightStep );
+		count = labelParts( mask, cols, rows,
+		                    [&]( size_t a, size_t b )
+		                    {
+			                    return isNaN( height[a] ) || isNaN( height[b] ) || std::fabs( height[a] - height[b] ) <= step;
+		                    },
+		                    labels );
+		stats.segments = static_cast<size_t>( count );
+		// thin parts (at most about 3 m thick) join the building they touch most
+		const double metreUnits = ( params.unit > 0.0 ) ? params.unit : 1.0;
+		const int thinCells = std::max( 1, static_cast<int>( std::lround( 1.5 * metreUnits / cs ) ) );
+		const bool groundGrid = params.ground && params.ground->size() == mask.size();
+		stats.merged   = mergeParts( labels, count, mask, cols, rows, minCells, thinCells, &height, 1.0 * metreUnits,
+		                             groundGrid ? params.ground : nullptr, 2.5 * metreUnits );
+	}
+	else
+	{
+		count = labelParts( mask, cols, rows, []( size_t, size_t ) { return true; }, labels );
+		stats.segments = static_cast<size_t>( count );
+	}
+
+	// ---- 3. drop small parts, renumber the rest 1..n ----
+	std::vector<size_t> cells( count + 1, 0 );
+	for ( int v : labels )
+	{
+		if ( v != 0 ) ++cells[v];
+	}
+	std::vector<int> renumber( count + 1, 0 );
+	int kept = 0;
+	for ( int a = 1; a <= count; ++a )
+	{
+		if ( cells[a] >= minCells )
+		{
+			renumber[a] = ++kept;
+		}
+		else
+		{
+			++stats.tooSmall;
+		}
+	}
+	for ( int& v : labels )
+	{
+		v = ( v != 0 ) ? renumber[v] : 0;
+	}
+
+	// bounding box of each building, to trace it in a small window
+	std::vector<int> bx0( kept + 1, cols ), by0( kept + 1, rows ), bx1( kept + 1, -1 ), by1( kept + 1, -1 );
+	std::vector<size_t> keptCells( kept + 1, 0 ), filledOf( kept + 1, 0 );
+	for ( int y = 0; y < rows; ++y )
+	{
+		for ( int x = 0; x < cols; ++x )
+		{
+			const size_t i = static_cast<size_t>( y ) * cols + x;
+			const int    v = labels[i];
+			if ( v == 0 ) continue;
+			bx0[v] = std::min( bx0[v], x ); bx1[v] = std::max( bx1[v], x );
+			by0[v] = std::min( by0[v], y ); by1[v] = std::max( by1[v], y );
+			++keptCells[v];
+			if ( !filledCells.empty() && filledCells[i] ) ++filledOf[v];
+		}
+	}
+
+	// ---- 4. trace, simplify, square ----
+	const double metre   = ( params.unit > 0.0 ) ? params.unit : 1.0;
+	// never finer than these distances in metres, whatever the grid: a 0.25 m grid on a dense
+	// scan must not keep 1-2 m zigzags as if they were real corners
+	const double tol     = ( params.simplify > 0.0 ) ? params.simplify : std::max( 1.5 * cs, 0.6 * metre );
+	const double tolRad  = params.squareTolDeg * PI / 180.0;
+	const double minJog  = std::max( 3.0 * cs, 2.0 * metre ); // steps in a wall shorter than this are jogs, not corners
+	// off-axis pieces are staircase left-overs: try dropping longer ones first,
+	// then shorter ones if that pulls the outline too far from what was traced
+	const double slants[2] = { std::max( 6.0 * cs, 2.5 * metre ), minJog };
+	// right angles: every edge snapped to one of the two main directions (all corners 90 degrees);
+	// if that is not faithful, the gentler squaring (only edges close to the main directions)
+	const double strictRad = PI / 4.0 - 1e-6;
+	auto square = [&]( Ring& ring, double theta )
+	{
+		for ( double t : { params.rightAngles ? strictRad : tolRad, tolRad } )
+		{
+			for ( double slant : slants )
+			{
+				if ( squareRing( ring, theta, t, std::max( 0.75 * metre, std::min( 2.0 * cs + tol, 1.25 * metre ) ), minJog, slant ) )
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	// right angles, last resort: a rectangle with the outline's orientation, its sides placed
+	// past 95% of the boundary points (so a few ragged bits do not push them out) and then
+	// scaled to the traced area. Only when the outline fills its rectangle well.
+	auto rectangleFallback = [&]( const Ring& traced, Ring& ring ) -> bool
+	{
+		Ring   rectangle;
+		double length = 0.0, width = 0.0;
+		const double rectArea   = minimumRectangle( traced, rectangle, length, width );
+		const double tracedArea = std::fabs( SignedArea( traced ) );
+		if ( rectArea <= 0.0 || tracedArea < 0.8 * rectArea )
+		{
+			return false;
+		}
+		// orientation of the rectangle's long side
+		const double ux0 = rectangle[1].x - rectangle[0].x, uy0 = rectangle[1].y - rectangle[0].y;
+		const double len = std::hypot( ux0, uy0 );
+		if ( len <= 0.0 )
+		{
+			return false;
+		}
+		const double ux = ux0 / len, uy = uy0 / len;
+		std::vector<double> us, vs;
+		for ( const Point& p : midpointRing( traced, cs ) )
+		{
+			us.push_back( p.x * ux + p.y * uy );
+			vs.push_back( -p.x * uy + p.y * ux );
+		}
+		std::sort( us.begin(), us.end() );
+		std::sort( vs.begin(), vs.end() );
+		const size_t lo = static_cast<size_t>( 0.05 * ( us.size() - 1 ) );
+		const size_t hi = static_cast<size_t>( 0.95 * ( us.size() - 1 ) );
+		double u0 = us[lo], u1 = us[hi], v0 = vs[lo], v1 = vs[hi];
+		const double area = ( u1 - u0 ) * ( v1 - v0 );
+		if ( area <= 0.0 )
+		{
+			return false;
+		}
+		// same area as the traced outline, same centre
+		const double k  = std::sqrt( tracedArea / area );
+		const double cu = ( u0 + u1 ) / 2.0, cv = ( v0 + v1 ) / 2.0;
+		u0 = cu + ( u0 - cu ) * k; u1 = cu + ( u1 - cu ) * k;
+		v0 = cv + ( v0 - cv ) * k; v1 = cv + ( v1 - cv ) * k;
+		auto at = [&]( double u, double v ) { return Point{ u * ux - v * uy, u * uy + v * ux }; };
+		ring = { at( u0, v0 ), at( u1, v0 ), at( u1, v1 ), at( u0, v1 ) };
+		if ( SignedArea( ring ) < 0.0 )
+		{
+			std::reverse( ring.begin(), ring.end() );
+		}
+		return true;
+	};
+	size_t lastSimplified = 0; // corners after Douglas-Peucker, for the report
+	// perimeter^2 / (4 pi area): 1 for a circle, 1.27 for a square. Trees and bushes come out
+	// round; a building is never rounder than a square.
+	auto compactness = []( const Ring& ring )
+	{
+		const double area = std::fabs( SignedArea( ring ) );
+		const double perimeter = ringLength( ring );
+		return ( area > 0.0 ) ? perimeter * perimeter / ( 4.0 * PI * area ) : 0.0;
+	};
+	double lastRoundness = 0.0;
+	// edges 1-3: turn the traced cell steps into straight lines, curves, or leave them
+	const double straightTol = ( params.simplify > 0.0 ) ? params.simplify : std::max( 0.8 * cs, 0.5 * metre );
+	auto shape = [&]( const Ring& traced, bool isOuter, double& theta, bool& squared ) -> Ring
+	{
+		squared = false;
+		if ( params.edges == 3 )
+		{
+			return removeCollinear( traced, cs * 0.01 );
+		}
+		const double tracedArea = std::fabs( SignedArea( traced ) );
+		const Ring   middle     = midpointRing( traced, cs );
+
+		// iron out the ragged edges (sparse points at the edge of a roof, wall or tree),
+		// less and less if it would change the shape too much
+		static const int passesFor[4] = { 0, 6, 15, 35 };
+		const int level = std::max( 0, std::min( 3, params.smoothing ) );
+		Ring result;
+		for ( int l = level; l >= 0 && result.empty(); --l )
+		{
+			// the same smoothing in metres on any grid: finer cells need more rounds
+			const double perMetre = std::max( 1.0, metre / cs );
+			const int    rounds   = static_cast<int>( std::min( 800.0, passesFor[l] * perMetre * perMetre ) );
+			const Ring smoothed = smoothRing( middle, rounds );
+			const double base   = ( params.edges == 0 ) ? tol : ( params.edges == 2 ? 0.5 * cs : straightTol );
+			for ( double t : { base, 0.5 * cs, 0.3 * cs } )
+			{
+				Ring candidate = simplifyRing( smoothed, t );
+				const double area = std::fabs( SignedArea( candidate ) );
+				if ( candidate.size() >= 3 && area > 0.6 * tracedArea && !selfIntersects( candidate ) )
+				{
+					result = candidate;
+					break;
+				}
+			}
+		}
+		if ( result.empty() )
+		{
+			return removeCollinear( traced, cs * 0.01 ); // too thin to straighten safely
+		}
+
+		if ( isOuter )
+		{
+			theta = mainDirection( result );
+
+			// long thin shapes (walls, fences, hedge rows) become one straight rectangle
+			if ( params.square )
+			{
+				Ring   rectangle;
+				double length = 0.0, width = 0.0;
+				const double rectArea = minimumRectangle( traced, rectangle, length, width );
+				const double elongation = ( width > 0.0 ) ? length / width : 0.0;
+				if ( rectArea > 0.0 && ( ( elongation >= 5.0 && tracedArea >= 0.6 * rectArea )
+				                         || ( elongation >= 8.0 && tracedArea >= 0.45 * rectArea ) ) )
+				{
+					squared = true;
+					return rectangle;
+				}
+			}
+		}
+		lastSimplified = result.size();
+		lastRoundness  = compactness( result );
+		// square corners where the shape is square (buildings, walls)
+		if ( params.square && ( params.edges == 0 || rectilinearShare( result, theta, tolRad ) >= params.squareShare ) )
+		{
+			squared = square( result, theta );
+			if ( !squared && params.rightAngles && isOuter )
+			{
+				squared = rectangleFallback( traced, result );
+			}
+			result  = removeCollinear( result, cs * 0.05 );
+		}
+		// smooth: everything else gets rounded corners (trees, bushes)
+		if ( params.edges == 2 && !squared )
+		{
+			result = roundCorners( result, 1.5 * cs, 3 );
+			result = removeCollinear( result, cs * 0.01 );
+		}
+		return result;
+	};
+
+	for ( int label = 1; label <= kept; ++label )
+	{
+		std::vector<Ring> rings = traceLabel( labels, cols, rows, label, bx0[label], by0[label], bx1[label], by1[label],
+		                                      originX, originY, cs );
+		if ( rings.empty() )
+		{
+			continue;
+		}
+
+		Building b;
+		b.label = label;
+		b.cells = keptCells[label];
+
+		// the outline is the counter-clockwise ring with the largest area
+		size_t outerIndex = rings.size();
+		double outerArea  = 0.0;
+		for ( size_t i = 0; i < rings.size(); ++i )
+		{
+			const double a = SignedArea( rings[i] );
+			if ( a > outerArea )
+			{
+				outerArea  = a;
+				outerIndex = i;
+			}
+		}
+		if ( outerIndex == rings.size() )
+		{
+			continue;
+		}
+
+		double theta = 0.0;
+		Ring   outer;
+		if ( params.edges == 0 && params.smoothing == 0 )
+		{
+			outer = simplifyRing( rings[outerIndex], tol );
+			theta = mainDirection( outer );
+			lastSimplified = outer.size();
+			lastRoundness  = compactness( outer );
+			if ( params.square )
+			{
+				b.squared = square( outer, theta );
+				if ( !b.squared && params.rightAngles )
+				{
+					b.squared = rectangleFallback( rings[outerIndex], outer );
+				}
+				outer     = removeCollinear( outer, cs * 0.05 );
+			}
+		}
+		else
+		{
+			lastSimplified = 0;
+			lastRoundness  = 0.0;
+			outer = shape( rings[outerIndex], true, theta, b.squared );
+		}
+		// buildings: when the result still has slanted corners, the best-fitting rectangle if it fits
+		b.rightAngled = allRightAngles( outer, 3.0 );
+		// a tree or a bush is round, however ragged its edge: its outline measures under 1.15, or
+		// its convex hull (the ragged edge taken out) under 1.08. A square measures 1.27; a
+		// building with cut-off corners comes down to about 1.2 (outline) and 1.1 (hull).
+		const double hullRoundness = compactness( convexHull( rings[outerIndex] ) );
+		const bool roundish = ( lastRoundness > 0.0 && lastRoundness < 1.15 ) || ( hullRoundness > 0.0 && hullRoundness < 1.08 );
+		std::vector<Ring> regular; // the regularised rings (outer first), when they were made
+		if ( roundish && params.rightAngles && params.edges == 0 )
+		{
+			b.rightAngled = false;
+			b.squared     = false;
+		}
+		else if ( params.rightAngles && params.square )
+		{
+			// the building's cells on a metre grid turned to its main direction: bumps go, every
+			// corner is square (or a 45 degree chamfer), whatever the traced outline looked like
+			const double rawArea = std::fabs( SignedArea( rings[outerIndex] ) );
+			regular = regularize( labels, cols, label, bx0[label], by0[label], bx1[label], by1[label],
+			                      originX, originY, cs, theta, std::max( metre, cs ), metre, params.holeArea );
+			if ( !regular.empty() )
+			{
+				const double area = std::fabs( SignedArea( regular.front() ) );
+				if ( area < 0.7 * rawArea || area > 1.3 * rawArea || selfIntersects( regular.front() ) )
+				{
+					regular.clear();
+				}
+			}
+			// a building: nearly all of the regular outline runs square to its main direction (or
+			// on a 45 degree chamfer), and it is not a maze of jogs
+			const bool regularIsBuilding = !regular.empty()
+			                               && regularShare( regular.front(), theta, 3.0 * PI / 180.0 ) >= 0.85
+			                               && regular.front().size() <= 40;
+			if ( params.edges == 0 )
+			{
+				if ( !regular.empty() )
+				{
+					outer         = regular.front();
+					b.squared     = true;
+					b.rightAngled = regularIsBuilding;
+				}
+				else if ( !b.rightAngled )
+				{
+					Ring rectangle;
+					if ( rectangleFallback( rings[outerIndex], rectangle ) )
+					{
+						outer         = rectangle;
+						b.squared     = true;
+						b.rightAngled = true;
+					}
+				}
+			}
+			else
+			{
+				// the styled line stays the outline; the regular one comes alongside when it is a building
+				if ( !regularIsBuilding )
+				{
+					regular.clear();
+				}
+			}
+			if ( !regular.empty() )
+			{
+				b.regular = regular.front();
+			}
+		}
+		b.outer             = outer;
+		b.smooth            = smoothOutline( rings[outerIndex], cs, metre, std::max( 1, params.smoothing ) );
+		b.rawCorners        = rings[outerIndex].size();
+		b.simplifiedCorners = lastSimplified ? lastSimplified : outer.size();
+		b.rawArea           = std::fabs( SignedArea( rings[outerIndex] ) );
+		b.wallsOnlyShare    = keptCells[static_cast<size_t>( b.label )] > 0
+		                          ? static_cast<double>( filledOf[static_cast<size_t>( b.label )] ) / keptCells[static_cast<size_t>( b.label )] : 0.0;
+
+		double holesArea = 0.0;
+		if ( !regular.empty() && params.edges == 0 )
+		{
+			for ( size_t i = 1; i < regular.size(); ++i )
+			{
+				holesArea += std::fabs( SignedArea( regular[i] ) );
+				b.holes.push_back( regular[i] );
+				++stats.courtyards;
+			}
+			rings.clear(); // the holes came with the regular outline
+		}
+		for ( size_t i = 0; i < rings.size(); ++i )
+		{
+			if ( i == outerIndex )
+			{
+				continue;
+			}
+			const double a = -SignedArea( rings[i] );
+			if ( a < params.holeArea )
+			{
+				continue; // a pinhole left after the cleaning
+			}
+			Ring hole;
+			if ( params.edges == 0 && params.smoothing == 0 )
+			{
+				hole = simplifyRing( rings[i], tol );
+				if ( params.square )
+				{
+					square( hole, theta );
+					hole = removeCollinear( hole, cs * 0.05 );
+				}
+			}
+			else
+			{
+				bool holeSquared = false;
+				hole = shape( rings[i], false, theta, holeSquared );
+			}
+			holesArea += std::fabs( SignedArea( hole ) );
+			b.holes.push_back( hole );
+			++stats.courtyards;
+		}
+
+		b.area      = std::fabs( SignedArea( b.outer ) ) - holesArea;
+		b.perimeter = ringLength( b.outer );
+		buildings.push_back( std::move( b ) );
+	}
+
+	return buildings;
+}
+
+// eaves (Envelope): a wall reaches down to within 2 m of the ground; the wall line is looked for up
+// to 2 m inside the outermost line, along at least 35% of the side, and what lies outside it may
+// have at most 30% wall-reaching cells (tested on Sample-Layout against the boss's outlines)
+static const double kEaveLow = 2.0, kEaveReach = 2.0, kEaveShare = 0.35, kEaveOuterLow = 0.3;
+
+Ring Envelope( const std::vector<int>& labels, int label,
+               const std::vector<float>& topAbove, const std::vector<unsigned char>& groundSeen,
+               int cols, int rows, double originX, double originY, double cs,
+               double unit, double minHeight, double* buildingHeight, const std::vector<float>* lowAbove, bool wallsOnly )
+{
+	const size_t n = static_cast<size_t>( cols ) * rows;
+	if ( lowAbove && lowAbove->size() != n ) lowAbove = nullptr;
+	if ( labels.size() != n || topAbove.size() != n || cs <= 0.0 )
+	{
+		return Ring();
+	}
+	const double metre  = ( unit > 0.0 ) ? unit : 1.0;
+	const int    reach  = std::max( 1, static_cast<int>( std::lround( metre / cs ) ) ); // 1 m in cells
+
+	// the building's window, with room around it
+	int x0 = cols, y0 = rows, x1 = -1, y1 = -1;
+	for ( int y = 0; y < rows; ++y )
+	{
+		for ( int x = 0; x < cols; ++x )
+		{
+			if ( labels[static_cast<size_t>( y ) * cols + x] == label )
+			{
+				x0 = std::min( x0, x ); x1 = std::max( x1, x );
+				y0 = std::min( y0, y ); y1 = std::max( y1, y );
+			}
+		}
+	}
+	if ( x1 < 0 )
+	{
+		return Ring();
+	}
+	const int pad = 3 * reach + 2;
+	x0 = std::max( 0, x0 - pad ); y0 = std::max( 0, y0 - pad );
+	x1 = std::min( cols - 1, x1 + pad ); y1 = std::min( rows - 1, y1 + pad );
+	const int w = x1 - x0 + 1, h = y1 - y0 + 1;
+	const size_t m = static_cast<size_t>( w ) * h;
+	auto global = [&]( int lx, int ly ) { return static_cast<size_t>( y0 + ly ) * cols + ( x0 + lx ); };
+
+	std::vector<unsigned char> core( m, 0 );
+	for ( int ly = 0; ly < h; ++ly )
+		for ( int lx = 0; lx < w; ++lx )
+			core[static_cast<size_t>( ly ) * w + lx] = ( labels[global( lx, ly )] == label ) ? 1 : 0;
+	std::vector<unsigned char> near( core );
+	for ( int i = 0; i < reach; ++i ) dilate( near, w, h ); // the wall faces, just outside the cells
+
+	// the building's height: its top points, leaving out masts and antennas
+	std::vector<float> tops;
+	for ( int ly = 0; ly < h; ++ly )
+		for ( int lx = 0; lx < w; ++lx )
+		{
+			const float v = topAbove[global( lx, ly )];
+			if ( near[static_cast<size_t>( ly ) * w + lx] && !isNaN( v ) ) tops.push_back( v );
+		}
+	if ( tops.size() < 20 )
+	{
+		return Ring();
+	}
+	const size_t k = static_cast<size_t>( 0.98 * ( tops.size() - 1 ) );
+	std::nth_element( tops.begin(), tops.begin() + static_cast<long>( k ), tops.end() );
+	const double H = tops[k];
+	if ( buildingHeight ) *buildingHeight = H;
+	const double threshold = std::max( minHeight, 0.5 * H );
+
+	// the upper walls and the roof
+	std::vector<unsigned char> up( m, 0 );
+	for ( int ly = 0; ly < h; ++ly )
+		for ( int lx = 0; lx < w; ++lx )
+		{
+			const size_t i = static_cast<size_t>( ly ) * w + lx;
+			const float  v = topAbove[global( lx, ly )];
+			up[i] = ( near[i] && !isNaN( v ) && v >= threshold ) ? 1 : 0;
+		}
+	// wall pieces joined; poles and single tree tops dropped
+	std::vector<unsigned char> joined( up );
+	for ( int i = 0; i < reach; ++i ) dilate( joined, w, h );
+	for ( int i = 0; i < reach; ++i ) erode( joined, w, h );
+	std::vector<int> parts;
+	const int count = labelParts( joined, w, h, []( size_t, size_t ) { return true; }, parts );
+	if ( count == 0 )
+	{
+		return Ring();
+	}
+	std::vector<size_t> sizes( count + 1, 0 );
+	for ( int p : parts ) if ( p ) ++sizes[p];
+	const size_t largest = *std::max_element( sizes.begin() + 1, sizes.end() );
+	const size_t keepMin = std::max( static_cast<size_t>( std::ceil( 8.0 * metre * metre / ( cs * cs ) ) ), largest / 10 );
+	std::vector<unsigned char> keep( m, 0 );
+	for ( size_t i = 0; i < m; ++i )
+	{
+		// the building itself (filled inside included), and its upper walls where they belong to a
+		// part that matters
+		keep[i] = ( core[i] || ( parts[i] && sizes[parts[i]] >= keepMin && up[i] ) ) ? 1 : 0;
+	}
+	// a building seen only as walls: poles, lamp arms and trees standing against it (or joined to its cells)
+	// are thin; what is under 2 m wide is taken off before the outline is drawn round it - its corners would
+	// pull the envelope out over the street (the TSS indoor/outdoor scan). A wing of the building is wider.
+	// The thin pieces taken off are small (a pole, a lamp arm, a tree's edge: a few square metres) and stick out
+	// more than 1.5 m: a corner of the building that is not square to the grid also escapes the (square) opening,
+	// but only by a metre or so, and stays - as do the long walls of a wing that was not filled in.
+	if ( wallsOnly )
+	{
+		std::vector<unsigned char> opened( keep );
+		for ( int i = 0; i < reach; ++i ) erode( opened, w, h );
+		for ( int i = 0; i < reach; ++i ) dilate( opened, w, h );
+		std::vector<unsigned char> around( opened ); // within 1.5 m of what the opening kept
+		const int aroundCells = std::max( reach + 1, static_cast<int>( std::lround( 1.5 * metre / cs ) ) );
+		for ( int i = 0; i < aroundCells; ++i ) dilate( around, w, h );
+		std::vector<unsigned char> thin( m, 0 );
+		for ( size_t i = 0; i < m; ++i ) thin[i] = ( keep[i] && !opened[i] ) ? 1 : 0;
+		std::vector<int> pieces;
+		const int pieceCount = labelParts( thin, w, h, []( size_t, size_t ) { return true; }, pieces );
+		std::vector<size_t> pieceSize( static_cast<size_t>( pieceCount ) + 1, 0 );
+		std::vector<unsigned char> farOut( static_cast<size_t>( pieceCount ) + 1, 0 );
+		for ( size_t i = 0; i < m; ++i )
+		{
+			if ( !pieces[i] ) continue;
+			++pieceSize[static_cast<size_t>( pieces[i] )];
+			if ( !around[i] ) farOut[static_cast<size_t>( pieces[i] )] = 1;
+		}
+		const size_t small = static_cast<size_t>( std::ceil( 6.0 * metre * metre / ( cs * cs ) ) );
+		for ( size_t i = 0; i < m; ++i )
+		{
+			if ( pieces[i] && pieceSize[static_cast<size_t>( pieces[i] )] < small && farOut[static_cast<size_t>( pieces[i] )] ) keep[i] = 0;
+		}
+	}
+	Ring corners;
+	for ( int ly = 0; ly < h; ++ly )
+		for ( int lx = 0; lx < w; ++lx )
+		{
+			if ( !keep[static_cast<size_t>( ly ) * w + lx] ) continue;
+			const double cx = originX + ( x0 + lx ) * cs, cy = originY + ( y0 + ly ) * cs;
+			corners.push_back( { cx, cy } );           corners.push_back( { cx + cs, cy } );
+			corners.push_back( { cx, cy + cs } );      corners.push_back( { cx + cs, cy + cs } );
+		}
+	if ( corners.size() < 12 )
+	{
+		return Ring();
+	}
+	Ring hull = convexHull( corners );
+	if ( hull.size() < 3 )
+	{
+		return Ring();
+	}
+
+	// overhangs, canopies and steps stick out square to the walls in short pieces, while a wall
+	// runs along most of its side. Along each of the building's four main directions the envelope
+	// stops at the outermost line that is occupied along at least 35% of that side. Corners and
+	// diagonal sides still come from the envelope itself.
+	{
+		Ring   rectangle;
+		double length = 0.0, width = 0.0;
+		if ( minimumRectangle( hull, rectangle, length, width ) > 0.0 && rectangle.size() == 4 )
+		{
+			const double ux0 = rectangle[1].x - rectangle[0].x, uy0 = rectangle[1].y - rectangle[0].y;
+			const double len = std::hypot( ux0, uy0 );
+			if ( len > 0.0 )
+			{
+				const double ux = ux0 / len, uy = uy0 / len;
+				const double dirs[4][2] = { { ux, uy }, { -ux, -uy }, { -uy, ux }, { uy, -ux } };
+				for ( const auto& d : dirs )
+				{
+					// every kept cell: how far out along d, and where along the side
+					const double ax = -d[1], ay = d[0];
+					double dmin = std::numeric_limits<double>::max(), dmax = -dmin, amin = dmin, amax = -dmin;
+					std::vector<std::pair<double, double>> cellsDA;
+					for ( int ly = 0; ly < h; ++ly )
+						for ( int lx = 0; lx < w; ++lx )
+						{
+							if ( !keep[static_cast<size_t>( ly ) * w + lx] ) continue;
+							const double cx = originX + ( x0 + lx + 0.5 ) * cs, cy = originY + ( y0 + ly + 0.5 ) * cs;
+							const double dd = cx * d[0] + cy * d[1], aa = cx * ax + cy * ay;
+							cellsDA.emplace_back( dd, aa );
+							dmin = std::min( dmin, dd ); dmax = std::max( dmax, dd );
+							amin = std::min( amin, aa ); amax = std::max( amax, aa );
+						}
+					const int depthBins = static_cast<int>( ( dmax - dmin ) / cs ) + 1;
+					const int alongBins = static_cast<int>( ( amax - amin ) / cs ) + 1;
+					if ( depthBins < 4 || alongBins < 4 ) continue;
+					// occupancy along the side, for each depth, looking inwards from the outermost
+					std::vector<std::vector<unsigned char>> occupied( static_cast<size_t>( depthBins ) );
+					for ( const auto& c : cellsDA )
+					{
+						const int db = std::min( depthBins - 1, static_cast<int>( ( dmax - c.first ) / cs ) );
+						if ( occupied[db].empty() ) occupied[db].assign( static_cast<size_t>( alongBins ), 0 );
+						occupied[db][std::min( alongBins - 1, static_cast<int>( ( c.second - amin ) / cs ) )] = 1;
+					}
+					// a wall 2 cells thick counts as one line: the depth and the one inside it together
+					int wallBin = -1;
+					for ( int db = 0; db < depthBins && wallBin < 0; ++db )
+					{
+						size_t along = 0;
+						for ( int ab = 0; ab < alongBins; ++ab )
+						{
+							const bool here = !occupied[db].empty() && occupied[db][ab];
+							const bool next = db + 1 < depthBins && !occupied[db + 1].empty() && occupied[db + 1][ab];
+							along += ( here || next ) ? 1 : 0;
+						}
+						if ( along >= 0.35 * alongBins ) wallBin = db;
+					}
+					if ( wallBin < 0 ) continue;
+					// eaves: the roof reaches past the walls all along a side, so its line is occupied
+					// along the whole side too. A wall reaches down to near the ground, an eave does not:
+					// when the lines outside a wall-reaching line within 2 m are roof only, the side
+					// is drawn on the wall
+					if ( lowAbove )
+					{
+						const double reachDown = std::min( kEaveLow * metre, 0.5 * H );
+						std::vector<std::vector<unsigned char>> low( static_cast<size_t>( depthBins ) );
+						std::vector<size_t> perDepth( static_cast<size_t>( depthBins ), 0 ), lowPerDepth( perDepth );
+						for ( int ly = 0; ly < h; ++ly )
+							for ( int lx = 0; lx < w; ++lx )
+							{
+								if ( !keep[static_cast<size_t>( ly ) * w + lx] ) continue;
+								const double cx = originX + ( x0 + lx + 0.5 ) * cs, cy = originY + ( y0 + ly + 0.5 ) * cs;
+								const double dd = cx * d[0] + cy * d[1], aa = cx * ax + cy * ay;
+								const int db = std::min( depthBins - 1, static_cast<int>( ( dmax - dd ) / cs ) );
+								++perDepth[static_cast<size_t>( db )];
+								const float lo = ( *lowAbove )[global( lx, ly )];
+								if ( isNaN( lo ) || lo >= reachDown ) continue;
+								++lowPerDepth[static_cast<size_t>( db )];
+								if ( low[db].empty() ) low[db].assign( static_cast<size_t>( alongBins ), 0 );
+								low[db][std::min( alongBins - 1, static_cast<int>( ( aa - amin ) / cs ) )] = 1;
+							}
+						const int maxIn = static_cast<int>( std::lround( kEaveReach * metre / cs ) );
+						int lowBin = -1;
+						for ( int db = wallBin; db < depthBins && db <= wallBin + maxIn && lowBin < 0; ++db )
+						{
+							size_t along = 0;
+							for ( int ab = 0; ab < alongBins; ++ab )
+							{
+								const bool here = !low[db].empty() && low[db][ab];
+								const bool next = db + 1 < depthBins && !low[db + 1].empty() && low[db + 1][ab];
+								along += ( here || next ) ? 1 : 0;
+							}
+							if ( along >= kEaveShare * alongBins ) lowBin = db;
+						}
+						if ( lowBin > wallBin )
+						{
+							// only when what lies outside really is roof: few low cells there
+							size_t outer = 0, outerLow = 0;
+							for ( int db = wallBin; db < lowBin; ++db ) { outer += perDepth[static_cast<size_t>( db )]; outerLow += lowPerDepth[static_cast<size_t>( db )]; }
+							if ( outer > 0 && outerLow <= kEaveOuterLow * outer ) wallBin = lowBin;
+						}
+					}
+					if ( wallBin <= 0 ) continue; // the outermost line is the wall: nothing sticks out
+					// cut the envelope at the wall line (the outer face of that line of cells)
+					const double limit = dmax - wallBin * cs + 0.5 * cs;
+					Ring clipped;
+					for ( size_t a = 0; a < hull.size(); ++a )
+					{
+						const Point& p = hull[a];
+						const Point& q = hull[( a + 1 ) % hull.size()];
+						const double dp = p.x * d[0] + p.y * d[1] - limit, dq = q.x * d[0] + q.y * d[1] - limit;
+						if ( dp <= 0.0 ) clipped.push_back( p );
+						if ( ( dp < 0.0 && dq > 0.0 ) || ( dp > 0.0 && dq < 0.0 ) )
+						{
+							const double t = dp / ( dp - dq );
+							clipped.push_back( { p.x + t * ( q.x - p.x ), p.y + t * ( q.y - p.y ) } );
+						}
+					}
+					if ( clipped.size() >= 3 ) hull.swap( clipped );
+				}
+			}
+		}
+	}
+
+	// faithful? what the envelope adds to the building must not be open ground
+	std::vector<unsigned char> inside( m, 0 );
+	size_t hullCells = 0;
+	for ( int ly = 0; ly < h; ++ly )
+		for ( int lx = 0; lx < w; ++lx )
+		{
+			const Point c{ originX + ( x0 + lx + 0.5 ) * cs, originY + ( y0 + ly + 0.5 ) * cs };
+			bool in = false; // even-odd rule
+			for ( size_t a = 0, b = hull.size() - 1; a < hull.size(); b = a++ )
+			{
+				if ( ( hull[a].y > c.y ) != ( hull[b].y > c.y )
+				     && c.x < ( hull[b].x - hull[a].x ) * ( c.y - hull[a].y ) / ( hull[b].y - hull[a].y ) + hull[a].x )
+					in = !in;
+			}
+			inside[static_cast<size_t>( ly ) * w + lx] = in ? 1 : 0;
+			hullCells += in ? 1 : 0;
+		}
+	std::vector<unsigned char> building( m, 0 );
+	for ( size_t i = 0; i < m; ++i ) building[i] = ( core[i] || keep[i] ) ? 1 : 0;
+	dilate( building, w, h ); dilate( building, w, h );
+	size_t openAdded = 0;
+	if ( groundSeen.size() == n )
+	{
+		for ( int ly = 0; ly < h; ++ly )
+			for ( int lx = 0; lx < w; ++lx )
+			{
+				const size_t i = static_cast<size_t>( ly ) * w + lx;
+				if ( !inside[i] || building[i] ) continue;
+				int seenAround = 0; // ground clearly seen: a few ground cells in the 3 x 3
+				for ( int dy = -1; dy <= 1; ++dy )
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int gx = x0 + lx + dx, gy = y0 + ly + dy;
+						if ( gx >= 0 && gy >= 0 && gx < cols && gy < rows && groundSeen[static_cast<size_t>( gy ) * cols + gx] ) ++seenAround;
+					}
+				if ( seenAround >= 4 ) ++openAdded;
+			}
+	}
+	if ( hullCells == 0 || openAdded > 0.05 * hullCells )
+	{
+		return Ring();
+	}
+	Ring ring = removeCollinear( simplifyRing( hull, 0.2 * metre ), 0.01 * cs );
+	if ( SignedArea( ring ) < 0.0 )
+	{
+		std::reverse( ring.begin(), ring.end() );
+	}
+	return ring;
+}
+
+size_t SnapToWalls( Ring& ringIn, const std::vector<Point>& points, double unit, double outside, double inside,
+                    double minEdge, double maxTurn, std::vector<double>* moves, bool reshape, bool outermost, double edgeSpacing )
+{
+	const size_t n = ringIn.size();
+	if ( moves ) moves->assign( n, std::numeric_limits<double>::quiet_NaN() );
+	if ( n < 3 || points.empty() || unit <= 0.0 ) return 0;
+	const double area0 = SignedArea( ringIn );
+	if ( area0 == 0.0 ) return 0;
+	// worked counter-clockwise (outward = right of each edge); edge i of r is edge original(i) of ringIn
+	const bool flipped = area0 < 0.0;
+	Ring r = ringIn;
+	if ( flipped ) std::reverse( r.begin(), r.end() );
+	auto original = [&]( size_t i ) { return flipped ? ( 2 * n - 2 - i ) % n : i; };
+
+	struct Line
+	{
+		double px = 0.0, py = 0.0, dx = 1.0, dy = 0.0;
+		bool   fitted = false;
+		double shift = 0.0; // at the middle of the edge, + = outwards (m)
+	};
+	const double step = 0.5 * unit, fine = 0.025 * unit, coarse = 0.05 * unit, window = 0.5 * unit;
+	std::vector<double> us, ds, rs;
+	std::vector<std::pair<double, double>> near;
+	// the points within 'reach' of the segment A -> B (bounding box only)
+	auto around = [&]( const Point& A, const Point& B, double reach, std::vector<const Point*>& out )
+	{
+		out.clear();
+		const double bx0 = std::min( A.x, B.x ) - reach, bx1 = std::max( A.x, B.x ) + reach;
+		const double by0 = std::min( A.y, B.y ) - reach, by1 = std::max( A.y, B.y ) + reach;
+		for ( const Point& p : points )
+		{
+			if ( p.x >= bx0 && p.x <= bx1 && p.y >= by0 && p.y <= by1 ) out.push_back( &p );
+		}
+	};
+	std::vector<const Point*> local;
+	// the wall along A -> B from 'out' outwards to 'in' inwards of it (m), if it was seen along enough of it
+	auto fit = [&]( const Point& A, const Point& B, double out, double in, double minLength, double turnLimit, bool outerFace ) -> Line
+	{
+		Line line;
+		const double L = std::hypot( B.x - A.x, B.y - A.y );
+		line.px = A.x;
+		line.py = A.y;
+		if ( L <= 0.0 ) return line;
+		const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L, nx = ey, ny = -ex;
+		line.dx = ex;
+		line.dy = ey;
+		if ( L < minLength * unit ) return line;
+		const double lo = -in * unit, hi = out * unit;
+		const int coarseBins = std::max( 1, static_cast<int>( std::ceil( ( hi - lo ) / coarse ) ) );
+		around( A, B, std::max( in, out ) * unit + step, local );
+		near.clear();
+		for ( const Point* p : local )
+		{
+			const double qx = p->x - A.x, qy = p->y - A.y;
+			const double u = qx * ex + qy * ey, d = qx * nx + qy * ny;
+			if ( u <= -step || u >= L + step || d <= lo || d >= hi ) continue;
+			near.emplace_back( u, d );
+		}
+		if ( edgeSpacing > 0.0 )
+		{
+			// a roof's edge seen from above: every half metre along the edge, the outermost roof point (the second one
+			// out, so a single stray point does not count) plus half the scan's point spacing - the edge lies on
+			// average that far beyond the last point caught on it
+			if ( near.size() < 20 ) return line;
+			const int slices = std::max( 1, static_cast<int>( std::ceil( L / step ) ) );
+			std::vector<double> first( static_cast<size_t>( slices ), -1e30 ), second( static_cast<size_t>( slices ), -1e30 );
+			std::vector<unsigned> inSlice( static_cast<size_t>( slices ), 0 );
+			for ( const auto& ud : near )
+			{
+				if ( ud.first < 0.0 || ud.first >= L ) continue;
+				const size_t k = static_cast<size_t>( std::min( slices - 1, static_cast<int>( ud.first / step ) ) );
+				++inSlice[k];
+				if ( ud.second > first[k] ) { second[k] = first[k]; first[k] = ud.second; }
+				else if ( ud.second > second[k] ) second[k] = ud.second;
+			}
+			us.clear();
+			ds.clear();
+			for ( int k = 0; k < slices; ++k )
+			{
+				if ( inSlice[static_cast<size_t>( k )] < 3 || second[static_cast<size_t>( k )] < lo ) continue;
+				const double edge = second[static_cast<size_t>( k )] + 0.5 * edgeSpacing;
+				if ( edge >= hi - 0.25 * unit ) continue; // the roof (or something on it) runs on past the band: no edge seen here
+				us.push_back( std::min( L, ( k + 0.5 ) * step ) );
+				ds.push_back( edge );
+			}
+		}
+		if ( edgeSpacing <= 0.0 && near.size() < 100 ) return line;
+		double d0 = 0.0;
+		if ( edgeSpacing > 0.0 )
+		{
+			if ( us.empty() ) return line;
+			rs.assign( ds.begin(), ds.end() );
+			std::nth_element( rs.begin(), rs.begin() + static_cast<long>( rs.size() / 2 ), rs.end() );
+			d0 = rs[rs.size() / 2];
+		}
+		else
+		{
+		// the densest surface along the whole edge (5 cm bins, three at a time)
+		std::vector<size_t> hist( static_cast<size_t>( coarseBins ), 0 );
+		for ( const auto& ud : near )
+		{
+			const int b = std::min( coarseBins - 1, std::max( 0, static_cast<int>( ( ud.second - lo ) / coarse ) ) );
+			++hist[static_cast<size_t>( b )];
+		}
+		int bestBin = 0;
+		size_t bestSum = 0;
+		for ( int b = 0; b < coarseBins; ++b )
+		{
+			const size_t sum = hist[static_cast<size_t>( b )] + ( b > 0 ? hist[static_cast<size_t>( b - 1 )] : 0 ) + ( b + 1 < coarseBins ? hist[static_cast<size_t>( b + 1 )] : 0 );
+			if ( sum > bestSum ) { bestSum = sum; bestBin = b; }
+		}
+		d0 = lo + ( bestBin + 0.5 ) * coarse;
+		// where it lies every half metre along the edge (2.5 cm bins within half a metre of it; with
+		// 'outermost', over the whole search band - each half metre on its own)
+		const double wlo = outermost ? lo : d0 - window, whi = outermost ? hi : d0 + window;
+		const int fineBins = std::max( 1, static_cast<int>( std::lround( ( whi - wlo ) / fine ) ) );
+		const int slices = std::max( 1, static_cast<int>( std::ceil( L / step ) ) );
+		std::vector<unsigned> fineHist( static_cast<size_t>( slices ) * fineBins, 0 ), inSlice( static_cast<size_t>( slices ), 0 );
+		for ( const auto& ud : near )
+		{
+			if ( ud.first < 0.0 || ud.first >= L || ud.second <= wlo || ud.second >= whi ) continue;
+			const int s = std::min( slices - 1, static_cast<int>( ud.first / step ) );
+			const int b = std::min( fineBins - 1, std::max( 0, static_cast<int>( ( ud.second - wlo ) / fine ) ) );
+			++fineHist[static_cast<size_t>( s ) * fineBins + b];
+			++inSlice[static_cast<size_t>( s )];
+		}
+		us.clear();
+		ds.clear();
+		for ( int s = 0; s < slices; ++s )
+		{
+			if ( inSlice[static_cast<size_t>( s )] < 20 ) continue;
+			const unsigned* h = &fineHist[static_cast<size_t>( s ) * fineBins];
+			int j = static_cast<int>( std::max_element( h, h + fineBins ) - h );
+			if ( h[j] < 8 ) continue;
+			// the building's outer face: the outermost surface there with at least a third as many points
+			// as the densest one (railings, a screen or cladding in front of the wall, the wall's outer skin
+			// in front of its windows); a ledge or an air conditioner here and there has far fewer
+			const unsigned floorCount = std::max( 8u, ( h[j] + 2 ) / 3 );
+			for ( int k = fineBins - 1; k > j && outerFace; --k )
+			{
+				if ( h[k] >= floorCount ) { j = k; break; }
+			}
+			us.push_back( std::min( L, ( s + 0.5 ) * step ) );
+			ds.push_back( wlo + ( j + 0.5 ) * fine );
+		}
+		}
+		const size_t needed = std::max<size_t>( 3, static_cast<size_t>( std::ceil( 0.4 * L / step ) ) );
+		if ( us.size() < needed ) return line;
+		// a straight line through them, the ones off it left out - first those far from the middle one of
+		// them (a mix of two surfaces is not averaged)
+		std::vector<unsigned char> keep( us.size(), 1 );
+		double a = 0.0, b = d0;
+		{
+			rs.assign( ds.begin(), ds.end() );
+			std::nth_element( rs.begin(), rs.begin() + static_cast<long>( rs.size() / 2 ), rs.end() );
+			const double mid = rs[rs.size() / 2];
+			for ( double& v : rs ) v = std::fabs( v - mid );
+			std::nth_element( rs.begin(), rs.begin() + static_cast<long>( rs.size() / 2 ), rs.end() );
+			const double spread = std::max( 0.05 * unit, 1.4826 * rs[rs.size() / 2] );
+			for ( size_t k = 0; k < us.size(); ++k ) keep[k] = std::fabs( ds[k] - mid ) < 3.0 * spread ? 1 : 0;
+		}
+		for ( int it = 0; it < 5; ++it )
+		{
+			double su = 0, sd = 0, suu = 0, sud = 0, m = 0;
+			for ( size_t k = 0; k < us.size(); ++k )
+			{
+				if ( !keep[k] ) continue;
+				su += us[k]; sd += ds[k]; suu += us[k] * us[k]; sud += us[k] * ds[k]; m += 1.0;
+			}
+			const double den = m * suu - su * su;
+			if ( m < 3 || std::fabs( den ) < 1e-12 ) return line;
+			a = ( m * sud - su * sd ) / den;
+			b = ( sd - a * su ) / m;
+			if ( it == 4 ) break;
+			rs.clear();
+			for ( size_t k = 0; k < us.size(); ++k ) if ( keep[k] ) rs.push_back( std::fabs( ds[k] - ( a * us[k] + b ) ) );
+			std::nth_element( rs.begin(), rs.begin() + static_cast<long>( rs.size() / 2 ), rs.end() );
+			const double spread = std::max( 0.03 * unit, 1.4826 * rs[rs.size() / 2] );
+			size_t kept = 0;
+			for ( size_t k = 0; k < us.size(); ++k )
+			{
+				keep[k] = std::fabs( ds[k] - ( a * us[k] + b ) ) < 2.5 * spread ? 1 : 0;
+				kept += keep[k];
+			}
+			if ( kept < std::max<size_t>( 3, static_cast<size_t>( std::ceil( 0.3 * L / step ) ) ) ) return line;
+		}
+		if ( std::fabs( std::atan( a ) ) * 180.0 / PI > turnLimit ) return line;
+		const double len = std::sqrt( 1.0 + a * a );
+		line.px     = A.x + nx * b;
+		line.py     = A.y + ny * b;
+		line.dx     = ( ex + nx * a ) / len;
+		line.dy     = ( ey + ny * a ) / len;
+		line.fitted = true;
+		line.shift  = ( b + a * 0.5 * L ) / unit;
+		return line;
+	};
+	const double sinMin = std::sin( 10.0 * PI / 180.0 ), maxMove = std::max( 3.0, std::max( inside, outside ) + 0.5 ) * unit;
+	auto meet = [&]( const Line& p, const Line& c, Point& X ) -> bool
+	{
+		const double cross = p.dx * c.dy - p.dy * c.dx;
+		if ( std::fabs( cross ) <= sinMin ) return false;
+		const double t = ( ( c.px - p.px ) * c.dy - ( c.py - p.py ) * c.dx ) / cross;
+		X = { p.px + t * p.dx, p.py + t * p.dy };
+		return true;
+	};
+	auto drop = [&]( const Point& c, const Line& l ) -> Point
+	{
+		const double t = ( c.x - l.px ) * l.dx + ( c.y - l.py ) * l.dy;
+		return { l.px + t * l.dx, l.py + t * l.dy };
+	};
+
+	// every edge on its own
+	struct Edge
+	{
+		size_t first = 0, last = 0; // its corners in r (last = first + 1 unless short edges were left out after it)
+		Line   line;
+	};
+	std::vector<Edge> edges( n );
+	size_t moved = 0;
+	for ( size_t i = 0; i < n; ++i )
+	{
+		edges[i].first = i;
+		edges[i].last  = ( i + 1 ) % n;
+		edges[i].line  = fit( r[i], r[( i + 1 ) % n], outside, inside, minEdge, maxTurn, true );
+		if ( edges[i].line.fitted )
+		{
+			++moved;
+			if ( moves ) ( *moves )[original( i )] = edges[i].line.shift;
+		}
+	}
+	if ( moved == 0 ) return 0;
+	// short edges (up to 4 m in all) between two fitted walls, with no wall seen along them: where the outline
+	// wandered round a corner that was not seen, or cut it at an angle. Left out when the two walls meet
+	// near them - the corner is looked at again below. (Kept when there is something along most of one of
+	// them, within 30 cm: a wall hidden in part, by a tree say, is still a wall)
+	auto somethingAlong = [&]( const Point& A, const Point& B ) -> bool
+	{
+		const double L = std::hypot( B.x - A.x, B.y - A.y );
+		if ( L <= 0.0 ) return false;
+		const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
+		const int slices = std::max( 1, static_cast<int>( std::ceil( L / step ) ) );
+		std::vector<unsigned> cnt( static_cast<size_t>( slices ), 0 );
+		around( A, B, 0.3 * unit, local );
+		for ( const Point* p : local )
+		{
+			const double qx = p->x - A.x, qy = p->y - A.y;
+			const double u = qx * ex + qy * ey, d = qx * ey - qy * ex;
+			if ( u < 0.0 || u >= L || std::fabs( d ) > 0.3 * unit ) continue;
+			++cnt[static_cast<size_t>( std::min( slices - 1, static_cast<int>( u / step ) ) )];
+		}
+		int seen = 0;
+		for ( unsigned v : cnt ) seen += v >= 20 ? 1 : 0;
+		return seen * 10 >= slices * 6;
+	};
+	{
+		size_t start = 0;
+		while ( !edges[start].line.fitted ) ++start;
+		std::vector<Edge> kept;
+		for ( size_t c = 0; c < n; )
+		{
+			const size_t i = ( start + c ) % n;
+			if ( edges[i].line.fitted ) { kept.push_back( edges[i] ); ++c; continue; }
+			size_t runEnd = c;
+			double length = 0.0;
+			while ( runEnd < n && !edges[( start + runEnd ) % n].line.fitted )
+			{
+				const Edge& e = edges[( start + runEnd ) % n];
+				length += std::hypot( r[e.last].x - r[e.first].x, r[e.last].y - r[e.first].y );
+				++runEnd;
+			}
+			const Edge& before = kept.back();                 // fitted (the walk starts on a fitted edge)
+			const Edge& after  = edges[( start + runEnd ) % n]; // fitted, or the first edge again
+			Point X;
+			bool  leaveOut = false;
+			if ( length <= 4.0 * unit && after.line.fitted && meet( before.line, after.line, X ) )
+			{
+				for ( size_t k = c; k <= runEnd && !leaveOut; ++k )
+				{
+					const Point& v = r[edges[( start + k ) % n].first];
+					leaveOut = std::hypot( X.x - v.x, X.y - v.y ) <= maxMove;
+				}
+				// (both walls moved far - set back under an overhang: the edge between them went with them)
+				const bool bothFar = std::fabs( before.line.shift ) > 1.0 && std::fabs( after.line.shift ) > 1.0;
+				for ( size_t k = c; k < runEnd && leaveOut && !bothFar; ++k )
+				{
+					// (an edge long enough to be fitted that was not: one shorter is a step of the outline - unless the
+					// outline was fitted already, at another height: its short cut corners are kept where seen)
+					const Edge& e = edges[( start + k ) % n];
+					if ( ( !reshape || std::hypot( r[e.last].x - r[e.first].x, r[e.last].y - r[e.first].y ) >= minEdge * unit ) && somethingAlong( r[e.first], r[e.last] ) )
+						leaveOut = false;
+				}
+			}
+			if ( leaveOut ) kept.back().last = edges[( start + runEnd - 1 ) % n].last;
+			else
+			{
+				for ( size_t k = c; k < runEnd; ++k ) kept.push_back( edges[( start + k ) % n] );
+			}
+			c = runEnd;
+		}
+		edges.swap( kept );
+	}
+
+	// two fitted walls in line (under 3 degrees apart, within 15 cm of each other where they meet): one wall,
+	// fitted again from end to end
+	for ( bool merged = true; merged && edges.size() > 3; )
+	{
+		merged = false;
+		for ( size_t i = 0; i < edges.size() && edges.size() > 3; ++i )
+		{
+			const size_t j = ( i + 1 ) % edges.size();
+			const Line& p = edges[i].line;
+			const Line& c = edges[j].line;
+			if ( !p.fitted || !c.fitted || p.dx * c.dx + p.dy * c.dy < std::cos( 3.0 * PI / 180.0 ) ) continue;
+			const Point& corner = r[edges[j].first];
+			const Point P1 = drop( corner, p ), P2 = drop( corner, c );
+			if ( std::hypot( P1.x - P2.x, P1.y - P2.y ) > 0.15 * unit ) continue;
+			const Line one = fit( r[edges[i].first], r[edges[j].last], outside, inside, minEdge, maxTurn, true );
+			if ( !one.fitted ) continue;
+			edges[i].line = one;
+			edges[i].last = edges[j].last;
+			edges.erase( edges.begin() + static_cast<long>( j ) );
+			merged = true;
+			break;
+		}
+	}
+
+	// the corners: where two fitted walls meet (walls nearly in line, under 10 degrees apart, joined by a short
+	// step); where a fitted wall meets an edge that stays, where their lines meet, or the corner dropped onto
+	// the wall when they are nearly in line
+	struct Corner
+	{
+		Point  at;
+		bool   walls = false; // two fitted walls meet here
+		size_t edge  = 0;     // the edge that starts here
+	};
+	std::vector<Corner> corners;
+	size_t m = edges.size();
+	auto buildCorners = [&]()
+	{
+		corners.clear();
+		m = edges.size();
+		for ( size_t i = 0; i < m; ++i )
+		{
+			const Line& p = edges[( i + m - 1 ) % m].line;
+			const Line& c = edges[i].line;
+			const Point& corner = r[edges[i].first];
+			Point X;
+			if ( !p.fitted && !c.fitted ) { corners.push_back( { corner, false, i } ); continue; }
+			if ( p.fitted != c.fitted )
+			{
+				if ( meet( p, c, X ) && std::hypot( X.x - corner.x, X.y - corner.y ) <= 3.0 * unit )
+					corners.push_back( { X, false, i } );
+				else
+				{
+					// nearly in line, or meeting far off: the edge that stays keeps its corner, joined to the wall
+					// by a short step
+					const Point D = drop( corner, p.fitted ? p : c );
+					if ( p.fitted ) corners.push_back( { D, false, i } );
+					if ( std::hypot( D.x - corner.x, D.y - corner.y ) >= 0.05 * unit ) corners.push_back( { corner, false, i } );
+					if ( c.fitted ) corners.push_back( { D, false, i } );
+				}
+				continue;
+			}
+			// near the corner - or near one of the corners left out with the short edges before it
+			bool close = false;
+			if ( meet( p, c, X ) )
+			{
+				for ( size_t v = ( edges[( i + m - 1 ) % m].first + 1 ) % n;; v = ( v + 1 ) % n )
+				{
+					close = close || std::hypot( X.x - r[v].x, X.y - r[v].y ) <= maxMove;
+					if ( v == edges[i].first ) break;
+				}
+			}
+			if ( close )
+			{
+				corners.push_back( { X, true, i } );
+				continue;
+			}
+			const Point P1 = drop( corner, p ), P2 = drop( corner, c );
+			if ( std::hypot( P1.x - P2.x, P1.y - P2.y ) < 0.05 * unit )
+				corners.push_back( { { 0.5 * ( P1.x + P2.x ), 0.5 * ( P1.y + P2.y ) }, false, i } );
+			else
+			{
+				corners.push_back( { P1, false, i } );
+				corners.push_back( { P2, false, i } );
+			}
+		}
+	};
+	// an edge turned round or shrunk to nothing by the walls moved beside it (a short one between two walls
+	// set back far) is left out, and the corners found again
+	for ( size_t pass = 0; pass < n; ++pass )
+	{
+		buildCorners();
+		if ( m <= 3 ) break;
+		size_t worst = m;
+		double worstLength = 0.0;
+		bool   worstFitted = true;
+		for ( size_t i = 0; i < m; ++i )
+		{
+			const Point* from = nullptr;
+			const Point* to   = nullptr;
+			for ( const Corner& co : corners ) if ( co.edge == i ) from = &co.at; // the last one there
+			for ( const Corner& co : corners ) if ( co.edge == ( i + 1 ) % m ) { to = &co.at; break; }
+			if ( !from || !to ) continue;
+			const Line& l = edges[i].line;
+			const double along = ( to->x - from->x ) * l.dx + ( to->y - from->y ) * l.dy;
+			if ( along >= 0.05 * unit ) continue;
+			// the unfitted ones go first, then the one turned round the most
+			if ( worst == m || ( worstFitted && !l.fitted ) || ( worstFitted == l.fitted && along < worstLength ) )
+			{
+				worst = i;
+				worstLength = along;
+				worstFitted = l.fitted;
+			}
+		}
+		if ( worst == m ) break;
+		edges[( worst + m - 1 ) % m].last = edges[worst].last;
+		edges.erase( edges.begin() + static_cast<long>( worst ) );
+	}
+	buildCorners(); // (for the edges as they are now)
+
+	// a corner where two walls meet that is cut off in the scan (a corner splayed at an angle, as on a street
+	// corner): both walls end short of it (40 cm or more) and the points carry on across between their ends.
+	// The cut is fitted as a wall of its own, the corner replaced by two
+	Ring out;
+	const double slice = 0.25 * unit, near2 = 0.2 * unit;
+	auto wallEnd = [&]( const Point& X, double dx, double dy, std::vector<const Point*>& pts, double& gap ) -> bool
+	{
+		// along the wall, back from the corner X (dx, dy pointing away from the corner): where its points stop
+		const int nS = static_cast<int>( std::lround( 3.0 * unit / slice ) );
+		std::vector<unsigned> cnt( static_cast<size_t>( nS ), 0 );
+		for ( const Point* q : pts )
+		{
+			const double qx = q->x - X.x, qy = q->y - X.y;
+			const double u = qx * dx + qy * dy, d = qx * dy - qy * dx;
+			if ( u < 0.0 || u >= nS * slice || std::fabs( d ) > near2 ) continue;
+			++cnt[static_cast<size_t>( std::min( nS - 1, static_cast<int>( u / slice ) ) )];
+		}
+		std::vector<unsigned> far( cnt.begin() + nS / 2, cnt.end() ); // 1.5 to 3 m from the corner
+		std::nth_element( far.begin(), far.begin() + static_cast<long>( far.size() / 2 ), far.end() );
+		const unsigned ref = far[far.size() / 2];
+		if ( ref < 10 ) return false; // too few points to tell
+		// walked from 3 m out towards the corner while the wall is as dense as a quarter of that far part (a tree
+		// or a lamp at the corner is not)
+		const unsigned enough = std::max( 3u, ref / 4 );
+		int s = nS - 1;
+		while ( s >= nS / 2 && cnt[static_cast<size_t>( s )] < enough ) --s; // (a window or a downpipe out there)
+		if ( s < nS / 2 ) return false;
+		int lastSeen = s;
+		for ( ; s >= 0 && cnt[static_cast<size_t>( s )] >= enough; --s ) lastSeen = s;
+		gap = lastSeen * slice;
+		return true;
+	};
+	std::vector<const Point*> atCorner;
+	for ( size_t k = 0; k < corners.size(); ++k )
+	{
+		const Corner& co = corners[k];
+		if ( !co.walls || !reshape )
+		{
+			out.push_back( co.at );
+			continue;
+		}
+		const Line& p = edges[( co.edge + m - 1 ) % m].line;
+		const Line& c = edges[co.edge].line;
+		// (both walls at least 3 m long)
+		const Point& before = corners[( k + corners.size() - 1 ) % corners.size()].at;
+		const Point& after  = corners[( k + 1 ) % corners.size()].at;
+		if ( std::hypot( before.x - co.at.x, before.y - co.at.y ) < 3.0 * unit || std::hypot( after.x - co.at.x, after.y - co.at.y ) < 3.0 * unit )
+		{
+			out.push_back( co.at );
+			continue;
+		}
+		around( co.at, co.at, 3.5 * unit, atCorner );
+		double gapP = 0.0, gapC = 0.0;
+		const bool cut = wallEnd( co.at, -p.dx, -p.dy, atCorner, gapP ) && wallEnd( co.at, c.dx, c.dy, atCorner, gapC )
+		                 && gapP >= 0.4 * unit && gapC >= 0.4 * unit;
+		if ( cut )
+		{
+			const Point P1{ co.at.x - gapP * p.dx, co.at.y - gapP * p.dy }, P2{ co.at.x + gapC * c.dx, co.at.y + gapC * c.dy };
+			const Line splay = fit( P1, P2, 0.8, 0.8, 0.5, 30.0, false ); // (the walls' ends tell only roughly where it is)
+			Point X1, X2;
+			if ( splay.fitted && meet( p, splay, X1 ) && meet( splay, c, X2 ) && std::hypot( X1.x - P1.x, X1.y - P1.y ) <= 1.0 * unit
+			     && std::hypot( X2.x - P2.x, X2.y - P2.y ) <= 1.0 * unit )
+			{
+				out.push_back( X1 );
+				out.push_back( X2 );
+				++moved;
+				continue;
+			}
+		}
+		out.push_back( co.at );
+	}
+	// tidy: no repeated points, no points along a straight line
+	for ( bool changed = true; changed && out.size() > 3; )
+	{
+		changed = false;
+		for ( size_t i = 0; i < out.size() && out.size() > 3; ++i )
+		{
+			const Point& a = out[( i + out.size() - 1 ) % out.size()];
+			const Point& b = out[i];
+			const Point& c = out[( i + 1 ) % out.size()];
+			const double abx = b.x - a.x, aby = b.y - a.y, bcx = c.x - b.x, bcy = c.y - b.y;
+			const double lab = std::hypot( abx, aby ), lbc = std::hypot( bcx, bcy );
+			const bool repeated = lab < 0.02 * unit;
+			const bool straight = lab > 0.0 && lbc > 0.0 && std::fabs( abx * bcy - aby * bcx ) < 0.005 * lab * lbc && abx * bcx + aby * bcy > 0.0;
+			if ( repeated || straight )
+			{
+				out.erase( out.begin() + static_cast<long>( i ) );
+				changed = true;
+				--i;
+			}
+		}
+	}
+	const double area1 = SignedArea( out );
+	if ( out.size() < 3 || area1 < 0.75 * std::fabs( area0 ) || area1 > 1.25 * std::fabs( area0 ) || selfIntersects( out ) )
+	{
+		if ( moves ) moves->assign( n, std::numeric_limits<double>::quiet_NaN() );
+		return 0;
+	}
+	if ( flipped ) std::reverse( out.begin(), out.end() );
+	ringIn.swap( out );
+	return moved;
+}
+
+Ring FitSides( const std::vector<Point>& pts, double unit, double lambda, double snapDeg )
+{
+	const size_t n = pts.size();
+	if ( n < 12 || unit <= 0.0 ) return Ring();
+	const double pi = 3.14159265358979323846;
+	// start at the sharpest turn, so the run's two ends meet at a corner
+	auto dirAt = [&]( size_t i, int k ) { const Point& a = pts[( i + n - k ) % n]; const Point& b = pts[( i + k ) % n]; return std::atan2( b.y - a.y, b.x - a.x ); };
+	size_t start = 0;
+	double sharpest = -1.0;
+	for ( size_t i = 0; i < n; ++i )
+	{
+		const Point& a = pts[( i + n - 3 ) % n];
+		const Point& b = pts[i];
+		const Point& c = pts[( i + 3 ) % n];
+		double t = std::fabs( std::atan2( c.y - b.y, c.x - b.x ) - std::atan2( b.y - a.y, b.x - a.x ) );
+		if ( t > pi ) t = 2.0 * pi - t;
+		if ( t > sharpest ) { sharpest = t; start = i; }
+	}
+	( void )dirAt;
+	// the run, closed (its first point repeated at the end), centred for the sums
+	std::vector<Point> q( n + 1 );
+	double mx = 0.0, my = 0.0;
+	for ( const Point& p : pts ) { mx += p.x; my += p.y; }
+	mx /= n;
+	my /= n;
+	for ( size_t i = 0; i <= n; ++i ) q[i] = { ( pts[( start + i ) % n].x - mx ) / unit, ( pts[( start + i ) % n].y - my ) / unit }; // metres
+	const size_t m = q.size();
+	std::vector<double> Sx( m + 1, 0.0 ), Sy( m + 1, 0.0 ), Sxx( m + 1, 0.0 ), Syy( m + 1, 0.0 ), Sxy( m + 1, 0.0 );
+	for ( size_t i = 0; i < m; ++i )
+	{
+		Sx[i + 1]  = Sx[i] + q[i].x;
+		Sy[i + 1]  = Sy[i] + q[i].y;
+		Sxx[i + 1] = Sxx[i] + q[i].x * q[i].x;
+		Syy[i + 1] = Syy[i] + q[i].y * q[i].y;
+		Sxy[i + 1] = Sxy[i] + q[i].x * q[i].y;
+	}
+	// residual of the best line through q[i..j]
+	auto cost = [&]( size_t i, size_t j ) -> double
+	{
+		const double c = static_cast<double>( j - i + 1 );
+		const double sx = Sx[j + 1] - Sx[i], sy = Sy[j + 1] - Sy[i];
+		const double cxx = Sxx[j + 1] - Sxx[i] - sx * sx / c, cyy = Syy[j + 1] - Syy[i] - sy * sy / c, cxy = Sxy[j + 1] - Sxy[i] - sx * sy / c;
+		const double tr = cxx + cyy, det = cxx * cyy - cxy * cxy;
+		return std::max( 0.0, 0.5 * tr - std::sqrt( std::max( 0.0, 0.25 * tr * tr - det ) ) );
+	};
+	const size_t minPts = 4;
+	std::vector<double> best( m, std::numeric_limits<double>::max() );
+	std::vector<size_t> prev( m, 0 );
+	best[0] = 0.0;
+	for ( size_t j = minPts - 1; j < m; ++j )
+	{
+		for ( size_t i = 0; i + minPts - 1 <= j; ++i )
+		{
+			if ( best[i] == std::numeric_limits<double>::max() ) continue;
+			const double c = best[i] + cost( i, j ) + lambda;
+			if ( c < best[j] ) { best[j] = c; prev[j] = i; }
+		}
+	}
+	if ( best[m - 1] == std::numeric_limits<double>::max() ) return Ring();
+	std::vector<size_t> cuts( 1, m - 1 );
+	while ( cuts.back() > 0 ) cuts.push_back( prev[cuts.back()] );
+	std::reverse( cuts.begin(), cuts.end() );
+	struct Side { double px, py, ux, uy, len; size_t a, b; };
+	std::vector<Side> sides;
+	auto fit = [&]( size_t a, size_t b ) -> Side
+	{
+		const double c = static_cast<double>( b - a + 1 );
+		const double sx = Sx[b + 1] - Sx[a], sy = Sy[b + 1] - Sy[a];
+		const double cxx = Sxx[b + 1] - Sxx[a] - sx * sx / c, cyy = Syy[b + 1] - Syy[a] - sy * sy / c, cxy = Sxy[b + 1] - Sxy[a] - sx * sy / c;
+		double ang = 0.5 * std::atan2( 2.0 * cxy, cxx - cyy );
+		double ux = std::cos( ang ), uy = std::sin( ang );
+		if ( ( q[b].x - q[a].x ) * ux + ( q[b].y - q[a].y ) * uy < 0.0 ) { ux = -ux; uy = -uy; }
+		return { sx / c, sy / c, ux, uy, std::hypot( q[b].x - q[a].x, q[b].y - q[a].y ), a, b };
+	};
+	for ( size_t k = 0; k + 1 < cuts.size(); ++k ) sides.push_back( fit( cuts[k], cuts[k + 1] ) );
+	if ( sides.size() < 3 ) return Ring();
+	// the main directions: peaks of the sides' directions (folded to 0..180 degrees), weighted by length squared
+	std::vector<double> hist( 180, 0.0 );
+	for ( const Side& sd : sides )
+	{
+		if ( sd.len < 3.0 ) continue;
+		double a = std::atan2( sd.uy, sd.ux ) * 180.0 / pi;
+		a = std::fmod( a + 360.0, 180.0 );
+		for ( int d = -6; d <= 6; ++d ) hist[static_cast<size_t>( ( static_cast<int>( a ) + d + 180 ) % 180 )] += sd.len * sd.len * std::exp( -0.5 * ( d / 2.5 ) * ( d / 2.5 ) );
+	}
+	std::vector<double> dirs;
+	{
+		std::vector<double> h = hist;
+		const double top = *std::max_element( h.begin(), h.end() );
+		while ( top > 0.0 && dirs.size() < 4 )
+		{
+			const size_t p = static_cast<size_t>( std::max_element( h.begin(), h.end() ) - h.begin() );
+			if ( h[p] < 0.08 * top ) break;
+			// the length-weighted mean direction of the sides near the peak
+			double cs = 0.0, sn = 0.0;
+			for ( const Side& sd : sides )
+			{
+				double a = std::fmod( std::atan2( sd.uy, sd.ux ) * 180.0 / pi + 360.0, 180.0 );
+				double d = std::fmod( a - p + 270.0, 180.0 ) - 90.0;
+				if ( std::fabs( d ) <= 8.0 && sd.len >= 1.0 ) { cs += sd.len * std::cos( 2.0 * a * pi / 180.0 ); sn += sd.len * std::sin( 2.0 * a * pi / 180.0 ); }
+			}
+			dirs.push_back( ( cs == 0.0 && sn == 0.0 ) ? static_cast<double>( p ) : std::fmod( std::atan2( sn, cs ) * 90.0 / pi + 180.0, 180.0 ) );
+			for ( int d = -15; d <= 15; ++d ) h[static_cast<size_t>( ( static_cast<int>( p ) + d + 180 ) % 180 )] = 0.0;
+		}
+		if ( !dirs.empty() )
+		{
+			const double perp = std::fmod( dirs.front() + 90.0, 180.0 );
+			bool have = false;
+			for ( double d : dirs ) have = have || std::fabs( std::fmod( perp - d + 270.0, 180.0 ) - 90.0 ) <= 8.0;
+			if ( !have ) dirs.push_back( perp );
+		}
+	}
+	// each side turned onto a main direction near it, and set where most of its points lie
+	for ( Side& sd : sides )
+	{
+		double a = std::atan2( sd.uy, sd.ux ) * 180.0 / pi;
+		for ( double d : dirs )
+		{
+			const double dd = std::fmod( std::fmod( a, 180.0 ) - d + 450.0, 180.0 ) - 90.0;
+			if ( std::fabs( dd ) <= snapDeg )
+			{
+				a -= dd;
+				sd.ux = std::cos( a * pi / 180.0 );
+				sd.uy = std::sin( a * pi / 180.0 );
+				break;
+			}
+		}
+		const double nx = sd.uy, ny = -sd.ux;
+		std::vector<double> off;
+		for ( size_t i = sd.a; i <= sd.b; ++i ) off.push_back( ( q[i].x - sd.px ) * nx + ( q[i].y - sd.py ) * ny );
+		std::nth_element( off.begin(), off.begin() + static_cast<long>( off.size() / 2 ), off.end() );
+		sd.px += nx * off[off.size() / 2];
+		sd.py += ny * off[off.size() / 2];
+	}
+	// sides nearly in line joined
+	for ( size_t i = 0; i < sides.size() && sides.size() > 3; )
+	{
+		Side& a = sides[i];
+		const Side& b = sides[( i + 1 ) % sides.size()];
+		const double cr = std::fabs( a.ux * b.uy - a.uy * b.ux ), dot = a.ux * b.ux + a.uy * b.uy;
+		const double off = ( b.px - a.px ) * a.uy - ( b.py - a.py ) * a.ux;
+		if ( cr < std::sin( 4.0 * pi / 180.0 ) && dot > 0.0 && std::fabs( off ) < 0.4 )
+		{
+			const Side keep = a.len >= b.len ? a : b;
+			const double la = a.len, lb = b.len;
+			Side merged = keep;
+			merged.px = ( a.px * la + b.px * lb ) / ( la + lb );
+			merged.py = ( a.py * la + b.py * lb ) / ( la + lb );
+			// back onto the kept direction through the length-weighted middle
+			merged.len = la + lb;
+			merged.a = a.a;
+			merged.b = b.b;
+			if ( i + 1 < sides.size() ) { sides[i] = merged; sides.erase( sides.begin() + static_cast<long>( i + 1 ) ); }
+			else { sides[0] = merged; sides.pop_back(); }
+			continue;
+		}
+		++i;
+	}
+	if ( sides.size() < 3 ) return Ring();
+	// the corners
+	Ring out;
+	for ( size_t i = 0; i < sides.size(); ++i )
+	{
+		const Side& a = sides[( i + sides.size() - 1 ) % sides.size()];
+		const Side& b = sides[i];
+		const Point v = q[b.a]; // the corner seen
+		const double cr = a.ux * b.uy - a.uy * b.ux;
+		bool step = std::fabs( cr ) < std::sin( 20.0 * pi / 180.0 );
+		Point c{ 0.0, 0.0 };
+		if ( !step )
+		{
+			const double dx = b.px - a.px, dy = b.py - a.py, ta = ( dx * b.uy - dy * b.ux ) / cr;
+			c = { a.px + a.ux * ta, a.py + a.uy * ta };
+			step = std::hypot( c.x - v.x, c.y - v.y ) > 2.5;
+		}
+		if ( step )
+		{
+			const double ta = ( v.x - a.px ) * a.ux + ( v.y - a.py ) * a.uy, tb = ( v.x - b.px ) * b.ux + ( v.y - b.py ) * b.uy;
+			out.push_back( { a.px + a.ux * ta, a.py + a.uy * ta } );
+			out.push_back( { b.px + b.ux * tb, b.py + b.uy * tb } );
+		}
+		else
+			out.push_back( c );
+	}
+	// back to grid units; repeated points dropped
+	Ring ring;
+	for ( const Point& p : out )
+	{
+		const Point g{ p.x * unit + mx, p.y * unit + my };
+		if ( ring.empty() || std::hypot( g.x - ring.back().x, g.y - ring.back().y ) > 0.05 * unit ) ring.push_back( g );
+	}
+	while ( ring.size() > 3 && std::hypot( ring.front().x - ring.back().x, ring.front().y - ring.back().y ) <= 0.05 * unit ) ring.pop_back();
+	if ( ring.size() < 3 || SignedArea( ring ) <= 0.0 || selfIntersects( ring ) ) return Ring();
+	return ring;
+}
+
+Ring SimplifyRing( const Ring& ring, double tolerance )
+{
+	if ( ring.size() < 4 ) return ring;
+	Ring out = simplifyRing( removeCollinear( ring, 0.01 * tolerance ), tolerance );
+	return out.size() >= 3 ? out : ring;
+}
+
+Ring TraceEdge( const std::vector<Point>& pts, double unit, double tolerance )
+{
+	const size_t n = pts.size();
+	if ( n < 6 || unit <= 0.0 ) return Ring();
+	// each point's sideways offset from the line through its neighbours two back and two on, replaced by the median of
+	// the five around it: one point jumped onto a bit of wall or eave beside the others comes back into line
+	std::vector<double> off( n, 0.0 );
+	std::vector<Point>  base( n );
+	for ( size_t i = 0; i < n; ++i )
+	{
+		const Point& a = pts[( i + n - 2 ) % n];
+		const Point& b = pts[( i + 2 ) % n];
+		const double L = std::hypot( b.x - a.x, b.y - a.y );
+		if ( L <= 1e-9 ) { base[i] = pts[i]; continue; }
+		const double ux = ( b.x - a.x ) / L, uy = ( b.y - a.y ) / L;
+		const double along = ( pts[i].x - a.x ) * ux + ( pts[i].y - a.y ) * uy;
+		base[i] = { a.x + ux * along, a.y + uy * along };
+		off[i]  = ( pts[i].x - a.x ) * uy - ( pts[i].y - a.y ) * ux; // to the right
+	}
+	Ring smoothed( n );
+	for ( size_t i = 0; i < n; ++i )
+	{
+		double w[5];
+		for ( int k = -2; k <= 2; ++k ) w[k + 2] = off[( i + n + k ) % n];
+		std::sort( w, w + 5 );
+		const Point& a = pts[( i + n - 2 ) % n];
+		const Point& b = pts[( i + 2 ) % n];
+		const double L = std::hypot( b.x - a.x, b.y - a.y );
+		if ( L <= 1e-9 ) { smoothed[i] = pts[i]; continue; }
+		const double ux = ( b.x - a.x ) / L, uy = ( b.y - a.y ) / L;
+		smoothed[i] = { base[i].x + uy * w[2], base[i].y - ux * w[2] };
+	}
+	// the small loops the moving makes (at an inside corner two walls' points cross each other): where two sides cross,
+	// the shorter way round between them is cut out and the crossing is the corner - up to a tenth of the ring at a time
+	for ( size_t pass = 0; pass < n; ++pass )
+	{
+		const size_t m = smoothed.size();
+		if ( m < 4 ) return Ring();
+		bool   found = false;
+		size_t bi = 0, bj = 0;
+		for ( size_t i = 0; i < m && !found; ++i )
+			for ( size_t j = i + 2; j < m; ++j )
+			{
+				if ( i == 0 && j == m - 1 ) continue;
+				if ( segmentsCross( smoothed[i], smoothed[( i + 1 ) % m], smoothed[j], smoothed[( j + 1 ) % m] ) ) { bi = i; bj = j; found = true; break; }
+			}
+		if ( !found ) break;
+		const Point& a = smoothed[bi];
+		const Point& b = smoothed[( bi + 1 ) % m];
+		const Point& c = smoothed[bj];
+		const Point& d = smoothed[( bj + 1 ) % m];
+		const double den = ( b.x - a.x ) * ( d.y - c.y ) - ( b.y - a.y ) * ( d.x - c.x );
+		const double t   = den != 0.0 ? ( ( c.x - a.x ) * ( d.y - c.y ) - ( c.y - a.y ) * ( d.x - c.x ) ) / den : 0.5;
+		const Point  x{ a.x + ( b.x - a.x ) * t, a.y + ( b.y - a.y ) * t };
+		// the vertices bi+1 .. bj lie on one arc, bj+1 .. bi on the other: drop the shorter arc
+		const size_t inner = bj - bi, outer = m - inner;
+		if ( std::min( inner, outer ) > m / 10 + 2 ) return Ring(); // not a small loop: the edge is tangled
+		Ring next;
+		if ( inner <= outer )
+		{
+			for ( size_t k = 0; k <= bi; ++k ) next.push_back( smoothed[k] );
+			next.push_back( x );
+			for ( size_t k = bj + 1; k < m; ++k ) next.push_back( smoothed[k] );
+		}
+		else
+		{
+			next.push_back( x );
+			for ( size_t k = bi + 1; k <= bj; ++k ) next.push_back( smoothed[k] );
+		}
+		smoothed.swap( next );
+	}
+	Ring out = simplifyRing( smoothed, tolerance * unit );
+	Ring ring;
+	for ( const Point& p : out )
+		if ( ring.empty() || std::hypot( p.x - ring.back().x, p.y - ring.back().y ) > 0.05 * unit ) ring.push_back( p );
+	while ( ring.size() > 3 && std::hypot( ring.front().x - ring.back().x, ring.front().y - ring.back().y ) <= 0.05 * unit ) ring.pop_back();
+	if ( ring.size() < 3 || SignedArea( ring ) <= 0.0 || selfIntersects( ring ) ) return Ring();
+	return ring;
+}
+
+// ---- filling a polygon with triangles (ear clipping, holes bridged into the outer ring) ----
+
+namespace
+{
+	double cross2( const Point& o, const Point& a, const Point& b )
+	{
+		return ( a.x - o.x ) * ( b.y - o.y ) - ( a.y - o.y ) * ( b.x - o.x );
+	}
+
+	bool samePoint( const Point& a, const Point& b )
+	{
+		return a.x == b.x && a.y == b.y;
+	}
+
+	//! p strictly inside triangle abc (counter-clockwise), or on its edge but not at a corner
+	bool inTriangle( const Point& a, const Point& b, const Point& c, const Point& p )
+	{
+		if ( samePoint( p, a ) || samePoint( p, b ) || samePoint( p, c ) ) return false;
+		return cross2( a, b, p ) >= 0.0 && cross2( b, c, p ) >= 0.0 && cross2( c, a, p ) >= 0.0;
+	}
+}
+
+Ring CleanRing( const Ring& ring, bool counterClockwise )
+{
+	Ring r;
+	for ( const Point& p : ring )
+		if ( r.empty() || !samePoint( p, r.back() ) ) r.push_back( p );
+	while ( r.size() > 1 && samePoint( r.front(), r.back() ) ) r.pop_back();
+	if ( r.size() >= 3 && ( SignedArea( r ) > 0.0 ) != counterClockwise ) std::reverse( r.begin(), r.end() );
+	return r;
+}
+
+bool Triangulate( const Ring& outer, const std::vector<Ring>& holes, std::vector<Point>& vertices, std::vector<unsigned>& triangles )
+{
+	if ( outer.size() < 3 ) return false;
+	// the vertices: the outer ring counter-clockwise, then each hole clockwise, without repeated points
+	auto clean = []( const Ring& ring, bool counterClockwise ) { return CleanRing( ring, counterClockwise ); };
+	std::vector<Point> verts;
+	std::vector<size_t> loop; // the polygon being clipped, as indices into verts
+	{
+		const Ring o = clean( outer, true );
+		if ( o.size() < 3 || SignedArea( o ) == 0.0 ) return false;
+		for ( size_t i = 0; i < o.size(); ++i )
+		{
+			verts.push_back( o[i] );
+			loop.push_back( i );
+		}
+	}
+	// the holes, the rightmost first, each joined to the ring by a bridge from its rightmost point to a point of the
+	// ring that is visible from it (the ring then runs in, round the hole and back out along the bridge)
+	std::vector<std::vector<size_t>> holeIdx;
+	for ( const Ring& h : holes )
+	{
+		const Ring r = clean( h, false );
+		if ( r.size() < 3 || SignedArea( r ) == 0.0 ) continue;
+		std::vector<size_t> idx;
+		for ( const Point& p : r )
+		{
+			idx.push_back( verts.size() );
+			verts.push_back( p );
+		}
+		holeIdx.push_back( idx );
+	}
+	std::sort( holeIdx.begin(), holeIdx.end(), [&]( const std::vector<size_t>& a, const std::vector<size_t>& b )
+	{
+		double ma = -std::numeric_limits<double>::max(), mb = ma;
+		for ( size_t i : a ) ma = std::max( ma, verts[i].x );
+		for ( size_t i : b ) mb = std::max( mb, verts[i].x );
+		return ma > mb;
+	} );
+	for ( const std::vector<size_t>& hole : holeIdx )
+	{
+		size_t mi = 0;
+		for ( size_t k = 1; k < hole.size(); ++k )
+			if ( verts[hole[k]].x > verts[hole[mi]].x ) mi = k;
+		const Point M = verts[hole[mi]];
+		// the ring edge the ray to the right from M hits first
+		double bestX = std::numeric_limits<double>::max();
+		size_t hitEdge = loop.size();
+		Point  I{ 0.0, 0.0 };
+		for ( size_t k = 0; k < loop.size(); ++k )
+		{
+			const Point& a = verts[loop[k]];
+			const Point& b = verts[loop[( k + 1 ) % loop.size()]];
+			if ( ( a.y > M.y ) == ( b.y > M.y ) ) continue;
+			const double x = a.x + ( M.y - a.y ) * ( b.x - a.x ) / ( b.y - a.y );
+			if ( x >= M.x && x < bestX )
+			{
+				bestX = x; hitEdge = k; I = Point{ x, M.y };
+			}
+		}
+		if ( hitEdge == loop.size() ) return false; // the hole is not inside the ring
+		size_t pk = hitEdge; // the end of that edge further right, the bridge's candidate
+		{
+			const Point& a = verts[loop[hitEdge]];
+			const Point& b = verts[loop[( hitEdge + 1 ) % loop.size()]];
+			if ( b.x > a.x ) pk = ( hitEdge + 1 ) % loop.size();
+		}
+		// a reflex ring vertex inside the triangle M, I, P would be crossed by the bridge: take the one nearest the ray
+		{
+			const Point P = verts[loop[pk]];
+			double bestTan = std::numeric_limits<double>::max(), bestDist = bestTan;
+			size_t best = loop.size();
+			for ( size_t k = 0; k < loop.size(); ++k )
+			{
+				const Point& prev = verts[loop[( k + loop.size() - 1 ) % loop.size()]];
+				const Point& cur  = verts[loop[k]];
+				const Point& next = verts[loop[( k + 1 ) % loop.size()]];
+				if ( cross2( prev, cur, next ) >= 0.0 ) continue; // convex
+				if ( !( cross2( M, I, P ) >= 0.0 ? inTriangle( M, I, P, cur ) : inTriangle( M, P, I, cur ) ) ) continue;
+				const double dx = cur.x - M.x, dy = std::fabs( cur.y - M.y );
+				const double tan = dx > 0.0 ? dy / dx : std::numeric_limits<double>::max();
+				const double dist = dx * dx + dy * dy;
+				if ( tan < bestTan || ( tan == bestTan && dist < bestDist ) )
+				{
+					bestTan = tan; bestDist = dist; best = k;
+				}
+			}
+			if ( best != loop.size() ) pk = best;
+		}
+		std::vector<size_t> next( loop.begin(), loop.begin() + static_cast<long>( pk ) + 1 );
+		for ( size_t k = 0; k <= hole.size(); ++k ) next.push_back( hole[( mi + k ) % hole.size()] ); // round the hole and back to M
+		next.push_back( loop[pk] );
+		next.insert( next.end(), loop.begin() + static_cast<long>( pk ) + 1, loop.end() );
+		loop.swap( next );
+	}
+	// ear clipping
+	std::vector<unsigned> tris;
+	tris.reserve( 3 * loop.size() );
+	size_t guard = 0;
+	const size_t maxRounds = 2 * loop.size() + 16; // every round takes one vertex off
+	while ( loop.size() > 3 && guard < maxRounds )
+	{
+		++guard;
+		const size_t n = loop.size();
+		bool clipped = false;
+		for ( size_t k = 0; k < n && !clipped; ++k )
+		{
+			const size_t ip = ( k + n - 1 ) % n, in = ( k + 1 ) % n;
+			const Point& a = verts[loop[ip]];
+			const Point& b = verts[loop[k]];
+			const Point& c = verts[loop[in]];
+			const double cr = cross2( a, b, c );
+			if ( cr < 0.0 ) continue; // reflex
+			if ( cr == 0.0 )
+			{
+				loop.erase( loop.begin() + static_cast<long>( k ) ); // a point on a straight run (or a spike): no triangle
+				clipped = true;
+				break;
+			}
+			bool empty = true;
+			for ( size_t j = 0; j < n && empty; ++j )
+			{
+				if ( j == ip || j == k || j == in ) continue;
+				if ( inTriangle( a, b, c, verts[loop[j]] ) ) empty = false;
+			}
+			if ( !empty ) continue;
+			tris.push_back( static_cast<unsigned>( loop[ip] ) );
+			tris.push_back( static_cast<unsigned>( loop[k] ) );
+			tris.push_back( static_cast<unsigned>( loop[in] ) );
+			loop.erase( loop.begin() + static_cast<long>( k ) );
+			clipped = true;
+		}
+		if ( !clipped )
+		{
+			// no clean ear (the polygon crosses itself somewhere): clip the sharpest convex corner anyway
+			size_t best = n;
+			double bestCr = 0.0;
+			for ( size_t k = 0; k < n; ++k )
+			{
+				const double cr = cross2( verts[loop[( k + n - 1 ) % n]], verts[loop[k]], verts[loop[( k + 1 ) % n]] );
+				if ( cr > bestCr ) { bestCr = cr; best = k; }
+			}
+			if ( best == n ) break;
+			tris.push_back( static_cast<unsigned>( loop[( best + n - 1 ) % n] ) );
+			tris.push_back( static_cast<unsigned>( loop[best] ) );
+			tris.push_back( static_cast<unsigned>( loop[( best + 1 ) % n] ) );
+			loop.erase( loop.begin() + static_cast<long>( best ) );
+		}
+	}
+	if ( loop.size() == 3 && cross2( verts[loop[0]], verts[loop[1]], verts[loop[2]] ) > 0.0 )
+	{
+		tris.push_back( static_cast<unsigned>( loop[0] ) );
+		tris.push_back( static_cast<unsigned>( loop[1] ) );
+		tris.push_back( static_cast<unsigned>( loop[2] ) );
+	}
+	if ( tris.empty() ) return false;
+	vertices.swap( verts );
+	triangles.swap( tris );
+	return true;
+}
+
+
+std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const Ring& outlineIn, double unit, double cell, RoofStats* stats )
+{
+	std::vector<RoofLine> lines;
+	if ( stats ) *stats = RoofStats();
+	if ( points.size() < 200 || outlineIn.size() < 3 || unit <= 0.0 || cell <= 0.0 ) return lines;
+	const double m = unit; // one metre
+	// ---- the height grid: per cell the top of the roof (the mean of the points within 15 cm of the highest), inside the outline ----
+	double x0 = outlineIn[0].x, y0 = outlineIn[0].y, x1 = x0, y1 = y0;
+	for ( const Point& p : outlineIn ) { x0 = std::min( x0, p.x ); y0 = std::min( y0, p.y ); x1 = std::max( x1, p.x ); y1 = std::max( y1, p.y ); }
+	x0 -= cell; y0 -= cell;
+	const int W = static_cast<int>( ( x1 - x0 ) / cell ) + 2, H = static_cast<int>( ( y1 - y0 ) / cell ) + 2;
+	if ( W < 4 || H < 4 || static_cast<long long>( W ) * H > 8000000LL ) return lines;
+	const size_t n = static_cast<size_t>( W ) * H;
+	std::vector<float> top( n, -std::numeric_limits<float>::max() );
+	for ( const RoofPoint& p : points )
+	{
+		const int cx = static_cast<int>( ( p.x - x0 ) / cell ), cy = static_cast<int>( ( p.y - y0 ) / cell );
+		if ( cx < 0 || cy < 0 || cx >= W || cy >= H ) continue;
+		float& t = top[static_cast<size_t>( cy ) * W + cx];
+		t = std::max( t, static_cast<float>( p.z ) );
+	}
+	std::vector<double> sum( n, 0.0 );
+	std::vector<int> cnt( n, 0 );
+	for ( const RoofPoint& p : points )
+	{
+		const int cx = static_cast<int>( ( p.x - x0 ) / cell ), cy = static_cast<int>( ( p.y - y0 ) / cell );
+		if ( cx < 0 || cy < 0 || cx >= W || cy >= H ) continue;
+		const size_t i = static_cast<size_t>( cy ) * W + cx;
+		if ( p.z >= top[i] - 0.15 * m ) { sum[i] += p.z; ++cnt[i]; }
+	}
+	std::vector<unsigned char> inside( n, 0 );
+	{
+		// the outline shrunk by nothing: a cell is in when its centre is (even-odd)
+		for ( int y = 0; y < H; ++y )
+		{
+			const double py = y0 + ( y + 0.5 ) * cell;
+			std::vector<double> xs;
+			for ( size_t a = 0, b = outlineIn.size() - 1; a < outlineIn.size(); b = a++ )
+			{
+				const Point& p = outlineIn[a];
+				const Point& q = outlineIn[b];
+				if ( ( p.y > py ) != ( q.y > py ) ) xs.push_back( p.x + ( py - p.y ) * ( q.x - p.x ) / ( q.y - p.y ) );
+			}
+			std::sort( xs.begin(), xs.end() );
+			for ( size_t k = 0; k + 1 < xs.size(); k += 2 )
+			{
+				const int a = std::max( 0, static_cast<int>( std::ceil( ( xs[k] - x0 ) / cell - 0.5 ) ) );
+				const int b = std::min( W - 1, static_cast<int>( std::floor( ( xs[k + 1] - x0 ) / cell - 0.5 ) ) );
+				for ( int x = a; x <= b; ++x ) inside[static_cast<size_t>( y ) * W + x] = 1;
+			}
+		}
+	}
+	const float NaN = std::numeric_limits<float>::quiet_NaN();
+	std::vector<float> z( n, NaN );
+	size_t filled = 0;
+	for ( size_t i = 0; i < n; ++i ) if ( inside[i] && cnt[i] > 0 ) { z[i] = static_cast<float>( sum[i] / cnt[i] ); ++filled; }
+	if ( filled < 30 ) return lines;
+	auto cx = [&]( size_t i ) { return x0 + ( static_cast<int>( i % W ) + 0.5 ) * cell; };
+	auto cy = [&]( size_t i ) { return y0 + ( static_cast<int>( i / W ) + 0.5 ) * cell; };
+
+	// ---- a plane through every cell's neighbourhood (5 x 5 cells, or about a metre and a half), and how well it fits ----
+	struct Fit { double a = 0.0, b = 0.0, c = 0.0, rms = 1e30; };
+	auto fitCells = [&]( const std::vector<size_t>& cells, Fit& f ) -> bool
+	{
+		// z = a (x - mx) + b (y - my) + c, least squares
+		if ( cells.size() < 6 ) return false;
+		double mx = 0, my = 0, mz = 0;
+		for ( size_t i : cells ) { mx += cx( i ); my += cy( i ); mz += z[i]; }
+		const double k = static_cast<double>( cells.size() );
+		mx /= k; my /= k; mz /= k;
+		double sxx = 0, sxy = 0, syy = 0, sxz = 0, syz = 0;
+		for ( size_t i : cells )
+		{
+			const double dx = cx( i ) - mx, dy = cy( i ) - my, dz = z[i] - mz;
+			sxx += dx * dx; sxy += dx * dy; syy += dy * dy; sxz += dx * dz; syz += dy * dz;
+		}
+		const double det = sxx * syy - sxy * sxy;
+		if ( std::fabs( det ) < 1e-12 ) return false;
+		f.a = ( sxz * syy - syz * sxy ) / det;
+		f.b = ( syz * sxx - sxz * sxy ) / det;
+		f.c = mz - f.a * mx - f.b * my;
+		double r = 0.0;
+		for ( size_t i : cells ) { const double e = z[i] - ( f.a * cx( i ) + f.b * cy( i ) + f.c ); r += e * e; }
+		f.rms = std::sqrt( r / k );
+		return true;
+	};
+	const int rad = std::max( 1, static_cast<int>( std::lround( 0.75 * m / cell ) ) );
+	std::vector<Fit> local( n );
+	std::vector<size_t> nb;
+	for ( size_t i = 0; i < n; ++i )
+	{
+		if ( std::isnan( z[i] ) ) continue;
+		const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+		nb.clear();
+		for ( int dy = -rad; dy <= rad; ++dy )
+			for ( int dx = -rad; dx <= rad; ++dx )
+			{
+				const int xx = x + dx, yy = y + dy;
+				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+				const size_t j = static_cast<size_t>( yy ) * W + xx;
+				if ( !std::isnan( z[j] ) ) nb.push_back( j );
+			}
+		if ( nb.size() * 2 < static_cast<size_t>( ( 2 * rad + 1 ) * ( 2 * rad + 1 ) ) ) continue;
+		fitCells( nb, local[i] );
+	}
+
+	// ---- the planes, grown from the smoothest cells: a neighbour joins when it lies on the plane (within 12 cm) and,
+	// where its own neighbourhood is smooth, faces the same way (within 12 degrees) ----
+	const double smooth = 0.06 * m, onPlane = 0.12 * m, cosTurn = std::cos( 12.0 * 3.14159265358979323846 / 180.0 );
+	std::vector<int> region( n, -1 );
+	std::vector<Fit> planes;
+	std::vector<size_t> order;
+	for ( size_t i = 0; i < n; ++i ) if ( local[i].rms <= smooth ) order.push_back( i );
+	std::sort( order.begin(), order.end(), [&]( size_t a, size_t b ) { return local[a].rms < local[b].rms; } );
+	const size_t minCells = static_cast<size_t>( std::ceil( 3.0 * m * m / ( cell * cell ) ) ); // a plane of 3 m2 or more
+	auto cosBetween = []( const Fit& p, const Fit& q )
+	{
+		const double d = p.a * q.a + p.b * q.b + 1.0;
+		return d / std::sqrt( ( p.a * p.a + p.b * p.b + 1.0 ) * ( q.a * q.a + q.b * q.b + 1.0 ) );
+	};
+	std::vector<size_t> members, stack;
+	for ( size_t seed : order )
+	{
+		if ( region[seed] >= 0 ) continue;
+		const int id = static_cast<int>( planes.size() );
+		Fit plane = local[seed];
+		members.assign( 1, seed );
+		region[seed] = id;
+		stack.assign( 1, seed );
+		size_t refitAt = 16;
+		while ( !stack.empty() )
+		{
+			const size_t i = stack.back();
+			stack.pop_back();
+			const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+			const int dxs[4] = { 1, -1, 0, 0 }, dys[4] = { 0, 0, 1, -1 };
+			for ( int q = 0; q < 4; ++q )
+			{
+				const int xx = x + dxs[q], yy = y + dys[q];
+				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+				const size_t j = static_cast<size_t>( yy ) * W + xx;
+				if ( region[j] >= 0 || std::isnan( z[j] ) ) continue;
+				if ( std::fabs( z[j] - ( plane.a * cx( j ) + plane.b * cy( j ) + plane.c ) ) > onPlane ) continue;
+				if ( local[j].rms <= 2.0 * smooth && cosBetween( local[j], plane ) < cosTurn ) continue;
+				region[j] = id;
+				members.push_back( j );
+				stack.push_back( j );
+			}
+			if ( members.size() >= refitAt )
+			{
+				Fit f;
+				if ( fitCells( members, f ) ) plane = f;
+				refitAt = members.size() * 2;
+			}
+		}
+		Fit f;
+		if ( members.size() >= minCells && fitCells( members, f ) && f.rms <= 2.0 * smooth )
+		{
+			planes.push_back( f );
+		}
+		else
+		{
+			for ( size_t i : members ) region[i] = -2; // tried: not a plane (left for the borders)
+		}
+	}
+	if ( planes.empty() ) return lines;
+	// the cells left between the planes (the ridge itself, a gutter) go to the plane they lie on, two cells at most
+	for ( int pass = 0; pass < 2; ++pass )
+	{
+		std::vector<int> next = region;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			if ( region[i] >= 0 || std::isnan( z[i] ) ) continue;
+			const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+			double best = 0.25 * m;
+			int who = -1;
+			const int dxs[4] = { 1, -1, 0, 0 }, dys[4] = { 0, 0, 1, -1 };
+			for ( int q = 0; q < 4; ++q )
+			{
+				const int xx = x + dxs[q], yy = y + dys[q];
+				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+				const int r = region[static_cast<size_t>( yy ) * W + xx];
+				if ( r < 0 ) continue;
+				const Fit& p = planes[static_cast<size_t>( r )];
+				const double e = std::fabs( z[i] - ( p.a * cx( i ) + p.b * cy( i ) + p.c ) );
+				if ( e < best ) { best = e; who = r; }
+			}
+			if ( who >= 0 ) next[i] = who;
+		}
+		region.swap( next );
+	}
+	std::vector<size_t> areaOf( planes.size(), 0 );
+	for ( size_t i = 0; i < n; ++i ) if ( region[i] >= 0 ) ++areaOf[static_cast<size_t>( region[i] )];
+
+	// ---- where two planes meet: the cells of one with a cell of the other within two cells ----
+	std::map<std::pair<int, int>, std::vector<std::pair<double, double>>> border;
+	const int reach = 2;
+	for ( size_t i = 0; i < n; ++i )
+	{
+		const int r = region[i];
+		if ( r < 0 ) continue;
+		const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+		for ( int dy = 0; dy <= reach; ++dy )
+			for ( int dx = -reach; dx <= reach; ++dx )
+			{
+				if ( dy == 0 && dx <= 0 ) continue;
+				const int xx = x + dx, yy = y + dy;
+				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+				const size_t j = static_cast<size_t>( yy ) * W + xx;
+				const int s = region[j];
+				if ( s < 0 || s == r ) continue;
+				border[{ std::min( r, s ), std::max( r, s ) }].push_back( { 0.5 * ( cx( i ) + cx( j ) ), 0.5 * ( cy( i ) + cy( j ) ) } );
+			}
+	}
+	const double pi = 3.14159265358979323846;
+	auto planeZ = [&]( const Fit& p, double x, double y ) { return p.a * x + p.b * y + p.c; };
+	auto quantile = []( std::vector<double> v, double q )
+	{
+		if ( v.empty() ) return 0.0;
+		const size_t k = static_cast<size_t>( q * ( v.size() - 1 ) );
+		std::nth_element( v.begin(), v.begin() + static_cast<long>( k ), v.end() );
+		return v[k];
+	};
+	// a border can meet in more than one place (two planes on either side of a dormer): each stretch on its own, split
+	// where the border breaks off for more than a metre along its length
+	std::vector<std::pair<std::pair<int, int>, std::vector<std::pair<double, double>>>> runs;
+	for ( const auto& kv : border )
+	{
+		const std::vector<std::pair<double, double>>& s = kv.second;
+		if ( s.size() < 4 ) continue;
+		double bx = 0, by = 0;
+		for ( const auto& p : s ) { bx += p.first; by += p.second; }
+		bx /= s.size(); by /= s.size();
+		double sxx = 0, sxy = 0, syy = 0;
+		for ( const auto& p : s ) { const double dx = p.first - bx, dy = p.second - by; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+		const double ang = 0.5 * std::atan2( 2.0 * sxy, sxx - syy );
+		const double ux = std::cos( ang ), uy = std::sin( ang );
+		std::vector<std::pair<double, size_t>> along;
+		for ( size_t k = 0; k < s.size(); ++k ) along.push_back( { ( s[k].first - bx ) * ux + ( s[k].second - by ) * uy, k } );
+		std::sort( along.begin(), along.end() );
+		std::vector<std::pair<double, double>> run;
+		for ( size_t k = 0; k < along.size(); ++k )
+		{
+			if ( k > 0 && along[k].first - along[k - 1].first > 1.0 * m )
+			{
+				runs.push_back( { kv.first, run } );
+				run.clear();
+			}
+			run.push_back( s[along[k].second] );
+		}
+		runs.push_back( { kv.first, run } );
+	}
+	for ( const auto& kv : runs )
+	{
+		const std::vector<std::pair<double, double>>& s = kv.second;
+		if ( s.size() < 4 ) continue;
+		// the border as it lies on the ground: at least a metre and a half long
+		double bx = 0, by = 0;
+		for ( const auto& p : s ) { bx += p.first; by += p.second; }
+		bx /= s.size(); by /= s.size();
+		double sxx = 0, sxy = 0, syy = 0;
+		for ( const auto& p : s ) { const double dx = p.first - bx, dy = p.second - by; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+		const double ang = 0.5 * std::atan2( 2.0 * sxy, sxx - syy );
+		double ux = std::cos( ang ), uy = std::sin( ang );
+		std::vector<double> ts;
+		for ( const auto& p : s ) ts.push_back( ( p.first - bx ) * ux + ( p.second - by ) * uy );
+		const double t0 = quantile( ts, 0.03 ), t1 = quantile( ts, 0.97 );
+		if ( t1 - t0 < 1.5 * m ) continue;
+		const Fit& A = planes[static_cast<size_t>( kv.first.first )];
+		const Fit& B = planes[static_cast<size_t>( kv.first.second )];
+		std::vector<double> gaps;
+		for ( const auto& p : s ) gaps.push_back( std::fabs( planeZ( A, p.first, p.second ) - planeZ( B, p.first, p.second ) ) );
+		const double gap = quantile( gaps, 0.5 );
+		const double turn = std::acos( std::max( -1.0, std::min( 1.0, cosBetween( A, B ) ) ) ) * 180.0 / pi;
+		RoofLine L;
+		if ( gap <= 0.3 * m && turn >= 8.0 )
+		{
+			// the planes cut each other along the border: (aA - aB) x + (bA - bB) y + (cA - cB) = 0
+			const double da = A.a - B.a, db = A.b - B.b, dc = A.c - B.c, len = std::hypot( da, db );
+			if ( len < 1e-9 ) continue;
+			// the line's direction and a point on it nearest the border's middle
+			const double lx = -db / len, ly = da / len;
+			const double off = ( da * bx + db * by + dc ) / ( len * len );
+			const double px = bx - da * off, py = by - db * off;
+			std::vector<double> tl, dist;
+			for ( const auto& p : s )
+			{
+				tl.push_back( ( p.first - px ) * lx + ( p.second - py ) * ly );
+				dist.push_back( std::fabs( ( p.first - px ) * ( -ly ) + ( p.second - py ) * lx ) );
+			}
+			if ( quantile( dist, 0.5 ) > 1.0 * m ) continue; // the border does not run along where the planes cut: not a ridge
+			const double a0 = quantile( tl, 0.03 ) - 0.5 * cell, a1 = quantile( tl, 0.97 ) + 0.5 * cell;
+			L.x0 = px + lx * a0; L.y0 = py + ly * a0; L.z0 = planeZ( A, L.x0, L.y0 );
+			L.x1 = px + lx * a1; L.y1 = py + ly * a1; L.z1 = planeZ( A, L.x1, L.y1 );
+			// a ridge or a hip: on its own side each plane is the lower one (the roof falls away from the line); a valley: the higher
+			double ax = 0, ay = 0;
+			size_t na = 0;
+			for ( size_t i = 0; i < n; ++i )
+				if ( region[i] == kv.first.first ) { ax += cx( i ); ay += cy( i ); ++na; }
+			if ( !na ) continue;
+			ax /= na; ay /= na;
+			const bool convex = planeZ( A, ax, ay ) < planeZ( B, ax, ay );
+			// the roof itself has to be at the line's height along it (within 25 cm, at half of it or more): two planes can
+			// cut each other a metre off where their cells actually meet (a curved or a broken roof)
+			{
+				const double len2 = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
+				const int steps = std::max( 2, static_cast<int>( len2 / cell ) );
+				int seen = 0, onIt = 0;
+				for ( int k = 0; k <= steps; ++k )
+				{
+					const double t = static_cast<double>( k ) / steps;
+					const double qx = L.x0 + t * ( L.x1 - L.x0 ), qy = L.y0 + t * ( L.y1 - L.y0 ), qz = L.z0 + t * ( L.z1 - L.z0 );
+					const int gx = static_cast<int>( ( qx - x0 ) / cell ), gy = static_cast<int>( ( qy - y0 ) / cell );
+					double best = std::numeric_limits<double>::max();
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int xx = gx + dx, yy = gy + dy;
+							if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+							const float zz = z[static_cast<size_t>( yy ) * W + xx];
+							if ( !std::isnan( zz ) ) best = std::min( best, std::fabs( zz - qz ) );
+						}
+					if ( best == std::numeric_limits<double>::max() ) continue;
+					++seen;
+					onIt += best <= 0.25 * m ? 1 : 0;
+				}
+				if ( seen < 3 || onIt * 2 < seen ) continue;
+			}
+			const double slope = std::fabs( L.z1 - L.z0 ) / std::max( 1e-9, std::hypot( L.x1 - L.x0, L.y1 - L.y0 ) );
+			L.kind = !convex ? RoofLine::Valley : ( slope < std::tan( 6.0 * pi / 180.0 ) ? RoofLine::Ridge : RoofLine::Hip );
+		}
+		else if ( gap >= 0.5 * m && quantile( gaps, 0.2 ) >= 0.35 * m && t1 - t0 >= 2.5 * m
+		          && std::min( areaOf[static_cast<size_t>( kv.first.first )], areaOf[static_cast<size_t>( kv.first.second )] ) * cell * cell >= 5.0 * m * m )
+		{
+			// a jump in height: the border, drawn along the top of the higher plane
+			L.kind = RoofLine::Step;
+			L.x0 = bx + ux * t0; L.y0 = by + uy * t0;
+			L.x1 = bx + ux * t1; L.y1 = by + uy * t1;
+			L.z0 = std::max( planeZ( A, L.x0, L.y0 ), planeZ( B, L.x0, L.y0 ) );
+			L.z1 = std::max( planeZ( A, L.x1, L.y1 ), planeZ( B, L.x1, L.y1 ) );
+			// the border has to be a line, not a ragged patch (a chimney, a tank on a flat roof)
+			std::vector<double> off;
+			for ( const auto& p : s ) off.push_back( std::fabs( ( p.first - bx ) * ( -uy ) + ( p.second - by ) * ux ) );
+			if ( quantile( off, 0.5 ) > 0.5 * m ) continue;
+		}
+		else
+		{
+			continue; // the same roof, split by noise
+		}
+		lines.push_back( L );
+		if ( stats )
+		{
+			switch ( L.kind )
+			{
+				case RoofLine::Ridge: ++stats->ridges; break;
+				case RoofLine::Hip: ++stats->hips; break;
+				case RoofLine::Valley: ++stats->valleys; break;
+				default: ++stats->steps; break;
+			}
+		}
+	}
+	if ( stats )
+	{
+		stats->planes = planes.size();
+		for ( size_t a : areaOf ) stats->planeArea += a * cell * cell / ( m * m );
+	}
+	return lines;
+}
+
+} // namespace BuildingOutlines

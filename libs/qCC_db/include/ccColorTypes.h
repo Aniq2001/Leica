@@ -215,7 +215,7 @@ namespace ccColor
 	constexpr Rgbaf defaultMeshBackDiff(0.27f, 0.90f, 0.90f, 1.00f);
 
 	// Default foreground color (unsigned byte)
-	constexpr Rgbub defaultBkgColor(10, 102, 151);             // dark blue
+	constexpr Rgbub defaultBkgColor(160, 20, 45);             // red (Leica Cloud Mapper), fades to black
 	constexpr Rgba  defaultColor(MAX, MAX, MAX, MAX);          // white
 	constexpr Rgba  defaultLabelBkgColor(MAX, MAX, MAX, MAX);  // white
 	constexpr Rgba  defaultLabelMarkerColor(MAX, 0, MAX, MAX); // magenta

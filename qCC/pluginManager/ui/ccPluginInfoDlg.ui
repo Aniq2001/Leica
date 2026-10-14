@@ -317,7 +317,7 @@ p, li { white-space: pre-wrap; }
    <item>
     <widget class="QLabel" name="label_5">
      <property name="text">
-      <string>CloudCompare looks for plugins in the following directories:</string>
+      <string>Leica Cloud Mapper looks for plugins in the following directories:</string>
      </property>
     </widget>
    </item>

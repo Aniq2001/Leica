@@ -222,7 +222,7 @@ MainWindow::MainWindow()
 {
 	m_UI->setupUi(this);
 
-	setWindowTitle(QStringLiteral("CloudCompare v") + ccApp->versionLongStr(false));
+	setWindowTitle(QStringLiteral("Leica Cloud Mapper v") + ccApp->versionLongStr(false));
 
 	m_pluginUIManager = new ccPluginUIManager(this, this);
 
@@ -345,7 +345,7 @@ MainWindow::MainWindow()
 	                     .arg(QString(TBB_VERSION)));
 #endif
 
-	ccConsole::Print(tr("CloudCompare started!"));
+	ccConsole::Print(tr("Leica Cloud Mapper started!"));
 }
 
 MainWindow::~MainWindow()
@@ -6558,7 +6558,7 @@ void        MainWindow::doActionResetGUIElementsPos()
 
 	QMessageBox::information(this,
 	                         tr("Restart"),
-	                         tr("To finish the process, you'll have to close and restart CloudCompare"));
+	                         tr("To finish the process, you'll have to close and restart Leica Cloud Mapper"));
 
 	// to avoid saving them right away!
 	s_autoSaveGuiElementPos = false;
@@ -11321,7 +11321,7 @@ void MainWindow::doActionSaveFile()
 		if (0 != fileVersion)
 		{
 			QString minCCVersion = ccApplication::GetMinCCVersionForFileVersion(fileVersion);
-			ccLog::Print(QString("This file can be loaded by CloudCompare version %1 and later").arg(minCCVersion));
+			ccLog::Print(QString("This file can be loaded by Leica Cloud Mapper version %1 and later").arg(minCCVersion));
 		}
 	}
 
@@ -11423,7 +11423,7 @@ void MainWindow::doActionSaveProject()
 		if (0 != fileVersion)
 		{
 			QString minCCVersion = ccApplication::GetMinCCVersionForFileVersion(fileVersion);
-			ccLog::Print(QString("This file can be loaded by CloudCompare version %1 and later").arg(minCCVersion));
+			ccLog::Print(QString("This file can be loaded by Leica Cloud Mapper version %1 and later").arg(minCCVersion));
 		}
 	}
 

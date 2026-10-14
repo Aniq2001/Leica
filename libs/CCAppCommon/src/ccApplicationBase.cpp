@@ -23,6 +23,8 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
+#include <QPalette>
+#include <QStyle>
 #include <QStyleFactory>
 #include <QSurfaceFormat>
 #include <QTranslator>
@@ -115,7 +117,7 @@ ccApplicationBase::ccApplicationBase(int& argc, char** argv, bool isCommandLine,
 	QSettings settings;
 	settings.beginGroup(ccPS::AppStyle());
 	{
-		QString styleKey = settings.value("style", QString()).toString();
+		QString styleKey = settings.value("style", QStringLiteral("Leica Dark")).toString();
 		if (!styleKey.isEmpty())
 		{
 			setAppStyle(styleKey);
@@ -283,7 +285,57 @@ bool ccApplicationBase::setAppStyle(QString styleKey)
 		}
 	};
 
-	if (styleKey == "QDarkStyleSheet::Dark")
+	if (styleKey == "Leica Dark")
+	{
+		// Leica Cloud Mapper theme: Fusion + dark graphite palette + stylesheet with Leica red accents.
+		// A leica_dark.qss placed next to the exe overrides the built-in one (quick tweaks without rebuilding).
+		QStyle* fusion = QStyleFactory::create(QStringLiteral("Fusion"));
+		if (!fusion)
+		{
+			return false;
+		}
+		setStyle(fusion);
+
+		const QColor text(230, 230, 230);
+		const QColor disabledText(122, 125, 130);
+		QPalette p;
+		p.setColor(QPalette::Window, QColor(43, 45, 48));
+		p.setColor(QPalette::WindowText, text);
+		p.setColor(QPalette::Base, QColor(31, 32, 35));
+		p.setColor(QPalette::AlternateBase, QColor(38, 40, 43));
+		p.setColor(QPalette::ToolTipBase, QColor(58, 61, 66));
+		p.setColor(QPalette::ToolTipText, QColor(240, 240, 240));
+		p.setColor(QPalette::PlaceholderText, QColor(138, 141, 146));
+		p.setColor(QPalette::Text, text);
+		p.setColor(QPalette::Button, QColor(52, 55, 59));
+		p.setColor(QPalette::ButtonText, text);
+		p.setColor(QPalette::BrightText, Qt::white);
+		p.setColor(QPalette::Light, QColor(70, 74, 79));
+		p.setColor(QPalette::Midlight, QColor(60, 63, 68));
+		p.setColor(QPalette::Mid, QColor(42, 44, 47));
+		p.setColor(QPalette::Dark, QColor(27, 28, 30));
+		p.setColor(QPalette::Shadow, QColor(15, 15, 16));
+		p.setColor(QPalette::Highlight, QColor(179, 18, 47));
+		p.setColor(QPalette::HighlightedText, Qt::white);
+		p.setColor(QPalette::Link, QColor(255, 107, 129));
+		p.setColor(QPalette::LinkVisited, QColor(214, 120, 140));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+		p.setColor(QPalette::Accent, QColor(236, 29, 66));
+#endif
+		p.setColor(QPalette::Disabled, QPalette::WindowText, disabledText);
+		p.setColor(QPalette::Disabled, QPalette::Text, disabledText);
+		p.setColor(QPalette::Disabled, QPalette::ButtonText, disabledText);
+		p.setColor(QPalette::Disabled, QPalette::Highlight, QColor(80, 80, 84));
+		setPalette(p);
+
+		const QString localQss = applicationDirPath() + QStringLiteral("/leica_dark.qss");
+		if (!loadStyleSheet(QFile::exists(localQss) ? localQss : QStringLiteral(":/CC/leica/leica_dark.qss")))
+		{
+			return false;
+		}
+		ccLog::Print("Applying application style: " + styleKey);
+	}
+	else if (styleKey == "QDarkStyleSheet::Dark")
 	{
 		if (!loadStyleSheet(":qdarkstyle/dark/darkstyle.qss"))
 		{
@@ -309,6 +361,7 @@ bool ccApplicationBase::setAppStyle(QString styleKey)
 		setStyleSheet({});
 		ccLog::Print("Applying application style: " + styleKey);
 		setStyle(style);
+		setPalette(style->standardPalette()); // reset colours when leaving Leica Dark
 	}
 
 	// remember the style in persistent settings

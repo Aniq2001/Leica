@@ -1,4 +1,5 @@
 {
+	"icon" : ":/CC/plugin/qCSF/images/csf.png",
 	"type" : "Standard",
 	"core" : true,
 	"name" : "CSF Filter",

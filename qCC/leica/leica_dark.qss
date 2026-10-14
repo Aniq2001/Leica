@@ -1,0 +1,296 @@
+/* ==========================================================================
+   Leica Cloud Mapper - dark graphite theme with Leica red accents
+   Base colours come from the palette set in ccApplicationBase.cpp (Fusion style).
+   This file adds sizes, spacing and the red accents.
+   Graphite: #1F2023 #25272A #2B2D30 #34373B #3A3D42 #4A4E54
+   Leica red: #EC1D42 (accent)  #B3122F (selection)
+   ========================================================================== */
+
+/* ---------- Toolbars: bigger buttons ---------- */
+QToolBar {
+    background: #25272A;
+    border: none;
+    padding: 2px;
+    spacing: 2px;
+    qproperty-iconSize: 24px 24px;
+}
+QToolBar::separator {
+    background: #3C3F44;
+    width: 1px;
+    height: 1px;
+    margin: 6px 4px;
+}
+QToolBar QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px;
+}
+QToolBar QToolButton:hover {
+    background: #3A3D42;
+    border-color: #4A4E54;
+}
+QToolBar QToolButton:pressed {
+    background: #1C1D20;
+    border-color: #EC1D42;
+}
+QToolBar QToolButton:checked {
+    background: #4A1822;
+    border-color: #EC1D42;
+}
+
+/* ---------- Push buttons ---------- */
+QPushButton {
+    background: #3A3D42;
+    color: #F0F0F0;
+    border: 1px solid #4A4E54;
+    border-radius: 5px;
+    padding: 6px 16px;
+    min-height: 18px;
+}
+QPushButton:hover {
+    background: #44484E;
+    border-color: #EC1D42;
+}
+QPushButton:pressed {
+    background: #2A2C30;
+}
+QPushButton:checked {
+    background: #4A1822;
+    border-color: #EC1D42;
+}
+QPushButton:default {
+    border-color: #EC1D42;
+}
+QPushButton:disabled {
+    background: #2E3034;
+    color: #6E7176;
+    border-color: #383B3F;
+}
+QPushButton:flat {
+    background: transparent;
+    border-color: transparent;
+}
+QPushButton:flat:hover {
+    background: #3A3D42;
+    border-color: #4A4E54;
+}
+
+/* ---------- Menu bar and menus ---------- */
+QMenuBar {
+    background: #25272A;
+    border-bottom: 1px solid #1A1B1D;
+    padding: 2px 4px;
+}
+QMenuBar::item {
+    background: transparent;
+    padding: 6px 12px;
+    border-radius: 4px;
+}
+QMenuBar::item:selected {
+    background: #3A3D42;
+}
+QMenuBar::item:pressed {
+    background: #B3122F;
+    color: #FFFFFF;
+}
+QMenu {
+    background: #2B2D30;
+    border: 1px solid #45484D;
+    padding: 4px;
+}
+QMenu::item {
+    padding: 6px 28px 6px 30px;
+    border-radius: 4px;
+}
+QMenu::item:selected {
+    background: #B3122F;
+    color: #FFFFFF;
+}
+QMenu::item:disabled {
+    color: #6E7176;
+}
+QMenu::separator {
+    height: 1px;
+    background: #3C3F44;
+    margin: 4px 8px;
+}
+
+/* ---------- Dock panels (DB tree, properties, console) ---------- */
+QDockWidget::title {
+    background: #25272A;
+    padding: 6px 8px;
+    border-bottom: 2px solid #EC1D42;
+}
+QMainWindow::separator {
+    background: #1A1B1D;
+    width: 4px;
+    height: 4px;
+}
+QMainWindow::separator:hover {
+    background: #EC1D42;
+}
+
+/* ---------- Trees, tables, lists ---------- */
+QTreeView, QTableView, QListView {
+    background: #1F2023;
+    alternate-background-color: #25272A;
+    border: 1px solid #3A3D42;
+    selection-background-color: #B3122F;
+    selection-color: #FFFFFF;
+    outline: 0;
+}
+QTreeView::item, QListView::item {
+    padding: 3px 2px;
+}
+QTreeView::item:hover, QListView::item:hover {
+    background: #2F3236;
+}
+QTreeView::item:selected, QListView::item:selected {
+    background: #B3122F;
+    color: #FFFFFF;
+}
+QHeaderView::section {
+    background: #2B2D30;
+    color: #CFCFCF;
+    padding: 5px 8px;
+    border: none;
+    border-right: 1px solid #3A3D42;
+    border-bottom: 1px solid #3A3D42;
+}
+
+/* ---------- Tabs ---------- */
+QTabWidget::pane {
+    border: 1px solid #3A3D42;
+    top: -1px;
+}
+QTabBar::tab {
+    background: #2B2D30;
+    color: #BFC2C6;
+    padding: 6px 10px;
+    border: 1px solid #3A3D42;
+    border-bottom: none;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    margin-right: 2px;
+}
+QTabBar::tab:selected {
+    background: #34373B;
+    color: #FFFFFF;
+    border-top: 2px solid #EC1D42;
+}
+QTabBar::tab:hover {
+    color: #FFFFFF;
+}
+
+/* ---------- Group boxes ---------- */
+QGroupBox {
+    border: 1px solid #3A3D42;
+    border-radius: 6px;
+    margin-top: 14px;
+    padding-top: 6px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
+    color: #F0566F;
+}
+
+/* ---------- Progress bars ---------- */
+QProgressBar {
+    background: #1F2023;
+    border: 1px solid #3A3D42;
+    border-radius: 4px;
+    text-align: center;
+    color: #FFFFFF;
+    min-height: 18px;
+}
+QProgressBar::chunk {
+    background: #EC1D42;
+    border-radius: 3px;
+}
+
+/* ---------- Scroll bars ---------- */
+QScrollBar:vertical {
+    background: #232427;
+    width: 12px;
+    margin: 0;
+}
+QScrollBar:horizontal {
+    background: #232427;
+    height: 12px;
+    margin: 0;
+}
+QScrollBar::handle:vertical {
+    background: #4A4E54;
+    min-height: 24px;
+    border-radius: 4px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background: #4A4E54;
+    min-width: 24px;
+    border-radius: 4px;
+    margin: 2px;
+}
+QScrollBar::handle:hover {
+    background: #EC1D42;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0;
+    height: 0;
+}
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: none;
+}
+
+/* ---------- Status bar and tooltips ---------- */
+QStatusBar {
+    background: #1F2023;
+    color: #BFC2C6;
+    border-top: 1px solid #3A3D42;
+}
+QStatusBar::item {
+    border: none;
+}
+QToolTip {
+    background: #3A3D42;
+    color: #F0F0F0;
+    border: 1px solid #EC1D42;
+    padding: 5px;
+}
+
+/* ---------- Check boxes (dialogs, DB tree visibility, lists) ---------- */
+QCheckBox::indicator, QGroupBox::indicator,
+QTreeView::indicator, QListView::indicator, QTableView::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #6A6E75;
+    border-radius: 3px;
+    background: #1F2023;
+}
+QCheckBox::indicator:hover, QGroupBox::indicator:hover,
+QTreeView::indicator:hover, QListView::indicator:hover, QTableView::indicator:hover {
+    border-color: #EC1D42;
+}
+QCheckBox::indicator:checked, QGroupBox::indicator:checked,
+QTreeView::indicator:checked, QListView::indicator:checked, QTableView::indicator:checked {
+    background: #EC1D42;
+    border-color: #EC1D42;
+    image: url(:/CC/leica/check.png);
+}
+QCheckBox::indicator:indeterminate,
+QTreeView::indicator:indeterminate, QListView::indicator:indeterminate, QTableView::indicator:indeterminate {
+    background: #8A1A30;
+    border-color: #EC1D42;
+    image: url(:/CC/leica/partial.png);
+}
+QCheckBox::indicator:disabled, QGroupBox::indicator:disabled,
+QTreeView::indicator:disabled, QListView::indicator:disabled, QTableView::indicator:disabled {
+    border-color: #3A3D42;
+    background: #2A2C2F;
+}
+QCheckBox::indicator:checked:disabled, QTreeView::indicator:checked:disabled {
+    background: #5A3038;
+}

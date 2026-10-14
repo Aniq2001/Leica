@@ -51,7 +51,7 @@ static QString sFormatReferenceList(const ccPluginInterface::ReferenceList& list
 
 static QString sFormatContactList(const ccPluginInterface::ContactList& list, const QString& pluginName)
 {
-	const QString emailFormat("&lt;<a href=\"mailto:%1?Subject=CloudCompare %2\">%1</a>&gt;");
+	const QString emailFormat("&lt;<a href=\"mailto:%1?Subject=Leica Cloud Mapper %2\">%1</a>&gt;");
 	QString       formattedText;
 
 	for (const ccPluginInterface::Contact& contact : list)

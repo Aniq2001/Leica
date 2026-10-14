@@ -1,0 +1,16 @@
+{
+	"type" : "Standard",
+	"core" : false,
+	"name" : "Layout Plan",
+	"icon" : ":/CC/plugin/qLayout/images/layout.png",
+	"description": "Slice a point cloud at a chosen height, trace the outlines of what it hits, and export them as polylines and DXF for CAD.",
+	"authors" : [
+		{
+			"name" : "Aniq"
+		}
+	],
+	"maintainers" : [
+	],
+	"references": [
+	]
+}

@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/CC/plugin/qLayout">
+        <file>info.json</file>
+        <file>images/layout.png</file>
+    </qresource>
+</RCC>

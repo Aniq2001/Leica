@@ -277,7 +277,9 @@ namespace LasDetails
 					pointFormat = 7;
 				}
 			}
-			return {pointFormat, previousMinorVersion};
+			// the extended point formats (6 to 10) are LAS 1.4: previousMinorVersion is 0 for a cloud that does not
+			// come from a LAS file, and "1.0" made the save dialog fall back to LAS 1.2 format 0 (no colours, no classes)
+			return {pointFormat, previousMinorVersion >= 4 ? previousMinorVersion : 4};
 		}
 		else
 		{

@@ -1,0 +1,16 @@
+{
+	"type" : "Standard",
+	"core" : false,
+	"name" : "DTM Export",
+	"icon" : ":/CC/plugin/qDTM/images/dtm.png",
+	"description": "Grid a ground point cloud into a terrain model and export it as Arc ASCII Grid, Surfer Grid or XYZ, ready for Global Mapper.",
+	"authors" : [
+		{
+			"name" : "Aniq"
+		}
+	],
+	"maintainers" : [
+	],
+	"references": [
+	]
+}

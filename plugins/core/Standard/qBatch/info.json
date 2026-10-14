@@ -1,0 +1,16 @@
+{
+	"type" : "Standard",
+	"core" : false,
+	"name" : "Batch Processor",
+	"icon" : ":/CC/plugin/qBatch/images/batch.png",
+	"description": "Apply the same operations to every point cloud in a folder. Subsample, filter outliers and convert format without opening each file by hand.",
+	"authors" : [
+		{
+			"name" : "Aniq"
+		}
+	],
+	"maintainers" : [
+	],
+	"references": [
+	]
+}

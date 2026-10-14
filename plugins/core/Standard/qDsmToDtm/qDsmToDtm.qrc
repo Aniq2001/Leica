@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/CC/plugin/qDsmToDtm">
+        <file>info.json</file>
+        <file>images/dsm_to_dtm.png</file>
+    </qresource>
+</RCC>

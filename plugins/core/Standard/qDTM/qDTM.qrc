@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/CC/plugin/qDTM">
+        <file>info.json</file>
+        <file>images/dtm.png</file>
+    </qresource>
+</RCC>

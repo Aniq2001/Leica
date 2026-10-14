@@ -25,7 +25,7 @@
      <property name="plainText">
       <string>The Global Shift &amp; Scale mechanism aims at reducing the loss of precision when working with big coordinates.
 
-As CloudCompare and most graphic cards work with 32 bits floating point values, their resolution and the computation precision is limited. The bigger the numbers the less resolute they are.
+As Leica Cloud Mapper and most graphic cards work with 32 bits floating point values, their resolution and the computation precision is limited. The bigger the numbers the less resolute they are.
 
 Here below you can set the limits above which the 'Global Shift &amp; Scale' mechanism will be triggered.
 
@@ -55,7 +55,7 @@ Note: the diagonal is not tested at loading time.</string>
      <item row="0" column="1">
       <widget class="QSpinBox" name="maxAbsCoordSpinBox">
        <property name="toolTip">
-        <string>CloudCompare will suggest to apply a Global Shift to the loaded entities if their coordinates are above this limit</string>
+        <string>Leica Cloud Mapper will suggest to apply a Global Shift to the loaded entities if their coordinates are above this limit</string>
        </property>
        <property name="suffix">
         <string/>
@@ -84,7 +84,7 @@ Note: the diagonal is not tested at loading time.</string>
      <item row="1" column="1">
       <widget class="QSpinBox" name="maxAbsDiagSpinBox">
        <property name="toolTip">
-        <string>CloudCompare will suggest to apply a Global Scale to the loaded entities if their bounding-box diagonal is above this limit</string>
+        <string>Leica Cloud Mapper will suggest to apply a Global Scale to the loaded entities if their bounding-box diagonal is above this limit</string>
        </property>
        <property name="suffix">
         <string/>
