@@ -39,6 +39,9 @@ namespace SurveyTools
 		void add( double x, double y, double z );
 		//! The floors, lowest first. 'minArea' in grid units squared (default: 30 m2)
 		std::vector<FloorLevel> finish( double minArea = -1.0 );
+		//! Instead of finish(): every horizontal surface of 'minArea' or more (grid units squared), lowest first - the
+		//! ceiling under a slab and the floor on it both (finish() keeps the upper of two less than a metre apart)
+		std::vector<FloorLevel> surfaces( double minArea );
 
 	private:
 		double m_unit, m_minX, m_minY, m_minZ, m_bin, m_column;

@@ -1,0 +1,2635 @@
+# Leica Cloud Mapper — handover
+
+Paste this into a new chat to carry the context over.
+
+---
+
+## What exists
+
+Two applications built from source on Windows, both rebranded.
+
+**Leica Cloud Mapper** (formerly PostTerra CloudMapper 2027) — built from CloudCompare 2.14 source.
+Uses the Leica Geosystems name and logo; Leica Geosystems has given the company permission.
+**ANIQBLENDER** — built from Blender 5.2 source.
+
+---
+
+## Paths that matter
+
+| What | Where |
+|---|---|
+| CloudCompare source | `C:\cc-git\CloudCompare` |
+| App (run this one) | `C:\CloudCompare\CloudCompare\LeicaCloudMapper.exe` |
+| App icon (Leica logo) | `C:\cc-git\CloudCompare\qCC\images\icon\cc_icon.ico` + `cc_icon_16/32/64/256.png` |
+| Splash / About banner | `C:\cc-git\CloudCompare\qCC\images\imLogoV2Qt.png` |
+| Theme | `C:\cc-git\CloudCompare\qCC\leica\` (`leica_dark.qss`, `check.png`, `partial.png`) |
+| App icons | `C:\cc-git\CloudCompare\qCC\images\` |
+| Plugin icons | `C:\cc-git\CloudCompare\plugins\core\<GL or Standard>\<plugin>\images\` |
+| Installed plugins | `C:\CloudCompare\CloudCompare\plugins\*.dll` |
+| Blender source | `C:\blender-git\blender` |
+| Blender app | `C:\blender-git\build_windows_Full_x64_vc17_Release\bin\Release\blender.exe` |
+| Blender add-on | `%AppData%\Blender Foundation\Blender\5.2\extensions\user_default\aniq_3d` |
+| Qt | `C:\Qt\6.11.2\msvc2022_64` |
+| vcpkg | `C:\vcpkg` (laszip3, eigen3 installed) |
+| Installer script | Inno Setup `.iss`, output to `C:\installer-output` |
+
+---
+
+## Build commands
+
+**CloudCompare** — needs the x64 Native Tools Command Prompt for VS 2022:
+
+```
+cd C:\cc-git\CloudCompare
+cmake --build build --config Release --parallel
+cmake --install build --config Release
+```
+
+Close the app first or the install fails with "Permission denied".
+The exe inside `build\qCC\Release\` does not run ("no Qt platform plugin") — always use the installed one.
+
+**Blender:**
+
+```
+cmd /k "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+cd C:\blender-git\blender
+make full
+```
+
+**Full CloudCompare reconfigure** (only needed when adding or removing a plugin).
+The 11 plugins removed for Task 2 are set to OFF here — do not turn them back on:
+
+```
+cmake -B build -S . -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="C:/Qt/6.11.2/msvc2022_64" -DCMAKE_INSTALL_PREFIX="C:/CloudCompare" -DOPTION_MP_BUILD=ON -DLASZIP_LIBRARY="C:/vcpkg/installed/x64-windows/lib/laszip3.lib" -DLASZIP_INCLUDE_DIR="C:/vcpkg/installed/x64-windows/include" -DLASZIP_DLL="C:/vcpkg/installed/x64-windows/bin/laszip3.dll" -DEIGEN_ROOT_DIR="C:/vcpkg/installed/x64-windows/include/eigen3" -DPLUGIN_STANDARD_3DMASC=OFF -DPLUGIN_IO_QPHOTOSCAN=OFF -DPLUGIN_GL_QEDL=ON -DPLUGIN_GL_QSSAO=ON -DPLUGIN_IO_QLAS=ON -DPLUGIN_IO_QADDITIONAL=ON -DPLUGIN_IO_QCSV_MATRIX=ON -DPLUGIN_STANDARD_QANIQAI=ON -DPLUGIN_STANDARD_QDSMTODTM=ON -DPLUGIN_STANDARD_QBATCH=ON -DPLUGIN_STANDARD_QDTM=OFF -DPLUGIN_STANDARD_QLAYOUT=ON -DPLUGIN_STANDARD_QANIMATION=OFF -DPLUGIN_STANDARD_QBROOM=OFF -DPLUGIN_STANDARD_QCANUPO=ON -DPLUGIN_STANDARD_QCLOUDLAYERS=ON -DPLUGIN_STANDARD_QCOMPASS=OFF -DPLUGIN_STANDARD_QCSF=ON -DPLUGIN_STANDARD_QFACETS=OFF -DPLUGIN_STANDARD_QHOUGH_NORMALS=OFF -DPLUGIN_STANDARD_QHPR=OFF -DPLUGIN_STANDARD_QM3C2=OFF -DPLUGIN_STANDARD_QMPLANE=ON -DPLUGIN_STANDARD_QPCV=OFF -DPLUGIN_STANDARD_QPOISSON_RECON=OFF -DPLUGIN_STANDARD_QRANSAC_SD=OFF -DPLUGIN_STANDARD_QSRA=OFF -DPLUGIN_STANDARD_QTREEISO=ON -DPLUGIN_STANDARD_QVOXFALL=ON -DPLUGIN_STANDARD_QCOLORIMETRIC_SEGMENTER=ON
+```
+
+Check a plugin's setting with:
+`findstr /c:"PLUGIN_STANDARD_QM3C2:BOOL" build\CMakeCache.txt`
+
+---
+
+## Task 2 — Leica Cloud Mapper (done, Sept 2026)
+
+**Name and exe.** Window title, app name, About box and console say "Leica Cloud Mapper".
+The exe is `LeicaCloudMapper.exe` (set by `project( LeicaCloudMapper ... )` in `qCC\CMakeLists.txt`).
+Settings are stored under the new app name, so they started fresh after the rename.
+
+**About box.** Heading "Leica Geosystems", icon only, description lines removed.
+The banner keeps "Based on CloudCompare · GNU GPL" — that credit must stay.
+
+**Theme.** "Leica Dark": Fusion style + dark graphite palette + Leica red accents, the default style.
+Code in `libs\CCAppCommon\src\ccApplicationBase.cpp` (`setAppStyle`), listed in
+View → Display settings → Application style. Toolbar icons 24 px (`qproperty-iconSize` in the .qss).
+A `leica_dark.qss` placed next to the exe overrides the built-in one (for tweaking without a rebuild) —
+delete it afterwards.
+
+**Icons.** 188 original line icons (light grey + Leica red), same file names as the originals:
+65 main window, 64 DB tree / dialogs, 59 plugins. Made for the dark theme.
+`git checkout -- qCC/images` restores the CloudCompare originals.
+CSF Filter got an icon for the first time (`info.json` + `qCSF.qrc`).
+
+**Menus** (match the "Remain" part of the task sheet): File, Edit, Tools, View, 3D Views, Help.
+- Display renamed to View (`mainWindow.ui`).
+- Extensions menu: removed for Task 2, then put back on the boss's request (24 Sept 2026,
+  `extensions_menu_back.ps1`): it sits between View and 3D Views, titled "Extensions"
+  (`ccPluginUIManager.cpp`), lists the installed plugins, and qAniqAI adds a "DSM to DTM"
+  entry that opens a settings window and runs the assistant's DSM-to-DTM routine (no API key).
+- Help shows only "About ..." and "Enable Qt warnings in Console".
+- Kept on purpose (newer than the sheet's screenshots): Edit → Cloud and Circle submenus;
+  View → Toggle clipping planes, Current 3D view Information, Restore window geometry on startup, Reset all VBOs.
+
+**Plugins.**
+Removed (OFF): Animation, CEA Virtual Broom, Compass, Facets, Hough Normals, Hidden Point Removal,
+M3C2, PCV/ShadeVis, PoissonRecon, RANSAC Shape Detection, Surface of Revolution.
+("DSM to DTM" from the sheet does not exist in this build.)
+Kept: qAniqAI, qBatch, qDTM, qLayout, CSF, CANUPO, Cloud Layers, Colorimetric Segmenter,
+MPlane, TreeIso, VoxFall, plus EDL and SSAO (View → Shaders & Filters).
+
+**Scripts used** (PowerShell, run from Command Prompt with `powershell -ExecutionPolicy Bypass -File ...`):
+`rename_to_leica.ps1`, `about_leica.ps1`, `leica_theme.ps1`, `plugin_icons_setup.ps1`, `menus_remain.ps1`
+(`extensions_to_tools.ps1` was superseded by `menus_remain.ps1`). All are safe to run twice.
+
+---
+
+## Plugins written from scratch
+
+All in `C:\cc-git\CloudCompare\plugins\core\Standard\`, each with the layout
+`CMakeLists.txt`, `info.json`, `<name>.qrc`, `include/`, `src/`, `images/`,
+and a line in `plugins\core\Standard\CMakeLists.txt`.
+
+**qAniqAI** — "Gemini AI Assistant". Since update 12 it is a chat panel that stays open beside the
+3D view (You / Action / Assistant blocks, Clear, Settings, "Include the current selection" box,
+Send with Ctrl+Enter). Actions run straight away (Settings can switch that off), then Gemini sums
+up the result. "Get the building outline" gives PostTerra-style footprints: an outline around
+everything above the ground on a 1 m grid, "footprint N" in "Footprints [step 1]", white, over the
+cloud in top view; "buildings only" gives the tidy squared building outlines. Update 13: footprint lines are straight by
+default (grid steps straightened, square shapes squared, walls as straight bars); "smooth" rounds
+trees but keeps buildings square; "grid" gives the raw cell steps. Your build uses Qt's
+QStringBuilder, so string sums assigned to QJsonValue need a QString(...) around them. Updates 14-19: thicker lines and colours, join_gaps (2 m
+footprints / 0.5 m buildings), smoothing in metres (Taubin, shrink-free), right_angles (every
+building squared to 90 degrees: raw -> Douglas-Peucker -> squared, robust rectangle fallback),
+shapes that cannot be squared or are rounder than a square go to a hidden "Not square (probably
+trees)" group, and fill_insides (buildings scanned only from outside: an area closed in by walls with
+no points inside is filled as the building). Engine tests live in the container under ai/test
+(outline_test, ragged_test, hollow_test, stages_test). Calls the Gemini API (`generativelanguage.googleapis.com`,
+`x-goog-api-key` header, model `gemini-3.6-flash`; the key is typed into the window, never
+hard-coded). Answers questions in prose, or replies with a JSON action and a Run button.
+Remembers the last few exchanges, so "run it" / "do it for me" runs what it just proposed.
+Operations: `build` (many parts at once), `create_sphere`, `create_box`, `create_cylinder`,
+`sample_points`, `subsample`, `color_by_height`, `move_to_origin`, `compute_octree`,
+`dsm_to_dtm` (CSF + gridding like Rasterize, contours, height above ground, LAS/ASC),
+`volume` (cut and fill), `slice`, `save` (any format the app can write),
+`building_outlines` (update 10: LAS class 6, or roofs above the ground from class 2 / CSF
+with trees left out; one polyline per building with area and height; saves DXF, SHP, GeoJSON,
+CSV), `display` (update 10: background colour or gradient, point size, standard views, zoom,
+projection, RGB / scalar field), `filter_by_value` (update 11: e.g. keep LAS class 6),
+`ground_filter` (update 11: CSF into ground / off-ground), `command_line` (update 11: runs a
+CloudCompare command-line sequence by starting LeicaCloudMapper.exe itself with `-SILENT` on a BIN
+copy of the selection in `Documents\Leica Cloud Mapper\AI runs\<date>_<name>\`, then loads the
+results back; `-O`, `-LOG_FILE`, `-COMMAND_FILE`, `-FILE` and file paths are refused, and every
+`-KEYWORD` is checked against the real command list first).
+Saving, background colours and simple building-outline requests are recognised locally,
+without calling Gemini. The CSF sources are compiled into the plugin from `..\qCSF`.
+The outline engine is plain C++ in `src\ccBuildingOutlines.cpp` (tested separately).
+
+**Update 23 (building outlines on ground / mobile scans).** Tuned on the boss's
+`Sample-Layout.bin` (18.5 M points, a street-level scan: walls, no roofs, nothing scanned
+inside the buildings; the file also holds his 16 green reference outlines). What changed:
+- "get the building outline(s)" now runs mode `buildings` (footprints stay for the word
+  footprints alone). Footprints on a dense ground scan join everything into one blob.
+- Walls-only buildings: `Extract` gets a **ground-seen** mask (cells with a point within
+  0.5 m of the DTM, or class 2), not "any point". An area with no ground seen, walled in on
+  75 %+ of its border, compact (cells / perimeter² ≥ 0.02), not the unseen gap between two
+  buildings (60 %+ of its walls backed by another such area within 4 m) is filled as the
+  inside of a building. Leaks up to ~1 m wide are cut by an erosion first. Then the walls
+  within 3 m of a filled inside are closed by 2 m (gateways, shop fronts), holes narrower
+  than 3 m are filled (arcades), and filled cells never split a building by height.
+- Squaring is now `regularize()`: the building's cells on a 1 m grid turned to its main
+  direction, 1-cell and 2-cell bumps removed (unless ≥ 30 m², a wing), traced, DP 1.1 m,
+  edges snapped to 0/90° within 20° and to 45° within 12° (chamfers kept). A building =
+  85 %+ of the outline on those directions and ≤ 40 corners. Trees: outline compactness
+  < 1.15 or convex-hull compactness < 1.08.
+- Every building carries two lines: the green squared outline ("Building N") and the white
+  true edge as scanned underneath ("Building N true edge"); footprints get "footprint N
+  squared" in green. `colour`, `edge_colour`, `both_lines`. DXF layers BUILDINGS +
+  TRUE_EDGES (or FOOTPRINTS + FOOTPRINTS_SQUARED).
+- Known limits on that sample: one building whose back wall was never scanned comes out
+  with a notch; a covered strip beside the long block is included; the messy right side of
+  the site (low sheds, trees) gives shapes that land in "Not square (probably trees)".
+- Update 27: `fillDtmNearest` puts ground under every roof (the DTM fill otherwise leaves
+  areas that touch the edge of the data empty, so a cloud cut down to one building lost its
+  roof); a cloud with under 5% CSF ground, or named remaining/segmented/off-ground, is
+  "groundless": everything 0.5 m above that ground counts, and no envelope is drawn.
+- Update 28: `BuildingOutlines::Envelope` - each building's outline drawn like CloudCompare's
+  contour tool draws a segmented building (the boss's "segmented contour"): convex envelope of
+  the cells at least half the building's height above ground (plus the building's own cells),
+  cut back along the four main wall directions to the outermost line occupied along 35% of the
+  side (overhangs, canopies), rejected when what it adds is open ground (more than 5% of it
+  seen ground). Filled insides take the median height of their walls (was NaN, which joined
+  neighbours). Buildings nested inside another's envelope are dropped. On Sample-Layout vs the
+  boss's 16 reference lines: IoU 0.97 (77, 97), 0.96 (102), 0.89 (107), 0.72 (135, which takes
+  in a lean-to shed); 87+92 (shed + annex, 1.5 m roof step) stay merged; 112/117/127/140
+  (partly scanned small sheds) missed. `sample/score.py` scores an outline file against them.
+- `sample/read_bin.py` reads CloudCompare BIN v2 files (v34–49: groups, clouds with colours,
+  normals, scalar fields, polylines) in Python; `make_grid.py` + `test/real_test.cpp` +
+  `render_real.py` run the exact engine on the real cloud and draw it over the reference.
+
+**Installing a qAniqAI update** (zip contains the `qAniqAI` folder; `install_update23.cmd`
+does all of this, including the "(1)" download names and the size checks):
+
+```
+taskkill /im LeicaCloudMapper.exe /f
+cd /d C:\cc-git\CloudCompare\plugins\core\Standard
+tar -xf "%USERPROFILE%\Downloads\qAniqAI_update23.zip"
+rmdir /s /q C:\cc-git\CloudCompare\build\plugins\core\Standard\qAniqAI\QANIQAI_PLUGIN.dir
+cd /d C:\cc-git\CloudCompare
+cmake -S . -B build
+cmake --build build --config Release --parallel
+cmake --install build --config Release
+```
+
+The window's grey footer line shows the build date and the list of operations;
+if it still shows the old list, the old DLL is still installed.
+
+**Delaunay triangulation (CGAL).** CloudCompare's 2.5D Delaunay needs CGAL, and
+`CCCORELIB_USE_CGAL` is OFF by default ("CGAL library not supported"; the AI's DSM to DTM
+then skips interpolation). `enable_triangulation.ps1` installs `cgal:x64-windows-release`
+with vcpkg in `C:\vcpkg`, appends it to `CMAKE_PREFIX_PATH`, sets `GMP_LIBRARIES` in the
+`optimized;<lib>;debug;<lib>` form (CloudCompare's `InstallCGALDependencies.cmake` reads the
+second entry on Visual Studio builds), rebuilds, copies the GMP/MPFR DLLs from vcpkg's `bin`
+next to the exe (CloudCompare only globs the `lib` folder, where vcpkg has none) and tests
+with `-O test.xyz -DELAUNAY -AA -SAVE_MESHES`. With CGAL in, the binary as a whole is GPL v3:
+the installer ships GPL-3.0.txt and LGPL-3.0.txt, and THIRD-PARTY-NOTICES.txt names CGAL,
+GMP and MPFR.
+
+**qBatch** — batch processor. Input folder, file pattern, SOR filter and
+subsample, writes to an output folder with a log.
+
+**qDTM** — grids a ground cloud into a terrain model. Exports Arc ASCII Grid,
+Surfer Grid, XYZ. Has a hillshade option (Horn's method, sun azimuth/altitude).
+
+**qLayout** — slices a cloud at a height, traces outlines from the occupancy
+grid, simplifies with Douglas-Peucker, outputs polylines and DXF.
+
+---
+
+## Blender add-on
+
+`aniq_3d` — Gemini-backed, generates and runs `bpy` Python. Panel in the N
+sidebar. Has code extraction that dedents, strips `<think>` blocks, discards
+non-compiling blocks, and an "Open in Text Editor" fallback.
+
+---
+
+## Gotchas that cost hours
+
+**Stale object files.** When an edit is definitely in the source but does not
+appear in the app, MSBuild relinked without recompiling. Fix:
+
+```
+dir /s /b C:\cc-git\CloudCompare\build\<file>.obj
+```
+then `del` that path and rebuild. This happened four times.
+
+**Check timestamps before blaming the build.** `dir` on the source file. A
+stale timestamp means the edit never saved.
+
+**Close the app before building.** `LNK1104` and "Permission denied" are
+always this.
+
+**Switching a plugin OFF does not remove it.** `cmake --install` never deletes
+anything, so delete its `.dll` from `C:\CloudCompare\CloudCompare\plugins` by hand.
+
+**Old reconfigure commands bring removed plugins back.** Only use the one above.
+
+**New files in a `.qrc` need `cmake -S . -B build`** before building, or the
+resource may not pick them up.
+
+**Silence means success.** `tar -xf` and commands ending in `> file.txt` print
+nothing when they work.
+
+**A path alone on a command line means "open this".** The verb at the front
+makes it an instruction.
+
+**Command Prompt vs PowerShell.** Everything here is Command Prompt syntax.
+`cmake` and `make` need the x64 Native Tools window.
+
+**Windows caches icons.** A changed exe icon may look unchanged. Copy the exe
+to an unseen path to see the truth, or run `ie4uinit.exe -show`.
+
+---
+
+## PostTerra playlist (35 videos) - what the AI covers
+
+Source: YouTube playlist "PostTerra CloudMapper Engineering Tools" (MyscadSupport), titles pasted by the
+user on 25 Sept 2026 (the videos themselves could not be opened from here).
+
+| Videos | AI operation | State |
+|---|---|---|
+| DSM2DTM Forest / Building / IPS3, LndSvy DSMtoDTM flow exportGM | `dsm_to_dtm` | done (presets per scene: update 33) |
+| Contour HillShade, Create contour & hill shade | `dsm_to_dtm` contours, `terrain` hillshade + contours | done (update 30) |
+| VolumeCalculation, PT Volume Cal Concept, Volume Calculation | `volume` | done |
+| Layout strataTitle, Strata Layout Plan From LAS | `building_outlines` | done |
+| Postterra classification | `classify` | done (update 30) |
+| PT manual classification Concept | `set_class` | done (update 30) |
+| Noise cleaning, Clean the Noise for the Surface, LAS filtering/merging/cleaning | `clean_noise`, `filter_by_value` | done (update 30); merge: update 31 |
+| Data editing Clone, Command Cut Move Edit Merged, Adding las and edit point | clone / cut / move / merge | update 31 |
+| PT Manual Transformation Alignment, Transformation alignment, Auto Align 2 Cloud | transform, align (ICP) | update 31 |
+| Save point cloud as screenshot format | screenshot | update 31 |
+| CrossSection | cross section | update 32 |
+| ColorTheLAS RGB | colour from orthophoto / another cloud | update 32 |
+| LndSvy DTMchecking Editing (Building, Forest), DTM editing by adding point | DTM check / edit | update 32 |
+| Create Animation 1 and 2 | animation | update 33 |
+| AutoDigitising, Automation, Automation Method, Automation of LAS file | batch over a folder | update 33 (what AutoDigitising outputs still unknown) |
+
+## Update 30 (25 Sept 2026)
+
+New engine `ccTerrainTools.h/.cpp` (plain C++, tested in `ai/test/terrain_test.cpp` and `classify_test.cpp`),
+compiled into both plugins (both CMakeLists list it). New AI operations in `ccAniqAIDlg.cpp`:
+
+- `classify`: ground (file class 2 or CSF), vegetation 3/4/5 by height (2 m, 5 m), buildings 6 (the building
+  outline engine's roofs, plus broad flat roofs that cannot be squared, plus thin parts touching a building),
+  1 for walls/fences/cars/poles/wires (option `others: "vegetation"` for the classic height-only way),
+  7 low points. Trees inside a building outline are told apart by the shape of the points: 0.5 m cubes whose
+  1.5 m neighbourhood is scattered (smallest/largest spread > 0.1), in clusters of 30+ in the 2.5 m block,
+  spread both ways seen from above (so roof edges and parapets do not count), grown by one cube.
+  Old classification kept as field "Classification (before)". Class colours via a custom colour scale.
+- `set_class`: rules from / min_height / max_height / min_z / max_z / box / inside (polyline name or
+  "selected") / field + min / max.
+- `clean_noise`: isolated (1 m cubes, fewer than 3 others in the 3 m block), SOR (CCCoreLib), low points
+  (TerraScan-style: alone or groups of up to 5 lying 0.5 m below everything in the 3 x 3 m columns, and
+  below the ground model), high (above max_height). Mode remove (split, noise hidden) or classify (7 / 18).
+- `terrain`: DTM grid (cloud itself when named DTM/ground, else class 2 or CSF), Horn slope, aspect,
+  roughness (RMS residual of the 3 x 3 plane), hillshade (Lambert, sun 315/45). Shows hillshade, relief,
+  slope (Malaysian hill-land classes I-IV: 15/25/35 degrees), aspect, roughness or elevation on the surface
+  mesh; fields on the hidden grid points; contours optional; saves asc grids and a PNG with a .pgw world file.
+- Local phrases (no Gemini needed): "classify the cloud", "reclassify class 1 to 6", "clean the noise",
+  "hillshade", "create contour & hill shade", "slope analysis", "aspect map".
+- Tested here: Sample-Layout (18.5 M points) and BUILDING_ROOF_3D; picture `update30_preview.jpg`.
+
+## Updating installed copies without the full setup (25 Sept 2026)
+
+Every update so far changes only the two AI plugin DLLs (`plugins\QANIQAI_PLUGIN.dll`,
+`plugins\QDSMTODTM_PLUGIN.dll`), so the app installed with the full setup does not need a new setup:
+- this PC: `update_installed_app.cmd` copies the freshly built DLLs into the installed folder (found from the
+  setup's uninstall entry, AppId 246546F3-...), asking for administrator rights once;
+- other PCs: `LeicaCloudMapper-AI-Update.iss` compiles to a small `LeicaCloudMapper-AI-Update-<date>.exe`
+  (same AppId, not uninstallable, installs only the two DLLs into the existing install folder, refuses to
+  run where the app is not installed). Settings and the API key live in the user's registry (QSettings), untouched.
+- A new full setup is only needed when the app itself changes (core library, e.g. CGAL; menus; icons; Qt).
+- From update 31 the install_updateXX.cmd scripts should also refresh the installed copy.
+
+## Update 31 (25 Sept 2026)
+
+- **All sides of a building** (`building_outlines` with `all_sides: true`; phrases "all sides", "every side",
+  "top and bottom", "elevations", "3d outline", "wireframe"): per building, the top outline as before, a
+  **bottom outline** (cyan) traced from the wall-base band 0.3-2.5 m above the base plus the roof interior
+  shrunk by 1 m, closed 1 m, holes filled, squared - used when its area is 50-110% of the top, else a copy of the
+  top - and **four side elevations** (yellow) on the building's minimum bounding rectangle
+  (`BoundingRectangle`): all points of the building's cells projected on each side, gridded at the cell size,
+  `Silhouette()` (close 1 m, fill, straight lines). Names carry the compass facing. DXF: 3D POLYLINEs on
+  `BUILDINGS_SIDES`, bottom on `BUILDINGS_ON_GROUND`. Engine functions in ccBuildingOutlines; harness
+  `ai/test/sides_test.cpp`, picture `update31_all_sides.jpg`.
+- **Teaching file** `Documents\Leica Cloud Mapper\AI teaching.txt` (template written on first start, "Teach"
+  button opens it): `request => {json}` lines and `rule: ...` lines. Exact (normalised) match of a request runs
+  its json at once without Gemini; all rules and examples are appended to the system prompt on every call.
+  Parser tested in `ai/test/teach/`.
+- **gemini_training/** (scripts, README): Gemini API keys cannot be fine-tuned (removed May 2025); the scripts
+  build a Vertex AI supervised-tuning dataset from example lines (73 seed examples, EN + MY) and start the job
+  with `google-genai`. Untested here (no Google Cloud). The app would need a Vertex endpoint option to use a
+  tuned model.
+- install_update31.cmd also copies the DLLs into the setup-installed folder when it can.
+
+## Update 32 (25 Sept 2026): windows and doors
+
+- `building_outlines` with `windows: true` (phrases: windows, doors, openings; implies all_sides). Per building, each
+  wall = an edge of the bottom outline (or the top when the bottom is a copy), 2.5 m or longer. Wall plane = the mode
+  of the signed distance of nearby points (within 1.5 m) in 5 cm bins. Grid over the wall at cell = clamp(cellSize/2,
+  0.1, 0.25) m: wall cells (|d| <= 0.3 m), front cells (d > 0.4 m), per-cell depth (mode of a 10 cm histogram of d
+  within 1 m), per-cell brightness (mean RGB, or Intensity scaled 2nd-98th percentile; none otherwise).
+- `Openings()` in ccBuildingOutlines: extent = wall closed 1 m + filled; inside = extent eroded 2; local brightness =
+  box mean 3 m x 1.5 m (summed-area table); candidate = dark (< 0.66 x local) | recessed (< -0.10 m) | empty inside;
+  4-connected patches, split at columns with < 1/3 of the tallest column; size 0.5-5 m wide, 0.5-4 m tall, fill >=
+  0.55, < 1/4 front-occluded, top at least 0.6 m below the wall top (eave shadows); door = reaches the wall bottom
+  (3 cells); rectangle when fill >= 0.8 else traced (arches).
+- Result on BUILDING_ROOF_3D (photogrammetric colours): most upper-floor windows and the arcade arches found; some
+  adjacent windows merge, some in shaded wall parts missed. Harness `ai/test/windows_test.cpp`, picture
+  `update32_windows.jpg`. Tree names "window 3 (1.1 x 1.6 m, north wall)" in a group under the building; DXF layers
+  BUILDINGS_WINDOWS / BUILDINGS_DOORS (3D polylines).
+
+## Update 33 (26 Sept 2026): the boss's task list
+
+Boss's list: fix bugs (SF, DSM to DTM, DTM building / forest / mobile lidar), train AI, filter all the trees, fix the
+rasterize, entire building footprint, building footprint, filter the scalar field. Bug reports not yet received.
+- `filter_trees` (mode remove | keep, min_height): runs the classifier (`classifyCloud()`, factored out of
+  opClassify) and splits vegetation classes 3-5 into "Trees (n)" and "<name> without trees". Phrases: filter /
+  remove / take out the trees, trees only, buang pokok.
+- `rasterize` (cell_size, statistic max|min|mean, fill none|interpolate|nearest, colours, save_as asc/png/las/laz/ply):
+  own gridding, `gridEntities()` (factored out of buildDtmGrid) for the point cloud + surface, mean colour per cell
+  (an ortho when saved as PNG + .pgw), hillshaded height picture otherwise. Interpolation falls back to nearest
+  without CGAL.
+- `dsm_to_dtm` scene presets: forest (rigidness 1, cloth 1, lowest, smooth 1), building (rigidness 3), mobile
+  (0.5 m, cloth 1, threshold 0.3, mean), relief (default). Local phrases "dsm to dtm forest / building / mobile lidar",
+  and a plain "make a dtm" (with optional "N m contours", "N m grid") now runs without a key.
+- Scalar field filter phrases: "filter intensity above 100", "filter the scalar field between 10 and 20" (field
+  "active"), "keep X below N", "remove points with return number above 1" -> filter_by_value.
+- Entire / building footprint: already there ("full building outline", "get the building footprints").
+
+---
+
+## Update 34 (26 Sept 2026): Undo, inside the AI panel
+
+"can you make undo function inside my Leica Cloud Compare?" - scoped to the AI panel (undoing what
+the assistant's own actions changed), not a CloudCompare-wide undo/redo system (CloudCompare itself
+has never had one; that would be a much bigger change outside the two plugins). Only
+`ccAniqAIDlg.h`/`.cpp` changed - no new files, no CMakeLists changes.
+
+- **How to use it**: the "Undo" button in the panel's header row (next to Clear/Settings/Teach),
+  typing *undo* / *undo that* / *undo the last action* in the chat, or Ctrl+Z while the panel has
+  focus. It steps back through up to 8 actions, most recent first, and shows what it undid in the
+  chat ("Undone: ..."). The button's tooltip names what the next Undo will undo, and it is greyed
+  out with "Nothing to undo" when the stack is empty.
+- **How it works**: `runPending()` (the one place every action actually runs - typed prompts, a
+  local phrase match, a Gemini reply, and the Extensions-menu DSM-to-DTM entry via `runNow()` all
+  funnel through it) takes a snapshot right before calling `runAction()`, and - only if the action
+  succeeds - turns the difference into a `std::function<void()>` closure pushed onto a small stack:
+  - every entity `addToDB` added is found again by unique ID and removed with `removeFromDB` (an op
+    that creates results always adds a fresh top-level group; none of them delete an existing entity);
+  - every entity's shown/hidden (`setEnabled`/`setVisible`) state from anywhere in the whole DB
+    tree is restored, which also undoes the "hide the original, show the result" pattern nearly
+    every op uses;
+  - for the cloud(s) the action actually worked on (resolved the same way the dispatcher itself
+    does: `firstSelected()`, `firstSelectedCloud()`, `resolvedSelection()`), a full content
+    snapshot - colours, normals, every scalar field's values, which one is displayed, the
+    colours/SF/normals-shown flags, and the GL transform history - is restored too. This is what
+    puts back a straight recolour (*colour by height*) or an in-place reclassify (*reclassify* /
+    *set_class*) that no new-entity/hide diff would catch, and undoes *move to origin* by computing
+    the inverse of whatever rigid transform got baked into the points (`getGLTransformationHistory()`
+    before vs. after), so it works for any transform, not just that one op.
+  - a cloud over 30 million points is not content-snapshotted (memory), so undo for an action that
+    recoloured or reclassified a cloud that large will still remove anything it added and restore
+    visibility, but not the exact old colours/classes on that one huge cloud - flagged here rather
+    than silently guessed at.
+  - entities are tracked by unique ID and re-found in the tree (`ccHObject::find`), not by raw
+    pointer, so Undo stays safe even if the user deletes something from the DB tree by hand in
+    between.
+  - `save` never pushes an undo step (nothing in the DB tree changes); everything else only pushes
+    one when something actually changed (a new entity, a visibility change, or a snapshotted cloud).
+- Traced by hand against the actual code for every op that matters here - `classify` / `set_class`
+  (in-place "Classification" field), `color_by_height` (in-place colours), `move_to_origin` (in-place
+  transform), `filter_trees` / `clean_noise` / `ground_filter` / `dsm_to_dtm` (new group + hide the
+  original) - to check the snapshot/restore logic actually covers what each one does. Note on
+  testing: this file (`ccAniqAIDlg.cpp`) is the Qt panel and dispatcher, wired straight into
+  CloudCompare's live DB tree and GUI - the same as every other update to it in this project, it
+  cannot be run end to end from here (no Windows, no GUI). What I could do, and did: syntax-check
+  the whole file with g++ against the *real* CloudCompare/CCCoreLib headers from the project's own
+  source tree (not stub headers, unlike earlier updates) - it compiles clean, which also caught and
+  fixed one real bug (a `const`-correctness issue comparing transforms) before shipping.
+- **Please test this one on your machine** and tell me if anything looks off: run an action (e.g.
+  *classify the cloud*), press Undo, check the cloud is back to how it looked before; try *colour by
+  height* then Undo; try two or three actions in a row then Undo a few times.
+- Note: the Extensions menu's "DSM to DTM" command opens its own small window (it reuses this same
+  panel's code under a different title, via `qDsmToDtm.cpp`'s `m_runner`) - it gets its own working
+  Undo button too, but it undoes only what was run from that window, separately from the main
+  Gemini AI Assistant panel's own Undo stack.
+
+---
+
+## Update 35 (26 Sept 2026): no "Teach" button in the shipped panel
+
+update34's rebuild did not visibly take on the user's machine (screenshot showed the old panel,
+still no Undo button) - cause not confirmed yet, waiting on the actual build console output. Rolled
+straight into this update rather than a separate fix, along with a new request: "the teach button
+... what user gonna do with that they doesnt understand anything" - a customer opening a raw
+teaching-file text editor with JSON examples in it is not a good look for a shipped product.
+
+- Removed the "Teach" button and its click handler from the panel header (`ccAniqAIDlg.cpp`,
+  constructor). The teaching mechanism itself is untouched and keeps working exactly as before -
+  built-in rules always apply, and anything already saved in
+  `Documents\Leica Cloud Mapper\AI teaching.txt` still loads and is still followed - the file is
+  just not something the panel invites anyone to open. `ensureTeachingFile()` still runs quietly at
+  startup so the file exists if it's ever needed by hand.
+- Removed the now-unused `QDesktopServices` include.
+- `install_update35.cmd` is hardened versus update34's: every exit path now `pause`s so the console
+  window stays open and readable even if the script was double-clicked instead of run from an open
+  Command Prompt (a likely reason the previous failure went unseen), and on success it launches
+  Leica Cloud Mapper directly so there's no separate "now go open the app" step.
+- Still open (carried into 36): confirm why update34's build didn't take.
+
+## Update 36 (26 Sept 2026): Undo and Redo, like Word
+
+"make redo and undo button just undo abit and redo abit like it work like WORDS software".
+- Two buttons, "↶ Undo" and "Redo ↷", in the panel header; typed *undo* / *redo* in the chat too;
+  Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) when the focus is in the panel but not in the typing box (there,
+  Ctrl+Z undoes typing, as in any text box). Each click is one action; the tooltips say which.
+  Word's rule: running a new action after an Undo clears the Redo list.
+- Redo does not re-run the action (no recompute, same result, instant). The closure-based
+  `UndoStep` from update 34 is replaced by `ccAniqAIDlg::UndoRecord` (declared in the header,
+  defined in the .cpp; stacks are `std::vector<std::shared_ptr<UndoRecord>>`):
+  - Undo: snapshots the current ("after") state of the affected clouds and visibility, takes the
+    action's new entities out of the tree with `removeFromDB(obj, false)` - detached, not deleted -
+    and restores the "before" snapshots.
+  - Redo: `addToDB` the same detached objects back (same unique IDs), restores the "after"
+    snapshots, and frees them.
+  - A record dropped while undone (Redo list cleared by a new action, or the panel closed) deletes
+    its detached entities in its destructor - they are out of the tree, so nothing else owns them.
+- Still up to 8 steps back. Syntax-checked clean (g++, real CloudCompare/CCCoreLib headers) for
+  `ccAniqAIDlg.cpp`, `qAniqAI.cpp` and `qDsmToDtm.cpp`. Not run end to end here (Windows GUI). Once the user runs update35 with the window
+  staying open, its console output (or a screenshot of it) will show whether it's a bad zip, a
+  compile error, or a permissions issue copying the DLL into the installed copy.
+
+---
+
+## Still open
+
+- **Installer** — `LeicaCloudMapper.iss` is up to date (Leica name, exe, icon, VC++ runtime).
+  The licence page was removed at the boss's request (Sept 2026); instead `THIRD-PARTY-NOTICES.txt`
+  and `GPL-2.0.txt` ship in the app folder (both must sit next to the .iss when compiling).
+  That keeps the GPL's "give the licence to the recipient" rule. The source-offer rule still
+  applies if the installer goes to customers.
+- **3D view background** — default is now red fading to black (`ccColorTypes.h`,
+  `defaultBkgColor` 160, 20, 45). The assistant can change it ("change the background to black").
+- **Auto digitising / strata layout** — qLayout is an interpretation, not a
+  match for what PostTerra actually produces. Need to see `Sample-Layout.bin`
+  or the training video to know what the real output contains.
+- **Animation in the Blender add-on** — generates scripts but they have not
+  worked yet. Not diagnosed.
+- **Random silent app closes** in CloudCompare with a 103 MB file. Suspect
+  memory. Check Event Viewer for the faulting module.
+- **MeshIO plugin** — assimp is bundled, so `-DPLUGIN_IO_MESHIO=ON` might
+  build with no extra work and add FBX, DAE, 3DS support.
+
+---
+
+## Licence
+
+CloudCompare and Blender are both GPL. The builds keep their attribution and
+licence notices, which is required (for Leica Cloud Mapper: the "Based on
+CloudCompare · GNU GPL" line on the splash/About banner). If the installer is
+given to anyone, the modified source must be offered to them as well.
+
+## Update 37 (28 Sept 2026): Undo / Redo for the whole app, and undoable Delete
+
+"i want ctrl Z can do the undo or redo ... i want undo and redo can undo and redo deleted file"
+- Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) are now application-wide (`Qt::ApplicationShortcut` on the main
+  window): 3D view, DB tree, AI panel - the panel does not need to be open. In the panel's typing
+  box they still undo typing while there is typing to undo (event filter on ShortcutOverride);
+  once the box is empty (e.g. after Send) they go to Undo / Redo.
+- Delete is undoable: `installAppWideUndo()` finds CloudCompare's `actionDelete` (bin button, Del
+  key, Edit menu) and the DB tree's right-click "Delete" (a QAction owned by `ccDBRoot`), cuts only
+  their connection to `ccDBRoot` and points them at `deleteSelectedUndoable()`, which applies the
+  same rules as `ccDBRoot::deleteSelectedEntities` (read from CloudCompare's source: not locked, not
+  inside another selected entity, not a mesh's / polyline's vertices alone) but takes the entities
+  out with `removeFromDB(obj, false)` instead of deleting them. Undo puts each back under its old
+  parent at its old position (`addChild(obj, DP_PARENT_OF_OTHER, index)` then `addToDB`, which
+  keeps an existing parent - checked in `ccDBRoot::addElement`). No "Are you sure?" any more:
+  Ctrl+Z is the safety net. A delete becomes permanent only when it drops off the end of the
+  Undo list (10 steps) or the app closes.
+- Deletes and AI actions share one Undo / Redo list. Delete records look entities up by unique ID
+  on Redo, so anything removed meanwhile by another command is skipped, never touched through a
+  stale pointer. Action undo now restores only the shown/hidden states the action itself changed.
+- The assistant panel is now created hidden at plugin load (`qAniqAI::getActions` ->
+  `createDialog()`, hooks installed on a zero timer), so all this works from startup.
+- The Extensions > DSM to DTM entry (qDsmToDtm) now finds the assistant by object name
+  ("LeicaAIAssistant") and runs through `runFromMenu` (Q_INVOKABLE), so its runs are on the same
+  Undo list; falls back to its own panel if the assistant plugin is missing.
+- Tested: a headless Qt test app reproducing the mechanics (global shortcut with focus in the tree
+  and in the panel, typing-box pass-through, Del key / bin / right-click rewired and other
+  listeners kept, cross-plugin invokeMethod with a QJsonObject) - 9/9 pass. The three plugin files
+  syntax-check clean against the real CloudCompare/CCCoreLib headers. Not run inside the real app.
+- Installer line endings: 34-36's .cmd files were written with LF endings; cmd.exe can fail to find
+  `:labels` in such files, a likely reason update 34 did not install. 37's is CRLF again.
+
+## Update 38 (28 Sept 2026): windows and doors always rectangles
+
+"just make it square for the window outline since its hard to detect to see through the image".
+- `Openings()` (ccBuildingOutlines.cpp): every opening is now an axis-aligned rectangle on the wall
+  (u along the wall, v up) - the traced shape for arched / ragged patches is gone. The box is the
+  patch's extent after trimming edge columns / rows holding under 1/4 of the fullest one (scan
+  speckle); a door keeps its bottom edge (it has to reach the ground). Width / height are the box's.
+- BUILDING_ROOF_3D: same 65 openings as before (42 windows, 23 doors), all 4 corners now (before:
+  50 rectangles plus 15 traced triangles / diamonds / odd shapes). Picture
+  `windows_square_before_after.jpg`. Still open: some neighbouring windows merged, a few boxes on
+  bare wall, shaded-wall windows missed.
+
+## Update 39 (28 Sept 2026): windows and doors much more accurate
+
+"make it more accurate when seeing the window and the doors". Measured against a hand-marked answer
+key for 7 walls of BUILDING_ROOF_3D (101 windows / doors / arches; `ai/test/win/gt.py`, scorer
+`ai/test/win/score.py`, harness `ai/test/windows_test.cpp`):
+- update 38: 36% found, 20 false boxes (F1 46)  ->  update 39: 91% found, 1 false box (F1 95).
+What changed (engine `ccBuildingOutlines`, shared by the plugin and the harness):
+- `BuildWallGrid()` (new): the wall grids are built in the engine. The wall's surface is found per
+  metre along the wall (mode of the distance from the outline edge, pooled with neighbours, running
+  median over 5 m) instead of one straight line - walls that drift or step back were missed whole
+  (on the 35 m wall a 17 m stretch with 12 windows). Points gathered within 2.5 m of the edge;
+  depth kept from 2.5 m behind to 1 m in front (arcade back walls, rooms behind glass).
+- `Openings()`: the wall's extent is built from everything seen on or behind the surface; a ground
+  line (lowest thing seen, carried 1.5 m either side across arches by the piers) closes arches and
+  doorways that are open to the ground, so they count as openings (were all missed). Cells hidden by
+  something in front (and empty cells within 0.5 m of it) are no evidence. New rejections: slivers
+  and bands (h/w > 4.5 or w/h > 3), no wall on both sides (a gap at a wall end or between wings),
+  windows under 0.8 m tall, doors under 1.2 m tall, narrow (< 0.5 m) ones unless tall slot windows.
+  Rows of 3+ windows (or arches) get one shared sill / head line.
+- Plugin (`ccAniqAIDlg.cpp`): uses `BuildWallGrid`; minimum opening size 0.35 m (narrow slot windows);
+  each opening is drawn on the wall's surface at its own position.
+- Still missed: windows behind trees, two arches of a porch standing in front of the wall, a few
+  neighbouring windows merged. Syntax-checked clean against the real CloudCompare headers; the
+  engine is the tested part (the plugin's wiring was not run inside the app).
+
+## Update 40 (28 Sept 2026): clean side views
+
+User's screenshot: the yellow side view had a second long line and a zigzag at one end ("is it grass?").
+The second line is the side view's own ground edge (a side view is a closed loop); the zigzag was the
+bottom following gaps in the scan at the foot of the wall and things against it. Now:
+- The side views use the building's own points only (`candidate[i]`: 0.5 m or more above the ground,
+  no ground / vegetation / noise classes) and skip green points (excess green > 0.08).
+- `Silhouette(..., standOnGround = true)`: specks dropped, then the skyline (highest cell per column;
+  empty columns interpolated), a stepped roof-line profile simplified by Douglas-Peucker (tolerance
+  max(cell, 0.3 m)), closed with vertical ends and one straight ground line at the base. On
+  BUILDING_ROOF_3D the four sides go from 13-28 corners with a notched bottom to 14-23 corners, straight
+  bottom, straight ends (`side_views_clean_before_after.jpg`; harness `ai/test/sides_test.cpp`, options
+  `clean=0`, `rgb=`). Windows result unchanged (F1 95).
+
+## Update 41 (28 Sept 2026): side views on the real walls
+
+User's screenshot (BUILDING_ROOF_3D, L-shaped): the yellow side views stood on the building's minimum
+bounding rectangle, so on the notched side the box ran across empty ground. Now:
+- `WallFaces()` (engine): for every edge of the bottom outline (>= 1 m), the building's own points
+  within 3 m behind the wall (and 0.5 m in front) projected square-on to the wall, gridded, and traced
+  with `Silhouette( ..., standOnGround = true, fullWidth = true )` - skyline from corner to corner,
+  straight ground line, vertical ends at the wall's corners. Returned in (u along the wall, h).
+- Plugin 8b: the box / `BoundingRectangle` sides are gone; the building's filtered points (same
+  filter as update 40) are collected per building in the existing pass, faces built per building
+  after its bottom outline. Named "Building N wall M side view (facing, length)"; DXF layer
+  BUILDINGS_SIDES as before (now one polyline per wall). BUILDING_ROOF_3D: 14 walls -> 14 faces, from
+  above they sit on the bottom outline (`side_views_on_walls.jpg`; harness `sides_test.cpp` writes
+  FACE lines). Windows unchanged (F1 95).
+
+## Update 42 (28 Sept 2026): windows and doors on shophouse fronts, tested on a second file
+
+User: "fix all these problems of incomplete outline on the other [buildings], try another file".
+Footprints (`Extract()`): a part at most ~3 m thick (90th-percentile distance to its edge <= 1.5 m,
+`partThickness()`) whose median height is at least its neighbour's median - 1 m joins that
+neighbour (`mergeParts( ..., thinCells, &height, 1 m )`). Building C's street facade was its own
+"building" in update 41 (`outline_C_before_after.jpg`); lower thin parts (cars, porches, canopies)
+stay apart, so every other outline on Sample-Layout and BUILDING_ROOF_3D is unchanged.
+Windows: `Openings()` in ccBuildingOutlines.cpp plus two numbers in the plugin call
+(ccAniqAIDlg.cpp 8c: `Openings( ..., 0.35, 8.0, 5.0 )` - widest opening 8 m, tallest 5 m; was 5 / 4).
+- Ground line: besides the running minimum over 1.5 m, it now runs straight between "pier feet"
+  (columns whose lowest seen point is within 0.5 m of the wall's usual foot, the lowest tenth).
+  Five-foot-way shopfronts with nothing scanned inside were "below ground" before, so never found.
+- A patch taller than any opening (a set-back strip up the joint between two shophouses joins the
+  shopfront to the windows above) is cut into floors where few of its cells lie in a row (under a
+  third of the widest row); only the floor on the ground (the shopfront band) is kept and looked at.
+- Column split: a piece still wider than maxWidth is split again counting only open / dark cells
+  (not recessed-only): the piers of a five-foot way sit ~0.45 m behind the wall above, so they are
+  "recessed" like the shopfronts; the shopfronts are empty, the piers are not.
+- Empty doorways (found by emptiness alone, reaching the ground) need wall beside them in their lower
+  half too - piers reaching the ground. Stops unscanned wall feet being taken for 6 m doors.
+- Wall beside: searched 0.2-0.4 m out (was a single column 0.3 m out). Past the grid edge, a clearly
+  recessed patch (2/3 of cells) gets the benefit of the doubt only if >= 1 m wide and off the ground.
+- New pass before row snapping: windows (not doors) under 0.25 m apart, sharing >= 70% of their
+  height (heights within 0.6x), are joined when the gap between them is darker than the wall around
+  (median brightness / median local brightness <= 1.0; piers on BUILDING_ROOF_3D are 1.19-1.37,
+  glazing bars on building B 0.61-0.82). No colours -> nothing joined. Doors are never joined.
+- Tried and dropped (worse on the answer keys): opening the evidence mask globally; cutting thin
+  links by erosion (made 3.4 m "windows" at ROOF_3D wall ends); an upper-half wall-brightness
+  reference / 3x3 smoothing for "dark"; closing glazing bars in the mask (-6 F1).
+
+Answer keys (win/score_all.py; harness windows_test.cpp now takes maxw= / maxh=, defaults 8 / 5):
+                 update 41 (maxw 5, maxh 4)      update 42
+  ROOF_3D        92/101 found, 1 false           93/101, 2 false
+  A              8/9, 3 false                    9/9, 3 false (the 3 look like real slot windows)
+  B              9/24, 11 false                  16/24, 8 false
+  C              6/18, 0 false                   13/18, 2 false
+  ALL F1         82                              88
+Still missed: B's two left bays (flush shutters, no signal), C's "CENTRAL INN" 8.0-12.6 m windows
+(flush, joined to a set-back strip), C's shopfront at the grid edge (x = 0).
+
+Second file: IGN Stereopolis mobile-mapping sample (Paris 6e, 12.35 M points, Potree 1.7 LAZ octree
+in github.com/iTowns/iTowns2-sample-data/stereopolis_pointcloud, ECEF -> local ENU; licence
+CC-BY-NC-ND 3.0 FR with IGN attribution wording - research / evaluation only, do not ship it).
+Scripts in sample/stp (load_stp.py, ground.py, make_grid.py). Street-only scan: no roofs, so the
+building outline tool finds facade strips and trees, not footprints - walls taken from the strips.
+Windows / doors on three facades (`new_file_paris_before_after.jpg`): apartment block 15/15 upper
+windows + 5 ground openings (the column cut by the wall end missed); arcade building 7/7 first-floor
+windows, 6/7 oculi, 4/7 arches (3 behind trees, no data below); pavilion 8/8 tall arched windows
+(update 41: 0/8 - they are 4.7 m tall), 3 false (a traffic light, a pole, a low grille taken as a door).
+
+## Update 43 (29 Sept 2026): "make a 3D model of this scan"
+
+User (Aniq): wants the AI to create a model from the LAS that looks like the scan (like BUILDING_ROOF_3D),
+so outlines are easier on it. Chose "same looking as the las model" (a coloured mesh, not a clean LOD model).
+- New engine file `ccModelTools.h/.cpp` (plain C++, testable): `ThinningCell` / `Thin` (one averaged
+  point per cube, colours and normals averaged), `FaceUpByPieces` (pieces = points linked within
+  3 x cell, union-find on grid cells; each piece flipped when its clearly-down normals outnumber its
+  clearly-up ones), `DepthFor`, `Reconstruct` (PoissonReconLib, Real = float, parameters used:
+  depth, withColors, density off, samplesPerNode 2, pointWeight 4, threads), `Trim` (drops triangles
+  whose centre is more than max(0.1 m, 3 x cell) from every thinned point, then unused vertices).
+  Written against the wrapper API common to the 2022/2023 (91dc798) and Sept 2026 (85bb872)
+  cloudcompare/PoissonRecon submodule; both were compiled and run here with identical results.
+- Plugin `opMakeModel` (op "make_model", aliases mesh/model/surface; detail low / medium / high =
+  0.6 / 1.5 / 3 M points, cell factor 3 / 2 / 1.5, max level 10 / 11 / 12; save_as optional via
+  `saveOneEntity`). Normals: the scan's own if it has them, else `computeNormalsWithOctree(LS,
+  UNDEFINED, 4 x cell)` + `orientNormalsWithMST(8)` on a temporary cloud, then FaceUpByPieces. The
+  work runs in a std::thread (try/catch -> "not enough memory") while StepProgress shows the stage.
+  Result: ccMesh "3D model - <cloud>" with coloured vertices (child, hidden), per-vertex normals,
+  global shift copied, scan hidden, mesh selected; undoable like every action.
+- Outlines on a selected mesh: building_outlines samples it (5 x vertices, 1-8 M points, with RGB)
+  into a hidden "<mesh> - points for outlines" cloud and traces that.
+- Local phrases (`localModelAction`, checked right after outlines so "make a model and save it as
+  OBJ" is not taken as a save): model/mesh/surface + make/create/build/generate/turn/convert +
+  las/scan/cloud/points/this/it/building. Excludes dtm/ground/outline/tower/box...; detail from
+  high/fine/detailed or low/fast/draft; save_as from obj/ply/fbx/stl/off/dxf/vtk.
+- CMake: qAniqAI links QPOISSON_RECON_LIB and defines LCM_WITH_POISSON when
+  PLUGIN_STANDARD_QPOISSON_RECON is on; qDsmToDtm compiles ccModelTools without it (not needed
+  there). The installer fetches the PoissonRecon submodule if missing and configures with
+  -DPLUGIN_STANDARD_QPOISSON_RECON=ON.
+- Tested on BUILDING_ROOF_3D (4.17 M points): thinned to 1.22 M (5.7 cm), level 10, 1.4 M triangles
+  after trimming, Poisson + trim 26 s on 2 cores (normals were done with Open3D in the test, 74 s;
+  CloudCompare's MST is untested here). `model_from_scan.jpg`.
+- Honest result for the user's idea: outlines from the model are the same as from the points
+  (2,192 vs 2,191 m2), windows/doors slightly worse (91/101 found, 7 wrong vs 93/101, 2 wrong) -
+  `outline_scan_vs_model.jpg`. The model is for looking at and exporting; trace outlines on the scan.
+
+## Update 44 (29 Sept 2026): the 3D model as accurate as the scan allows
+
+User: "make it more perfect accurate AS YOU CAN". Measured first, then changed only what the numbers
+confirmed. Metrics (harness `test/model_test.cpp` + `sample/acc/eval_mesh.py`, Open3D ray casting):
+scan->model distance for 400k scan points (median, p90, share within 2 cm), model->scan (share of the
+model surface more than 10 cm from any scan point = invented), colour error at the closest point.
+- The whole pipeline now lives in `ModelTools::BuildModel()` (plain C++); the plugin only copies the
+  cloud into arrays (every k-th point above 30 M), runs it in a worker thread and makes the ccMesh, so
+  the tested code is exactly what runs. CloudCompare's normal / MST code is no longer used.
+- `TypicalSpacing` (distinct points within 25 cm of 20k samples; repeated points of merged scans
+  counted once - BUILDING_ROOF_3D has half its points duplicated, spacing 49 mm; Paris 21 mm).
+  unit = max(thinning cell, spacing); every distance below is in units.
+- `EstimateNormals`: PCA of up to 30 neighbours within 4 units, orientation by Prim's MST over the 8
+  nearest (both ways), each piece grown from its most upward-facing point facing up, then a per-piece
+  vote. 5 s for 1.9 M points (Open3D took 74 s) and slightly better surfaces.
+- Surface: pointWeight 32 (was 4: p90 9.3 -> 4.7 mm at the same level), samplesPerNode 1.5, level =
+  round(log2(extent / unit)) capped 10 / 11 / 12 for low / medium / high (maxPoints 1 M / 2.5 M / 5 M;
+  low uses 1.5 units).
+- `TrimToScan`: against the full scan (not the thinned points), a triangle stays when its centre and
+  corners are within max(2 units, 10 cm) of a scan point (invented area 1.15% -> 0.00% on
+  BUILDING_ROOF_3D, 21% -> 0.3% on Paris). `RemoveSmallPieces` (< 100 triangles).
+- `ColourFromScan`: Gaussian-weighted colours of the full scan within 1 unit (colour error 14 -> 6).
+- `MeasureDeviation`: exact point-to-triangle distance for 50k scan points (grid on triangle
+  centres, reach = search + longest edge); matches the Open3D numbers; shown in the plugin's report.
+- `SmoothNoise` (bilateral, 3 units, noise 8 mm, 2 passes) only with "smooth": it makes walls calmer
+  but moves the model away from the points (p90 1.6 -> 3-5 mm), so it is off by default.
+- Tried and dropped: snapping vertices to the thinned points' planes (median better, p90 worse),
+  denser input than the scan's spacing (no gain), trimming at 2 x cell when the cell is below the
+  spacing (holes between scan lines -> the 10 cm floor).
+- Bug found on the way: PointGrid searches for points above/below the grid's z range walked every cell
+  (unsigned wrap) - trimming took 170 s instead of 2 s. Fixed (c1 < c0 -> skip).
+Results, medium (BUILDING_ROOF_3D, 4.2 M points, 2-core test box): 5.7 M triangles, 107 s; half the scan
+within 0.7 mm, 90% within 1.6 mm, 100% within 2 cm (update 43: 1.9 / 9.3 mm, 97.1%). Medium = high here
+(the scan's 49 mm spacing is the limit). Paris crop (6.1 M points): medium 93% within 2 cm (update 43:
+81%), high 97.6%, 12 M triangles, 225 s, 3.2 GB peak. Both Poisson library versions give the same.
+Windows/doors traced on the new model: 92/101 found, 5 wrong (points: 93/101, 2 wrong; update-43
+model 91/101, 7 wrong). Pictures: `model_accuracy_u43_vs_u44.jpg`, `model_accuracy_paris.jpg` (IGN
+attribution on it).
+
+## Update 45 (29 Sept 2026): everything more accurate - DTM, 3D model, outlines, windows
+
+User (Aniq): "can you improve everything? make it more better accurate as you could" - chose all four:
+windows/doors, building outline, 3D model, DSM -> DTM. Every change was measured against an answer
+key first; changes that did not improve the numbers were dropped (listed at the end).
+
+**DSM -> DTM** (`ccAniqAIDlg.cpp`: `robustCellHeights`, `removeRaisedGround`, `csfGround`,
+`buildDtmGrid( ..., int statistic, ... )`). New test: `test/csf/csf_run` (the qCSF core without Qt,
+same settings as the plugin), `test/dtm_eval.py` (the plugin's gridding: despike, Delaunay fill,
+bilinear height at the cell centres) and `test/dtmc` (the new C++ helpers with a mock ccPointCloud),
+scored against the ground class of classified lidar: Autzen (PDAL sample data, 3 crops of
+500 m, converted to metres: stadium, suburb, trees) and lidR's Topography / MixedConifer / Megaplot.
+- Cell height: new default statistic "robust" for every scene = the median of the ground points from
+  the cell's 10th percentile up to 20 cm above it (the lowest point sits under the ground: bias -5 cm;
+  the mean is lifted by grass/kerbs). "lowest" and "mean" still on request. Assistant prompt updated
+  (template sends "robust"; "only send statistic when the user asks for lowest or mean").
+- Raised ground removed after CSF (`remove_raised`, default true): on a 1 m grid of the ground's
+  robust height, cells join while neighbours differ by <= 1 m; every part but the largest whose edge
+  (looked for up to 3 cells out) is seen against other ground on >= 30% and drops by > 1 m on >= 50%
+  of what was seen is taken out of the ground (5 passes: roof on a roof). Report line
+  "Raised parts: N ... taken out of the ground". CSF now runs through `CSF::Apply( wl::PointCloud, ... )`
+  so the mask can be edited before the ground / off-ground clouds are made.
+- Results (DTM minus true ground at the reference ground points; half within / 95% within):
+  stadium 4.0 / 16 cm -> 1.9 / 10 cm; suburb 4.5 / 29 cm -> 2.1 / 25 cm and roofs taken as ground
+  10.1% -> 4.2% of the ground; trees 4.4 / 19 -> 2.0 / 13 cm; hills and forest unchanged or better.
+  Bias -5..-9 cm -> about -1 cm. Picture `dtm_before_after.jpg`.
+- Not solved: CSF still misses ground on steep banks (levee in the suburb crop, ridges in
+  Topography) - rigidness 1 ("forest") helps there; the outline tool's own DTM still uses "lowest".
+- Risk to know: a terrace with a retaining wall all round and no ramp is "raised" and gets
+  interpolated under; `remove_raised: false` keeps it.
+
+**3D model** (`ccModelTools.cpp`: new `Simplify()`; `BuildModel` presets; plugin stage labels + report):
+- medium now goes to level 12 (was 11) - the surface level is what limits accuracy on big scans,
+  not the number of points (2.5 M points at level 12 = 5 M points at level 12).
+- `Simplify( mesh, maxError, maxEdge, maxColour )`: quadric edge collapse (Garland & Heckbert,
+  area-weighted planes, border planes x10 so the border stays put, link condition, no triangle may
+  turn by more than 60 degrees, only ends of nearly the same colour). Stage 7 "Making flat, evenly
+  coloured parts lighter", check is now stage 8. medium: 3 mm, colour 2; low: 5 mm, colour 6;
+  high: none (every triangle kept).
+- Paris crop, medium: 93.0% -> 97.5% of scan points within 2 cm, p90 16.7 -> 9.3 mm, colour error
+  3.8 -> 2.8, 4.3 M -> 5.1 M triangles, 294 s and 3.5 GB peak on the 2-core test box.
+  BUILDING_ROOF_3D, medium: 0.7 / 1.7 mm / 100% (was 0.7 / 1.6 / 100%) with 2.9 M triangles instead of
+  5.7 M; colour error 6.0 -> 6.9 (not visible at normal zoom; "high detail" keeps every triangle and
+  gives update 44's result). Low: 0.43 M triangles. Picture `model_accuracy_u44_vs_u45.jpg` (IGN
+  attribution on it).
+
+**Building outline** (`ccBuildingOutlines.cpp` `Envelope( ..., const std::vector<float>* lowAbove )`;
+plugin builds `lowAbove` = lowest point >= 0.5 m above the DTM per cell): where a side's outermost
+line is roof only (eave / awning, nothing below it) and a wall reaching down to within 2 m of the
+ground runs along >= 35% of that side within 2 m inside, the side is drawn on the wall (outside part
+may have at most 30% wall-reaching cells). Sample-Layout vs the boss's reference: long building
+0.89 -> 0.96, 77: 0.95 -> 0.96, 102: 0.96 -> 0.97, all matched 0.76 -> 0.79 (harness now also drops
+nested outlines like the plugin; grid `sample/real_grid_csf2.bin` from `make_grid2.py` has lowAbove).
+Picture `outlines_eaves_before_after.jpg`. Settings stable (1.5-2.5 m, 1.5-3 m, 25-35%, 0.3-0.5).
+Still: 87+92 merged (1.5 m roof step; splitting at 1-2 m steps breaks other buildings), 2 tree
+outlines (81, 142 m2) kept as buildings; the 954 m2 "extra" is a real building the reference skips.
+
+**Windows / doors**: one rule kept - a doorway at the very end of the grid (wall on one side only) is
+taken when >= 2 doors of the same wall share its foot and head within 0.3 m and it is at least 0.6 x
+their median width (C's shopfront at x = 0: C 13 -> 14 of 18). ALL 131 -> 132 of 152, false 15, F1 88.
+Tried and dropped (numbers worse or no better): continuous cell depth (kept out - no change) with
+glass 5-7 cm behind the local wall face (merges ROOF_3D window pairs: F1 95 -> 89), a second
+brightness pass without dark cells (B +2, ROOF_3D -3), both only where nothing was found (+2 found,
++3..7 false), hidden cells counted in the fill (+1 / +1), trim thresholds, minimum slot width.
+B's remaining misses need a different method (flush shutters, a car in front).
+
+## Update 46 (30 Sept 2026): stress test - many buildings and trees, the biggest files
+
+The boss (James Bong), forwarded by Aniq: "make it multiple building and pokok and etc.. see the limit",
+"try remove tree for biggest dataset and many tree and building", "try on windows and outline for many
+building... see can?". Read as: run tree removal, building outlines and windows/doors on the biggest
+real files with many buildings and trees, fix what breaks, and report the limits (time, memory,
+failure modes). Test data (Aniq's Downloads, staged through the device bridge): SAMPLE BUILDING
+FOOTPRINT.bin (76.3 M points, handheld scan inside and out, intensity only), kch_cbd.1.las (Kuching
+CBD drone photogrammetry, 22.5 M points, RGB), plus the Autzen answer key (PDAL sample, 10.6 M points,
+classes 2/5/6) and the window answer keys (ROOF_3D, A, B, C). Exported parts are in Downloads\LCM test
+parts (safe to delete) - about 1.3 GB, can be deleted.
+
+**Tree removal** (`ccTerrainTools.cpp/.h`, `PointClasses::Classifier`):
+- Shape cubes at least twice the grid cell (`kCubeCells` 2): a sparse airborne scan still has enough
+  points per 3x3x3 block. Cluster threshold scales with the cube size; 2 grow passes.
+- Flat cubes (`m_flat`, l3/l1 < 0.04) are surfaces: green on them is paint, not leaves. Green also
+  needs G > R (yellow paint has as much excess green as leaves).
+- Canopy regions: a "building" whose top-of-column cubes (within 1.5 m of the top) are mostly crown
+  is a tree canopy - share >= 0.35, or >= 0.55 when its corners are square (a real building can have a
+  third of its top under trees). Its cells stop being building.
+- Inside a building, crown-shaped points more than 1.5 m under the top of their column are indoor
+  clutter / stairs / furniture - unless the column's top cube is itself crown (a courtyard tree).
+- A point with 2+ crown cubes above or below it in its column (`m_leafyColumns`) is a branch or trunk.
+- New public `leafy( x, y, z )` for the outline tool.
+- Autzen answer key: trees removed 47.8% -> 87.0%, building points removed by mistake 1.93% -> 1.19%,
+  95.5% of what is removed really is tree. Kuching: forest and street trees out, roofs intact.
+  76 M file: trees around the compound out, building 41.1 M points kept.
+  Pictures `tree_removal_autzen.jpg`, `tree_removal_kuching.jpg`, `tree_removal_footprint.jpg`.
+
+**Building outlines** (`ccAniqAIDlg.cpp` opBuildingOutlines step 6a + the nested-drop step):
+- 6a crown test (buildings mode with a ground model; `crown_test: false` turns it off): a shape-only
+  `PointClasses::Classifier` pass over the candidate points (cp.cellSize = the outline grid, no colour
+  grids), then per shape the share of its top points (within 1.5 m of the top of their cell) in crown
+  cubes, and (colour scans) the share of its cells whose top is green (> 0.1 excess green).
+  Square shape -> canopy when crown >= 0.55, or crown >= 0.2 and crown + green >= 0.75 (a green metal
+  roof is smooth: no crown). Not-square shape -> kept as a building of its own shape when crown < 0.3,
+  crown + green < 0.5, area >= 50 m2 and width (2 x area / perimeter) >= 4 m. Report line
+  "Trees vs roofs: ...". Canopies go to the hidden "Not square (probably trees)" group.
+- A small shape (< 100 m2) at least a fifth over a building 5x its size is part of it (entrance
+  canopy, lift room, lean-to): dropped with the nested ones.
+- Kuching: 17 canopies out, the star-shaped and curved buildings kept, 39 buildings, 11 s, 0.7 GB.
+  76 M file: main building kept (crown share 0.44 at its top, square), the tree belts dropped, the
+  4 entrance canopies folded in: 2 buildings, 30 s with windows, 2.1 GB (test harness, points included).
+  Tested thresholds: 0.4 for square shapes dropped the main building; 0.55 alone let 3 small Kuching trees
+  through - the green share catches them. Pictures `outlines_kuching.jpg`, `outlines_footprint.jpg`.
+
+**Windows / doors** (`ccBuildingOutlines.cpp` Openings, the "taller than any opening" step):
+- A patch taller than any opening is first cut at its thin links (eroded by 0.125 m, pieces grown
+  back): the shadow of a ledge / string course, a drainpipe, a railing had joined a whole wall's
+  windows, the garage openings and the eave line into one patch, and only its ground band was kept.
+  The cut is taken only when most of the patch ends up in pieces no taller than an opening (so a
+  shophouse front joined to the floors above by a broad set-back strip still goes through the band
+  split, unchanged); the floors above the ground band are now split up like any other patch instead
+  of being thrown away.
+- Answer keys unchanged (ALL 132/152, false 15, F1 88 - the first version without the "came apart"
+  check cost C one window, so the check was added). 76 M file, main building's long walls: 2 -> 23
+  windows and 1 -> 5 doors (3 garage openings), and 17 -> 35 windows / 2 -> 5 doors. Whole file:
+  94 windows, 19 doors. Picture `windows_footprint.jpg`. Harness `test/grid_open.cpp` runs Openings on
+  a wall grid dumped by `site_test dumpb=<building>` (to /tmp/fpgrids).
+- Tried and dropped: a wall "sharpness" measure (spread of the points about the wall surface per
+  0.5 m square) to flag drone-photo walls - drone walls 5-18 cm, but good laser walls with windows and
+  sparse side walls also 2-26 cm, so it could not tell them apart.
+
+**Limits found** (2-core / 7 GB test box; times scale linearly):
+| Step | 22.5 M (Kuching) | 76 M (biggest) | 152 M (biggest x2) |
+|---|---|---|---|
+| Tree classification | 10 s | 6 s (13 s with reading) | 12 s |
+| Outlines + windows | 11 s | 30 s | 28 s (no intensity) |
+- Memory in CloudCompare: "remove trees" makes two new clouds (trees, the rest) that together are as
+  big as the original, so it needs free memory of about twice the cloud (xyz + intensity: 16 bytes a
+  point -> 76 M ~ 1.2 GB, peak ~3 GB). Estimate: ~300 M points on a 16 GB PC, ~150 M on 8 GB; split
+  bigger clouds into tiles. Outlines add ~0.65 GB per 76 M points; building points are copied into
+  the result only up to 10 M candidate points.
+- Area: the classification and outline grids are capped at 16 million cells, so above ~1 km2 at
+  0.25 m the cell grows (2 x 2 km -> 0.55 m) and outlines / small trees get coarser. Tile big areas.
+- Windows need ground-level scans (handheld / terrestrial / mobile). On the Kuching drone model the
+  boxes on the tall buildings are guesses. Closed roller shutters flush with the wall are not found;
+  a garage opening under a dark header strip comes out ~1 m too tall; stair towers give a few false
+  windows (railing shadows).
+- Small things above 20 m2 still outlined as buildings (a bus in a car park, kiosks) - raise
+  min_area. Buildings seen only as one or two walls at the edge of a scan are not outlined.
+- Drone data: there is no ground under a canopy, so removing trees leaves holes.
+
+Files: `ccTerrainTools.h/.cpp`, `ccBuildingOutlines.cpp`, `ccAniqAIDlg.cpp`. Harness updates:
+`test/site_test.cpp` (the plugin's buildings-mode flow on raw arrays: crown test, attached-shape
+drop, `labels=1`, `dumpb=`), `test/grid_open.cpp`, `test/classify_test.cpp` builds as before.
+
+## Update 47 (1 Oct 2026): fixing the limits the stress test found
+
+Aniq: "can you fix or try to improve it?" (the limits listed after update 46). Every window change was
+checked against the four answer keys first: ALL stays 132/152 found, 15 false, F1 88, box fit 0.69.
+
+**Windows / doors** (`ccBuildingOutlines.cpp` Openings):
+- Wall tone: per 0.5 m block, the 85th percentile of the wall brightness within 6 m sideways and
+  1.5 m up/down (64-bin histograms, summed-area tables - the first version without them made the
+  Kuching run 47 s instead of 14 s). The local mean used before is pulled down by big dark openings.
+- Closed shutters / doors flush with the wall (`kShutterDark` 0.6): solid cells darker than 0.6 x
+  the tone, per column the dark run up from the ground line (slat lines up to 0.25 m do not end it);
+  columns with runs >= 2 m side by side (gaps <= 0.25 m), 1.5 m to maxWidth wide, 2 m to maxHeight
+  tall, >= 80% of columns dark all the way, an even head (2/3 of tops within 0.3 m of the median),
+  below the wall top, light wall (>= 0.8 x tone) or an opening already found on both sides.
+  76 M file: all 3 closed shutters found (7.4, 7.5 and 3.9 m wide).
+- Door heads: for a door empty in its lower 60%, top rows that stick out >= 0.1 m (a ledge) or are
+  mostly light solid wall (>= 0.75 x tone) are cut, one dark row between them too (the shadow under
+  the ledge); a dark fanlight / panel stays. Cut at most 40%, keep >= 1.8 m. Garage openings
+  5.0 -> 4.5 m (true head about 4.1 m: the dark lintel underside stays in).
+- `kSlotWidth` 1.1 m: a strip narrower than that and 2.5x as tall, found only by being set back (not
+  dark), is not a window (stair flights, railings). 76 M file: 3 such strips gone.
+- 76 M file whole: 89 windows, 22 doors (update 46: 94, 19). Picture `windows_footprint_u47.jpg`.
+
+**Outlines** (`ccAniqAIDlg.cpp` step 8): vehicles set aside into a hidden "Vehicles (not buildings)"
+group when the outline's smallest rectangle is <= 3.5 m wide and >= 2.5x as long, area <= 60 m2 and
+roof (95th percentile) <= 4.5 m above the ground; `drop_vehicles: false` / "keep vehicles" lists them.
+Report line "Vehicles: ...". Kuching: the bus (13.1 x 3.4 m, 3.8 m high) and a lorry (10.9 x 2.9 m)
+set aside, kiosks and guard houses kept: 37 buildings. Picture `vehicles_kuching.jpg`,
+`outlines_kuching_u47.jpg`. Also fixed: the hidden groups leaked when no building was left.
+
+**Memory and area** (`ccTerrainTools` `TerrainTools::AvailableMemory()` - GlobalMemoryStatusEx on
+Windows, sysconf on Linux; windows.h is included at the very end of ccTerrainTools.cpp because it
+defines `near`/`far`; checked with a mingw cross-compile):
+- Tree removal: the tree flags reuse the class array and the two index lists are reserved at their
+  real sizes (was 2 x the cloud). When copying both parts would need more than the free memory minus
+  0.5 GB, or `in_place: true` ("save memory"), the trees are moved out of the cloud itself with
+  `createNewCloudFromVisibilitySelection( true, &table, nullptr, true )`: only the trees are copied,
+  the original becomes "<name> without trees" in place (the file on disk is unchanged; the report says
+  so). Not done for a mesh's vertices or a locked cloud. Not run here (no CloudCompare runtime in the
+  test box) - built against the CC 2.14 headers; check it once on a big cloud.
+- Grid cap `maxGridCells()`: 16 M cells, or free memory / 200 bytes, up to 64 M (outline tool and
+  classification). With 8 GB free a 2 x 2 km area gets 0.4 m cells instead of 0.55 m.
+- Not changed: the classifier's shape cube stays 2 x the grid cell; tying it to the point density
+  instead would grow its hash map several times on big airborne areas.
+
+## Update 48 (1 Oct 2026): tested on public scans from other places
+
+Aniq: "can you try test different dataset that u can find in google?" Only GitHub is reachable from
+the test box, so the public samples there were used (research tests only, nothing shipped):
+| Name | Where from | Points | Kind | Labels |
+|---|---|---|---|---|
+| Zurich | LAStools repo `data/zurich.laz` | 657 k, 100 x 100 m, 65 /m2 | city airborne, intensity | ground, veg, building, low noise, overlap (12) |
+| IGN toy | IGNF/myria3d `tests/data/toy_dataset_src` | 116 k, 100 x 100 m, 11 /m2 | France Lidar HD, RGB (Licence Ouverte) | ground, veg, building |
+| IGN buildings | IGNF/myria3d `tests/data/las_subset_buildings` | 394 k, 165 x 190 m, 12 /m2 | same | ground, building |
+| house | LAStools `data/house.laz` | 57 k, 42 x 42 m | steep site | ground, high veg, building |
+| Toronto | LAStools `data/TO_core_last_zoom.laz` | 213 k, 250 x 250 m, 3 /m2 | downtown towers | none |
+| Madison | opengeos/data `lidar/madison.laz` (US survey feet) | 4.9 M, 1.5 x 1.5 km, 2 /m2 | suburbs, lakes | ground, custom classes |
+| Autzen | PDAL sample (as before) | 10.6 M | | ground, high veg, building, 0 = stadium etc. |
+Pipeline as the plugin: CSF (2 m, 0.5, rigidness 2) -> `dtmc` (raised ground, robust 1 m grid) ->
+`/tmp/above3.py` (spike removal like `removeDtmSpikes`, Delaunay fill) -> `classify_test`, `site_test`.
+Prep script `/tmp/prep.py` (laspy), scorers `/tmp/score2.py` (classes), `/tmp/outline_score.py`
+(outline area against the class-6 footprint at 0.5 m).
+
+**Ground: reflections far below the ground** (`TerrainTools::DeepPoints`, `deepNoiseMask`): Zurich has
+~200 points 7-40 m under the ground (ghost copies of buildings in glass/water). CSF's cloth fell into
+them and lost a whole courtyard block: the ground model was more than 2 m off on 25% of the ground.
+Now, per 2 m column the lowest point; a point more than 5 m below the 16th lowest of those within 11 m
+(11 x 11 columns, needs 32 columns) is left out of CSF - in `csfGround` (DSM to DTM, report line
+"Reflections: ...") and `groundGridFor` (classification, outlines; noted in the ground source). Zurich:
+2 m errors 25% -> 0.5%. Flags no ground point on Autzen, Topography, MixedConifer, IGN, house; 3 of
+2.1 M on Madison, 11 of 7389 on Megaplot (sparse forest - the first version with the 25th percentile
+in 7 m flagged 381 there, and roofs between Kuching towers). Kuching: 6,293 flagged, checked - drone
+artefacts under the ground and inside the DUN. Only used when the file has no ground class (with one,
+the plugin takes the file's ground).
+
+**Tree removal**: grey roof edges in colour scans (`kGreyRoof` 0.03): a scattered point near the top of
+a building cell that is not even slightly green (excess green < 0.03) is building - eaves, gutters,
+dormers at 0.8 m cubes. IGN buildings: building points lost 2.2% -> 1.2%; Autzen 1.19% -> 0.86% with
+trees 87.0% -> 86.8%. (Smaller cubes, 1.0 or 1.5 x the cell, fixed IGN but cost Autzen 12-39 points of
+tree removal - not taken.) Results now: Zurich all vegetation 46% -> 62% removed (u45 vs now; 97% of
+what is removed is vegetation; low veg (class 3) is mostly left as "other"), IGN toy trees 92% -> 98%
+and building loss 7.5% -> 3.9% (the rest is green-coloured roof edges: the colouring put tree colours
+on them), house trees 36% -> 93% (but CSF fails on that steep 42 m tile: 22% of ground taken as veg).
+
+**Outlines** (`ccAniqAIDlg.cpp` 6a, 6c; `BuildingOutlines::RectangulateSmall`):
+- Small trees in sparse airborne scans: a shape under 100 m2 with crown share >= 0.3 at its top and
+  6-40 m high is canopy (Autzen: trees outlined as buildings 29 -> 9, real buildings outlined 56 -> 56;
+  small Autzen buildings have crown <= 0.28; Kuching kiosks are 3-4 m high and stay).
+- Sparse scans (cells >= 0.5 m): right-angled buildings under 600 m2 filling >= 80% of a rectangle
+  (70% when a fifth of the outline is on the slant: the envelope's cut corners) are drawn as that
+  rectangle, on the area-weighted direction of the buildings within 60 m unless their own smallest
+  rectangle fits >= 0.05 better (`rectangles: false` keeps the traced shape). Madison: 272 houses.
+  Dense data (0.25-0.45 m cells) is left alone: there it lowered IoU by 1-4 points.
+- Outline scores (area vs the labelled buildings): Zurich found 4/4, IoU 72%; IGN toy 6/6, 85%; IGN
+  buildings 10/12, 64%; Autzen 46/52 (the "false" ones are mostly the stadium and other class-0
+  structures, 1 bridge). Pictures `zurich_ground_u47_vs_u48.jpg`, `madison_houses_u47_vs_u48.jpg`,
+  `outlines_new_datasets.jpg`.
+- Known: a bridge deck is outlined as a building (Autzen); towers on podiums give overlapping outlines
+  (split by height, Toronto); CSF on very steep small tiles (house) needs "steep slope"; no public
+  ground-level facade scan was reachable, so windows were not re-tested.
+Window answer keys unchanged (132/152, 15 false). Kuching and the 76 M file give the same outlines.
+
+## Update 49 (1 Oct 2026): floor plans, comparing two scans, tiles and batches
+
+Aniq asked what else could go in the assistant and said "i want your pick". The pick was: 1) tile-by-tile
+and folder processing, because it fixes the size limit James asked about; 2) floor plans, because the
+indoor data to test with was already there; 3) comparing two scans, because clients understand it at once.
+
+**New code**: `ccSurveyTools.h/.cpp`, namespace `SurveyTools`, pure C++ and testable on its own. It is
+added to both `qAniqAI/CMakeLists.txt` and `qDsmToDtm/CMakeLists.txt` (qDsmToDtm compiles
+ccAniqAIDlg.cpp too, so without it the link fails). The operations are at the end of `ccAniqAIDlg.cpp`:
+`opFloorPlan`, `opCompareScans`, `opSplitTiles`, `opBatch`, `runStepOnCloud`. A generic R12 DXF writer,
+`writeLinesDxf`, takes lines and texts on named layers. `collectPolylinesForDxf` gets each line's layer
+from the polyline's `dxf_layer` metadata, or from its name with the numbers taken out.
+
+**Floor plans** (`floor_plan`):
+- **How the floors are found.** `LevelFinder` uses 0.5 m columns and 5 cm height bins, thinned to about
+  4 M points. A height counts as a floor where at least 30 m2 of columns have a thin horizontal surface
+  (`near*10 >= 6*wide`) and where it stands out at least 1.8 times above the median within ±1.5 m.
+  When two slabs are within 1 m of each other, the upper one is kept.
+- **How the walls are found.** `PlanBuilder` cuts a 20 cm slice 1.2 m above the floor and finds the
+  main direction from histogram sharpness. On a rotated 5 cm grid it takes straight runs, which must be
+  at least 60% filled, open on one side and supported. Near-duplicate runs within ±2 lines are merged,
+  and collinear runs are joined.
+- **Doors and windows.** A gap of 0.6–5 m between two runs, each at least 1 m long, is an opening. It
+  is a window when the low slice (0.15–0.5 m above the floor) has points under it, otherwise a door.
+  Walls shorter than 1.5 m that touch no long wall are dropped.
+- **Options:** `levels` (`all`, a number, a list, `top` or `ground`), `floor_z` (number or string),
+  `cut_height`, `cut_thickness`, `min_wall`, `min_opening`, `max_opening`, `openings`, `show_cut`, and
+  `save_as` (`dxf` with layers `L<n>_WALLS`, `L<n>_DOORS`, `L<n>_WINDOWS` and a `L<n>_LABEL` text, or `csv`).
+- **In the tree:** one group per level, with Walls, Doors and Windows as 2-point polylines (white,
+  orange, blue) and the hidden slice cloud the walls were taken from. Only the first level with walls is
+  shown, and the scan is hidden.
+- **Results on the 76 M indoor file:** 10 s for 5 levels. Level 1: 982 m of wall, 21 doors, 16 windows.
+  Level 4 (offices): 689 m, 23 doors, 6 windows. The results are the same with the coordinates in cm
+  (unit 100). Picture: `floorplan_u49.jpg`.
+- Test harness: `test/plan/plan_test.cpp`, run as `plan_test xyz.f32 out.txt [cut=] [band=] [level=] [unit=]`.
+
+**Compare two scans** (`compare`, also `change_detection`):
+- **Which scan is earlier.** Two selected clouds. The earlier one is `before` (or `reference`) when
+  given. Otherwise it is the one with the older date in its name (2023, 2023-05, 20230514), then one
+  whose name has before/old/lama, or new/baru, as a separate word (underscores count as separators).
+  Failing all that, it is the first one selected, and the report says how to swap.
+- **How changes are found.** `ChangeFinder` takes the highest point per cell of each scan on one grid
+  (0.5 m by default; the cell grows if the grid would not fit in memory), over the overlap of the two
+  scans only. The overall height shift is the median difference where the change is under 1 m, and it
+  is removed unless `align` is false. Noise is 1.4826 × MAD, and the threshold is max(0.3 m, 4 × noise).
+  Changed cells are kept only when a 2 × 2 block of the same sign holds them (opening), then grouped as
+  8-connected regions. Regions under `min_area` (2 m2) are dropped.
+- **Kind of each change.** Roughness is measured on the inside cells of each region:
+  - vehicle: raised, at most 25 m2, mean rise 1–4 m, roughness under 0.12;
+  - mean change of 2 m or more: new or removed structure when roughness is under 0.12, otherwise
+    vegetation grown or cut;
+  - roughness of 0.25 or more: vegetation;
+  - otherwise: ground raised or lowered.
+- **When the scans are far apart in height.** If under 20% of the overlap is within 1 m (another height
+  datum, or the scans are not registered), it stops and says to align them first. Before this check
+  was added, the result said "nothing changed".
+- **Output.** A height change map (mesh with a "Change (m)" field: Blue>White>Red, symmetric, white
+  under the threshold), an outline per change named "Change N: kind, area, volume (mean)" with DXF
+  layers `CHANGE_<KIND>`, and a "Change (m)" field on the later scan (only if memory allows). Both scans
+  are hidden. `save_as` is `csv` or `dxf` (the DXF has labels).
+- **Test pair:** made from Kuching with five known changes, then shifted 5 cm and given 2 cm of noise.
+  All five were found with the right kind, with a shift of 0.050 and noise of 0.021. Units in mm give
+  the same result. Picture: `compare_u49.jpg`. No real two-date public pair could be downloaded from the
+  test box (the Autzen 2023 file is LFS and was blocked), so try it on real repeat surveys first.
+
+**Tiles** (`split_tiles`): tiles of `tile_size` m (by default, about 20 M points per tile, rounded to
+25 m) on round real-world coordinates, named `<cloud>_E<x>_N<y>`. Optional `overlap`, capped at the tile
+size. `format` is laz, las or bin (laz falls back to las, then bin). A folder dialog asks where to save.
+The points are sorted once by tile (4 bytes per point), and `partialClone(..., false)` is used so that
+the clouds' children are not copied.
+
+**Batches** (`batch`):
+- **Two sources.** `source: "folder"` asks for a folder, opens one LAS, LAZ, E57, PLY, BIN, PTS or XYZ
+  file at a time (`loadFile` silent) and writes to `<folder>/Results yyyy-MM-dd HHmm`.
+  `source: "tiles"` works through the selected cloud tile by tile (`tile_size`, about 15 M points per
+  tile by default) with `overlap` (20 m by default) and asks for an output folder.
+- **Steps.** Each step runs through `runStepOnCloud`. Allowed: building_outlines, footprints,
+  floor_plan, filter_trees, classify, clean_noise, ground_filter, dsm_to_dtm, subsample. `save_as`,
+  `save_grid` and `save` are taken out of the steps.
+- **Steps feed into each other.** After clean_noise (remove mode), filter_trees or subsample, the next
+  step works on the one cloud that step shows. When a file or tile already has fewer points than
+  `count`, subsample does nothing.
+- **What is saved:**
+  - every new shown cloud, and any cloud placed directly in a result group: `cloud_format`, LAZ by default;
+  - shown meshes, as PLY;
+  - shown lines, plus every line with `dxf_layer`, in one DXF per job and one "all lines" DXF (`combine`);
+  - the input cloud as "processed" if a step reclassified it or changed its fields or point count.
+- **Tiles are cut back.** Clouds are cropped to the tile's own square, and lines are kept only when
+  their centre is inside it. Meshes keep the overlap. A building reaching more than the overlap past the
+  tile edge can come out as two partial outlines.
+- **Output names.** Names that would clash get " (2)" and so on.
+- **E57 files.** The scans in one E57 are joined with `append(..., ignoreChildren)` when their shift
+  and scale match; the others are left out and noted. For BIN, only the largest cloud is used.
+- **During the run.** Everything is removed from the tree after each job. The progress window is
+  application-modal, so the tree cannot be edited mid-batch. A `std::bad_alloc` in a step fails only
+  that job. A `bad_alloc` in the four new operations, even outside a batch, becomes an error message
+  instead of a crash.
+
+**Phrases recognised without Gemini** (in `onAsk`, before the outline phrases):
+- `localBatchAction`: "for every file in a folder", "all the las files in the folder", "batch",
+  "tile by tile", "too big"; the step comes from the words in `batchStepFrom`.
+- "split into 100 m tiles".
+- `localCompareAction`: "what changed", "compare the two scans", "change detection", "before and after",
+  "apa yang berubah". Volume and cut-and-fill phrases are excluded.
+- `localFloorPlanAction`: "floor plan", "floorplan", "pelan lantai", "as built plan", "floor plan of
+  level 2" or "2nd floor plan", "walls only", "save as dxf/csv".
+
+"floor plan" no longer goes to the building outlines ("layout plan" and "site plan" still do). The
+prompt documents the 4 operations, and there are 18 new teaching examples.
+
+**Checks:**
+- Syntax: g++ on the full plugin with and without Poisson, plus mingw on the pure files.
+- Phrase test: `test/phrases/phr.cpp`, 31 phrases.
+- An independent review of the new code found the issues fixed here: partialClone copying children
+  and a 4 GB lookup table per tile, the classification result not saved when the field already existed,
+  steps not chained, the cut and low bands of the floor plan, unsafe merging, an uncropped save after a
+  failure, and the datum check.
+- `ccBuildingOutlines`, `ccTerrainTools` and `ccModelTools` are unchanged since update 48, so the
+  outline, window and DTM results are as before (window answer keys 132/152, 15 false).
+
+**Not tested in the real application** (there is no CloudCompare build here), so watch for these:
+- the first batch on real files, especially the LAS writer's behaviour with `alwaysDisplaySaveDialog = false`;
+- the E57 merge;
+- the colour scale on the change map.
+
+**Known limits:**
+- Floor plans need Z up, and floors of at least 30 m2. Curved walls come out as short pieces or not at all.
+- Compare uses the top surface only, so a change under a roof or under trees is not seen.
+- A batch on tiles still needs the whole cloud loaded once; it removes the processing limit, not the
+  file-loading limit.
+
+## Update 50 (1 Oct 2026): update 49 run for real, rooms, real two-date data
+
+Aniq asked "anything u can improve ??".
+
+**A real CloudCompare core to test in** (`/home/claude/rt`):
+- **What it is.** CCCoreLib, qCC_db (with `stub/ccShader.h` standing in for CCFbo), qCC_io's
+  FileIOFilter and BinFilter, and the whole plugin dialog. They run with `QT_QPA_PLATFORM=offscreen`
+  behind a stub `ccMainAppInterface` in `main.cpp`. It links with `--unresolved-symbols=ignore-all`,
+  which is fine as long as no GL code is called.
+- **Dialogs are answered automatically.** File dialogs are filled from a queue (`g_answers`), and
+  message boxes get their default button.
+- **Test data.** The f32 test files are loaded as real-world coordinates (500000 / 170000), stored with
+  a global shift; the later scan has another shift on purpose.
+- **Tests.** Run `./build/rt <test>` with one of: `floor`, `compare`, `datum` (the later scan 5 m
+  higher), `ahk`, `tiles`, `checktiles` (reloads every tile and checks point count and bounds),
+  `fullout`, `batchtiles [size] [overlap]`, `batchfolder`, `inspect <file>`.
+- **Build:** `cd rt/build && make -j3` takes about 3 minutes from scratch.
+
+**Fixes found by running it:**
+- **Checking files.** The outline operation wrote a checking grid file to Documents for every tile or
+  file of a batch. Batches now pass `keep_grid: false`.
+- **Empty tiles.** A tile with no building counted as a failure. "Nothing found" errors (no building or
+  footprint, nothing above the ground, none squarable, no floor or walls) now end that job as
+  "nothing found" and keep whatever the earlier steps made.
+- **Tile edges.**
+  - *The problem:* outlines were kept by their own centre, so a building cut at the overlap edge came
+    out twice, once partial and once whole. That gave 3,171 m2 of tile outlines lying on top of each
+    other (100 m tiles, 20 m overlap).
+  - *The fix:* a line now goes by its owner, the outermost polyline it hangs under, so a building's
+    true edge and windows go with its outline. It is kept when the owner's middle is in the tile's own
+    square and the owner does not run into a cut edge (within 1.5 m). Pieces cut in every tile are added
+    to the all-lines DXF only where nothing whole covers them, and the report counts them.
+  - *Default overlap:* now max(20 m, a quarter of the tile).
+  - *Result on Kuching:* with 200 m tiles and 50 m overlap, the overlap between outlines is 425 m2,
+    the same as one full-cloud run (440). IoU with the full-cloud run is 0.91; the differences come from
+    each tile having its own ground and tree context.
+- **Batch output.**
+  - Classify in a batch defaults to `split: false`, so you get one classified cloud, not a file per class.
+  - A cloud that the next cleaning step replaces is not saved.
+  - File names no longer repeat the tile or file name ("tile - tile - cleaned" became "tile - cleaned").
+  - Before these changes it was 149 files for 16 tiles; now it is 44.
+- **Big height offsets.**
+  - *The problem:* the offset between the scans used to be the median of cells within 1 m. With a 5 m
+    datum offset, that picked up the wrong cells.
+  - *The fix:* it is now the median of all the differences first, then refined within 1 m of it. A 5 m
+    offset (ellipsoid against MSL) gives the same 7 changes and says so.
+  - Offsets of 10–50 cm get a hint: if the scans were tied to the same control, ask again with
+    `align: false`.
+
+**Floor plans** (`SurveyTools::TidyPlan`, `SurveyTools::FindRooms`):
+- **Joined corners.** A wall end within 45 cm of a wall across it is taken to that wall's line. If the
+  other wall ends short of it, it is extended too, which makes an L corner. Pieces of one wall that now
+  meet are joined. On the 76 M scan, wall ends that meet a wall went from 142 to 434 of 874 on level 1,
+  and from 100 to 285 of 534 on level 4. Ends stopping 5–45 cm short went from 252 to 7.
+- **Rooms.**
+  - *How they are found:* walls, doors and windows are drawn on a 10 cm grid, 20 cm thick on each side,
+    which closes gaps up to about 30–40 cm. For the rooms only (not drawn), pieces of one line up to
+    1.5 m apart are joined, and a wall end up to 1.2 m short of a wall across it is extended. The outside
+    is flood-filled from the border, and what is left (2–2000 m2) is a room, grown back by 20 cm to the
+    wall faces.
+  - *Label:* each room is labelled at the point furthest from its edge.
+  - *Results:* level 4 has 18 rooms (219 m2), the offices being 16–17 m2. Level 1 has 13 rooms. Only
+    rooms closed all round are found; open halls and rooms with unscanned walls are not.
+  - *Output:* a green "Rooms (N, A m2)" group per level, `L<n>_ROOMS` and `L<n>_ROOM_LABELS` ("R3 16.5 m2")
+    in the DXF, and `room` rows in the CSV. `rooms: false` turns them off. Picture: `floorplan_rooms_u50.jpg`.
+
+**Compare on real data.**
+- **The data:** the py4dgeo test data could be downloaded through GitHub releases
+  (`release-assets.githubusercontent.com` works). It has a real rock-glacier ULS pair, AHK 2017/2018,
+  1.2 M points each over 37 × 36 m, licensed CC BY 4.0 (Winiwarter et al. 2021, heiDATA
+  doi:10.11588/data/XHYB10). It also has a simulated Trier pair with no licence stated, so it is used
+  for numbers only.
+- **The problem:** the AHK surface moves everywhere, so the noise came out as 41 cm, the threshold as
+  1.66 m, and nothing was found.
+- **The fix:** noise is now the cell-to-cell part, |d − median of the 3 × 3 cells around it|, which
+  gives 13 cm and a 0.53 m threshold. That finds 10 lobes of 2–27 m2 that match the visible pattern.
+  Kuching and Trier are unchanged.
+- **New report lines.**
+  - "Whole compared area, cell by cell": the % of cells that rose or sank by the threshold, their
+    volumes, and the net of everything.
+  - When the raw spread is more than 0.1 m and more than twice the noise, a note says the surface moved
+    broadly (settlement, a landslide, a rock glacier) or the scans are tilted, and that the map shows it.
+- **Accessor:** `ChangeFinder::spread()`. Picture: `compare_real_u50.jpg`, with the CC BY credit.
+- **Known:** the kinds use construction words ("ground raised (fill, stockpile)") even for natural
+  ground. Thin removed objects one cell wide (a fence) are dropped by the 2 × 2 opening.
+
+**Checks:**
+- Syntax: g++ with and without Poisson, plus mingw on `ccSurveyTools`.
+- The harness ran floor, compare, datum, ahk, tiles plus checktiles, batchtiles and batchfolder, all OK.
+- `ccBuildingOutlines`, `ccTerrainTools` and `ccModelTools` are unchanged.
+
+## Update 51 (2 Oct 2026): a better rasterize
+
+Aniq asked "can you improve the rasterize?". `opRasterize` was rewritten (same place in `ccAniqAIDlg.cpp`).
+
+**What changed:**
+- **Grid.**
+  - The grid sits on round real-world coordinates (the origin is floor(min / cell) × cell), so rasters
+    of neighbouring files and tiles line up.
+  - `cell_size` left out is chosen from the point spacing over the covered area: 1.2 × spacing with
+    colours, 1.6 × without, rounded to 2, 2.5, 5, 10, 15, 20, 25… cm.
+- **Two passes over the points.**
+  - Pass 1 keeps the highest and lowest point and the count per cell (float arrays), plus the class of
+    the extreme point.
+  - Pass 2 takes the colours (and field values) only from points within the "surface band" of the
+    cell's top: max(0.15, min(1, 0.5 × cell + 0.1)) m below it, or above the lowest point for min.
+    The old way averaged every point in the cell, which mixed roof edges with the ground and wall colours.
+- **Statistics.** `max` (DSM), `min`, `mean`, `range`, `count` (points per m²), `height` (height above
+  the ground, a canopy height model, from `groundGridFor` Auto), `intensity`, `classification`, or
+  `field` with any scalar field. Class fields take the class of the highest point; other fields take
+  the band mean.
+- **Fill.**
+  - `small` is now the default: an empty cell with data on at least 4 of its 8 neighbours is filled,
+    3 passes; edges don't grow.
+  - `interpolate` is now our own, with no CGAL needed (it used to fall back to nearest on builds
+    without CGAL). An empty cell with data in at least 6 of 8 directions within `max_gap` (10 m by
+    default) gets the inverse-distance mean of the nearest data in each direction; colours and the
+    surface are blended the same way, and classes take the nearest. The outside of the data stays empty.
+    Rasters over 30 M cells fall back to `small`.
+  - `nearest` fills every cell, as before.
+- **Files.**
+  - **GeoTIFF** (`writeGeoTiff`, no GDAL needed): Deflate strips via `qCompress` without its 4-byte
+    length, a float32 band with GDAL_NODATA −9999, and ModelPixelScale, ModelTiepoint and the
+    GeoKeyDirectory, with EPSG from `epsg` (codes 4000–4999 are treated as geographic). With colours,
+    an RGBA ortho GeoTIFF is written too.
+  - **ASC** is written row by row (`writeAscRows`).
+  - **PNG** keeps its world file. Value rasters use a blue–green–yellow–red ramp stretched over the
+    2–98 % of values; intensity is grey and classes use the ASPRS colours.
+  - Names: `<cloud>_<dsm|chm|count|range|intensity|classification|min|mean>_<cell>m.ext`, and
+    `_ortho_` for the pictures.
+- **Size.** Up to 16 M cells, the raster goes into the 3D view (points and surface; value rasters get
+  their field shown with the same stretch). Beyond that it goes straight to the files, up to
+  min(400 M, free memory / 48) cells. Without `save_as` it says to ask for tif, png or asc.
+- **Batches.**
+  - `rasterize` (also `raster`, `grid`) is a batch step and keeps its `save_as`; GeoTIFF is the default.
+  - While the steps run, `m_batchOutputFolder`, `m_batchJobName` and `m_batchFiles` (header members)
+    send the files to the results folder with no dialogs.
+  - In tiles mode, `m_rasterClip` clips each tile's raster to the tile's own square.
+  - "Nothing of the cloud in this tile" and "Almost no cells have a point" count as nothing found.
+
+**Phrases:**
+- `localRasterizeAction` handles tif/geotiff/gis, `epsg 3376`, "canopy height model", chm, ndsm,
+  "intensity image", "density map", "classification map", "no fill" and "fill the holes".
+- `batchStepFrom` recognises raster words, e.g. "rasterize every file in the folder to geotiff".
+- `localClassifyAction` no longer takes "classification map".
+- There are 7 new teaching examples, and `rasterize` alone now uses the automatic cell size.
+
+**Tests** (in the real-core harness, `rt kch <json>` for the Kuching drone scan with RGB and classes,
+`rt run <file.bin> <json>`):
+- **Kuching ortho.** Automatic cell 0.1 m (spacing 6 cm), 4730 × 4630 cells, 11 s, 1.6 GB peak.
+  GDAL (rasterio) reads both GeoTIFFs with EPSG:3376, the right transform, nodata and deflate.
+  The ASC matches the tif within 0.5 mm. Of 200,000 random points, none lies above its DSM cell.
+- **5 cm.** 9459 × 9259 = 87.6 M cells went straight to files in 22 s, 3.8 GB peak. The old limit
+  was 25 M cells.
+- **Tiles.** 200 m tiles mosaic into exactly the full raster's grid: 99.994 % of cells are identical
+  and the others are pinholes at tile edges.
+- **Other paths.** Class, canopy height, density and intensity (the ground scan), plus a folder batch
+  of 16 files (tif and png): all OK.
+- **Regression.** Compare and the outline batch still pass.
+- **Pictures:** `ortho_u51.jpg` (before and after, a 10 cm close-up) and `raster_kinds_u51.jpg`.
+
+## Update 52 (2 Oct 2026): full outline checked on 5 datasets
+
+Aniq asked to run "outline everything" on 5 datasets to check it is OK. Each run used
+`{"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true, "save_as": "dxf"}`
+in the real-core harness (`rt kch`, `rt run <bin>`, and `rt xyz <xyz.f32> <rgb|-> <base x> <base y> <name> <json>`).
+
+Datasets:
+1. **Kuching drone**, 22.5 M points, RGB, classes.
+2. **Sample-Layout ground/mobile scan**, 18.6 M points, RGB and intensity (walls, no roofs).
+3. **BUILDING_ROOF_3D.bin**: one building cut out of the Kuching CBD, 4.2 M points. Note that
+   `rt run` segfaults loading this file in the harness (it has LAS metadata), so it was converted
+   with `read_bin.py`. That crash is in the harness, not the plugin.
+4. **Autzen** (public airborne), 10.6 M points.
+5. **The 76 M points file** (no colour).
+
+**Problems found and fixed** (all in `ccAniqAIDlg.cpp`):
+- **Different results on every run.** The ground for outlines, and in `groundGridFor` (used by
+  classify, tree removal and canopy height), was built with CSF on a *random* 5 M sample
+  (`subsampleCloudRandomly`). So the same file gave different buildings each time; the 76 M file gave
+  5 buildings one run and 2 the next. `evenSample()` now takes every n-th point (by fractions). Two runs
+  of all 5 datasets gave identical DXFs.
+- **The DUN in Kuching was missing.** It is the largest, star-shaped building. With the buildings
+  taken from LAS class 6, the crown test is skipped, so a shape that could not be squared went to
+  "Not square (probably trees)". Now, when the class says building, such shapes (at least 20 m² and
+  3 m wide) are kept with their own shape. A report line says so: "Own shapes: 7 buildings…".
+  Kuching went from 37 buildings / 14,949 m² to 44 buildings / 21,679 m².
+- **Walls and fences.** Shapes under 3 m wide (bounding rectangle of the grid outline), at least six
+  times as long and at most 6 m high now go to a hidden "Walls and fences (not buildings)" group
+  (`drop_thin`: false keeps them). The height limit matters: a 34 m tower cut by the edge of the
+  Kuching scan shows as a 30.7 × 2.5 m strip, with 112 windows on its front, and must stay. None of
+  the 5 datasets hit this rule in the end.
+
+**Final results** (pictures: `outline_check_1..5_*.jpg`):
+
+| Dataset | Buildings | Windows / doors | Time | Peak memory |
+|---|---|---|---|---|
+| Kuching | 44 | 928 / 119 | 12 s | 1.3 GB |
+| Layout | 7 | 111 / 25 | 9 s | 1.2 GB |
+| Roof | 3 | 68 / 48 | 3 s | 0.3 GB |
+| Autzen | 102 | 3 / 1 | 41 s | 0.6 GB |
+| 76 M | 4 | 66 / 21 | 20 s | 2.0 GB |
+
+**Known, not fixed:**
+- **Kuching B19 "0.1 m" high.** The file classes the deck around it as ground (class 2 at 10.6 m),
+  so the height is wrong.
+- **Roof crop.** A 31 m² tree patch at a corner counts as a building. The crown test needs ground,
+  and this crop has only 2.3 %.
+- **Autzen.** The bridge is outlined as a building, and thin stadium stand strips (2.5 m wide, 9–24 m
+  high) are kept. On an airborne scan, windows mean nothing.
+- **Layout.** B6's outline leans more than the building, and the open sheds and canopies are not
+  outlined.
+
+## Update 53 (2 Oct 2026): every function on 15 datasets
+
+Aniq asked to test everything in the assistant on 15 datasets to find the problems that can happen.
+
+**How it was tested.** A `suite` mode in the real-core harness (`/home/claude/rt/main.cpp`) runs a plan of
+steps (`run` an action, `ask` a typed phrase, `undo`, `redo`, `menu` = the DSM to DTM menu path, `select`)
+on one dataset, a fresh process per test, with dialog answers fed in. `suite/run_suite.py` holds the
+datasets and about 50 tests per dataset (every operation and its options, saves, cancels, undo/redo
+checks with a hash of points, colours and fields), plus edge cases, a "nothing selected" set, bad
+parameters, 88 typed phrases and a cloud name full of `: / * ? < > | "` and Chinese characters.
+`summarise.py` and `matrix.py` make the table and `test_matrix_u53.png`.
+
+**Datasets (15)**:
+- Kuching drone, 22.5 M points (RGB, classes).
+- Kuching 2024/2025 pair, 2 × 15.8 M points, in different local frames.
+- Sample-Layout BIN, 18.6 M points.
+- The 76 M points indoor/TLS file.
+- Building roof drone, 4.2 M points.
+- Autzen aerial, 10.7 M points.
+- Madison 1.5 km tile, 4.9 M points (sparse).
+- IGN Lidar HD toy and IGN buildings.
+- Zurich, Toronto downtown, single house.
+- Mixed conifer forest.
+- AHK rock glacier 2017/2018 pair.
+- Trier rock-face simulation pair (numbers only).
+
+Also edge clouds: 441 points, a flat grid, 1 point, a line, and a block with 3 points 3–10 km away.
+
+**Result:**
+- 1,192 test runs, no crash.
+- 1 time-out: SOR on the 18.6 M Layout scan, running on one core in the harness. CCCoreLib there has no
+  parallel build.
+- Every other failure is a clear refusal that is right for the data, or a part the harness does not have
+  (LAS writer, Poisson, 3D view).
+
+Times and peak memory in the harness (2 cores, 7 GB):
+
+| Job | Kuching 22.5 M | Layout 18.6 M | Autzen 10.7 M | 76 M file |
+|---|---|---|---|---|
+| Building outlines + save | 8 s, 1.2 GB | 5 s, 1.1 GB | 6 s, 0.6 GB | 13 s, 1.6 GB |
+| Outlines all sides + windows | 14 s, 1.2 GB | 8 s, 1.2 GB | 7 s, 0.6 GB | 23 s, 2.2 GB |
+| DTM + contours + ASC | 4 s, 1.3 GB | 6 s, 1.5 GB | 5 s, 0.8 GB | 20 s, 3.3 GB |
+| CSF ground filter | 12 s, 1.6 GB | 4 s, 1.6 GB | 70 s, 0.9 GB | 13 s, 3.7 GB |
+| Classify | 27 s, 1.5 GB | 13 s, 1.5 GB | 30 s, 0.8 GB | 35 s, 1.6 GB |
+| Remove trees | 24 s, 1.4 GB | 12 s, 1.4 GB | 30 s, 0.8 GB | 36 s, 3.0 GB |
+| Clean noise (auto) | 18 s, 1.3 GB | 16 s, 1.4 GB | 21 s, 0.7 GB | 49 s, 3.0 GB |
+| Noise with SOR | 64 s, 1.2 GB | > 25 min | 45 s, 0.6 GB | 13 min, 3.0 GB |
+| Rasterize GeoTIFF + PNG | 4 s, 0.9 GB | 3 s, 1.0 GB | 11 s, 0.9 GB | 6 s, 1.3 GB |
+| Slice (2 cuts) | 7 s, 2.0 GB | 6 s, 2.1 GB | 3 s, 1.0 GB | 18 s, 4.0 GB |
+
+**Problems found and fixed** (all in `ccAniqAIDlg.cpp`; no header change):
+1. **Far stray points froze jobs.**
+   - Three points 3–10 km away made outlines and CSF build a cloth over 8 × 5 km. It ran 7+ minutes at
+     2.5 GB and never finished. DTM, volume and terrain refused ("8001 × 5001 cells").
+   - Now `FindStrayPoints` finds tiny groups beyond a wide empty gap:
+     - beside the scan (X, Y): ≤ 0.1 % of points past max(250 m, the width of the rest);
+     - above or below it (Z): ≤ 0.01 % past max(250 m, twice the height range).
+   - Towers and cranes are continuous, so they are never cut.
+   - `SetAsideStrayPoints` moves them into a hidden "Stray points of …" cloud before every gridding job
+     (outlines, DTM, volume, CSF, classify, noise, terrain, trees, rasterize, model, floor plan, compare,
+     tiles, a batch by tiles, slice from the lowest point, set_class by height). The report says so.
+   - Undo puts them back. A failed job puts them back at once.
+   - Clouds a mesh or a label uses by point number are left alone, with a note.
+   - Footprints on that cloud: 0.2 s.
+2. **Undo after "remove trees in place" lost the trees.**
+   - In-place mode turns on by itself when a copy does not fit in memory.
+   - Undo now merges the trees back exactly where they were (`mergeBackInOrder`, 1 bit per point),
+     and Redo cuts them again (`cutAgain`).
+   - Undo/Redo chains of five steps (classify, trees in place, colour, set_class, slice) come back
+     bit-identical: points, colours and fields.
+   - The undo step also keeps the content snapshot, so classes come back too.
+3. **Undo of a step whose clouds were changed outside the assistant** no longer sticks or corrupts. It
+   says so and drops that step (`UndoResult::Stale`). Out of memory keeps the step (`NoMemory`).
+4. **Outline check grids filled Documents.**
+   - One file per run, up to 93 MB each; 707 MB after 47 runs here.
+   - Now only the 3 newest are kept, and none over 150 MB.
+5. **Compare took "epoch 1" as the earlier scan of "epoch 0 / epoch 1"** (and "t1" as later), so every
+   sign came out reversed. Now names that differ in one number put the lower first (`numberOrderInNames`).
+6. **Compare on cliffs.** When over 25 % of the area is steeper than 60° (Trier rock face: 32 %), the
+   report says 2.5D differences there are rough and points to C2C / M3C2.
+7. **Overlapping squared outlines.**
+   - Toronto had 7 pairs overlapping, up to 50 % of a building.
+   - The outline whose squared shape covers the other building's cells (blamed by the label grid) goes
+     back to its true edge, with area and perimeter recomputed. A report line says so.
+   - Toronto now has 4 slivers of at most 2.8 %.
+8. **DSM to DTM ignored the file's ground class.**
+   - It always ran CSF. On the House tile, CSF found only 75 % of the ground: RMSE 0.39 m against the
+     file's class 2.
+   - Now `source` "auto" uses class 2 when it is at least 2 % of the points. "csf", any CSF setting, a
+     scene, and the DSM to DTM menu still run CSF.
+   - DTM against the files' ground class: RMSE 4–12 cm on IGN, Zurich and the forest.
+9. **"rasterize the classification" ran classify** and overwrote the classes. Now it makes a class map.
+10. **Offline phrases (no API key)**: keep only the buildings, ground only, remove the ground, remove the water,
+    reclassify low vegetation to unclassified, change the buildings to ground, set / classify the points inside
+    the selected outline(s) to class 6 / as buildings, point size 4, subsample to 50000 points, thin out to 20
+    thousand points, colour by height, move it to the origin, contour 0.5 m, keep a slice at 1.2 m 5 cm thick,
+    volume against 10 m (`localEverydayAction`, `classesNamed`). The reviewer's 19 trap phrases ("reduce the
+    noise using 6 neighbours", "volume change from 2019 to 2024", "crop the cloud inside the selected polygon
+    to 5"...) are not caught and go to Gemini.
+11. **rasterize `statistic: field`** was refused although documented; it now works. An unknown statistic
+    names all the choices.
+12. **set_class "inside the selected outline"**:
+    - With only the outlines or their group selected, it now uses the scan they came from.
+    - Never "Building points" or the polylines' vertices.
+    - It also handles names with " - " ("Layout - LAS") and a file's own CAD polylines.
+13. **A mesh selected for a points job** now gets a clear message (sample points first).
+14. **Plain "rasterize" on a big drone survey** failed (21.9 M cells at 0.1 m). It now takes the finest size
+    the 3D view holds (0.15 m for Kuching) and says how to get the full detail (save as tif).
+15. **SOR had no progress and no Stop** (13 min on the 76 M file here). It now has a progress dialog with Stop.
+16. **Floor plan on an outdoor scan** "found" floors. A note now says there is no ceiling (under 25 % of
+    a floor covered 2–8 m above).
+17. **Cancelled save dialogs**:
+    - Outlines, DTM, terrain, raster, floor plan, compare and cloud saves said nothing; the report now has
+      a "Not saved…" line.
+    - "Grid too big" messages now name the cell size that fits.
+    - Wording fixed in the noise counts (points found by two tests), the filter remove report,
+      "Done: About to…", and "1 tiles" / "selected cloud:," in batch reports.
+
+An independent review of the diff found 10 issues (2 high). All are fixed above; it also checked the merge
+on 20,000 random interleavings.
+
+**Known, not fixed:**
+- Display, LAS/LAZ writing, the Poisson model and the CGAL triangulation are not in the harness. They are
+  CloudCompare's own code, tested in the app.
+- SOR is slow on very large or very uneven scans. CloudCompare runs it on all cores; the plugin now shows
+  progress with Stop.
+- Slice and filters copy the kept and the removed points: 4 GB peak on the 76 M file.
+- Thresholds are in metres. Autzen is in feet.
+- Volume between two clouds averages the points in each cell, as CloudCompare's 2.5D volume does. On a
+  busy scene, gross fill and cut are large while the net is small; compare is the tool for "what changed".
+
+## Update 54 (2 Oct 2026): LAS/LAZ saving, the 3D model and the 3D view tested in the real code
+
+Aniq asked to test the three parts the update 53 harness could not run: the 3D view, LAS/LAZ saving and
+the 3D model.
+
+**How it was tested.** A second harness, `/dev/shm/rt2` (RAM disk; the main disk is full), is built from the
+real CloudCompare code:
+- the LAS plugin (`qLASIO`, with LASzip built from GitHub);
+- the 3D view (`qCC_glWindow` and `CCFbo`), drawn on a virtual screen (Xvfb + Mesa) and saved as PNG;
+- the real Poisson library (`PoissonReconLib`, CloudCompare's pinned commit);
+- the OBJ/STL/PLY/ASCII writers.
+
+The `qCoreIO` and `qCC_io` files come from CloudCompare commit 4f324ad, which matches the source tree on
+the PC. `full_tests.py` holds the three groups. `run_suite.py` takes `SUITE_RT`, `SUITE_DIR` and `RT_GL=1`
+for the view. Every LAS/LAZ was read back with laspy, independently of CloudCompare.
+
+**Results:**
+- **LAS/LAZ:** 1,427 files written by every path that saves point clouds: save, classify, trees, DTM,
+  raster, tiles, batches, phrases.
+  - All are readable.
+  - Direct saves on 15 datasets have the same point count as the source, coordinates within 0.5 mm (the
+    1 mm LAS scale), and identical classes and colours. This includes Kuching 22.5 M, Layout 18.6 M,
+    Autzen 10.7 M and the 76 M file.
+  - Tiles and tile batches keep every point exactly once (IGN 116,147 and 393,779, House 57,084,
+    Roof 4,169,120).
+- **3D model:** 28 runs with the real Poisson library, low, medium and high detail, saved as OBJ, PLY and
+  STL.
+  - 25 built a model. 1 was a correct refusal (a one-point cloud).
+  - 2 ran out of the test machine's memory before fix 10 below; both built after it.
+  - Every saved file reloads with all its triangles at the real coordinates.
+
+| Model | Time | Peak | Triangles | Half of the scan within | Within 2 cm |
+|---|---|---|---|---|---|
+| House, low / medium / high | 9–12 s | 0.25 GB | 233 k / 266 k / 339 k | 7 mm | 75 % |
+| Roof 4.2 M, low / medium / high | 61 / 188 / 201 s | 1.0 / 2.9 / 2.7 GB | 0.5 M / 2.9 M / 5.7 M | 1.7 / 0.7 / 0.7 mm | 99–100 % |
+| IGN buildings, medium | 58 s | 1.2 GB | 1.5 M | 4.4 mm | 86 % |
+| Kuching 22.5 M, low / medium | 66 / 109 s | 1.8 / 2.3 GB | 0.5 M / 2.1 M | 62 / 20 mm | 24 / 50 % |
+| Layout 18.6 M, medium (memory-limited) | 122 s | 2.2 GB | 2.1 M | 17 mm | 55 % |
+| 76 M file, low / high | 107 / 121 s | 2.4 GB | 1.2 M / 1.8 M | 17 mm | 53 % |
+| Autzen, low | 49 s | 1.2 GB | 0.8 M | 106 mm | 11 % |
+
+- **3D view:**
+  - Datasets: IGN toy, IGN buildings, Zurich, House, Roof, Madison, the Kuching pair change map, and
+    nothing loaded.
+  - Checked with screenshots: every background (Leica default, gradients, plain colours, RGB lists), top,
+    front, left and iso views, point sizes, perspective and orthographic, classes, intensity, RGB, plain,
+    zoom, typed phrases, and outlines with undo.
+  - Also checked, run one after another: DTM, hillshade, raster and classify.
+  - Autzen, Kuching and the 76 M file did not fit the test machine's memory with a software renderer.
+    A graphics card does that in the app.
+- **Regression:** the 797 update 53 tests on 17 datasets (everything except the five big ones), rerun on
+  this harness.
+  - 770 give exactly the same result as update 53.
+  - Of the other 27: 25 now work (LAS saves and the model, which the old harness could not do), 1 is a save
+    dialog the test left unanswered, and 1 is the same "folder is empty" message with a different path.
+  - All 104 typed phrases propose the same action as in update 53.
+
+**Problems found and fixed:**
+1. **Saving as LAS/LAZ lost the colours and every class** of a cloud with classes above 31 (IGN 64–66,
+   Autzen) that did not come from a LAS 1.4 file. CloudCompare wrote LAS 1.2 format 0.
+   - `markForLas14IfNeeded` now marks such clouds as LAS 1.4 (format 7 with colours, 6 without) before
+     every save. That includes copies of LAS 1.2/1.3 files whose classes were set above 31.
+   - Result: identical classes and colours.
+   - CloudCompare's own bug (`LasDetails.cpp`) is also fixed for File > Save (see the install section below).
+2. **ASCII STL rounded the coordinates to 6 digits:** 6143455 m was written as 6143460 m. This is fixed in
+   CloudCompare's `STLFilter.cpp`. The report also notes that STL cannot hold real-world coordinates, and
+   that OBJ and STL keep no colours (PLY does).
+3. **Results hidden behind earlier ones in the 3D view.**
+   - "Hillshade" after a DTM, or "classify" after a raster, looked as if nothing had happened.
+   - A new map (DTM, terrain map, raster, change map) now hides the earlier maps over the same area, and so
+     does any new result they would cover. The report names what was hidden. Undo shows it again.
+   - Results made from a hidden cloud came out hidden too (CloudCompare's `partialClone` copies "hidden").
+     They now start shown (`cloneShown`).
+   - Picture: `view_results_u54.jpg`.
+4. **Contour lines were invisible on the DTM surface**, because they lay exactly on it. The surface is now
+   drawn 2 % of a cell lower. This is a display setting only: the points, contours and files keep their
+   heights, and the plugin's "move to origin" takes it off first. After CloudCompare's own Apply
+   transformation or ICP on the DTM surface, the surface stays that 2 % low.
+5. **Points without colours disappeared on a white or light grey background.** They are now drawn dark
+   grey on light backgrounds.
+6. **"Auto classify and save as laz" and "export the dtm as asc" only saved the selected cloud.** This
+   could not be seen in update 53, whose harness had no LAS or ASCII writer.
+   - These now run the job and save its result. An .asc DTM is the grid, not a list of points.
+   - "Save the dtm as laz" and "save the cloud without trees as laz" stay plain saves.
+   - "Simpan sebagai laz" works without the API key.
+7. **"…and save as laz" was ignored** on remove trees, clean noise, CSF, slice, subsample, set class and
+   filters. The cloud the job shows is now saved; for CSF that is the ground.
+8. **Rasterize to LAZ asked twice** (a folder for the pictures, then a file). The LAZ now goes beside the
+   tif/png. In a batch, the LAZ was not written at all; it now is.
+9. **Splitting into tiles made sliver tiles** of 7–16 points from the points on the far edge (IGN tiles
+   end exactly on x100.00). Those points now go in the last tile. Batch file names no longer carry point
+   counts.
+10. **The 3D model ran out of memory** on Layout at medium detail in the 6 GB test machine.
+    - The point limit now fits the free memory (about 1.6 kB per point, 70 % of what is free).
+    - The report says when it was lowered.
+    - Also: "more than 500 mm away" instead of "within 500 mm", a note when the scan is mostly trees,
+      "1 point in 3" instead of "every 3th point", and FBX is no longer suggested.
+11. **DTM saved as LAS** now carries class 2 (ground) on every point.
+12. **Display refusals** name the fields the cloud has. Classes 32–255 get colours of their own.
+13. **MSVC:** a variable named `far` (a Windows macro) in the STL note was renamed.
+
+An independent review of the diff found 9 issues. 8 are fixed above. The ninth, "every class shows the
+colour of the class below it", was checked with a strip of classes 0–9, 17 and 64 drawn by the real view:
+the colours are right.
+
+**Install (`install_update54.cmd`, run as before).** It now:
+- unpacks into `%TEMP%\lcm_update54` and checks every size before copying anything;
+- applies the two CloudCompare fixes:
+  - `plugins\core\IO\qLASIO\src\LasDetails.cpp` (1 line);
+  - `plugins\core\IO\qCoreIO\src\STLFilter.cpp` (1 line);
+  - each file is replaced only if its SHA-256 matches the expected original (LF or CRLF line endings) and
+    is left alone otherwise, which the window says. The AI's own saves are fixed either way;
+  - to undo: `git checkout -- plugins/core/IO/qLASIO/src/LasDetails.cpp plugins/core/IO/qCoreIO/src/STLFilter.cpp`;
+- rebuilds, and copies the AI DLLs plus `QLAS_IO_PLUGIN.dll` and `QCORE_IO_PLUGIN.dll` into the Program
+  Files copy (`update_installed_app.cmd` does the same with administrator rights).
+Both CloudCompare bugs are still in CloudCompare's own GitHub code, so updating CloudCompare will not
+remove the need for these fixes.
+
+**Known, not fixed:**
+- Classify replaces the file's own classes that it does not make itself (water 9, bridge 17, IGN 64–66).
+  `keep_classes` keeps them; it is not the default.
+- "Undo" right after a view change undoes the view change, not the step before it.
+- The triangulation (CGAL) is not in the test build, so DTM gaps were filled by growing from the edges.
+  The app uses CGAL where it is installed.
+- 3D view memory with millions of points in a software renderer is not representative of a PC with a
+  graphics card.
+
+## Update 55 (5 Oct 2026): the 3D model as OBJ with its colours, tested on the office TSS scan
+
+Aniq asked to test every function on `Office_TSS.bin`, then to improve one, and picked "3D model OBJ with
+colours".
+
+**The update 54 install on the PC worked** (`qaniqai_build.txt`): `LasDetails.cpp` was rebuilt and the
+QLAS_IO, QANIQAI and QDSMTODTM DLLs were built. `STLFilter.cpp` was not rebuilt, so the STL fix was
+probably skipped: the install leaves the file alone when it differs from the expected original. The AI's own
+STL saves are fixed either way.
+
+**The office TSS scan.**
+- How it got here: the file was too big to attach, so it was read on the linked PC and exported in 90 MB
+  pieces. Every piece's checksum was checked.
+- The scan: 27,406,029 points ("car test result.laz.segmented"), RGB, classes and intensity.
+- **LAS/LAZ:** every point, class and colour comes back exact; coordinates within 0.007 mm.
+- **Other functions:** classify, trees, DTM, raster, tiles, batch, CSF, the 62-test sweep and the 3D model
+  all run.
+- **Not run here:** slice_two, noise_classify and the full-size 3D view ran out of the test machine's 6 GB
+  (a PC with more memory and a graphics card is not limited this way).
+- **AI classify against the file's own classes:** 86.8 % agree on ground, vegetation and building. Wires (16)
+  and class 21 become unclassified: see "Known" below.
+
+**New: a coloured 3D model saved as OBJ keeps its colours.**
+- **Why it was needed:** OBJ has no place for per-point colours, so CloudCompare wrote the model grey.
+- **What is written now** (`writeColouredObj`): the OBJ plus a texture beside it, `<name>.mtl` + `<name>.png`.
+  This is the form Blender, 3ds Max, MeshLab and CloudCompare all read.
+  - Each triangle gets its own 3 × 3 texel square, with its corners on texel centres.
+  - Up to 7.45 M triangles fit one 8192² picture. Beyond that there are more pictures, one material each.
+  - Coordinates are real-world.
+- **How exact the colours are:**
+  - Every corner is exact. Triangle middles are within 0.35 of a level.
+  - Checked on IGN, Roof, House, the TSS models and a 5-texture model.
+  - CloudCompare and trimesh read it back.
+  - Where the colours change sharply, a few texels just outside a triangle's long edge are clipped. A
+    viewer drawing the model small blends neighbouring squares.
+- **Safe saving:**
+  - Nothing is replaced until everything is written. A full disk leaves the old files as they were (tested
+    with a 300 kB and a 3 MB file-size limit).
+  - Texture names are plain letters (spaces and accented letters become `_`). They never take the name of
+    an existing file, so another program's `site.png` beside `site.obj` is left alone.
+  - Re-saving over a model's own OBJ removes its old texture.
+  - A progress window has a Stop button.
+- **What stays on CloudCompare's writer:** maps (DTM, hillshade, raster: their colours show heights or
+  slopes) and meshes over 29.8 M triangles. The report says that the OBJ keeps only the shape, and suggests
+  PLY for the colours.
+- Picture: the TSS model reopened from the OBJ (in the chat only, as it is office data).
+
+**Improvements found while testing on the TSS scan:**
+1. **Volume base (plane mode, no `base_level`).** 11 stray points 11 m under the ground had set the base,
+   and made the cut 35,038 m³.
+   - The base is now the lowest cell height of the surface, using each cell's median, so a few stray
+     points do not pull it down.
+   - Stray-point cells (`findStrayPits`) are not used:
+     - **small hollows:** found by flooding the grid from its edge, more than 1 m (or a cell) deep and
+       25 m² or smaller;
+     - **isolated low cells:** at open edges.
+   - Stray-point cells below the base are left out of the sums. The report says how many.
+   - Slopes, ditches that run to the edge, and large excavations are kept.
+   - **TSS 1-in-10 copy:** base 5.47 m on a 0.5 m grid and 5.50 m on a 2 m grid (the old rule gave 5.17 m
+     and 5.50 m on the full scan).
+   - **Synthetic stray patches of 1–6 cells,** including strays in a no-data hole: base 0, as built.
+   - The volume is still summed on cell means, as with a base level given and between two clouds.
+2. **The model used more of the memory it was allowed.** The TSS medium model is now built from 418,671
+   points (limit 437,916; before 270,046).
+3. **A new result hides the earlier results of the same scan.** Before, "remove the trees" after
+   "classify" still showed the trees in the class clouds.
+   - Each result carries its scan's token (`LCM.from`).
+   - A scan gets a lasting token of its own (`LCM.scan`, tied to its point count), so a crop from
+     CloudCompare's Segment tool counts as another scan.
+   - Only jobs that work on the selected cloud do this. "Create a box" does not.
+   - Outlines and line drawings stay shown, and so does the cloud a job keeps shown (volume).
+   - Undo shows everything again.
+4. **Undo no longer keeps a copy of a cloud the job left unchanged.** Volume, maps, models and saves had
+   each kept about 500 MB of the TSS scan, up to 10 steps back, and the test machine ran out at the third
+   volume. Now three volumes stay at 710 MB.
+
+**Reviews and tests.**
+- Two independent reviews of the diff: 9 findings, then 7. All are fixed except two, left as they are on
+  purpose: the volume sums use cell means (see above), and writing one large PNG cannot be stopped midway.
+- **Regression:** the 797 tests on 17 datasets give the same results as before the review fixes.
+  - Against update 53: 770 identical.
+  - The other 27: 25 that the old harness could not run now work, 1 is a save dialog the test left
+    unanswered, and 1 is the same message with a different path.
+- **Targeted harness tests** (`/dev/shm/rt2/fix/run.py`, with `tree`, `savebin` and `ccsegment` steps):
+  - lineage: create_box, a scan above the 30 M undo limit, volume inside a class group, a BIN round trip,
+    a Segment-style crop, undo after a view change;
+  - OBJ: names, re-saves, full disk;
+  - volume: TSS and synthetic scenes.
+
+**Install:** `install_update55.cmd`, run as before. It includes updates 34–54. If update 54 is installed,
+the CloudCompare fixes say "already fixed".
+
+**Known, not fixed:**
+- Classify replaces the file's own classes that it does not make itself: water 9, bridge 17, IGN 64–66,
+  and on the TSS scan wires 16 and class 21. `keep_classes` keeps them; it is not the default. This waits
+  on Aniq's answer.
+- The test machine could not hold the full 27 M scan for the model after many runs. The model and OBJ were
+  re-checked on the 1-in-10 copy (2.7 M points).
+
+## Update 56 (5 Oct 2026): building outlines of a street scan (TSS_Indoor_OutDoor.bin)
+
+Aniq sent `TSS_Indoor_OutDoor.bin` (51.7 M points, 37 × 32 m) with a screenshot of the "all sides, windows and doors"
+outline and asked for it to be fixed. The scan is a shophouse block scanned from the street on all four sides plus
+one shop inside, with no roof. In the screenshot, yellow side views ran up and down across the facades, and the
+lines and boxes went round the parked cars.
+
+**What was wrong:**
+1. **No building with default settings.** The scan has no roof, only the tops of the walls cut edge-on, and these
+   looked like tree crown (65 % "crown") to the canopy test. So it reported "Found 1 shape, but none of them can be
+   squared", and needed "keep irregular shapes".
+2. **Cars were part of the building.** With a lower minimum height (1 m, as Gemini may set), each car next to the
+   wall was a small part, and small parts are merged into the building they touch (a rule meant for stair towers on
+   roofs). The footprint grew from about 500 to 510 m² over the cars, and the walls and side views went round them.
+3. **Side views dipped.** Their roof line fell from 18.4 m to 10 m in places and came back up, which drew the
+   vertical lines.
+   - The parapet cells had been left out of the building as "rough".
+   - The squared outline runs up to 1 m inside the east facade, while the side view only looked 0.5 m in front of
+     each wall.
+4. **"Windows" sat on things in front.** A shopfront seen above something standing in front of it started above
+   that thing, so it came out as a window whose bottom edge sat on it. Here the thing was the raised step of the
+   five-foot way; in the screenshot it was a car.
+5. **The bottom outline was copied from the top.** The search for the wall line was boxed to the squared top, which
+   cut off the north wall.
+
+**Fixes** (`ccAniqAIDlg.cpp`, `ccBuildingOutlines.cpp/.h`):
+- **Walls-only buildings are recognised.** `Building::wallsOnlyShare` is the share of cells the tracing filled in as
+  "closed in by walls, nothing scanned inside". At 25 % or more (`roofUnscanned`):
+  - the building is never judged as tree canopy;
+  - its envelope is also drawn with thin pieces taken off (`Envelope(..., wallsOnly)`): pieces under 6 m² that stick
+    out more than 1.5 m, such as poles, lamp arms and trees against the wall. That version is used when it is within
+    10 % of, and not larger than, the plain envelope;
+  - its bottom is searched over all its cells, within 1.5 m of its outline;
+  - its side views also take the points within 1.5 m around its cells, capped at its own top, and look 1.5 m in
+    front of each wall.
+  - Empty cells alone were tried first and rejected: a sparse airborne scan (Madison) also has empty cells inside
+    trees, and 500 trees became buildings.
+- **Cars stay out.** When `min_height` is under 2.5 m, the ground grid goes to the tracing (`Params::ground`). A small
+  part under 2.5 m above the ground is then not merged into a building more than twice its height; it is dropped as
+  small. A porch or carport under 2.5 m and under `min_area` is dropped with it.
+- **Doors behind things in front.** An opening at least 2 m wide is drawn down to the ground as a door, when the wall
+  below it is hidden by something in front, under 30 % of that wall shows, and either:
+  - the thing in front stands 1.2–2.6 m high (a car or van) with at least 1 m of the opening seen above it; or
+  - the opening is at least 2 m tall and starts within 1.2 m of the ground (a shopfront behind a step).
+
+  A picture window behind a hedge is neither. These doors are named "seen above something in front", and the report
+  counts them so they can be checked.
+
+**Result on the TSS scan** (default settings, all sides, windows):
+- found without "keep irregular", 512 m²;
+- the top outline on the parapet line;
+- the bottom traced from the walls;
+- clean side views;
+- 43 windows and 7 shopfront doors; no line goes round a car.
+
+With `min_height` 1 m: 13 car-sized parts are left out, 506 m².
+
+Picture: `tss_indoor_outline_fix.jpg` (chat only, office data).
+
+**Checks:**
+- **Old against new on 13 scans:**
+  - Airborne IGN, Zurich, Toronto, House, Madison, Forest, Trier, Autzen and the drone Roof give identical
+    buildings, areas, side views, bottoms, windows and doors.
+  - The Sample-Layout ground scan: 6 of 7 buildings are identical; one envelope is 2.5 % tighter at one corner.
+  - Kuching (drone): 6 shopfronts behind cars became doors.
+- **Regression:** the 797 tests, with no new failures.
+- **An independent review of the diff:** 8 findings, 7 fixed.
+  - Left open: on drone data, a hole in a tree crown that gets filled in can make the tree count as walls-only, which
+    would keep it out of the canopy test. Kuching showed no change in buildings.
+
+**Install:** `install_update56.cmd`. It includes updates 34–55.
+
+## Update 57 (5 Oct 2026): street-scan outlines fitted to the walls (TSS_Indoor_OutDoor.bin)
+
+**The request:** make the building outlines of `TSS_Indoor_OutDoor.bin` more accurate. Update 56 drew the top
+0.5–1.2 m outside the facades and turned up to 4°: poles, lamp arms and trees pulled the envelope out. The splayed
+street corners were squared off. The bottom went round the cars and the step of the five-foot way.
+
+**What changed** (all in `opBuildingOutlines` and the new `BuildingOutlines::SnapToWalls`). It applies only to a
+squared building seen only as walls (`wallsOnlyShare` ≥ 0.25: ground, mobile or TLS scans). Airborne and drone
+buildings are untouched.
+- **Step 6e, top fitted to the facades.** The points on the upper floors are taken: from 3.5 m above the ground
+  (less on a low building) to 1 m under the top, within 1.5 m of the outline, thinned to about 4 million.
+  - **Each edge** of at least 1.5 m: the densest surface within 1.5 m is found. Every 0.5 m along the edge, the
+    building's outer face is taken: the outermost surface with at least a third as many points as the densest
+    (cladding or railings, not an air conditioner here and there). A robust straight line goes through them, and
+    an edge turned more than 8° keeps its line.
+  - **Short edges** (up to 4 m) between fitted walls, with no wall along them, are dropped when the walls meet
+    nearby. An edge at least 1.5 m long with points along most of it is kept.
+  - **Corners** are where the lines meet; lines under 10° apart are joined by a short step.
+  - **Splayed corners:** when both walls stop at least 40 cm short of a corner and the points carry on between
+    their ends, the cut is fitted as a wall of its own.
+  - **Clean-up:** edges turned round by the moves are removed one by one. A result that crosses itself, or changes
+    the area by more than 25 %, is refused.
+- **Base.** It is the median of the lowest point per cell 0.25–1.25 m outside the walls (the pavement). It is no
+  longer the ground model drawn in under the building. TSS: 12.1 m high, not 12.5.
+- **Bottom.** The fitted top is fitted again with every point 1–2.8 m up, not only the candidates (those start
+  2.5 m above the ground model).
+  - The search reaches 20 cm out and 4.5 m in. Each half metre takes the outermost surface, and the line goes
+    where most of them are. So the ground-floor walls set back behind a five-foot way, or under an overhang, are
+    found, and the columns in front are left out.
+  - Nothing is cut at this height. A short edge stays when there is wall along it, or when one wall beside it did
+    not move.
+- **Side views and windows** stand on the fitted top (the facade), with 0.5 m in front (`record.sidesOnTop`).
+- **A part inside the envelope of a walls-only building** (6b, nested) now gives its points to that building for
+  side views and openings (`nestedHost`/`ownerOf`). Sample-Layout's building C had its upper floors in such a part,
+  so its side views showed only the ground floor and its upper-floor windows were missing.
+- **Option and report.** `"fit_walls": false` (or "envelope", "including the balconies", "don't fit") gives update
+  56's result. TSS with it: 60 of 60 lines identical. The report gets a "Fitted to walls" line.
+
+**Result on TSS** (all sides, windows):
+- Top, against the facade on the upper floors: RMS 0.03 m, max 0.03 m, angle 0.2°. Update 56: 0.76 m, 1.18 m, 4.1°.
+- Corners: the NW and SW chamfers and the NE and SE splays follow the walls.
+- 453 m² (was 512).
+- Bottom: on the walls on the west, south and east sides. On the north side it is on the shopfront line, 3.35 m
+  behind the columns, with the end of the five-foot way at the NE.
+- 39 windows and 7 doors (was 43 and 7).
+- Picture: `tss_outlines_u57.jpg` (chat only).
+
+**Sample-Layout** (the ground scan with the reference contours):
+- Tops lie on the walls. Against the contour-tool references, IoU is:
+  - A 0.974 (was 0.956);
+  - C 0.956 (was 0.948);
+  - B2 0.923 (was 0.971);
+  - B4 0.943 (was 0.974).
+- B2 and B4 fall because the reference contours run 0.2–0.5 m outside the outermost scanned points (no points
+  there at all).
+- Bottoms are clean set-back lines; update 56 had notches and cut across the middle of building C.
+- Building C's north and west side views show all floors: 11 windows and 7 doors on the north wall (was 0 and 3).
+
+**Checks:**
+- **Old against new on 13 scans:** IGN ×2, Zurich, Toronto, House, Forest, Roof, Madison, Kuching and Autzen are
+  identical. The indoor TLS scan changes 1 of 5 shapes, a tree group with a wall.
+- **The regression suite:** 850 tests, no new failures.
+  - 21 are better: the LAS/Poisson build.
+  - 4 "Save cancelled" are a harness artifact: the folder dialogs remember a folder that the RAM clean-up deleted.
+    The update-56 binary fails them the same way.
+- **An independent review:** 8 findings, 7 fixed.
+  - `wallEnd` with a sparse far slice; stale corners after the cap; short cut corners dropped at the bottom; the
+    bottom flagged when the fit failed; the reported move; courtyards left outside; an unclamped index.
+  - Left as is: the per-building low points are thinned to 4 million, which bounds the time.
+
+**Not done:** window detection itself was not changed. On the TSS north wall a few windows are still missed, a fill
+under 0.55, and so is the last shopfront bay (fill 0.51). The same happened in update 56.
+
+**Install:** `install_update57.cmd`. It includes updates 34–56.
+
+## Update 58 and the 20-dataset test (6 Oct 2026)
+
+Aniq's boss asked for a test on 20 datasets, with what worked and what failed, to send on.
+
+**Datasets.**
+- **7 office files:**
+  - Kuching CBD survey (22.5 M points);
+  - the Kuching 2024/2025 pair;
+  - Kuching CBD tile 2, `kch_cbd_1.las`, 10.85 M points, opened from LAS. Aniq added it on 6 Oct. `kch_cbd_2.las` is an identical copy, and `kch_cbd.1 (1).las` is dataset 1;
+  - the TSS indoor/outdoor scan;
+  - Sample-Layout;
+  - the 76 M indoor file;
+  - the building roof.
+- **13 public files:**
+  - Autzen and Madison;
+  - IGN toy and IGN buildings;
+  - Zurich, Toronto and house;
+  - France and sample LAZ (opened from LAZ);
+  - mixed conifer, plus Megaplot and Topography (opened from LAZ);
+  - the AHK pair.
+- The simulated Trier pair moved to the extra checks: its authors give no licence.
+
+**How it was run.**
+- Scripts:
+  - `suite/run_suite20.py`: the suite with the new datasets added;
+  - `/dev/shm/rt2/run20.sh`, in RAM;
+  - `rt/rep20/analyze20.py`: categories, matrix and dataset facts;
+  - `build_pdf.py` (reportlab, Carlito font), `build_xlsx.py` (openpyxl, with COUNTIFS/SUMIFS/MAXIFS formulas, recalculated, 0 errors), `names.py` and `summary_text.json`.
+- Results are in `/dev/shm/rt2/suite20/results_d20.jsonl`.
+- Each dataset's output files were emptied after it ran, keeping the folders. Deleting the folders made later folder dialogs "cancel": they remember a folder that is gone.
+- Staging:
+  - Root disk free was 86–89 MB. TSS and the new LAS were split on the PC into 40 MB pieces in "LCM test parts (safe to delete)", staged one at a time, then joined in RAM. The md5 was checked.
+  - The workspace had restarted overnight, so the harness was rebuilt with `rebuild.sh`.
+
+**Result on the 20 datasets.**
+- 1,036 tests:
+  - 928 worked (90 %);
+  - 87 refused correctly;
+  - 20 display tests (no 3D view in the test build);
+  - 1 time-out: SOR on Layout, 25 min, one core;
+  - 0 failed, 0 crashes.
+- SOR on the 76 M indoor file: 12.6 min.
+- Indoor slice:
+  - The first run was killed by the OS for memory (the test box was holding 2.5 GB of other data in RAM).
+  - The rerun with that data freed worked: 4.1 GB.
+- Extra checks: 467 tests, 257 worked, 202 refused correctly or cancelled on purpose, 8 display, 0 failed.
+
+**Found and fixed (update 58).**
+- `scalarFieldIndex` matched names exactly (case-insensitive). "GpsTime" did not find the LAS filter's "Gps Time".
+- An exact match is still tried first. Then names are compared without spaces, underscores and dashes.
+- The 4 LAZ GpsTime tests were rerun: they work. Nothing else changed.
+
+**Delivered:**
+- `LCM_AI_test_20_datasets.pdf`: 9 pages, landscape. Summary, datasets, matrix, per dataset, everything that did not work, two example pictures (Kuching tile 2 outlines, TSS u57), method and credits.
+- `LCM_AI_test_20_datasets.xlsx`: Summary (formulas), All tests, Did not work, Datasets, Extra checks.
+- `qAniqAI_update58.zip` and `install_update58.cmd`.
+- The 14 public LAS/LAZ files, with a README of sources and licences:
+  - in the PC's Downloads → "LCM test datasets (public)";
+  - Autzen (74 MB) was joined there from 25 MB pieces;
+  - the chat limit is 30 MiB.
+
+## Update 59 (6 Oct 2026): the assistant does the job, not menu steps
+
+**The problem.** In the app, "reduce the point cloud to 10% only" on Batu15(3)_12.laz (84.9 M points) got menu steps (Edit > Subsample). "Do it for me" then got "I don't have an automated tool for subsampling". The plugin can subsample, but:
+- the local recogniser took only a number of points, and skipped anything with "%";
+- so the request went to Gemini, which ignored its rules and answered in words.
+
+**What changed (ccAniqAIDlg.cpp / .h only).**
+- A share of the points is recognised locally, with no AI call and no API key. Each phrase becomes `{"operation": "subsample", "percent": N}`:
+  - "reduce the point cloud to 10% only", "reduce to 10%", "keep 10 percent", "subsample 25%";
+  - "reduce by 90%" or "remove 90% of the points" keep 10%; a bare "reduce the cloud 10%" means *by* 10%;
+  - "halve", "to half", "by a quarter" (keeps 75%), "a tenth", "1/20", "every 5th point";
+  - Malay: "kurangkan point kepada 10%" (to), "sebanyak" (by);
+  - not taken: the point size, the noise, a mesh, classes, trees, ground, buildings.
+- `subsample` accepts `percent` (or `fraction`, or a count written "10%"). It works for one cloud, and per file or tile in a batch. A percentage outside 0-100 is refused with a plain message.
+- Before Run, the action shows the share and the point count, e.g. "10% of its points: 487,943 of 4,879,433".
+- The report reads: "Subsampled X: N of M points kept (10%), picked at random… the original is hidden, not deleted; Undo brings it back."
+- **Send-back.** When a request to *do* something gets menu steps or "I cannot / I don't have a tool", it is sent back to Gemini once, asking for the operation's json. The menu text is not shown.
+  - Requests that ask how or what keep their answer in words.
+  - The check covers "tell me", "explain", "how do I" and "what is", and a "?" unless the request starts "can you / could you / please".
+- **"Do it for me" after an answer in words** looks again at the request before it. If it was a how-to question, the question words are taken off ("how do I reduce the cloud to 10%?" becomes the job). If it is recognised locally, it runs.
+- Built-in teaching examples no longer say "From your teaching file" when they match. That note now appears only for the user's own file.
+- The system prompt and the built-in teaching have percent examples, and the subsample entry says never to answer with Edit > Subsample.
+
+**Tested in the real CloudCompare core** (Madison tile, 4.88 M points):
+- 22 phrasings were recognised correctly (18 subsample, 4 correctly not).
+- 10% gave 487,943 of 4,879,433, in under 1 s, and Undo brought the original back.
+- "Reduce by 90% and save as laz" saved a 7.4 MB LAZ.
+- "Do it for me" after a how-to question ran the job. After an unrelated question, nothing ran.
+- Odd values were handled: −5, 0, 150, "10%", fraction 0.25, count "5%".
+- A 10% batch over 1 km tiles worked.
+- The 88 typed-phrase regression tests are unchanged, except 2 that now work: "thin out the cloud by 30%" (keeps 70%) and "subsample to 10%".
+- Not tested here: the send-back with real Gemini (no API key in the test box). The detector was tested on the actual reply text.
+
+## Update 60 (7 Oct 2026): "footprint by colour index", the PostTerra tutorial done automatically
+
+**The request.** The boss wanted the automation of MYSCAD/PostTerra's tutorial video "6.1 a FootPrint Semi Automation By Color Index" (YouTube ihhcjylEd4M).
+- The video could not be opened here. Its two screenshots and the tutorial file (6.1.a_SampleData-FootPrint_LAS_tutorial2.bin, 299 MB) came from the user.
+- The file is one cloud, "Originallas.remaining": 8,551,527 points with RGB and normals. Its ground has been cut out.
+
+**What the tutorial does.**
+1. Edit > Scalar fields > Convert RGB adds R, G, B and Composite. Composite = (R + G + B) / 3, which is CloudCompare's code.
+2. The Composite display range is narrowed by hand to 98.26–98.43. That is one value: R+G+B = 295.
+3. From the top, the points of that colour stack up along walls into outline-looking lines.
+
+Measured on the file:
+- The band keeps 19,096 points (0.22%).
+- 33% of them face sideways; the rest are on roofs and the ground.
+- They touch only 3,017 of the 34,162 wall cells (about 1 in 11).
+- The colour is real photo colour (RGB565-quantised greys), so no colour picks out walls.
+
+**The existing building outlines fail on this file.** They found 10 buildings and 1,079 m². CSF finds no ground because the ground was removed.
+
+**New: `footprint_lines`.**
+- **Plugin code:** `SurveyTools::FootprintLines` (ccSurveyTools.h/.cpp, no CloudCompare types) and `opFootprintLines` (ccAniqAIDlg).
+- **Steps:**
+  1. Candidates are points with |nz| < 0.3.
+  2. On a 0.25 m grid, a cell is a wall when its candidates stand ≥ 1.8 m high. That drops cars, kerbs and bushes.
+  3. Each wall cell's facing comes from its normals, as a doubled angle. Cells with coherence above 0.5 are kept.
+  4. Region growing joins neighbouring cells within 12° of the seed's facing.
+  5. A PCA line is fitted to each region's points, keeping inliers within 0.25 m, and is cut at gaps over 1 m (1st–99th percentile ends).
+  6. The site's main directions come from a length-weighted orientation histogram (up to 4). Lines within 6° of one are squared to it.
+  7. Collinear pieces are merged across gaps up to 3.5 m (within 4° and 0.35 m offset).
+  8. Façades bending along a curved street are joined (1–25°, ends within 2 m). Corners are closed (≥ 30°, within 1.5 m).
+  9. Lines shorter than 1 m are dropped. Z is the 2nd percentile of each line's points: the foot of the wall.
+- **Output:**
+  - group "Footprint lines - <cloud>";
+  - the lines (yellow, width 2, DXF layer FOOTPRINT), shown;
+  - "Footprint points (walls)", with a cyan temp colour, hidden so the points don't cover the lines (`show_points: true` shows them);
+  - the scan is hidden.
+- **Saving:**
+  - `save_as` dxf gives the lines (LINE entities, real coordinates);
+  - csv gives a line table;
+  - las, laz, bin and similar save the wall points;
+  - shp and geojson are refused, since these are lines.
+- **No normals:** `computeNormalsWithOctree` (LS, +Z, 0.5 m radius) runs first, and the normals are kept on the cloud.
+- **The tutorial's own way:** `colour_index` [min, max], or one value ± 0.17, keeps exactly that band. The result is a new cloud with a "Colour index" field, cyan temp colour, top view. DXF is refused there (points).
+- **Typed phrases:**
+  - "footprint by colour index", "footprint semi automation by color index", "footprint lines (save as dxf)", "wall lines", "outline the walls", "footprint from the walls";
+  - with numbers, "footprint by colour index 98.26 to 98.43" or "colour index 98.3";
+  - plain "footprint" and "building footprints" still go to building_outlines.
+- **System prompt and built-in teaching:** documented, with 4 examples.
+
+**Results on the tutorial file:**
+- Wall points: 1,881,424 of 8,551,527 (in 34,162 wall cells).
+- Lines: 650, 3,924 m in all; 446 squared (main directions 58.5° and 146.5°).
+- Accuracy: wall points are 6 cm from their lines (median), 90% within 10 cm.
+- Time: 1.1–1.3 s, peak 1.3 GB.
+- DXF: 650 LINEs, layer FOOTPRINT, at about 427,2xx / 172,2xx, z ≈ 38–39 m.
+- Colour band 98.26–98.43: 19,096 points, the same as the tutorial.
+- Without normals (the same cloud written to LAS): 643 lines, 3,707 m. Normals took about 220 s on the 2-core test box.
+
+The 13 new phrase checks pass. The 88-phrase regression is unchanged apart from update 59's two percentage fixes.
+
+**Delivered:**
+- `qAniqAI_update60.zip` and `install_update60.cmd` (includes 34–59);
+- `AI_footprint_by_colour_index_demo.png` (the tutorial's way vs the AI, a close-up and the chat panel);
+- `6.1.a_footprint_lines.dxf`.
+
+## Update 61 (7 Oct 2026): footprint lines checked against the tutorial's own result, and tried on open scans
+
+**The tutorial's result (6.2_Sample_Data-FootPrint_LINE_Only_tutorial.bin, 13 MB).** It contains:
+- "FootPrint.FilterByScalarFill": 309,146 points with Composite 126.67–127.33, i.e. R+G+B = 380–382;
+- "FootPrint_Auto": 171 green polylines;
+- "FootPrint_Semi": 8 groups with 1,521 polylines named "FootPrint.extract.contour (part N)", all at z 43.01 (flat).
+
+That makes 1,692 lines, 34.6 km. They cover a bigger area than the 6.1 scan; in the 6.1 scan's area they come to 6.8 km. They trace mainly the outer edge of each block, plus loops round trees and lines across streets (colour-band noise).
+
+**Compared inside the 6.1 scan** (`/home/claude/rt/open/compare62.py`: 0.25 m samples, 3 m inside the edge of the data):
+
+| Version | Tutorial lines with an AI line within 1 m | AI lines with a tutorial line within 1 m |
+|---|---|---|
+| Update 60, all lines | 80% | 57% |
+| Update 61, layer FOOTPRINT | 73% | 75% |
+
+- On a wall (a wall point within 0.3 m): 98% of the AI lines, against 95% of the tutorial's.
+- What separated them was the walls inside blocks (between shophouses), which the tutorial does not draw.
+- Tried and dropped (option `block_outline: true` only): block outlines from a roof-height mask with `BuildingOutlines::Extract` + `SnapToWalls`. It merged blocks across narrow streets (4 blocks) and followed the roof edge: 57% / 56%, and only 73% on walls.
+
+**What changed:**
+- **Edge or inside.** Each wall line is tested every 0.5 m, perpendicular to it, out to 6 m on each side, on a 0.5 m mask. The mask holds cells whose top is ≥ 2.5 m above the lowest point within 7.5 m.
+  - A side is open when there are 0.75 m of free cells in a row.
+  - Buildings on both sides at ≥ 60% of the stations makes it an inside wall.
+  - Edge lines: yellow, layer FOOTPRINT, shown. Inside walls: orange, FOOTPRINT_INSIDE, hidden (`show_inside`).
+  - The DXF holds both layers; the CSV has a kind column.
+- **No normals (SurveyTools).** Every point is a candidate.
+  - A wall cell must span ≥ 1.8 m and have ≥ 60% of its 0.5 m height layers filled (a 64-bit mask, `std::bitset` for MSVC).
+  - Each wall cell faces across the structure tensor of the wall cells within 0.75 m, with coherence above 0.6.
+  - On 6.1 without normals: 693 lines, 7 cm accuracy; 68% / 50% against the tutorial (with normals: 80% / 57%).
+  - It takes seconds. `use_normals: true` (typed "use / using normals") computes normals first. The radius is CloudCompare's own guess for ~16 neighbours, kept within 0.1–0.5 m. Dense street scans take far longer; a 0.5 m radius ran over 30 minutes.
+- **Messages:**
+  - The no-walls message is specific to scans without normals.
+  - A note appears when less than 30 m of wall is found in a scan more than 60 m across (airborne lidar), pointing to the building outlines.
+- **Phrases:** "using normals", "block outline(s)". The system prompt has the layers and options.
+
+**Open scans tried** (all from the iTowns2-sample-data GitHub repo, since only GitHub is reachable from the test box):
+
+| Scan | Points | Result | Time |
+|---|---|---|---|
+| IGN Stereopolis, Paris street (mobile) | 12.35 M | 110 lines, 394 m along the scanned façades; 6 cm | 1.1 s |
+| Église Saint-Blaise square, Arles (ground) | 19.08 M | 18 lines, 72 m round the square; 4 cm | 1.9 s |
+| Zurich (airborne) | 0.66 M | 7 m of wall, plus the airborne note | 0.1 s |
+| IGN Lidar HD buildings tile (airborne) | 0.39 M | no-walls message | 0.1 s |
+
+- Paris: Potree LAZ nodes, ECEF converted to Lambert-93 (EPSG:2154) with pyproj. CC-BY-NC-ND-3.0, research use, credit "IGN research iTowns2 sample dataset".
+- Arles: Potree "CIN" nodes (24-byte min/max header, float32 xyz in mm from the node's corner, then RGBA). Maxime Seguin, CC BY-NC-SA.
+- The scripts are `/home/claude/rt/open/get_stereopolis.sh` and `get_arles.sh`.
+
+**Checks:** 19 of 19 phrase checks pass (`/home/claude/rt/open/phrases61.py`). The 88-phrase regression is unchanged.
+
+**Delivered:**
+- `qAniqAI_update61.zip` and `install_update61.cmd` (includes 34–60);
+- `AI_footprint_open_data_test.png`;
+- `6.1.a_footprint_lines_u61.dxf` (FOOTPRINT 431 lines, FOOTPRINT_INSIDE 219).
+
+## Update 62 — "Footprint the color index" done the tutorial way (colour-index slice)
+
+**Why:** on the user's kch_cbd.1.las (Kuching CBD, Skyline PhotoMesh photogrammetry, 22.5 M points, ground included, no normals, RGB 8-bit) update 61 gave broken straight pieces, and walls under deep eaves/canopies went to the hidden inside layer. The user then sent the tutorial 6.2 result again and a friend's PostTerra screenshot. Both show the tutorial's colour-index view: the scan coloured by height, one band kept = a thin horizontal slice (the 6.2 file's slice points all sit at local Z 42.95–43.07, about 3.9 m above the street), traced into green "extract contour" polylines.
+
+**What it does now (default for footprint_lines, unless mode "walls" or block_outline):**
+- Ground: 0.5 m grid of cell lows. Seeds are cells within 0.3 m of the lowest within 25 m (van Herk min filter, `squareMinimum`). A flood fill spreads in steps of ≤ 0.5 m. On top of that, 5 m squares hold the median of their ground cells (≥ 5), and empty squares are filled from the nearest.
+- Flat site (ground 10–90 % spread ≤ 2.5 m): one flat slice at the median street Z + slice_height. Otherwise the slice follows the ground, bilinear between the 5 m squares.
+- slice_height defaults to 3.5 m. A sweep on 6.1 against the tutorial gave the best match at 3.5 m; 5 m or more cuts eaves and roofs. slice_thickness defaults to 0.25 m. Leaf-coloured points (2G−R−B > 15) are left out.
+- `SurveyTools::TraceSlice` traces the slice:
+  - 0.1 m grid, closing 0.2 m, specks < 0.1 m² dropped;
+  - parts wider than 0.6 m (opening) traced round their edge;
+  - thin parts thinned (Zhang-Suen);
+  - cells chained greedily (loose ends first, least bend, a branch starts at the cell it leaves);
+  - Douglas-Peucker 5 cm, lines < 0.5 m dropped.
+- Output in "Footprint lines - <cloud>":
+  - "Footprint (N lines)": blue (30,110,215), width 2, layer FOOTPRINT, shown;
+  - "Footprint slice (colour index)": blue points, size 2, hidden;
+  - "Wall lines, straight": hidden, layer FOOTPRINT_WALLS;
+  - inside walls: FOOTPRINT_INSIDE;
+  - wall points;
+  - las/laz saves the slice points.
+- If the slice cuts nothing, the straight lines are shown instead.
+- Phrases: "at 4 m" / "5 m above" set slice_height, "25 cm" sets slice_thickness, "straight"/"wall lines" set mode walls. A colour-index number followed by m or cm is not a colour band.
+
+**Also in 62 (straight wall lines, no-normals path):**
+- A patchy column (30–60 % of its height filled) counts as a wall when its 8 neighbours, set to the same height, fill it to 60 % (`lumpyWalls`).
+- A second line test at 1.5 m when the 0.75 m test fails.
+- Per wall region, a line through the densest strip; further strips ≥ 1.2 m away, up to 4.
+- `FootprintLine::leafy`: lines with leafy ≥ 0.5 and length < 6 m, or leafy ≥ 0.85, are dropped ("Trees:" line in the report).
+- Inside classification:
+  - a wall standing on the ground (ground cell within 2.5 m at foot ±1 m, or a covered ground cell with the foot up to 4.5 m higher, for wall bases hidden under canopies) is never inside;
+  - a side with ≥ 1 m of covered floor at foot level within 3 m counts as open (five-foot way, canopy).
+
+**Results:**
+- 6.1 vs tutorial 6.2, FOOTPRINT layer:
+  - 91 % of the tutorial lines within 0.5 m of ours, 96 % within 1 m;
+  - 76 % / 80 % of ours near the tutorial's;
+  - 95 % on walls, the same as the tutorial.
+  - Update 61 was 73 % / 75 %.
+  - The tutorial file covers a much larger area: only 21 % of its lines fall over the 6.1 sample.
+- kch: 3.5 m slice following the ground (the site rises 9 m), 794 lines, 3.8 km, 3.8 s.
+- Phrases: 24 of 24 (`/home/claude/rt/open/phrases62.py`).
+
+**Files:**
+- `qAniqAI_update62.zip`, `install_update62.cmd`;
+- `AI_footprint_colour_index_vs_tutorial.png`;
+- `AI_footprint_colour_index_6.1_3_angles.png`;
+- `AI_footprint_kch_cbd_before_after.png` (user's own data: chat only);
+- `6.1.a_footprint_colour_index.dxf`;
+- `kch_cbd.1_footprint_colour_index.dxf`.
+
+Test copy of kch: Downloads\LCM test parts (safe to delete)\kch\kch_p00–p03 (mm LAZ, md5 dc2fced0…).
+
+## Update 63 — the friend's PostTerra look: blue slice, green block outlines, orange shophouse units; any colour
+
+**What the user asked for:**
+- different colours, for example green;
+- then "i want look like this": a screenshot of a friend's PostTerra CloudMapper V2 result on 6.1, showing the blue slice, 9 green closed outlines (30,640 m²) and 148 orange shophouse units.
+
+**Default view now:**
+- **Slice points:** shown, blue (30,110,215).
+- **Group "FOOTPRINT - N buildings":** green (0,255,0), closed, layer FOOTPRINT.
+- **Group "FOOTPRINT units - M":** orange, layer FOOTPRINT_UNITS.
+- **Hidden:**
+  - the traced slice lines (layer FOOTPRINT_SLICE);
+  - the straight wall lines (FOOTPRINT_WALLS) and inside walls (FOOTPRINT_INSIDE).
+
+**Block outlines:**
+- **Roof cells:**
+  - the cell is occupied, or its top is 2.5 m or more above the ground model;
+  - and its top point is not leaf-coloured.
+- **Leaf colour (`leafColour`):** G > R, G > B and 2G−R−B > 15. The old test caught tan and golden roofs.
+- **Outside:** a flood fill from the grid edge, with the slice cells grown by 1 m as walls.
+- **Block mask:** (roof ∧ (inside ∨ wall band)) ∨ roof shrunk by 1.5 m.
+- **Tracing:** Extract (holeArea 100 m²), then SnapToWalls onto the slice points.
+- **Dropped:** shapes under 150 m² with less than 10 % of their outline near the slice.
+
+**Units:**
+- **Strip direction:**
+  - first, the straight wall lines at least 3 m inside the block, by direction (needs 20 m in total and a 1.5× ratio);
+  - else the roof-change rate per direction (1.15× ratio);
+  - else across the long sides.
+- **Rows:** split while deeper than 35 m, at the strongest height change or slice wall between 35 % and 65 % of the depth.
+- **Cuts along each row,** every 0.5 m, comparing the 2 m on either side:
+  - score = dh/0.6 + dRGB/45 + slice-wall fraction/0.3 + straight party walls/0.3;
+  - cut at ≥ 1.25, keeping cuts at least 3.5 m apart.
+- **Unit shape:** the block ring clipped to the strip (Sutherland-Hodgman).
+- A per-facade version with bisectors was tried and was worse (messy diagonals), so it was reverted.
+
+**Colours:**
+- `footprint_colour` (a name or [r,g,b]) sets the slice and slice-line colour; blue by default.
+- `footprint_colour` operation: target slice, lines, outline, units or both. It recolours the selected or last footprint group, or makes one if there is none.
+- Recogniser `localFootprintColourAction`, which also understands Malay colour words.
+
+**Results:**
+- 6.1: 6 outlines, 32,288 m², 2 courtyards, 42 % on walls; 353 units, about 95 m² each.
+- kch: 28 outlines, 22,593 m²; 238 units.
+- Phrases: 29/29 (`phrases63.py`).
+
+**Files:**
+- `qAniqAI_update63.zip`, `install_update63.cmd`;
+- `AI_footprint_u63_6.1_3_angles.png`, `AI_footprint_u63_green_and_kch.png`;
+- `6.1.a_footprint.dxf`, `kch_cbd.1_footprint.dxf`.
+
+**Staging note:** staging several 40 MB pieces in one call often drops some, so stage one piece per call. A re-stage of the same file can also fail; copy it under a new name (fp61\q00 was made that way).
+
+## Update 64 — colour-index footprint tested on open data from GitHub and made safer
+
+**Why:** the user asked whether a client's other scans would give a bad footprint, and asked for a test on data found on GitHub instead of kch.
+
+**Test data (iTowns2-sample-data, internal testing only, credit IGN / Maxime Seguin):**
+- Paris Stereopolis: a mobile street scan (12.4 M points).
+- Arles: a ground scan of a church square, coloured.
+- Sète: IGN LiDAR HD airborne lidar, classified.
+- Also 6.1 (tutorial) and kch_cbd (the user's own scan).
+- Scripts: `rt/open/get_*.sh`, `rt/open/batch64.py <tag> <datasets...>` (needs no QT_QPA_PLATFORM in the shell: offscreen plus RT_GL crashes with rc=139).
+
+**Changes in `opFootprintLines` (ccAniqAIDlg.cpp):**
+- **Street level:** no longer the very lowest point within 25 m. Now each 5 m square's 10th percentile, then the 4th lowest square within 25 m (fewer on a small scan). Noise pits under a photo survey (up to 114 cells and 4 m deep in 6.1) no longer count.
+- **Flat or not:** decided from that level's p90 − p10. 6.1 is flat again (1.3 m spread).
+- **Pits:** cells more than 0.5 m below that level are raised to it.
+- **Ground flood stays off roofs:** it does not enter a cell steeper than 45° (over 1 m within its 3×3), or a sloping cell (over 0.3 m within its 3×3) that is 2.5 m or more above the lowest ground within 7.5 m.
+  - This stopped the flood climbing kch's petal roof, which used to lift the ground model.
+  - A flat car park on a terrace stays ground.
+- **Roof rule:** (occupied or top − g ≥ 2.5 m) and cellLow − g ≥ 2 m, and not leafy. A scan with over 1000 class-6 points uses only class-6 cells.
+- **Shape tests:**
+  - roof cells under 50 % of the shape, or under 40 % surface, or under 50 % smooth → left out;
+  - facade bands (2A/P < 2.5 m) → left out;
+  - new: one-sided roofs → left out. That is over 25 % of the edge facing no data within 1.5 m, with under 30 % on the walls. It catches a Haussmann mansard seen from the street.
+- **No outlines:** the slice lines are shown, and the report says why (a street or ground scan).
+
+**Results:**
+
+| Scan | Outlines | Area | Units | Notes |
+|---|---|---|---|---|
+| 6.1 | 7 | 29,973 m² | 316 | Tutorial match: 90 % within 0.5 m, 95 % within 1 m (compare62.py, FOOTPRINT_SLICE) |
+| Paris | none | – | – | Slice lines only (correct) |
+| Arles | none | – | – | Slice lines only (correct) |
+| Sète | 152 | 106,343 m² | 1,134 | Checked over its colour ortho: outlines sit on the blocks |
+| kch | 20 | 10,315 m² | 100 | Update 63 gave 28 / 22,593 m², which included car parks, a road, half buildings at the scan edge and roof overhangs. The round building is now outlined on its walls under the petals. |
+
+- Phrases: 29/29.
+
+**Files:**
+- `qAniqAI_update64.zip`, `install_update64.cmd` (pack64.py);
+- `AI_footprint_u64_open_data.png`, `AI_footprint_u64_6.1_and_kch.png`, `AI_footprint_kch_u63_vs_u64.png` (kch and 6.1: chat only).
+
+**Open:**
+- Partial buildings at the edge of a scan are now left out.
+- A roof edge with its eaves is still available through "building outlines".
+
+## Update 65 — the colour-index footprint made exact, on the 2.5 GB waterfront scan
+
+**Why:** "make it VERY VERY ACCURATE, try it on the latest 2.5 GB file" (Downloads\4e70b4cc-fb1b-4d37-9efa-4e83c30f2d57.las: Skyline photogrammetry, 104.9 M points, UTM 49N, 974 × 1069 m, the Kuching waterfront with the DUN building).
+
+**Getting the file in:** too big to stage (limits 400 MB a file). On the computer's shell (`/sessions/<id>/`, Downloads mounted at `mnt/Downloads`): `tolaz4.py` converts a range of points to LAZ (1 mm, offsets 426700/171800) in five parts, each `split -b 45000000` under `Downloads\LCM test parts (safe to delete)\new`, staged one piece per call into RAM (`/dev/shm/stage`), reassembled and merged to `/dev/shm/new/new_scan.laz` (598 MB). The harness needs 3.4 GB peak for it; keep `/dev/shm` under ~2.5 GB or the run is OOM-killed (rc=137). `batch64.py` has the `new` dataset.
+
+**Changes (ccAniqAIDlg.cpp, ccBuildingOutlines.cpp/.h):**
+- **Ground model:** seeds only within 1.5 m of the street level over 60 m (`seedLevel`), the flood blocked at 35° slopes and on sloping cells 2.5 m above the ground within 7.5 m. Stops the ground climbing onto low roofs and melted edges.
+- **Roof test:** a roof that is ≥85 % smooth passes the surface test even when its cells reach far down (domes, deep eaves in a mesh-derived scan).
+- **Exact outlines (`exact` lambda):** probes every 0.5 m along the block ring (simplified to 1.5 m first so a slanting side's probes face one way), each moved onto the wall the slice cut or the roof's edge less the eaves (eave = median roof-edge − wall over the site, ≤1.5 m). Then `BuildingOutlines::FitSides` (dynamic-programming fewest straight sides, λ 6/12/24/48 m², main directions snapped within 12°), accepted when area 0.5–2×, every side within 3.5 m + eave of the traced ring, IoU ≥ 0.85. If no λ passes: **`BuildingOutlines::TraceEdge`** — median-of-5 offset smoothing, loops cut out at crossings (shorter arc ≤ n/10 + 2), Douglas-Peucker 0.2 m, must be simple; accepted when area 0.6–1.6×. Otherwise the old SnapToWalls ring. Report: "N drawn with the fewest straight sides, M traced along the edge within 20 cm" (kept blocks only).
+- **Units (facade-based, replacing the strip method):** street facades = simplified-ring sides ≥ 8 m, within 12° of the block's main direction, street (no roof) 2 m outside. Along each, every 25 cm, `change` = (height steps ≥ 25 cm + 0.7·colour changes ≥ 35) over the lot depth (1–20 m) + 1.2·slice-wall share + 1.2·party-wall lines running back. Peaks ≥ 0.35, ≥ base + 0.15 and ≥ 1.3·base (base = median along the facade), ≥ 2.8 m apart; a facade qualifies when base ≤ 0.6, ≥ 2 cuts, typical width 2.8–9.5 m, ≥ 50 % of widths within 0.6–1.5× typical. Lots run back to the block's far side (half way when a facade is behind and the block > 24 m deep; 40 m max; stop at courtyards), clipped from the ring.
+- Debug code (grid dump, FPDBG prints) removed before packaging; `/dev/shm/tmp/ccAniqAIDlg_v13_debug.cpp` keeps the instrumented copy.
+
+**Results (u65):**
+
+| Scan | Outlines | Area | Units | Fitted / traced | Notes |
+|---|---|---|---|---|---|
+| waterfront (new) | 76 | 96,274 m² | 207 (139 m²) | 17 / 42 | 64 % of outline length on walls; 68 s; PEAK 3.4 GB |
+| 6.1 | 7 | 30,287 m² | 121 (166 m²) | 3 / 2 | tutorial match unchanged: 90 % within 0.5 m, 95 % within 1 m |
+| kch | 23 | 12,151 m² | 15 | 3 / 17 | petal building outlined on its walls incl. annex |
+| Paris, Arles | none | – | – | – | slice lines only (correct) |
+
+Phrases 29/29.
+
+**Known remaining:** a few units on big flat roofs (the India Street mall, kch museum); dark tree rows along the waterfront road give small bogus outlines (not leaf-coloured); kch rows with hardly any party-wall evidence get no units (u64's strip method gave 100, many of them guesses).
+
+**Files:** `qAniqAI_update65.zip`, `install_update65.cmd` (pack65.py — now also ships ccBuildingOutlines.cpp/.h), `4e70b4cc_waterfront_footprint.dxf`, `AI_footprint_u65_waterfront.png`, `AI_footprint_u65_6.1_and_kch.png` (all three scans are the user's / tutorial data: chat only).
+
+**Session note:** a 2-hour turn on this request was interrupted and its context lost; its steps were recovered from the transcript JSONL (`/root/.claude/projects/.../*.jsonl`). The main disk is full (pip/uv caches were cleared for 500 MB); `/home/claude/sample` (11 GB) is test data, not to be deleted without asking.
+
+## Update 66 — the footprint as polygons
+
+**Why:** "this is poliline can you do polygon ?? ... add polygon idk what is polygon but can you do it" — the footprint's outlines and units came as polylines (open-looking lines in CloudCompare, 3D polylines in the DXF, no GIS export: "SHP is for areas"). Read as: polygons wherever the user looks (CloudCompare, AutoCAD, QGIS/ArcGIS).
+
+**Changes (ccAniqAIDlg.cpp/.h, ccBuildingOutlines.cpp/.h):**
+- `BuildingOutlines::Triangulate(outer, holes, vertices, triangles)`: ear clipping with the holes bridged into the ring (rightmost hole first, bridge from its rightmost point to the ring edge the +x ray hits, reflex vertices inside the bridge triangle checked). Tested on squares, L/U, holes, annulus, star; area always equal to the polygon's.
+- **Filled polygons in the view:** `filledPolygon()` makes a flat ccMesh per block (at line Z − 0.3 m, holes cut) and per unit (− 0.25 m), colour = the line colour × 0.45, in group "FOOTPRINT polygons (filled) - N buildings, M units" (shown by default, under the lines). `opFootprintColour` recolours them with the lines.
+- **Tags on every polyline and fill:** fp_kind (building / courtyard / unit), fp_block, fp_unit, fp_area_m2, fp_base_z, fp_roof_z (global Z; roof = median cell top of the block's roof cells / the unit's cells), fp_height_m.
+- **Shapefile / GeoJSON for the colour-index footprint:** save_as "shp" / "geojson" (also "shapefile", "polygon(s)", "gis", "json"): `collectFootprintPolygons()` builds OutlineRecords (courtyards as holes; old untagged footprints read from names, no heights) → `<name>_footprint.shp` (ID, AREA_M2, PERIM_M, BASE_Z, ROOF_Z, HEIGHT_M) and `<name>_footprint_units.shp` (+ BLOCK, UNIT). OutlineRecord got `block`/`unit`; writeOutlinesShp adds BLOCK/UNIT when any unit > 0; NaN heights are blank.
+- **.prj:** `writePrjBeside()` — from action "epsg"/"crs" (WGS 84 UTM zones 326xx/327xx and 4326 generated as ESRI WKT; others → note with the code), else the LAS WKT VLR if CloudCompare kept it ("LAS.projection"). GeoTIFF-key files (the user's LAS: EPSG 32649 in key 3072) are not read — CC keeps the VLR bytes in a plugin-private QVariant type. Phrases: "EPSG 32649", "UTM zone 49N".
+- **DXF:** a closed flat polyline is now a 2D closed POLYLINE (70 = 1) at its elevation — a polygon with an area in AutoCAD; non-flat/open ones stay 3D polylines (70 = 8/9).
+- **New operation `footprint_polygons`** (`opFootprintPolygons`): "polygon", "can you do polygon", "i want polygons not polylines", "save the footprint as a shapefile", "footprint polygons for qgis" — the footprint already made (or made now): fills added if missing (untagged footprints too), saved as shp/geojson/dxf when a format is named. `localFootprintPolygonsAction` runs after the footprint-lines matcher; "what is a polygon", "crop ... polygon", "building outlines as shp" are left alone. AI prompt + teaching examples updated.
+- **Unit lots no longer self-intersect:** `clipPolygonPieces()` cuts a ring by a line into simple pieces (chains linked along the line in travel order) instead of Sutherland-Hodgman; the unit is the largest piece. Before, 1 of 19 kch units was invalid for GIS.
+
+**Harness:** `full/rebuild.sh` rebuilt everything in /dev/shm after the workspace restart (CC sparse checkout + LASzip + rt, ~10 min). New suite step `strip_tags` (main.cpp) = a footprint from an older build. `open/phrases66.py` (41 cases, all pass; "crop the cloud inside the selected polygon" goes to the AI as before). The waterfront LAZ was re-staged from `Downloads\LCM test parts (safe to delete)\new\n00_00…n04_03` (3–4 pieces per call worked this time) and merged with laspy into `/dev/shm/new_scan.laz`; `new/ortho_chunked.py` + `new/overlay_fill.py` (translucent fills) for the sheet.
+
+**Results:** outlines/units unchanged (A/B with the u65 sources on the same kch copy: identical; waterfront 76 / 96,274 m² / 207 units as u65). All shapefile polygons valid (shapely), areas equal the AREA_M2 column; .prj resolves to EPSG:32649 (pyproj). kch 24/19 here vs 23/15 in the u65 table: that table was from the mm-LAZ copy, this run from sample/kch f32 — not a code change.
+
+**Files:** `qAniqAI_update66.zip`, `install_update66.cmd` (pack66.py), `4e70b4cc_footprint_polygons.zip` (shp/shx/dbf/prj ×2, geojson ×2, dxf — the user's scan: chat only), `AI_footprint_u66_polygons.png`.
+
+### Update 66, second part — 3D buildings and polyline → polygon
+
+**Asked:** "can you make the polygon into 3D building too and i want polyline to polygon also".
+
+- `BuildingOutlines::CleanRing()` public (what Triangulate does to a ring), so `extrudedPolygon()` can rely on Triangulate's vertex order.
+- **`extrudedPolygon(outer, holes, baseZ, roofZ, ref, name, colour)`:** a closed mesh — roof (Triangulate, facing up), floor (reversed), walls as two triangles per ring edge (outer CCW and holes CW both face out). Per-triangle normals, vertex colours.
+- **In `opFootprintLines`:** group "FOOTPRINT 3D buildings - N blocks", hidden by default (its roofs would hide the lines from above; `"show_3d": true` shows it). Per block: base = the lowest ground along the outline; a block without units → one box to the block's median roof; with units → one box per unit to its own roof (`unitPieces`), plus the **remainder** (block minus holes minus units, on a 25 cm mask over the block's bbox, `BuildingOutlines::Extract` with minArea 8 m², DP 0.3 m) as "building N part k" boxes to their own median roof. Boxes under 1.5 m are skipped. Colours: blocks/parts (200,200,192), units (232,196,150). Tags as the polygons (fp_kind "part" for remainders).
+- **Saving 3D:** `mergedMeshOf()` (cloneMesh + ccMesh::merge) → `saveMeshesAs()` → `saveOneEntity` (CloudCompare's own savers; OBJ gets the coloured-OBJ writer's texture). Footprint save_as obj/ply/stl/fbx/off/vtk/3ds now means the 3D buildings (las/laz/e57/bin still the slice points).
+- **`footprint_3d` op** (`opFootprint3d`): shows the group (hides the fills), saves obj/ply/stl/dxf; shp/geojson go through footprint_polygons. No footprint yet → runs footprint_lines with show_3d. Phrases: "3d buildings", "make the polygons into 3d buildings", "extrude the footprint", "lod1 ..."; not "3d model"/"mesh" without polygon/footprint words (that is the model op), not "3d outline" (building_outlines).
+- **`polylines_to_polygons` op** (`opPolylinesToPolygons`): the selected polylines (or those in selected groups) → CleanRing → filled polygons in "Polygons from N polyline(s)" (open ones closed, counted). `"3d": true` → heights from the scan: 5th / 95th percentile Z of the scan's points inside each ring (scan = selected cloud, else the largest; ≥ 50 points needed); `"height"` metres above the polyline's z (or base_z); `"roof_z"`/`"base_z"` outright. Boxes in "3D buildings from N polyline(s)". Saves shp/geojson (records built directly), dxf (layer POLYGONS), obj/ply/stl (the boxes, else the flat fills). Phrases need the "polyline → polygon" structure ("polyline to polygon", "polygons from the polylines", "convert/close/fill the polylines"); "polygons not polylines" stays footprint_polygons.
+- `saveFormatsIn()` shared; `footprintGroup()` member. Format lists in the new matchers follow the order named in the prompt (the harness answers file dialogs in order).
+- **Checks:** kch — 47 boxes (16 buildings, 19 units, 12 parts), 3.2–86.6 m (the hotel towers); polyline→polygon on the FOOTPRINT group gives the same 24 polygons, heights from the scan within ~0.6 m of the footprint's. Waterfront — 320 boxes (53 + 207 + 60), 3.4–52.7 m; OBJ 12,026 v / 22,778 f. phrases66.py 55/56 (the crop case is the AI's). Harness `select: name:<entity>` + display zoom "selection" gives close-up shots.
+- **Files:** `qAniqAI_update66.zip` / `install_update66.cmd` (both parts), `4e70b4cc_footprint_polygons.zip` (+ `4e70b4cc_footprint_3d.obj/.mtl/.png`, `.stl`), `AI_footprint_u66_polygons_3d.png`.
+
+### Update 66, third part — tried on the other scans ("can you try on other file??")
+
+- The workspace restarted between turns again (/dev/shm wiped: harness, waterfront LAZ, orthos); `full/rebuild.sh` ran once more (~10 min). The runner for these checks is on disk now: `fix/run66others.py` (datasets f61 = `/dev/shm/f61.bin`, the 6.1 tutorial CC bin re-staged from `Downloads\LCM test parts (safe to delete)\new\f61_00…06`; layout = `sample/Sample-Layout.bin`; fp = `sample/fp` (the 76 M compound TLS, intensity only); kch).
+- **6.1:** 7 polygons / 30,287 m² / 121 units as before; 142 3D blocks 2.9–17 m (2 whole buildings, 121 units, 19 parts); polyline→polygon on its FOOTPRINT group gives the same 7 polygons with the 2 courtyards as holes, heights 8.6–13.8 m. `6.1.a_polygons_3d.zip` (shp ×2, dxf, obj+mtl+png).
+- **Sample-Layout** (street-level, walls only): the footprint finds 1 roofed building (3 units) — the rest are facades, so slice lines, as documented. Its 16 reference outlines (polylines at the root of the bin) → "polyline to polygon, 3d" → 16 buildings 2.0–12.4 m standing in the scan (`layout_ref/iso_ref3d.png`): the best demo of that feature.
+- **76 M compound** (ground scanner): 3 small roofed buildings (545 m², 6–11 m); the main building has no roof in the scan → lines only. Expected.
+- **Fixes from these runs:** (1) `opPolylinesToPolygons` reads the scan in ONE pass for all polygons (a 10 m cell index of their boxes): 355 polygons on 76 M points 117 s → 18 s. (2) A footprint's courtyard lines become holes of their building (matched by fp_block, converted between the lines' own vertex frames). (3) `"open": "skip"` / phrase "closed only" leaves open polylines out; the report counts open lines closed across a gap longer than a quarter of their length (slice wall traces make slivers otherwise). (4) Struct `Item` holds each polygon's ring/holes/heights.
+- phrases66: 55/56 (crop = AI). Sheet `AI_update66_other_scans.png`.
+
+### Update 66, fourth part — tree removal taking buildings ("improve the removing tree since its also removed the building")
+
+**Found on the waterfront scan** (tree points dumped with a new harness step `dump_xyz` (`name:Trees (`, `every`), colours recovered from the LAZ by mm-key matching, counted inside the footprint polygons): 30.5 % of the scan went out as trees; 14.4 % of the points inside building polygons were "trees"; 16 of 76 buildings lost over 30 % — Plaza Merdeka's tower whole, roof edges, the DUN podium rim, railings, kiosks, and every car on every street. Cause: crown cubes were purely geometric (scattered + round cluster), and the canopy-region test then dropped whole building labels; photogrammetry makes rough tops, cars and balconies "scattered" too.
+
+**Fix (ccTerrainTools.cpp/.h):** `Moments` gets `g` (green: excess green > greenLimit and G > R) and `gi` (a little green: > kGreyRoof 0.03 and G ≥ R); `addShape(..., rgb)` fills them (the classify op passes `colourOf(i)`; the building_outlines canopy check still passes none). In `finishShape`, for colour scans (`m_colourShapes`): a crown seed must be green (≥ kCrownGreen 0.3 of its points), the cluster counts only scattered cubes at least a little green (≥ kCrownGreenish 0.3), and growth only into such cubes. Measured first: real crown cubes 50–100 % green (median 0.88), building cubes taken for trees 0–5 % (p90 0.5); threshold 0.3 keeps 79 % of crown cubes and 13 % of the wrong ones. Scans without colours: unchanged.
+
+**Results:** waterfront 30.5 % → 22.5 % trees; building points lost 14.4 % → 2.8 %; buildings losing > 30 %: 16 → 1 (a 142 m² one, 36 %). Trees away from buildings 25.2 M → 21.7 M points (−14 %: branches/shaded interiors and non-green scatter; crowns visibly intact). kch 28.9 % → 25.5 % (A/B maps: roofs and tower edges clean, forest and street trees the same). Sample-Layout 5.7 %: crowns out, buildings kept. Report line "Tree test: ..." added. Picture `AI_tree_removal_u66_before_after.png`. Not re-run: Autzen/IGN/Zurich answer keys (no colour → unaffected for Autzen; IGN/Zurich are coloured lidar — would need re-download).
+
+### Update 69 — trees removed whole ("every green tree you see, remove all, cleaner")
+
+**Why:** after update 68 the user's 3D view showed tree skeletons and crown remnants: on photogrammetry a crown is a shell — smooth on top (cubes flat, not scattered), hollow inside, branches/trunk grey — so cube-by-cube crown detection (now colour-gated) left half of each crown plus the trunks (side view `side_new_trees3.png`: ~1,100 points above 2 m left in one 24 m box).
+
+**Changes (ccTerrainTools.cpp/.h):**
+- Growth in colour scans: up to `kGrowPassesColour` 10 passes (stops when nothing grows); a grey scattered cube joins by touch when it is not in a building cell (`inBuildingCell` from the cube's column); green(ish) cubes join anywhere; the lidar path keeps its 2 colour-blind passes.
+- **Crown columns** (`m_crownCols`, `crownColumn()`): for colour scans, a 2D map at the cube size of the columns with a crown cube, hollow middles filled (non-crown components not touching the map edge, ≤ 100 m²), grown one cube out. In `classify()`: a point not in a building cell whose column is a crown column is vegetation, whatever its cube looks like (so the smooth crown top, the hollow middle, branches, trunk, and anything standing under the tree outside buildings — cars under trees go too).
+- Report "Tree test" line says so.
+
+**Results (waterfront):** trees 22.5 % → 25.3 % of the scan; in the test box by the field 1,123 → 224 points left above 2 m (−80 %); left-over points > 2 m up in tree cells away from buildings 2.07 M → 1.32 M (the rest is building parts next to trees: the DUN's overhang, the amphitheatre); tree-classed points inside building polygons 2.8 % → 3.5 % (hedges and eaves beside trees). kch 25.5 % → 26.7 %, roofs intact, crowns solid. Harness `fix/sidecheck.py <run> <x> <y>` draws a 24 m side view of trees vs rest; `new/restview.py` a height map of what is left.
+**Files:** `qAniqAI_update69.zip` / `install_update69.cmd` (pack69.py; all sources), `AI_tree_removal_u69_whole_trees.png`.
+
+### Update 70 — Undo / Redo for everything ("can undo and redo everything even not using AI", "like Word")
+
+**Why:** Ctrl+Z only knew the assistant's own actions and Delete; after a native tool (the screenshot showed the clipping box) the console said "Nothing to undo".
+
+**Design (ccAniqAIDlg.cpp, "the steps of Leica Cloud Mapper's own tools and menus"):** CloudCompare has no undo hooks, so the assistant watches from outside:
+- `installNativeUndo(window)` (from `installAppWideUndo`): finds the DB tree model (`ccDBRoot`, by class name) and connects `rowsAboutToBeRemoved` / `rowsRemoved` / `rowsInserted` / `dataChanged`; installs the panel as an application-wide event filter (`qApp->installEventFilter`); a 250 ms `QTimer` files steps.
+- **A step (`NativeStep`) opens just before a tool runs** — `nativeHook()` sees a QMenu release (`actionAt`), a tool-button release (`defaultAction`), a `QEvent::Shortcut` on a QAction, a click in an item view (DB tree, properties), or Return/Delete in the 3D view while a tool is active. It keeps the cheap state of every entity (`EntityState`: parent/index, name, shown, transform history, cloud flags/fields, a 256-point sample) and, for "heavy" actions (`actionChangesClouds`: anything not in the list of view-only / add-only / move-only entries; unknown plugin actions count as heavy), a full copy (`copyOf`, `cloneThis`, ≤ 40 M points and ≤ 40 % of free memory) or a snapshot of each selected cloud. Light hooks never copy (so a tick box or "Edit > Clone" costs nothing).
+- **Tree events:** an entity about to leave with `DP_DELETE_OTHER` has that flag removed so it is detached, not deleted, and the step owns it (`removed`); `rowsRemoved` checks it really left (sorting children emits remove+insert for all rows without removing anything → flag restored, entry dropped); temporary removals (no delete flag: `removeObjectTemporarilyFromDBTree`) go to `tempOut` and cancel against the matching insert; other inserts are `added`. "Close all" (`actionCloseAll`) sets `noKeep`; "Open" sets `noRecord`.
+- **Segmentation tool:** on the validate/validate-and-delete buttons or Return/Delete, `keepSegmentation()` copies each tool cloud's visibility table (1 bit a point; the clouds with a visibility table the size of the cloud) and, in delete mode, a `partialClone` of the points that will be deleted. After the tool applies, the step becomes an `InPlaceSplit` (the existing merge-back / cut-again machinery: exact, works on the 105 M-point scan) or, for delete mode, the whole cloud is rebuilt once (`mergeBackInOrder` into the kept part, `setUniqueID` to the deleted cloud's ID) and stands in as a removed entity.
+- **Filing (`closeNativeStep`):** once the UI is not frozen (`menuBar()->isEnabled()`, CloudCompare's `freezeUI`), no modal dialog is open and ≥ 300 ms passed (or a tree event happened): compares now against the cheap state and the copies (`sameContent`, full compare) and builds an `UndoRecord` of kind `Native` with: `addedIDs`, removed (`deletedIDs/deleted/places`, place from the step's start), `splits`, `contents` (points changed → copies before/after, restored in place with `restoreContent` = clear + append, same object), `tails` (a cloud only grown, e.g. merge → `resize` back, tail kept), `beforeClouds` snapshots (colours/normals/fields only; made from the copy), `transforms` (history delta, inverse applied with `applyGLTransformation_recursive` to the topmost moved entity), `renames`, `moves` (parent/index changes: drag & drop, sort; applied lowest index first), `beforeVis`, `beforeFlags`. Unrestorable changes (too big, or no copy) are reported in the console and the step is marked "(partly)". A step that changed nothing stays as the baseline (copies dropped) so a later rename/tick box compares against it. Steps are named after the menu entry / tool, or after what changed.
+- A tool over the 3D view that adds entities (cross section export, point picking labels) files one step per addition while active; the segmentation step waits for the tool to apply.
+- `NativeSuspend` counts the assistant's own tree changes out (runPending, onUndo, onRedo, deleteSelectedUndoable); each of those files a pending native step first. `kMaxUndoSteps` 30 and a kept-bytes budget (`keptBytes()`, ≤ 50 % of free memory) in `pushUndo`. Everything kept is deleted at `aboutToQuit` while the GL windows still exist.
+
+**Tests:** harness `rt nativeundo` (main.cpp: a `ccDBRoot` model like CloudCompare's, hooks sent as events, changes made as the tools make them): removal by a tool, merge (order of the tree restored), set unique colour, scale, apply transformation, segment (split) and segment+delete (rebuilt with the same ID), hide / rename / drag-and-drop / sort from the tree, interleaving with an AI action — all undo/redo exactly. Phrase tests 55/56 (unchanged). AI undo regression on kch OK. Not testable here: the real menus/toolbars/overlay dialogs (class names `ccOverlayDialog`, button names `validButton` / `validAndDeleteButton` from CC's sources at the pinned commit).
+
+**Also in 70:** the tiled 3D model build (ccModelTools `BuildModelTiled`, opMakeModel: sites over 150 m across are built in tiles with 5 m overlap; `"one_piece": true` / "in one piece" builds as before; progress dialog cancel works via `StepProgress::wasCanceled`). kch (22.5 M points, 473 m): 4 tiles of 264 m, 231 s, 6.8 M triangles, half within 7 mm, one point per 18.4 cm instead of 35 cm.
+**Files:** `qAniqAI_update70.zip` / `install_update70.cmd` (pack70.py; all sources).
+- **View moves (added after "accidentally turn their las"):** a mouse press / wheel / key on a 3D view (`isGLView` by class name, `FromQObject`) opens or re-arms the step with the window's `ccViewportParameters` (`watchView`); every step also keeps the active view's camera at open. At filing, a changed camera becomes `UndoRecord::hasView/viewWin/viewObj (QPointer)/viewBefore`; `viewAfter` is read at undo time. A view-only record is labelled "View moved", merges into a view-only record already on top (one step per run of moves between two edits) and is pushed with `pushUndo(record, false)` so it never clears Redo. Tested under Xvfb (`RT_GL=1 rt nativeundo`, section 8d).
+
+### Update 71 — DSM to DTM and the outline improved, measured ("can you improve the outline? and improve more dsm to dtm")
+
+**DSM to DTM** (ccAniqAIDlg.cpp), scored by the real pipeline through the harness (`rt/fix/dtm_truth.py <tag> [json] [names]`: runs `dsm_to_dtm` saved as ASC on the classified crops in `sample/dtm/` — Autzen stadium / suburb / trees, lidR Topography / MixedConifer / Megaplot — and scores the DTM at the class-2 points, plus ground recall / precision from a `dump_xyz` of "Ground points"):
+- **Banks** (`densifyGround`, after `removeRaisedGround` in `csfGround`): cell by cell from the CSF ground outward, a cell with points but no ground takes its lowest point as ground when the slope to the nearest ground cells (≤ 2 cells) is ≤ `bank_slope` (1.0) and the point is ≤ `bank_above` (0.3 m) above the plane fitted to the ground cells within 3 cells; `bank_passes` 8; `"banks": false` turns it off. Report line "Banks: N m² ...". Autzen RMSE 10.5/12.3/12.9 → 6.6/8.3/7.7 cm; >1 m errors 0.32/0.52/0.36% → 0.04/0.03/0.06%; Topography ground found 86.7 → 95.2%. Tried slope 0.7 (worse) and 1.5/0.5 (Topography better 13.6, suburb more wrong ground): kept 1.0/0.3.
+- **Fill without CGAL** (`fillDtmByDirections`): the Delaunay path needs CGAL (off in the user's build and in the harness: "triangulation failed" → the old ring-grow + fringe/island cleaning, which left sparse lidar 32–54% covered). Now the default: eight-direction ray fill (IDW of the first hit per ray = linear interpolation across gaps; a cell needs ≥ 5 of 8 directions, so the outside stays empty), then `relaxFilledCells` 40 passes (`"relax"`) to take the star patterns out. `fill_mode: "delaunay"` keeps the CGAL path. Coverage → ~100% on every crop; on the cells both had, RMSE equal or better everywhere.
+- **Cloth** default = min(cell size, 1 m) (a 2 m cell made a 2 m cloth: Topography at 2 m was RMSE 119 cm, bias −51 cm → 21 cm / −3 cm).
+- Pictures: `AI_dtm_u71_before_after.png`. Error maps: `/dev/shm/dtm/errmaps.png` (gone with the workspace).
+- Not done: the remaining Topography p95 24 cm is sparse-data interpolation; "wrong ground" 30–50% on the lidR plots is class-1 (unclassified) points at ground level that the vendor did not label, same before and after.
+
+**Outline** (ccAniqAIDlg.cpp opBuildingOutlines, ccBuildingOutlines.cpp):
+- **Tree test first**: buildings by height (no building class) on a scan seen from above now run `classifyCloud` (the "remove the trees" classifier: shape, crown columns, green) and leave its vegetation points (classes 3/4/5) out of the candidates (`vegetationByClassifier`, `"tree_test"`). Gate: a scan from the street (walls, unseen building insides) skips it — the share of unseen holes among the scanned cells (an unseen cell with scanned cells within 3 m on both sides) ≥ 20% → street (Layout 38%, the 76 M TLS 27%, Kuching drone 9.7%). On the street scan the test had made things worse (trees between houses removed → one 697 m² blob). Kuching by height vs its class-6 outlines (`/dev/shm/tmp/score_kch.py`): false buildings 13 (1,529 m²) → 6 (851 m²), IoU unchanged 0.885. Picture `AI_outline_u71_tree_test.png`. Costs the classification (~13 s on 11 M points).
+- **Walls-only yards**: `Params::minWallHeight` (3 m, `"min_wall_height"`): an unseen area is filled as a walls-only building only when the tallest thing within a metre behind each border cell is ≥ 3 m (median) — a yard behind a boundary wall or fence is not. Needs `tallAbove` (height above ground of topZ, passed to Extract). On Sample-Layout every walled inside passes (medians 4.4–12 m), so no change there (the 954 m² "Building 3" there is not a walls-only fill but tree blobs joined by the closing: crown share 0.31, green 0.08 — not solved). Also `wallsOnlyCanopy`: a walls-only shape whose scanned top is ≥ 55% crown and ≥ 25% green is a canopy.
+- Sample-Layout vs the boss's 16 reference outlines (`fix/score_layout.py`): overall IoU 0.826 before and after (7 buildings; 87+92 still merged; 112/117/127/140 small houses still missed; "Building 3" false).
+**Files:** `qAniqAI_update71.zip` / `install_update71.cmd` (pack71.py).
+
+### Update 72 — the DTM without humps and pits ("make it more accurate", screenshot of the Sample-Layout DTM)
+
+**What the screenshot showed (reproduced on Sample-Layout, `/dev/shm/tmp/dtm_layout.py` + `show_dtm.py`):** humps of 1–3 m inside the long shophouse block and pits of 1.5–2.5 m along the west edge. Section views (`layout_sections.png`): the humps were points *inside* the buildings seen through the shopfronts (a floor 3.5 m up, goods, steps — 27 points in 18 m² next to a street with hundreds per m²) that update 71's bank step climbed cell by cell (each step ≤ 45° to the last); the pits were laser reflections in glass under the street (a thin scatter 2–2.5 m down that the cloth took along, with the real street as a denser cluster above it in the same cells).
+
+**Changes (ccAniqAIDlg.cpp):**
+- `densifyGround`: a cell joins only when the points within 0.2 m of its lowest number at least 20% of what a ground cell of this scan typically has (`band`, `needBand`) — a surface, not strays. Layout banks 214 → 61 m²; the humps are gone. Truth crops unchanged.
+- `robustCellHeights`: when a 0.2 m band at least 0.4 m above the lowest band holds twice its points and half the cell's, that denser band is the ground (reflections under a street). Pits with any real street points in them are fixed.
+- `removeRaisedGround` runs again after the bank step (`raised_step`, 1 m, new option).
+- `removeDtmBlobs` (grey-scale closing / opening, window `blob_width` 14 m, `blob_depth` 0.3 m, 8-way blobs ≤ `blob_area` 150 m² (pits 300 m²) made empty and interpolated): bumps on dense scans (≥ 30 ground points / m²: terrestrial, mobile, photogrammetry); pits only on laser scans (an intensity field that varies — photogrammetry has no reflections, and on Kuching the pit step had raised the roads between kerbs by up to 1 m). Airborne lidar (sparse) is left alone: with the filter on, Topography went RMSE 18.8 → 57 cm and the stadium 6.5 → 11 (hills and berms flattened), so the gate matters; the final truth scores equal update 71's. `"blob_depth": 0.3` forces the step, 0 turns it off. Report: "N pit and M bump cells taken out".
+- Pictures: `AI_dtm_u72_layout_before_after.png`.
+- Left: a few small pit marks at the Layout's west edge where the cells hold only reflections (no street points, blob > 300 cells along the facade); the raised yard area at the east (real, 2 m higher).
+**Files:** `qAniqAI_update72.zip` / `install_update72.cmd` (pack72.py).
+
+
+### Update 73 — "improve everything on my AI, and before doing that test on other files"
+
+**Test first (what was run):** the function suite (`rt/suite/run_suite.py`, 838 tests on the small sets, statuses compared with `results_final.jsonl`) and a new **quality sweep** `rt/fix/quality.py <tag> [datasets] [tests]` that runs classify / building outlines / tree removal / DSM-to-DTM through the harness on the public scans *loaded without their class field* and scores them against it (per-class recall / precision, outline IoU against the class-6 raster, trees removed vs class 5, DTM vs class-2 heights; results `/dev/shm/q/<tag>_<dataset>.json`), plus `dtm_truth.py` (the six DTM crops) and `score_layout.py` (the boss's Sample-Layout outlines). The harness `dump_xyz` step gained `"sf": "<field>"` (x y z value) for this. Statuses: no regression (the only changes: LAS saving and Poisson now work in the harness, and two phrase tests below). The quality sweep found the real problems:
+
+| scan | before (u72) | after (u73) |
+|---|---|---|
+| House (42 m hillside tile, 33 pts/m²) classify | ground recall **10 %**, building precision 19 % (everything was "building"), trees 57 % removed, outline IoU 0.23 | ground 94.7 %, building precision 85.8 %, trees 84 %, outline IoU 0.79 |
+| House DTM | RMSE 21.4 cm, bias −9 cm, 79 % of the ground found | 16.4 cm, −4.5 cm, 93 % |
+| Zurich (city lidar 66 pts/m²) classify | ground recall 88.6 %, building precision 74 %, vegetation recall 63 % | 98.0 %, 88.7 %, 72.8 % |
+| Zurich outlines / trees | IoU 0.73, 2 false; 77 % of the trees removed | IoU 0.88, 1 false; 88 % |
+| IGN buildings tile (13 pts/m²) | ground recall 95 %, building precision 76 %, outlines IoU 0.64 (21 false of 56) | 99.6 %, 82.8 %, IoU 0.71 (13 false of 48) |
+| IGN toy, Autzen, Kuching | — | unchanged within 1 % (Kuching: ground 96 / 99 %, buildings 99 / 91 %) |
+| DTM crops (lidR Topography / Autzen stadium, suburb, trees / MixedConifer / Megaplot) | 18.8 / 6.5 / 8.3 / 7.7 / 5.0 / 5.0 cm RMSE | 13.4 / 5.8 / 7.4 / 6.9 / 5.2 / 4.7 cm |
+
+**Changes (ccAniqAIDlg.cpp unless said):**
+- **One ground model for every tool.** `groundGridFor` (classify, trees, terrain, set_class heights, raster "height") and the building outlines' own CSF now call `csfGround` — the DSM-to-DTM pipeline: reflections kept out, raised parts (roofs the cloth settled on) taken out, and the new steep-ground pass — instead of a plain 2 m CSF. The bank step stays off for them (`resetBankSettings(); s_densifyGround = false`: on the Kuching drone survey it climbed 4,000 m² of roofs next to the ground). Cloth: 1 m on airborne lidar (a 2 m cloth bridged the courtyards and lanes of Zurich: 12 % of its ground lost), 2 m on a dense scan (`pointDensity` ≥ 100 pts/m²: photogrammetry, TLS — a 1 m cloth settles on a mall's 17 m parking deck in the Kuching survey, and its roofs were then classed as ground; the deck is 80 m wide with 10 m ramps and its foot hidden under its own overhangs, so neither the raised-parts test nor a platform test by walls / drops / a second cloth could pick it out safely — tried and dropped, see below). The same density rule now sizes the DSM-to-DTM cloth (`opDsmToDtm`: 2 m on dense scans, else min(cell, 1 m) as before): Kuching DTM against its ground class RMSE 32 → 22 cm, > 1 m errors 1.35 → 0.39 %; Sample-Layout streets unchanged (median difference 1 cm; only the interpolated building insides move).
+- **Steep ground** (`csfGround`, `groundSlopeMedian`): after the cloth, the median slope of the ground found (2 m cells, robust heights) ≥ 0.07 → the cloth is run again at 0.5 m (or `sqrt(area / 4 M nodes)` when the scan is large; skipped when the cloth size was given or `"steep": false`), then the raised parts / banks again. A coarse cloth is held up on hillsides: on the House tile a 2 m cloth found 9 % of the ground, 1 m 72 %, 0.5 m 93 %; flat town scans are left at 1 m (a finer cloth there starts climbing onto low roofs and cars: Autzen stadium 6.5 → 17 cm at 0.5 m). Report lines: "Steep ground: the ground slopes N % (median), so the cloth was run again at 0.5 m" (DTM) and in the "Ground model: CSF (...)" line of the other tools.
+- **DTM on slopes** (`buildDtmGrid`, statistic "robust"): the lowest 20 cm band of a cell lies along its downhill edge, below the ground at the cell's centre (a 1 m cell on a 1:2 slope: 25 cm). After the first pass the local slope of the grid (central differences, same sign on both sides, clamped at 1.5; ridges and valley floors left alone) brings each cell's points to the cell centre and the band is taken again. Topography 18.8 → 13.4 cm (with the finer cloth), House bias −10 → −4.5 cm, flat crops within ±0.3 cm.
+- **Platform pass** in `removeRaisedGround` (conservative): the parts are also cut at narrow necks (eroded by 2 cells, relabelled, grown back) and a piece ≥ 100 cells whose edge mostly drops ≥ 2 m to ground seen beside it, or whose rim has walls going down from it (points ≥ 2 m below) round ≥ 40 % of it, leaves the ground; the main part is kept. The emptied cells are kept out of the bank step (`densifyGround(... taken)`). The looser rules tried for the Kuching deck (drops + walls ≥ 15 % of the edge, nothing level beside it; a 5-cell neck cut; a deck test against a 2 m cloth) each took real ground out somewhere (a 14,000 m² piece of Kuching; the whole upper half of the House hillside) and are not in.
+- **Walls-only fill only on street scans** (building outlines): the gate below is computed first and `params.unseenFillArea` is 0 when the scan is from above (unless `fill_insides` was given): from above an unseen inside is dense canopy or a courtyard, and on the Mixed-conifer forest crop the fill made 17 "buildings" (1,903 m²) once the tree test ran there; Autzen walls-only fills 34 → 4, the House's 1,451 m² false building was one.
+- **Tree-test gate** (building outlines): the "scan from the street" test (share of unseen holes) ran on the outline grid, where a sparse airborne scan (5–13 pts/m², 0.4–0.5 m cells) leaves half its cells empty and looked like a street scan (IGN 31 %, Autzen 37 %: the tree test was skipped there). Now on cells sized for the scan's density (~10 points per cell, 1–4 m), all points, threshold 10 % (Layout 12.5 %, the 76 M TLS ~15 %, airborne < 1 %, the drone roof scan 4.5 %).
+- **Roof roughness by density** (classify, `max_roughness` not given): 0.3 m up to 20 pts/m², 0.2 m from 60 pts/m² (linear between). On Zurich (66/m²) a quarter fewer tree points were taken for buildings; a sparse scan at 0.2 m lost roof (IGN toy building recall 93 → 90 %), so it keeps 0.3.
+- **Wall side views** (ccBuildingOutlines.cpp `Silhouette`, `WallFaces(..., closeMetres)`): dips in a wall's roof line narrower than 3 m (6 m for a building seen only from the street, `roofUnscanned`) are gaps in the scan — a tree or a lamp post in front, the top of the facade caught here and there — and are closed (1D closing of the skyline). On Sample-Layout the side views went up and down by several metres every half metre (the spiky yellow lines in the user's screenshot); e.g. "Building 1 wall 5" had 29 jumps > 2 m along 60 m.
+- **"sample points" on a mesh** (`opSamplePoints`): `MeshSamplingTools::samplePointsOnMesh` with the triangle of each sample; the mesh's colours (texture or vertex colours), normals and the scalar field its vertices show (the DTM surface's Elevation) are interpolated onto the points (`computeInterpolationWeights`), else the cloud is coloured by height — a sample of the DTM surface was a white blob. With a cloud selected the error now says it is already a point cloud and how to subsample it.
+- **Mouse wheel over the Properties panel** (`wheelGuard`, from the app-wide event filter installed for undo): the wheel over a drop-down list / spin box / slider that was not clicked is sent to the list it sits in instead (the Properties tree scrolls); in a dialog it does nothing until the control has the focus. In the user's video the wheel over "Current Display" flipped it to "None" and the cloud vanished.
+- **Phrases:** "compute the volume inside the selected polygon relative to 25" / "keep the points inside the selected polygon from 2 to 5" were taken for a footprint-polygons job (`localFootprintPolygonsAction` matched "polygon"); inside / within / volume / count / keep / remove / compute / class... now leave it alone (phrases2 tests back to OK).
+- Harness: `rt/fix/quality.py`, `eval_all.sh <tag> <binary>`, `outline_layout.py`, `layout3d.py` (front / iso / top shots of the Layout outlines); `runo.py` writes to `/home/claude/rt/out/fix` (disk) instead of /dev/shm, which the compiles need.
+
+**Still open:** the Kuching mall deck is bridged by the 2 m cloth now, but any dense scan with a deck narrower than ~20 m, or a sparse one with any deck, still has it as ground; Sample-Layout outlines vs the boss's 16 references: overall IoU 0.78 with the current scoring (87+92 merged, 112/117/127/140 missed, 77 under-sized at 622 of 857 m²); the harness's Autzen outlines (595 shapes, truth class 6 is only 3 % of the points — the truth is incomplete, not scored); Madison's classes 3/4/11 are not ASPRS (not scored for trees).
+**Files:** `qAniqAI_update73.zip` / `install_update73.cmd` (pack73.py; all sources), `AI_u73_quality_before_after.png`, `AI_outline_u73_layout_sides.png`.
+
+### Update 74 — "improve more accurate, much better" + "change CloudCompare entities to Leica"
+
+**Where the remaining errors were (quality sweep on the lidar sets):** a per-point "Why" field (RT_FULL only: `Classifier::lastWhy`, the `Why` scalar field added by classifyCloud) showed, on Zurich, that of the 17,800 vegetation points classed as building, 8,900 were killed by the *roof-clutter* rule (a leafy cube in a roof cell within 3 m under the top = a parapet) — twice as many as the parapet points it kept right — 5,400 sat in cubes that are not scattered (dense foliage looks like a surface at 0.5 m), 1,500 in scattered cubes no crown reached, 1,200 by the *under-the-top* rule. A further 18,500 low-vegetation points went to ground (heights 0.3 m median, under the 0.5 m ground threshold — left alone) and 6,000 hedges away from buildings to unclassified.
+
+**Changes (ccTerrainTools.cpp / .h):**
+- **Roof-clutter rule refined:** a leafy cube in a roof cell within 3 m under the top stays vegetation when its column holds three or more crown cubes (`m_leafyColumns`, 1.5 m of foliage stacked): a tree over the roof edge, not a parapet.
+- **Hedges and shrubs (`m_shrub`):** scattered cubes stacked without a gap from the ground (lowest cube within 1 m of it, `Moments::above` = the cube's lowest height above ground) 1 to 6 m tall, in a column whose cell top is not a roof more than a metre above the stack (indoor clutter under a ceiling stays out); in a colour scan half the cubes must be at least a little green. Vegetation whatever the building rules say (the crown test wants a round cluster of 30 cubes, which a hedge along a wall never is). Modest on its own (+0.6 % on Zurich; most of the missed points sat under the clutter rule), kept because it is right where it fires.
+- Zurich: vegetation recall 72.8 → 78.4 %, trees removed 88.4 → 94.4 %, building recall 97.6 → 96.4 % (building precision 88.7 → 90), outline IoU 0.88 → 0.91 (0 false). House, IGN, Autzen within 0.3 %; Kuching (photogrammetry, green test) vegetation 87.2 → 88.0 %, building recall 98.9 → 98.7 %.
+
+**Sample-Layout outlines (the boss's 16 reference lines; `fix/outline_layout.py`, `score_layout.py`, `/dev/shm/q/layout_ref_vs_ours.png`):** update 72 and 73 give the same 7 buildings (overall IoU 0.781). Now 0.826:
+- **Yards filled on street scans** (`Params::fillYards`, `"fill_yards"`, on when the scan is from the street): the walls-only fill no longer stops at cells where the ground shows through gaps and gateways — an area closed in by walls (≥ 75 % of its border, walls ≥ 3 m) is the building's, yard or not; the leak test (erosion by the throat, no touch of the grid edge, ≤ `fill_insides` m²) still keeps streets and open squares out. Reference block 77 (857 m²): 622 m² jagged, unsquared → 817 m², squared, IoU 0.72 → 0.95; the false 937 m² "Building 3" (a pitched roof plus a walled yard of trees at the east edge) now comes out as an unsquarable 2,030 m² shape and is left out with the trees. The 76 M TLS street scan: 4 buildings, 3,720 → 3,896 m² (same buildings). From above the fill is off anyway (update 73).
+
+What is left and why it was not changed:
+- 87/145/167 (one building drawn at three contour levels) and 92/150 (its annex, roof 1.2 m lower) come out as one outline: a finer height split (1 m) with pieces joined back unless both sides are flat plateaus split the shophouse block 107 (flat roofs at several levels, one building for the boss) instead — tried in two forms, both dropped (overall 0.72 / 0.63).
+- 112 / 117 / 127 (small houses at the scan's south edge, in a jumble of walls and trees) and 140 (a 1.4 m hut) are missed.
+- The 3D side views are unchanged from 73 (block 77 now has a squared top, so its side views sit on straight walls).
+
+**"Leica" instead of "CloudCompare" (user: "change CloudCompare entities to Leica", then "remove any copyright that does not have the Leica name"):** `cc_patches/leica_names.ps1` (PowerShell, run by `install_update74.cmd` on C:\cc-git\CloudCompare before the build) replaces 19 exact texts in CloudCompare's own sources — window title, "CloudCompare started!", the restart messages, "CloudCompare entities (*.bin)" (BinFilter.h), the "too old" BIN error, the generated-by tags written into PLY / OBJ / LAS files (`generating_software`), the main window / command line / About / global shift / plugin info dialog strings — with "Leica Cloud Mapper". Each is applied once (a second run finds nothing), BOM and CRLF are kept, a file or text that is not there is reported and skipped (the user's checkout is at commit 4f324ad; all 19 texts were checked against a later checkout). Not touched: licence headers, the GPL notice and www.cloudcompare.org link in the About box, the "(CloudCompare Team)" author credit of the core plugins, QSettings names, the XML / translation-file names (`CloudCompare_xx.qm`). The plugin's own BIN saves use `BinFilter::GetFileFilter()` instead of the literal, and its messages say "Leica Cloud Mapper" where they said CloudCompare (command_line help, STL note, Poisson message), `info.json` too. The header change makes the whole program rebuild once.
+
+**Open from the user:** "it's more broken than before" with a screenshot of the Layout outlines from above (green squared / white true edge / yellow side views / cyan bottoms / orange doors) — asked which part; the plan-view outlines are identical to 72 in the harness.
+**Files:** `qAniqAI_update74.zip` / `install_update74.cmd` (pack74.py).
+
+### Update 75 — "outlines very accurate, improve everything, doors and windows" + star building + "wireframe for each building, 1 million" (both: full-detail points and roof lines) + "save as glb"
+
+(The session was cut by a workspace restart mid-way; "re do it again" = resumed. Lost /dev/shm, rebuilt with `rt/full/rebuild.sh`.)
+
+**Measuring the outlines against the facades** (`rt/acc/wallacc.py <lines.tsv>`: for every edge of each top outline, the densest band of upper-floor points within ±2 m across it = the facade as scanned; `rt/acc/facade.py <lines.tsv> <png> <building> [walls]`: the points within 1.2 m of a wall projected onto it, with the side view, windows and doors drawn; `rt/fix/layout_below.py`: shots without the cloud, from below / iso, as in the user's screenshot - new harness step `{"hide": "main"}` / `{"show": ...}`). Update 74 on Sample-Layout: the shophouses seen only as walls within 5 cm of their facades, the two low houses with the roof seen from the street 0.4 to 1.9 m inside them on every side (their outline came from the roof cells, the roof seen only on its near slope).
+
+**Changes (ccAniqAIDlg.cpp / ccBuildingOutlines.cpp / .h):**
+- **Street scans: every building fitted to its facades** (6e, `fitStreetWalls` = `fromStreet`): before, only buildings "seen only as walls" (`roofUnscanned`); now also those whose roof was seen from the street (reach 2.5 m, 2.5 m outwards). Layout: 43 edges with a facade, |offset| median 0.10 → 0.05 m, mean 0.33 → 0.23 m; boss's reference 0.826 → 0.837 (135: 0.76 → 0.84). Report "Fitted to walls: N buildings (k seen only as walls, j with the roof seen from the street)".
+- **No white "true edge" under a building fitted to its facades** (unless `"both_lines": true`): the facade is the outline there; its traced roof edge wandered 1-2 m inside (the white wiggles in the user's screenshot).
+- **Roof edges at full detail, from above** (new 6f, `"fit_roof_edges"`, not on street scans): each side of a squared outline is moved onto the roof's edge as the points show it - every half metre the second-outermost roof point (points at least halfway up the building, the building's cells + 1 m, up to 1 M a building) plus half the point spacing, a robust line, corners where lines meet (`SnapToWalls(..., edgeSpacing)`, a new mode of the wall fitter; ±1 m, 5° turn max, skipped when the spacing is over 0.7 m). Point-level IoU (`rt/acc/ptiou.py`: points within 3 m of the outlines, class 6 vs inside): House 0.815 → 0.846, IGN toy / Zurich / IGN bld +0.1 to +0.5 %, fewer ground points inside the outlines everywhere. (The 1 m raster IoU in quality.py drops a little - its truth cells are biased half a cell outwards; quality.py now scores only the main "Building N (" lines and has `score_outlines()`.)
+- **Top outline drawn at the roof edge** (eaves: median top of the cells within 1 m of the outline), not at the 95 % top: a star-shaped hall's outline floated 26 m above its eaves at the spire's height. `"z": "top"` gives the old height; metadata "Eave Z".
+- **Star / round / cut-out buildings**: the crown test now runs on a cloud with almost no ground (a segmented building): without it a building that cannot be squared went with the trees (the user's `kch_cbd.1.las.segmented`: 4 bits of 199 m² → one building of 6,279 m², 64 corners following the ring of cone roofs). A shape judged canopy is no longer rescued as "a building of its own shape" (the else-branch did not check `canopy`: IGN tile 623 m² clump of trees). New canopy rule: crown share ≥ 0.15 and less than 60 % of its cells scanned (sparse airborne tree groups). IGN bld raster IoU 0.698 → 0.736, false 4 → 3; Autzen false 45 → 38.
+- **Roof wireframe** (`BuildingOutlines::RoofWireframe`, with all sides, `"roof_lines"`): the roof points (own cells, ≥1.5 m up, up to 1 M a building) on a height grid (~4 points a cell, 0.25-1 m), local plane fits (1.5 m windows), planes grown from the smoothest cells (12 cm, 12°, ≥3 m²), borders between planes split into stretches; where two planes cut each other along the border (gap ≤ 30 cm, ≥ 8° apart, the roof at the line's height along half of it) a ridge (level) / hip (sloping) / valley (concave), where they jump ≥ 0.5 m along a straight border ≥ 2.5 m between planes ≥ 5 m² a step. Drawn per building ("Building N roof lines (r ridges, h hips, v valleys, s steps; p roof planes)"), DXF layer BUILDINGS_ROOF_LINES. Checked on hillshades (`rt/fix/rooflines.py <tag> <dataset> [crop]`, `PX=`, `DRAW_ONLY=1`): Zurich sawtooth / gable ridges on the ridges; the House "ridge" is really a 0.8 m step (profile `rt/acc/profile.py`); the star's 8 radial creases. Curved surfaces give some extra lines.
+- **Windows and doors** (Openings, debug picture with `RT_WALLDBG=<dir>` under RT_FULL: wall grey, dark blue, recessed green, empty red, in front magenta, rejected pieces dotted by reason, WALLDBG lines): panes parted by a mullion under 30 cm are one window; a tall gap two cells wide is kept open (louvre panes were closed as speckle); a patch with one band top to bottom is split at its open rows (two windows joined by a recessed spandrel), the strips between floors are not thrown away; ragged patches (< 55 % filled) are cut at thin links; the wall round an opening must be seen solidly (≥ 60 % for an empty one, 35 % for a dark / recessed one) - holes in walls caught at a grazing angle are not windows. Layout 141 → 150 windows, 31 doors.
+- **GLB export** (`writeGlb`, `GlbFilter` registered at start-up as "glTF binary (*.glb)", so File > Save shows it too; `"save as glb"`, `max_points` default 20 M): meshes (vertex colours / the field shown, normals, textures per material with JPEG/PNG embedded, UV v flipped), clouds as POINTS with colours (KHR_materials_unlit), polylines as line strips / loops in their colour; Y up, centred on the middle (offset in asset.extras.offset_xyz and the report). Khronos glTF validator: 0 errors 0 warnings on a cloud, the DTM surface, outlines and a textured OBJ (`rt/fix/glbtest.py`, validator in /tmp/claude-0/gv).
+
+**Sweeps:** eval_all u75base vs u75n / u75s: classify, trees, DTM identical; outlines as above; Layout 0.837 (u75n had 0.402 from a looser own-shape threshold for large shapes - reverted, the east tree yard came back as a 2,362 m² "building").
+**Files:** `qAniqAI_update75.zip` / `install_update75.cmd` (pack75.py), `AI_u75_star_building.png`, `AI_u75_windows_before_after.png`, `AI_outline_u75_layout_3d.png`.
+
+### Update 76 — "for the glb I want any file I want as glb"
+
+- **GLB takes anything:** `GlbFilter::canSave` is true for every type (what has no geometry - a label, a viewport - is left out); a sub-mesh goes in when it is what was selected; "save everything as glb" (`target: all`) writes all that is loaded (shown) into one GLB (before: everything only as bin); "gltf" is read as glb.
+- **New operation `convert`** (`opConvert`): files on the disk to another format without loading them into the tree - `"source": "files"` (pick any files the program opens: the import filter list) or `"folder"` (`"recursive": true` for sub-folders), `"format"` (glb by default, any writable format; non-GLB formats take the file's largest cloud or mesh that the writer accepts), next to the original (`"output_folder"` to put them elsewhere; existing names get " (2)"; `"overwrite": true`), `max_points` for GLB. Each file is loaded with auto shift / no dialogs, written, freed; a file with nothing 3D (a text file that parses as one point) is reported, not written. Phrase recogniser `localConvertAction` (needs "files" / "every file" / a folder and "to/as <format>"; job words - outlines, classify, DTM, trees, tiles... - go to batch; "save all the clouds as las" stays a save). Model prompt: save / convert docs and examples.
+- Tests: `rt/fix/convtest.py` (folder of LAS, LAZ, OBJ+MTL+PNG, a text file; picked file; everything; a sphere) - every GLB passes the Khronos validator (0 errors, 0 warnings); the 18.5 M-point Sample-Layout.bin (cloud + 16 polylines) converts in 39 s to a 283 MB GLB, valid. Suite (430 tests, small sets + phrases) unchanged from update 75.
+**Files:** `qAniqAI_update76.zip` / `install_update76.cmd` (pack76.py).
+
+### Update 77 — "improve everything inside AI"
+
+**Lidar return numbers** (Return Number / Number Of Returns, as the LAS reader names them; the harness got `"fields": {name: u8 file}` in a dataset spec, and `zurich_r`, `house_r`, `ign_bld_r`, `ign_toy_r` in run_suite DS with the returns written from the LAZ files to `<set>/rn.u8`, `nr.u8`; Madison's LAZ order differs from its f32, left out). Measured first (`rt/acc/retan.py`): in 1 m cubes, ≥ 50 % not-last returns holds 90-97 % of the vegetation points and 5-13 % of the building points (roof edges), and most of the remaining classify errors (Zurich vegetation → unclassified / building, House trees → unclassified).
+- `PointClasses::Classifier::addReturn / multiReturn` (metre cubes, ≥ 3 points, ≥ half not-last): outside building cells such a cube is foliage (`leafy`), so a point that would be "unclassified" becomes vegetation. `classifyCloud` feeds it when both fields are there and the data has more than one return; `"use_returns": false` turns it off; report line "Lidar returns: ...". Results (classify vegetation recall / precision, trees removed): House 84.1 / 88.3 → 94.8 / 88.7, trees 84 → 95 %; Zurich 78.4 / 95.8 → 81.0 / 95.5, trees 94.4 → 97.0 % (building points removed 2.7 → 3.1 %); IGN toy 99.1 / 91.5 → 99.5 / 89.9 (161 unclassified → low vegetation, 101 building-edge points → vegetation). Ground and buildings unchanged.
+- Building outlines' crown test: the share of a shape's top points that are not-last returns (`nlShare`, RT log "not-last"): canopy at ≥ 0.4, or ≥ 0.3 with a little crown or green (roofs 0.03-0.16, a 1,700 m² roof with many edges 0.25; tree clumps 0.33-0.95). Zurich: the 26 m² "building" (a tree top) the returns-based tree test had let through is gone, IoU 0.892; IGN bld false outlines 3 → 1, IoU 0.732 → 0.749 (one more small truth building counted missed - it was under the removed 119 m² tree shape).
+
+**Speed:**
+- `cachedCsfGround`: the CSF ground of the last cloud (pointer, size, a 512-point coordinate signature, cloth / threshold / rigidness / cloth-given) is kept and reused by classify, tree removal and the outlines (`groundGridFor` and the outlines' CSF both go through it); report "... - the ground found for this cloud a moment ago, reused". Autzen (10.6 M points): outlines 208 → 143 s (its tree test reused the outlines' ground), classify right after 120 → 46 s. The DSM-to-DTM ground (banks on) is not cached.
+- `Classifier::finishShape`: the two heavy loops (3×3×3 moments → scattered / flat cubes, the 5×5×5 crown cluster test) run in parts on every core (`parallelParts`, std::thread, ≤ 16); identical classes on Zurich, House, IGN toy, Kuching (0 points differ). Harness has 2 cores; the user's PC more. (CSF itself already runs on OpenMP in the CloudCompare build - CMakeExternalLibs sets the flags globally; the harness build has no OpenMP, so its CSF times are single-core.)
+- RT_FULL: `STEPTIME` lines from the outline tool's steps and from StepProgress (classify etc.).
+
+**The AI chat (Gemini):** the request body is kept (`m_lastBody`, `postRequest()`); 429 / 500 / 502 / 503 / 504 / no connection → tried again after 3 s and 8 s ("Gemini is busy (503) - trying again in 3 s..."); a model that is not found (404, or 400 naming the model) → `gemini-flash-latest` (Google's alias for its current Flash model) once, saved in the settings, with a note; 2-minute transfer timeout; clearer errors for a bad key (400 "API key") and a used-up quota (429).
+
+**Checked:** eval_all u77d (all sets without returns) vs u75s; quality on the `_r` sets; suite (small sets + phrases) vs u76.
+**Files:** `qAniqAI_update77.zip` / `install_update77.cmd` (pack77.py).
+
+### Update 78 — long section and cross sections along a line; new AI icon
+
+**What it does** (`operation: "sections"`, also `cross_sections`, `cross_section`, `long_section`, `profile`): the selected polyline(s) (drawn with the polyline tool, or imported DXF / SHP) are the centre line; the scan is the selected cloud, or the largest shown cloud the line crosses; with no line selected, the newest polyline in the tree that the AI did not make (not an outline, contour, section...) is used and the report says so.
+- Long section along the line: chainage 0+000 from the first point (`start_chainage`), a level every `long_step` (min(1 m, interval / 10)), in a ±0.5 m band.
+- Cross sections every `interval` m (20) at round chainages (0+020, 0+040 ... from `start_chainage`), plus the start and the end (`at_vertices` adds the bends, square to the bisector there), `width` m wide (30; or `half_width` / `each_side`); levels every `step` (a round 0.05 / 0.1 / 0.2 / 0.25 / 0.5 m from the point spacing) in a slice `thickness` thick.
+- Levels: the points within +0.3 / −0.5 m of the ground model (the file's ground class, or CSF; `source: "csf"`); where none, the ground model's level, but only in gaps (under something standing there, or ≤ 3 m between scanned bins - never past the edge of the scan). Points never used: the file's noise classes (7, 18) and `deepNoiseMask` reflections; when the file has a ground class and reflections, the model is built from class 2 without them.
+- **Hollows:** a stretch 2 m or more under the ground beside it (both sides, or running to an end of the profile) with a *flat, dense* surface over it at the level beside it (≥ 40 % of its bins with ≥ 3 points within 30 cm of the line between the edges - more for an open end - and std ≤ 10 cm; leaves 3-5 not counted) takes the surface's levels, "surface" in the CSV, report line "Hollows: ...". Found on the user's Kuching drone scan: a ghost layer 4-5 m under the road by the covered walkway (partly class 2) put a 5.5 m dip in the long section and 4 m slots in the cross sections; now flat road. Open drains, ditches, valleys stay (no flat surface over them).
+- "Top of what stands on it" (grey): highest point per bin, drawn where > 0.3 m above the ground, cut off `top_height` (3) m above the highest ground; on the cross sections by default (`top`), off on the long section (`long_top`), where trees and buildings along a road would squash its levels.
+- Output: group "Sections - <line>" in the tree with the long section (orange) and every cross section ("CH 0+020", green) as 3D polylines on the ground; one save dialog → `<name>.dxf`, `<name>.pdf`, `<name>_cross_sections.csv`, `<name>_long_section.csv` (`save_as` any of dxf / pdf / csv; default all three).
+- DXF (R12): metres along / across, levels × the vertical scale above the datum written under each (long ×10 `vertical_scale`, cross ×2 `cross_vertical_scale`); layers SEC_GROUND, SEC_SURFACE, SEC_GRID, SEC_DATUM, SEC_CL, SEC_TEXT, SEC_TITLE; level and chainage / offset rows under each, the long section on top, cross sections three to a row below.
+- PDF (A3 landscape, `writeSectionsPdf`): true usual scales and 3 mm texts whatever the scale. Long section: the largest scale ≤ 1:1000 that fits the page width, else 1:1000 (1:2000 past 10 km) in pieces of whole intervals; the vertical exaggeration is lowered (10 → 5 → 2.5 ...) if the levels would not fit. Cross sections: one scale for all, stacked down 1-4 columns like a drawing sheet (each as tall as its own levels), the largest scale that keeps about one page per four sections; scales in the corner of each page; legend in the header. The level lines are spaced for their labels (`niceStep(range, 1.8 h / v)`).
+- CSV: Line, Section, Chainage, Offset (+ right looking along the line), Easting, Northing, Ground level, From (points / model / surface), Top level; long: Line, Chainage, Easting, Northing, Ground level, From, Top level.
+- Phrases (`localSectionsAction`, before the slice and batch matchers): cross section(s), x-section, sections across, long / longitudinal section or profile, L-section, chainage, keratan rentas / melintang / memanjang; "every N m", "N m apart", "setiap N m"; "N m wide", "N m each side", "N m kiri kanan"; vertical exaggeration / scale N; start(ing) at ch 1+200; at the bends; ground only; dxf / pdf / csv. "cross section" alone (the clipping-box tool) is not taken.
+- Speed: one pass over the cloud through a 2 m cell index of the sections and the line (a second one only when hollows are found): Kuching 22.5 M points, 167 m line, 10 sections: 2.5 s.
+
+**AI icon:** `qAniqAI/images/aniq_ai.png` (128 px, "Leica 3": dark graphite chat bubble with a Leica-red rim #EC1D42, white "AI", red sparkle), chosen by the user from 3 + 3 options for being easy to find on the toolbar and in the menus; the chat panel window shows it too (`setWindowIcon`), and the toolbar tooltip starts with **AI Assistant**. The `.qrc` already listed the file; the install script deletes `QANIQAI_PLUGIN_autogen` so Qt's resource compiler runs again. Drawing script: `rt/icon/make_icons.py` (`leica3()`).
+
+**Checked:** Kuching (22.5 M points, 167 m line with a bend, 10 sections, 2.5 s), Autzen (1,049 m line over the creek and river, 54 sections, 1.9 s: gaps over the water, no levels made up past the scan; PDF 3 + 10 pages), House without classes (CSF ground; a hollow there was the CSF model under the real ground - true class-2 points sat on the "surface" found); 9 phrases incl. "keep a 10 cm slice at 1.2 m" (still a slice) and "open the cross section tool" (not taken); DXF audited with ezdxf (0 errors); suite small sets + phrases (430 tests) identical to u77. The plugin entry file (`qAniqAI.cpp`, not in the harness) syntax-checked against the plugin stub headers.
+**Files:** `qAniqAI_update78.zip` / `install_update78.cmd` (pack78.py); pictures `AI_icon_options.png`, `AI_icon_leica_options.png`, `AI_u78_sections.png`.
+
+### Update 79 — DSM to DTM like PCI Geomatica (the user's YouTube tutorial)
+
+The video ("Tutorial Filtering DSM to DTM Hasil Foto Udara Menggunakan Aplikasi PCI Geomatica", Papua Mapping Center) runs PCI's DSM2DTM on a DSM raster from aerial photos: terrain filter (object size, gradient, terrain type), bump / pit filters, median, clamp, then touch-ups with polygons (DEM editing) and before / after comparison. Parameters as documented by CATALYST (DSM2DTM / DEM Convert pages).
+
+**Open a DSM / DTM raster** (`open_raster`, also `open_dsm`, `load_raster`...; phrases "open the dsm geotiff", "load the tif", "import dem"): new `ccRasterIO.h/.cpp` (`RasterIO::Read`, no GDAL): GeoTIFF and BigTIFF, both byte orders, strips or tiles, 8/16/32/64-bit integers or 32/64-bit floats, uncompressed / LZW / Deflate / PackBits, predictor 2 and 3 (floating point), band 1 of several (pixel or band interleaved), GDAL_NODATA (and float min/max as no data), tie point + pixel scale or the transformation matrix, PixelIsPoint, EPSG from the GeoKeys; Arc ASCII grids. JPEG / LERC / ZSTD / WebP: a clear message to export again with LZW or Deflate. Checked against rasterio/GDAL on 14 variants (identical sums, corners, nodata counts). A cloud with a point per cell at its centre (blocks of cells, their highest, above `max_points` 50 M), "Elevation" field, shifted like the app does with large coordinates; metadata `LCM.rasterCell`, `LCM.rasterPath`, `LCM.epsg`. A geographic raster (degrees) gets a note to reproject.
+
+**DSM filter** (`dsm_to_dtm` with `method: "filter"`; the default for a cloud from `open_raster`; any filter setting also picks it): `TerrainTools::FilterDsm` (plain C++, testable alone - `rt/dsm/drv.cpp`):
+1. holes inside the data filled (up to 20 m; water and areas not flown stay empty - an unlimited eight-direction fill had drawn X patterns over the unflown corners of the Kuching survey);
+2. terrain filter, SMRF-like: openings (square, van Herk / Gil-Werman: a few operations a cell whatever the window) of radius 1, 2, 3 ... growing by a third up to object_size / 2; a cell lowered by more than terrain_slope x radius is standing on the ground; each part taken out whose sides are gentler than `gradient` almost all round (< 25 % steep edge cells; 40 % mountainous) is a hill and goes back (not on flat); then the provisional terrain (filled) and every cell judged against it: within `elevation_threshold` (0.3 m) + 1.25 x its slope x cell it is ground;
+3. bump / pit filters ([size cells, gradient deg] pairs, negative size = before the terrain filter), hybrid median (7; negative = plain), clamp [size, %].
+Everything taken out is filled by `pushPullFill` (a pyramid of averages then bilinear from the coarser level, then relaxed) - the eight-direction fill made star patterns under large buildings (the Kuching star building).
+Presets by `terrain`: flat (objects 150 m, gradient 25, slope 0.12), hilly (100, 35, 0.15, default), hilly_aggressive (150, 30, no hill test), mountainous (80, 50, 0.3). `scene` words map too.
+Measured (`rt/dsm/plug_tif.py`, DSM GeoTIFFs made from 6 classified lidar sets - highest point per 1 m, like a photogrammetric DSM; RMSE at the true ground points, all / where the DSM sees the ground): filter 18.9/9.1, 23.5/7.6, 26.5/7.0, 31.3/18.9, 13.3/10.0, 34.7/4.0 cm (Autzen stadium, suburb, trees, Topography, MixedConifer, Megaplot) vs CSF on the same DSMs 12.9/8.4, 27.7/9.1, 37.6/7.8, 30.6/19.8, 12.7/11.6, 214/14.5 - mean 24.7/9.4 vs 56.0/11.9. On lidar point clouds CSF stays better (5-13 cm vs 6-21) and stays the default there. Tried and left out: a 1-cell buffer round objects (Topography 31 -> 145 cm), no hill test (stadium seen 9 -> 17 cm), slope 0.1-0.12 (stadium 88 cm). Deep-noise masking is only for laser scans in this path (it took the ground seen through canopy gaps for reflections on Megaplot: 313 -> 35 cm once off).
+Kuching drone DSM GeoTIFF (0.25 m, 1892 x 1855): 1,572 objects (38,000 m²) in 7 s.
+
+**Outputs:** `dsm: true` - a clean DSM (highest point per cell, single-cell spikes > 2 m out, holes up to 20 m filled) as "DSM x m (clean)" (hidden) - also on the CSF path; `ndsm: true`; `save_as: "tif"` writes `<name>_DTM_<cell>m.tif` (+ `_DSM_`, `_nDSM_` when asked) and `<...>_before_after.png` (DSM hillshade with what was taken out in red | DTM hillshade); EPSG from the raster or `epsg`. "Taken out (buildings, trees...)" cloud (hidden; red terrain filter, orange bumps, blue pits). Ground / off-ground points = within the elevation threshold of the DTM. DTM points carry `LCM.dtmCell / OriginX / OriginY / Cols / Rows / Source / Contours / epsg`; a dsm_to_dtm request on a DTM itself with save_as tif / asc saves its grid instead of making a DTM of a DTM.
+
+**Touch-ups** (`edit_dtm`, phrases "remove this building from the dtm", "clean the dtm inside the polygon", "put back the hill", "flatten the pond (to 127 m)", "touch up the dtm"): the selected closed polyline(s) and the DTM (or the newest DTM under the polygon): `remove` (fill from the ground round, push-pull), `restore` (the source cloud's lowest 20 cm / the raster's own heights - PCI's Smart GeoFill), `flatten` (the 10th percentile of the cells round it, or `level`). A new level "DTM x m (edited)" with surface and contours; the old one hidden.
+
+**DSM to DTM menu window** (qDsmToDtm): Method (DSM filter / CSF; the filter for a DSM raster by default), Terrain type (sets the tutorial values), Object size, Gradient, Median, bump and pit filters (7, 5), clean DSM + nDSM, Save GeoTIFF; CSF settings only shown for CSF; the raster's own cell size by default. `qDsmToDtm/CMakeLists.txt` compiles ccRasterIO too.
+
+**Checked:** raster reader vs rasterio (14 files); the six truth sets end to end; Kuching; phrases (10, `rt/dsm/phr79.py`); suite small sets + phrases vs u78. `qDsmToDtm.cpp` and `qAniqAI.cpp` syntax-checked (not in the harness).
+**Files:** `qAniqAI_update79.zip` / `install_update79.cmd` (pack79.py; new files ccRasterIO.h/.cpp in the checks); picture `AI_u79_dsm_to_dtm.png`.
+
+### Update 80 — the CloudMapper tutorial result on any LAS / LAZ (the user's PostTerra CloudMapper screenshot)
+
+The screenshot: CSF on the raw cloud (ground points / off-ground points), DTM_1m and DTM_5m, CSF again on the off-ground points ("off-ground points…_csf"), shown as the low points in blue and the rest coloured by Coord. Z (blue > green > yellow > red) in an iso view on a light grey to black background.
+
+**`ground_vegetation`** (also `ground_and_vegetation`, `vegetation_by_height`, `csf_workflow`, `tutorial_workflow`; `opGroundVegetation`, on the first selected cloud):
+1. ground / off-ground: the file's class 2 when it has ≥ 500 points and ≥ 2 % (7 / 18 noise left out of both), else `csfGround` (cloth 2 m at ≥ 100 pts/m², else 1 m; threshold 0.5; rigidness 2; raised parts taken out as in dsm_to_dtm); `source: "csf"` forces CSF;
+2. `DTM_1m` and `DTM_5m` (`cell_sizes` changes them) by `buildDtmGrid` (despike, 30 m fill, surface), each a level with the point-per-cell cloud + surface and the usual `LCM.dtm*` metadata, hidden;
+3. `CSF::Apply` on the off-ground points (cloth `second_cloth_resolution` 2 m, `second_class_threshold` 0.5) → group "off-ground points_csf": "ground points" RGB (0,0,220), "off-ground points" with SF "Coord. Z" (global Z) on the default scale, point size 2 both; the colours spread over 0.5–99.5 % of the values (saturation) so a bird or a wire doesn't squeeze the trees into one colour; `colour_by: "height_above_ground"` uses the height above DTM_1m instead (sloping ground); `colour_bar` shows the scale. (CSF's partialClone copies the hidden state of its source - both clones are enabled explicitly.)
+4. the source cloud hidden, iso view, zoom fit, background (235,235,235) → black (`tutorial_background: false` keeps it; "background default" puts the Leica red back), the vegetation cloud selected; report with the counts, DTM sizes and ranges and the vegetation's height above ground (99.5 % and mean, sampled ≤ 200k).
+Phrases (`localGroundVegetationAction`, first after the sections in the chain): "do it like the tutorial", "like this picture / screenshot", "same as the screenshot", "ground and vegetation", "separate ground and trees and colour it by height", "vegetation coloured by height (above ground)", "csf twice", "cloudmapper workflow"; "keep my background", "height above ground / agl / tree height" set the options. Not taken: "colour by height", "classify ground and vegetation", "remove the trees…", outlines / sections / contours / volume, and a "like the video / picture" that names another job (dsm, dtm, pci, raster, tif, filter, mesh, model, building…) - "dsm to dtm like the video" stays dsm_to_dtm. Welcome list and the build line mention it.
+**Checked:** MixedConifer (class 2 and CSF), Megaplot, Autzen trees (2.25 M, 4 s), House, Kuching (22.5 M points, 7.5 s) with GL shots; phrases 13/13 (`rt/gv/phr80.py`); suite (small sets + phrases) identical to u79 (430 tests).
+**Files:** `qAniqAI_update80.zip` / `install_update80.cmd` (pack80.py), picture `AI_u80_ground_vegetation.png`; tests `rt/gv/gv80.py`, `phr80.py`, `pic80.py`.
+
+### Update 81 — the CloudMapper video look (the user's three screenshots of youtube.com/watch?v=UOu3VWebg20)
+
+The video page itself could not be read (YouTube refused the fetch); built from the three screenshots: (1) the 1 m DTM point grid "ground points.raster(1).segmented" coloured by height, green low > yellow > orange/red high, no blue; (2) "off-ground points" of the second CSF coloured by height standing on that grid shown in dark points ("ground points" of the second CSF unticked); (3) the grid alone in dark points. Perspective view, background white (≈251 at the top) fading to black. Tree: CM_Merge…bin > ground points.raster(5), DTM_5m, DTM_1m…, off-ground points…, "off-ground points.segmented.clone_csf" > off-ground points, ground points, ground points.raster(1).segmented.
+
+**`ground_vegetation` now** (same steps as 80, then):
+- the finest DTM (1 m) cloned as **"ground points.raster(1)"** into "off-ground points_csf" (order off-ground points, ground points, raster - as in the video): SF "Coord. Z" (global) on the new **"Green>Yellow>Red (CloudMapper tutorial)"** scale (`tutorialHeightScale`, 0 green, 0.5 yellow, 1 red) and RGB (25,25,25) for the dark look; point size 2;
+- the vegetation's height field uses the same scale (`addHeightColours`: replaces a field of the same name, 0.5–99.5 % saturation);
+- `show` (string): `trees` (default, picture 2), `dtm` (picture 1), `dtm_plain` (picture 3), `low` (update 80's look: trees + blue low points, no grid), `all`; `applyGroundVegetationLook` sets which clouds are enabled and SF vs RGB on the grid; `display: false` skips the view change;
+- display: `projection` perspective (default), iso, zoom fit, then `backOffPerspective` steps the camera back 0.35 × the cloud's diagonal (zoom-to-fit in perspective lets the near corner run off the bottom); background (255,255,255) → black (`tutorial_background: false` keeps it).
+**`ground_vegetation_view`** (`tutorial_view`, `show_ground_vegetation`; `opGroundVegetationView`): the newest "… - ground and vegetation" group in the tree (`newestGroundVegetation`), `show` as above, `zoom: true` zooms to fit. Phrases (`localGroundVegetationViewAction`, only when such a result exists, right after `localGroundVegetationAction`): start with show / display / view / see / switch to / colour / change, no job words (make, save, remove, classify, contours, section, volume, outlines, class N…): blue / low points → low; everything → all; trees / vegetation / canopy / off-ground → trees; dtm / dem / ground grid / terrain / raster / ground + black / dark / plain / no colour → dtm_plain; else dtm. Welcome list: "*do it like the tutorial* … then *show the dtm coloured by height*".
+**Checked:** Topography (hilly, 286 m, CSF), MixedConifer, Megaplot, Autzen trees, Kuching (22.5 M, 8 s): the five views each (`rt/gv/gv81.py`); phrases 22/22 (`rt/gv/phr81.py`; "show me the classes" shows a stale DISPATCHED line - no dispatch, the no-key answer); suite (small sets + phrases) identical to u80 (430 tests).
+**Files:** `qAniqAI_update81.zip` / `install_update81.cmd` (pack81.py), picture `AI_u81_video_look.png`. `rt/full/rebuild.sh` now falls back to `make -j1` (two big files at once ran out of memory).
+
+### Update 82 — the prompt "separate ground and trees", and DSM to DTM tried on kch_cbd_2.las
+
+**Prompt** ("why type do it like tutorial, the user won't understand"): the main request for `ground_vegetation` is now **"separate ground and trees"**. `localGroundVegetationAction` also takes "separate / split / extract / divide (seperate) … ground … trees / vegetation" either way round, "ground and trees", "trees and the ground"; "do it like the tutorial" and the others still work. Not taken: anything with save / export ("separate ground and trees and save as laz" goes on as before), classify, remove the trees…; "separate the ground", "split ground and off-ground", "run csf" stay the CSF ground filter. Welcome list, report ("To do it again on another cloud: … separate ground and trees"), view-switch errors, model docs and examples changed. Phrases 33/33 (`rt/gv/phr82.py`; the "show me the classes" line is the known stale DISPATCHED, no dispatch).
+
+**DSM to DTM on the user's kch_cbd_2.las** (staged from C:\Users\User\Downloads; identical to kch_cbd_1.las, md5 of the ends equal; 10,852,516 points, drone photogrammetry with RGB, no classes, Kuching CBD east of kch_cbd.1; converted to `sample/kch2/` f32/rgb, base 426000/171000; test `rt/kch2/run_dtm.py <tag> [ask]`, `look.py` (DSM / DTM / taken out hillshades), `bumps.py` (where the DTM stands out of a 9×9 median)): CSF default 3.4 s, buildings and trees out, 26 % of the area. The DSM-filter method (update 79) on this cloud left square platforms - CSF stays the default for point clouds. Left in the DTM: a 5 m deep "basement" under a glass-roofed building (the cone in the hillshade) and dishes 2-3 m deep under other roofs: ghost surfaces the photogrammetry matched through glass / under roofs (profiles: curved sheets floating 2-5 m under the pavement).
+**Fix** (`removeCoveredHollows`, in `buildDtmGrid`'s pit step, only for photogrammetry - no intensity - dense scans, where the reflection pits do not run): a cell is covered when the cloud's highest point there is ≥ 2.5 m over its ground; a covered cell more than 2 m under the median of the open (uncovered) ground cells within 7 m is deep; deep cells joined 8-ways, up to 2 × blob_area (300 m²), are taken out and filled like holes. Ground seen under eaves or trees is level with the ground round it and stays. kch_cbd_2: 342 pit cells, the DTM's lowest 32.75 → 34.91 m, the cone and the dishes gone; kch_cbd.1 (22.5 M): 797 cells, the dark pits at the centre-right gone (4,871 cells changed > 10 cm, by +6.6 to −1.9 m). The six classified lidar truth sets (`fix/dtm_truth.py`): identical to u81 (not dense enough / the rule never fires). First try (a closing reference, like the other blob rules) missed it: the hollow touches the empty inside of the building, so the closing came out as low as the hollow; then a patch-of-covered-cells version: the patch ran 722 cells over the ground under the eaves (median at ground level).
+**Checked:** suite (small sets + phrases) vs u81: identical (430 tests; one "about 0.02 / 0.025 m" hint follows the free memory); phrases; truth sets; kch1/kch2 before/after pictures.
+**Files:** `qAniqAI_update82.zip` / `install_update82.cmd` (pack82.py); picture `AI_u82_prompt_and_kch2_dtm.png`. `rt/full/rebuild.sh` falls back to `make -j1`.
+**Next (update 83):** outlines with every corner and the columns / poles in front of the buildings (the user: "only the in front of the building, like the main pole for the building, not inside"). Started: `rt/ol/columns_block.cpp` (`BuildingOutlines::FindColumns`), header block `rt/ol/columns_header.txt`, standalone driver `rt/ol/drv/coldrv.cpp` (`-DCOLUMNS_DEBUG` prints each rejected candidate and why), plot `rt/ol/plot_layout.py` (COLS=1 COLS_FILE=…), Layout points cached `sample/layout_xyz.npy` (+ `layout_above.npy`), `rt/ol/drv/layout_xyh.f32`.
+
+### Update 83 — columns / poles in front of the buildings; handover for Claude Code
+
+The user: "for the outline can you improve and make it outline every corner includes poles for the building, or if can't detect it's fine but try first"; then "for pole only the in front of the building like main pole for the building not the inside building"; then "give me handover also, I want to use code chat so it can do better".
+
+**Columns** (`BuildingOutlines::FindColumns` in ccBuildingOutlines.cpp/.h; step 8d of `opBuildingOutlines`): points near each building's outline (cells 2.5 m inside to 1 m outside; height above the DTM, else the base; green left out) on a 5 cm grid, 10 slices 0.3-2.8 m; standing cells (≥ 8 slices with points in the 3x3 neighbourhood, the bottom two and top two among them); parts 0.2-1.2 m, centre ≤ 1.5 m inside the top outline or ≤ 0.6 m outside, not behind ground-floor walls that stand back; alone (≤ 8 % standing in the ring 0.35-0.9 m round it); straight (slice centres within max(0.15, 0.35 × size)); something above (≥ 5 points in the 3 m over the band). Round → 16-point circle ("pole N (Ø d m)"), else a rectangle squared to the nearest outline edge ≥ 3 m ("column N (w x d m)"); one face seen → drawn square towards the building. Orange polylines at ground level in "Building N columns in front (k)"; `OutlineRecord::columns` → DXF layer BUILDINGS_COLUMNS (colour 30), GeoJSON features kind "column", `<name>_columns.shp`, CSV `columns` count; report line "Columns: ...". `COLUMNS_DEBUG` (compile-time) prints each rejected candidate and why. Standalone driver `rt/ol/drv/coldrv.cpp` (also shipped as qAniqAI/docs/dev/coldrv.cpp).
+Default **on for street scans** (`fromStreet`), **off from the air** (kch_cbd_2 drone: 155 "columns", mostly lamp posts / bollards / people on paving; Kuching 170; BUILDING_ROOF_3D 27). Phrases: "with the columns / poles / pillars" → on, "without the columns" → off; "columns / pillars / piers" now count as building words for the outline matcher ("outline every corner including the pillars").
+Sample-Layout (street): 56 columns - the north building's walkway row (~5.8 m spacing) and west row, the south shophouse row's five-foot-way columns at the party walls (11, ~6.1 m), a few posts. Airborne sets (House, Zurich, IGN): none.
+**"Every corner": not done** - analysis in HANDOVER.md (minJog = max(3 cells, 2 m), regularize on a 1 m grid, rectangle fallback; 6e/6f move edges but add no corners) with a plan and how to measure (the 16 reference outlines inside Sample-Layout.bin).
+**Handover for Claude Code:** `qAniqAI/CLAUDE.md` (paths, build commands, code map, how to add an operation, conventions/traps, testing, privacy), `qAniqAI/HANDOVER.md` (state, update 83 details, next jobs, how the user works), `qAniqAI/docs/HISTORY.md` (this whole log), `qAniqAI/docs/dev/coldrv.cpp`. All copied into the plugin folder by the installer.
+**Checked:** suite (small sets + phrases) identical to u82 (430 tests); DXF (ezdxf audit 0 errors; 56 entities on BUILDINGS_COLUMNS), GeoJSON (56 column features), SHP + <name>_columns.shp, CSV columns count on Sample-Layout; phrases ("with the poles", "without the columns", "outline every corner including the pillars and save as dxf").
+**Files:** `qAniqAI_update83.zip` / `install_update83.cmd` (pack83.py), `CLAUDE.md`, `HANDOVER.md` also sent on their own; picture `AI_u83_columns.png`.
+
+### Update 84 — split a building into levels (like the user's "office_split" picture)
+
+The user sent a side view of "building 2" cut into coloured levels ("building 2 - level 1 (floor at -0.35)", "level 2 (floor at 3.70)", "level 3 (floor at 7.05)", from an "office_split" folder) and asked: "i want the outline can be divided like this, idk about this image but can you do it?".
+
+**New operation `split_levels`** (`opSplitLevels`, end of ccAniqAIDlg.cpp, helpers in the anonymous namespace just above it): 
+- **Floors** (`findLevelFloors`): `LevelFinder` (SurveyTools) horizontal surfaces of 10 m² or more; a floor needs points 0.3-1.8 m above it (a storey on it) - counts above/below from a 5 cm histogram; a surface with little above (< 0.2 × below) after the first floor is the roof; floors closer than `min_storey` (2.2 m) are skipped; a top "level" with less than `min_storey` of headroom under the roof (or the top) is a roof deck, not a level. No floors inside (≤ 1) and taller than 1.6 storeys → storeys of `storey` (3.3 m) from the ground up, marked "estimated".
+- **Pieces**: the selected cloud(s); with a "<cloud> - Building outlines" group: building by building along the outlines (owner grid 0.5 m, 1 m round each outline); **without outlines, `findBuildingsByStoreys`**: the 0.5 m cells where something stands ≥ 1 m tall between the first upper floor + 0.3 m and the roof + 1 m (walls, corridors - not the overhead wires, which are thin), closed by one cell, 8-connected groups, courtyards filled; a building is a group of ≥ 100 m² with its courtyards (tree crowns stay smaller); numbered from the largest; each point to the building it is in or within 1 m of; the rest in a hidden "<cloud> - around the buildings" cloud. Used only with 2+ buildings found and real floors (not estimated); else the whole cloud is one piece.
+- **Each level**: the points from its floor (−5 cm) up to the next floor → cloud "<piece> - level k (floor at Z)" (global Z, 2 decimals), temp colour tab10 (blue, orange, green, red...; the real colours stay in the points); outline traced at its floor (points floor+0.3 to +2.5 m, 0.25 m grid, `BuildingOutlines::Extract` with closeCells 2, rooms not holes, min 8 m², right angles) as a child polyline "level k outline (floor at Z m)", DXF layer `LEVEL_k`. The ground level's outline is kept within 1 m of the level-2 outline (`ringMask`), else the building's outline, else where there are points above (`upperFootprint`, 0.75 m) - at street level the scan has cars, fences and the neighbours.
+- Tree: "<cloud> - levels" > "<piece> (n levels[, estimated])" > level clouds; originals hidden; front view.
+- `save_as` las/laz/bin/e57/ply...: a folder chosen once (`getExistingDirectory`, or the batch folder) → "<cloud>_split" with each level file and "<piece> - levels side view.png" (`writeLevelsSideView`: 1600×720 plot along the building's main direction, axes in metres, legend - the user's picture).
+- Keys: `storey` (3.3), `min_storey` (2.2), `buildings: [2]` / `building: 2`, `per_building` (true), `save_as`.
+- Phrases (`localSplitLevelsAction`, before the ground/vegetation recogniser): split / divide / separate / cut ... levels / floors / storeys; by / per / each / every level / floor; outline of each level; "storey height 3.5 m"; "building 2"; "and save as las". Not taken: floor plan(s), rooms, dtm, ground, contours, tiles, volume, sections, "by height".
+
+**Measured on the user's office scan (Office_TSS, 27.4 M points):** 2 buildings found by their upper storeys (the overhead wires joined everything until the ≥ 1 m standing test); building 1 (the long block): floors 0.17 / 3.67 / 6.92 m, roof 10.22; building 2 (the user's "building 2"): −0.13 / 3.67 / 6.42 m, roof 9.77 (the user's picture had −0.35 / 3.70 / 7.05; the floor surface of level 3 is at 6.35-6.45 in the points, nothing at 7.05). The crop of building 2 alone: −0.33 / 3.67 / 6.42. The level outlines follow the facades; the ground floor sits back under the corridors of building 1. 
+**Note:** "building outlines" on this scan is still poor (the tree test takes 3.5 M points, the "from above" gate; 2 buildings of 233 + 19 m²) - `split_levels` therefore does not need them.
+**Checked:** suite identical to u83 (430 tests); phrases (21: the split phrases, floor plan / tiles / "by height" / ground and trees / building outlines / dtm stay where they were); House (airborne, no floors inside): estimated storeys; the 2 saved LAS sets reopen.
+**Files:** `qAniqAI_update84.zip` / `install_update84.cmd` (pack84.py), picture `AI_u84_split_levels.png`; CLAUDE.md / HANDOVER.md updated.
+
+### Update 85 — building outlines find the floors; the "street or air" test fixed for terrestrial scans (Claude Code)
+
+The user: "i want you improve my AI and i want my outline can detect floors too" (with the "office_split" side view of
+building 2 cut into levels at -0.35 / 3.70 / 7.05). First update made in Claude Code directly on `C:\cc-git\CloudCompare`
+(no zip / install script).
+
+**Test harness on this PC** (`docs/dev/harness/`, see CLAUDE.md "Testing"): a console program that loads the plugin DLL
+as built, gives it a stand-in main window and runs actions or typed requests on a scan offscreen, printing the reports
+and the DB tree. `cmake -DQANIQAI_HARNESS=ON build` (option in the plugin's CMakeLists, off by default), target
+`QANIQAI_HARNESS`, run through `run_harness.cmd`. "building outlines" on the 27 M office scan: 5-9 s.
+
+**The office scan (Office_TSS.bin = "car test result.laz.segmented", classified, class 6 = 19.4 M points) was outlined
+badly**: the long block 518 m² with a 14 m wide "courtyard" cut out of it, the east block 191 m² (half of it). The scan
+is terrestrial, from outside only (walls, and the ceilings seen through the windows); the insides were never seen.
+- **"Street or air" gate** (`opBuildingOutlines` step 4): it measured only the unseen holes within 3 m of scanned cells on
+  both sides (3.5 % here, < 10 %), so a building wider than 6 m scanned from outside counted as "from the air" (no walls-only
+  fill, no wall fitting, no columns). Two more ways to be "from the ground":
+  1. `BuildingOutlines::UnseenInsides` (new, plain C++): areas closed in all round by scanned cells (on the 1-4 m gate grid,
+     cores eroded by a cell so a door does not open them), ≥ 25 m², ≥ 60 % of their border standing ≥ 2.5 m above the
+     lowest point within 5 m. Street when they total ≥ 100 m² and ≥ 0.1 of the tall area. Measured (Python replica on 19
+     scans): office 0.29, Sample-Layout 0.16, TSS 0.14; every drone / airborne scan 0.00-0.01 (fp61 236 m² of 23,742).
+  2. ≥ 5 % holes and ≥ 5,000 points a m²: the TSS indoor/outdoor scan (66,000 / m², 6.8 % holes) had become "from above"
+     since the gate came in - its walls taken for trees, 2 "buildings" of 128 m² drawn round the parked cars (update 56 had
+     found the block). From above: 0-1.3 % holes (5.5 % on cut-down drone scans) and ≤ ~2,000 points a m².
+  The report has a new line "Scanned from: above / the street (n % holes) / the ground (the insides of n buildings, A m²,
+  were never seen)".
+- **Classified scans from the ground get a ground model** (from class 2, after the gate) so step 6e fits the outlines to
+  the facades: before, with class 6 there was no DTM and no wall fitting - the long block was outlined round its walkway
+  canopy's posts, 2 m outside the facade.
+- Result: long block 1,138 m² (8 corners), east block 460 m² (chamfered corners as built), the stair tower joined to the
+  block; the 30 m tall class-6 object and a hut stay as they were.
+
+**Floors in the building outlines** (step 8e, buildings mode, `floors` default true; `storey` 3.3, `min_storey` 2.2,
+`level_clouds` true):
+- From the ground (`fromStreet`) or when asked (`"floors": true`): each building's points (within its outline + 1 m,
+  `pointsOfRings`), `findLevelFloors` (the split-levels floor finder). Storeys above the last floor seen up to the roof
+  (else the eaves) are added at the median spacing seen, marked "estimated" (a street scan sees the walkway ceiling but
+  not the floors above).
+- Each level's outline: the building's outline with each wall moved onto that level's own walls (`SnapToWalls`; ground
+  floor as the bottom outline: 0.2 m out / 4.5 m in, outermost; upper floors 1.5 m out / 3 m in, outermost - an open
+  corridor's railing counts), else the building's outline. Drawn at the floor height in the level colours, DXF layers
+  `BUILDINGS_LEVEL_n`; under the building as "Building N floors (k levels)" with the level clouds "Building N - level k
+  (floor at Z)" (blue, orange, green...; up to 30 M points in all, then a note). The scan is hidden under the level clouds
+  (outside batches).
+- From the air: storeys estimated from base to eaves / 3.3 m (no clouds, no level outlines).
+- Records: `storeys`, `floorsSeen`, `floors` (Z), `levelRings`, `floorArea` (gross: the level outlines added up; estimated:
+  storeys x footprint). DXF level layers + "B3 (12.1 m, 3 storeys)" labels; SHP fields STOREYS, FLOOR_SEEN, FLOOR_M2 (when
+  any); GeoJSON `storeys`, `floors_seen`, `floor_levels`, `floor_area_m2` + a feature per level (`kind: "level"`); CSV
+  columns storeys, floors_seen, floor_levels (`;`), floor_area_m2. Report lines "Floors:" (per building) and "Storeys:".
+- Phrases: "building outlines with the floors / levels / storeys" → `floors: true`; "without the floors" → false; SYSTEM_PROMPT
+  and BUILTIN_TEACHING (3 lines) document it; welcome list and info.json mention it.
+
+**Floor finder** (`findLevelFloors`, shared with split_levels; `LevelFinder::surfaces` new - `finish` unchanged for the
+floor plans): a scan from the ground sees a slab from below; a weaker surface (≥ 2 m², ≥ 8 % of the level's) 0.25-0.65 m
+over a level that is not the lowest and not already the upper of a pair is the floor on that slab. Office east block
+("building 2" of the user's picture): -0.13 / 3.67 / 6.42 → 0.02 / 3.67 / **6.87** (user: -0.35 / 3.70 / 7.05); long
+block 0.17 / 3.67 / 6.92 (roof 10.22). split_levels gets the same floors. Helpers moved up next to the outlines
+(`levelsOf` shared; a crash for a one-level building in split_levels after the refactor was caught by the harness).
+
+**Measured** (harness, `building outlines` on 19 scans, installed u84 DLL vs this build): every drone / airborne scan
+(kch_cbd.1, kch_cbd_2, BUILDING_ROOF_3D, 6.1.a, Autzen, Madison, IGN x2, Zurich, Toronto, House, rural, sample tile,
+forests, hilly) has the same buildings and areas, plus the estimated storeys line; Sample-Layout same buildings, floors
+found in 3 (e.g. -0.61 / 2.94 / 5.59, roof 9.09; one block has a 1.90 m level that may be a ledge - street-scan floors are
+less sure, the report says to check them); office as above; TSS "street" again: the block 423 m² + a 101 m² strip.
+**Not done / open:** TSS's north strip takes in the parked cars (an outline tracing issue: with `split_by_height` false
+the block fails the square test - it was one 512 m² building in update 56); "every corner" (see HANDOVER).

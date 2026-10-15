@@ -54,4 +54,11 @@ if( PLUGIN_STANDARD_QANIQAI )
 	# The assistant talks to an HTTP API, so it needs Qt's network module.
 	find_package( Qt6 COMPONENTS Network REQUIRED )
 	target_link_libraries( ${PROJECT_NAME} Qt6::Network )
+
+	# A console test harness (docs/dev/harness): runs the assistant's operations on a scan without the
+	# application's window. Off by default: cmake -DQANIQAI_HARNESS=ON build, target QANIQAI_HARNESS.
+	option( QANIQAI_HARNESS "Build the qAniqAI test harness (docs/dev/harness)" OFF )
+	if( QANIQAI_HARNESS )
+		include( ${CMAKE_CURRENT_LIST_DIR}/docs/dev/harness/harness.cmake )
+	endif()
 endif()

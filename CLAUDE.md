@@ -19,6 +19,9 @@ More notes:
   `qTreeIso` (also `include/knncpp.h`: `#include <cassert>` so it compiles with MSVC), `qVoxFall`. Running
   `git submodule update` puts them back on upstream commits (detached) - `git -C <submodule> switch leica` returns.
 - Line endings: `core.autocrlf=true`; the warnings about LF -> CRLF are harmless.
+- An `install_updateNN.cmd` made in a Claude chat copies its whole zip over `plugins/core/Standard/qAniqAI` (sources,
+  CMakeLists, docs, CLAUDE.md), so one made from older sources silently undoes later work. Check `git status` at the
+  start of a session; commit what is there before changing anything, so it can always be recovered.
 
 ## Paths on this PC
 

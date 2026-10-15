@@ -119,9 +119,22 @@ namespace SurveyTools
 
 	std::vector<FloorLevel> LevelFinder::finish( double minArea )
 	{
+		if ( minArea < 0.0 ) minArea = 30.0 * m_unit * m_unit;
+		const std::vector<FloorLevel> peaks = surfaces( minArea );
+		// a slab: the ceiling under it and the floor on it lie less than a metre apart - the floor counts
+		std::vector<FloorLevel> levels;
+		for ( size_t k = 0; k < peaks.size(); ++k )
+		{
+			if ( k + 1 < peaks.size() && peaks[k + 1].z - peaks[k].z < 1.0 * m_unit ) continue;
+			levels.push_back( peaks[k] );
+		}
+		return levels;
+	}
+
+	std::vector<FloorLevel> LevelFinder::surfaces( double minArea )
+	{
 		std::vector<FloorLevel> levels;
 		if ( m_keys.empty() ) return levels;
-		if ( minArea < 0.0 ) minArea = 30.0 * m_unit * m_unit;
 		std::sort( m_keys.begin(), m_keys.end() );
 		// columns with a thin horizontal surface at each height
 		std::vector<double> horizontal( static_cast<size_t>( m_bins ), 0.0 );
@@ -185,13 +198,11 @@ namespace SurveyTools
 			if ( area < minArea || s[b] < 1.8 * base ) continue;
 			peaks.push_back( { m_minZ + ( b + 0.5 ) * m_bin, area } );
 		}
-		// a slab: the ceiling under it and the floor on it lie less than a metre apart - the floor counts
-		for ( size_t k = 0; k < peaks.size(); ++k )
+		for ( const auto& peak : peaks )
 		{
-			if ( k + 1 < peaks.size() && peaks[k + 1].first - peaks[k].first < 1.0 * m_unit ) continue;
 			FloorLevel level;
-			level.z    = peaks[k].first;
-			level.area = peaks[k].second;
+			level.z    = peak.first;
+			level.area = peak.second;
 			levels.push_back( level );
 		}
 		return levels;

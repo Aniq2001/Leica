@@ -1,0 +1,458 @@
+// qAniqAI test harness: runs the assistant's operations on a scan without the application's window.
+//
+// It loads the plugin DLL (QANIQAI_PLUGIN.dll, as built), gives it a stand-in for the main window (a DB tree,
+// a selection and a console - no 3D view), opens files with CloudCompare's own readers and runs operations
+// (JSON actions, as the assistant runs them) or typed requests (through the phrase recognisers, as if typed in
+// the panel) on them, printing each report. Message boxes and file dialogs are answered "Cancel" (and printed).
+// Built only with -DQANIQAI_HARNESS=ON (target QANIQAI_HARNESS); run it through run_harness.cmd, which sets the
+// paths. Commands run in the order given:
+//
+//   --dll <dll>               the plugin to test (default: the build's Release\QANIQAI_PLUGIN.dll, see run_harness.cmd;
+//                             not "--plugin": Qt takes that one for itself)
+//   --io <dir>                load the file plugins (LAS, E57...) from this folder
+//   --open <file>             open a file; its first cloud is selected
+//   --select <text>           select the first cloud (or entity) whose name contains <text>
+//   --run <json | @file>      run an action, e.g. --run "{\"operation\":\"building_outlines\",\"mode\":\"buildings\"}"
+//   --prompt <text>           type a request in the panel and press Send (local phrase recognisers; no Gemini key here)
+//   --tree [file]             print the DB tree (with polyline vertices, global coordinates, when written to a file)
+//   --clouds <dir> <text>     write each cloud whose name contains <text> as <dir>\<n>.f32 (x y z float, global
+//                             minus the first point's rounded coordinates) with names.txt
+//   --every <n>               (before --clouds) write only every n-th point
+//   --gui                     use the normal window system (default: offscreen)
+
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPluginLoader>
+#include <QTextBrowser>
+#include <QTextStream>
+#include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <vector>
+
+#include <FileIOFilter.h>
+#include <ccColorScalesManager.h>
+#include <ccHObject.h>
+#include <ccIOPluginInterface.h>
+#include <ccMainAppInterface.h>
+#include <ccPointCloud.h>
+#include <ccPolyline.h>
+#include <ccStdPluginInterface.h>
+
+static void say( const QString& text )
+{
+	fputs( text.toUtf8().constData(), stdout );
+	fputc( '\n', stdout );
+	fflush( stdout );
+}
+
+//! The stand-in for the main window
+class HarnessApp : public ccMainAppInterface
+{
+public:
+	ccHObject*            root = new ccHObject( "DB Tree" );
+	ccHObject::Container  selected;
+	QStringList           reports; //!< what the assistant reported ("[Gemini AI] ..." console lines)
+
+	QMainWindow*                getMainWindow() override { return nullptr; }
+	ccGLWindowInterface*        getActiveGLWindow() override { return nullptr; }
+	ccUniqueIDGenerator::Shared getUniqueIDGenerator() override { return ccObject::GetUniqueIDGenerator(); }
+	ccColorScalesManager*       getColorScalesManager() override { return ccColorScalesManager::GetUniqueInstance(); }
+
+	ccHObject* loadFile( QString filename, bool ) override
+	{
+		FileIOFilter::LoadParameters params;
+		params.alwaysDisplayLoadDialog = false;
+		params.shiftHandlingMode       = ccGlobalShiftManager::NO_DIALOG_AUTO_SHIFT;
+		params.parentWidget            = nullptr;
+		CC_FILE_ERROR result = CC_FERR_NO_ERROR;
+		ccHObject* loaded = FileIOFilter::LoadFromFile( filename, params, result );
+		if ( !loaded ) say( QStringLiteral( "LOAD FAILED (%1): %2" ).arg( static_cast<int>( result ) ).arg( filename ) );
+		return loaded;
+	}
+	void addToDB( ccHObject* obj, bool, bool, bool, bool ) override
+	{
+		if ( obj && !obj->getParent() ) root->addChild( obj );
+	}
+	void removeFromDB( ccHObject* obj, bool autoDelete ) override
+	{
+		if ( !obj ) return;
+		setSelectedInDB( obj, false );
+		ccHObject* parent = obj->getParent();
+		if ( autoDelete )
+		{
+			if ( parent ) parent->removeChild( obj );
+			else delete obj;
+		}
+		else if ( parent )
+		{
+			parent->detachChild( obj );
+		}
+	}
+	ccHObjectContext removeObjectTemporarilyFromDBTree( ccHObject* obj ) override
+	{
+		ccHObjectContext context;
+		if ( !obj ) return context;
+		context.parent = obj->getParent();
+		if ( context.parent )
+		{
+			context.parentFlags = context.parent->getDependencyFlagsWith( obj );
+			context.childFlags  = obj->getDependencyFlagsWith( context.parent );
+			context.parent->removeDependencyWith( obj );
+			obj->removeDependencyWith( context.parent );
+			context.parent->detachChild( obj );
+		}
+		return context;
+	}
+	void putObjectBackIntoDBTree( ccHObject* obj, const ccHObjectContext& context ) override
+	{
+		if ( !obj ) return;
+		if ( context.parent )
+		{
+			context.parent->addChild( obj, context.parentFlags );
+			obj->addDependency( context.parent, context.childFlags );
+		}
+		else
+		{
+			root->addChild( obj );
+		}
+	}
+	void setSelectedInDB( ccHObject* obj, bool select ) override
+	{
+		if ( !obj ) return;
+		auto it = std::find( selected.begin(), selected.end(), obj );
+		if ( select && it == selected.end() ) selected.push_back( obj );
+		if ( !select && it != selected.end() ) selected.erase( it );
+		obj->setSelected( select );
+	}
+	const ccHObject::Container& getSelectedEntities() const override { return selected; }
+	void dispToConsole( QString message, ConsoleMessageLevel level ) override
+	{
+		if ( message.startsWith( "[Gemini AI] " ) )
+		{
+			reports << message.mid( 12 ).replace( " | ", "\n" );
+			return;
+		}
+		say( QStringLiteral( "%1%2" ).arg( level == ERR_CONSOLE_MESSAGE ? "CONSOLE ERROR: " : level == WRN_CONSOLE_MESSAGE ? "CONSOLE WARNING: " : "CONSOLE: " ).arg( message ) );
+	}
+	ccHObject* dbRootObject() override { return root; }
+	void redrawAll( bool ) override {}
+	void refreshAll( bool ) override {}
+	void enableAll() override {}
+	void disableAll() override {}
+	void disableAllBut( ccGLWindowInterface* ) override {}
+	void updateUI() override {}
+	void freezeUI( bool ) override {}
+	void setView( CC_VIEW_ORIENTATION ) override {}
+	void toggleActiveWindowCenteredPerspective() override {}
+	void toggleActiveWindowCustomLight() override {}
+	void toggleActiveWindowSunLight() override {}
+	void toggleActiveWindowViewerBasedPerspective() override {}
+	void zoomOnSelectedEntities() override {}
+	void setGlobalZoom() override {}
+	void increasePointSize() override {}
+	void decreasePointSize() override {}
+};
+
+//! The DB tree as text: one line per entity (type, name, size, hidden), polylines with their vertices when 'vertices'
+static void dumpTree( ccHObject* obj, int depth, QTextStream& out, bool vertices )
+{
+	QString line = QString( depth * 2, ' ' );
+	if ( obj->isA( CC_TYPES::POINT_CLOUD ) )
+		line += QStringLiteral( "[cloud %1] " ).arg( static_cast<ccPointCloud*>( obj )->size() );
+	else if ( obj->isA( CC_TYPES::POLY_LINE ) )
+		line += QStringLiteral( "[polyline %1%2] " ).arg( static_cast<ccPolyline*>( obj )->size() ).arg( static_cast<ccPolyline*>( obj )->isClosed() ? " closed" : "" );
+	else if ( obj->isKindOf( CC_TYPES::MESH ) )
+		line += QStringLiteral( "[mesh] " );
+	else
+		line += QStringLiteral( "[%1] " ).arg( obj->getClassID() == CC_TYPES::HIERARCHY_OBJECT ? QStringLiteral( "group" ) : QString::number( static_cast<qulonglong>( obj->getClassID() ) ) );
+	line += obj->getName();
+	if ( !obj->isEnabled() ) line += QStringLiteral( "  (hidden)" );
+	if ( obj->isA( CC_TYPES::POLY_LINE ) )
+	{
+		const QVariant layer = obj->getMetaData( "dxf_layer" );
+		if ( layer.isValid() ) line += QStringLiteral( "  {layer %1}" ).arg( layer.toString() );
+	}
+	out << line << "\n";
+	if ( vertices && obj->isA( CC_TYPES::POLY_LINE ) )
+	{
+		ccPolyline* poly = static_cast<ccPolyline*>( obj );
+		QStringList pts;
+		for ( unsigned i = 0; i < poly->size(); ++i )
+		{
+			const CCVector3* P = poly->getPoint( i );
+			const CCVector3d G = poly->toGlobal3d( CCVector3d( P->x, P->y, P->z ) );
+			pts << QStringLiteral( "%1 %2 %3" ).arg( G.x, 0, 'f', 3 ).arg( G.y, 0, 'f', 3 ).arg( G.z, 0, 'f', 3 );
+		}
+		out << QString( depth * 2 + 2, ' ' ) << "V " << pts.join( ", " ) << "\n";
+	}
+	for ( unsigned c = 0; c < obj->getChildrenNumber(); ++c ) dumpTree( obj->getChild( c ), depth + 1, out, vertices );
+}
+
+static ccHObject* findByName( ccHObject* root, const QString& text, bool cloudsOnly )
+{
+	ccHObject* found = nullptr;
+	std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+	{
+		if ( found ) return;
+		if ( o != root && o->getName().contains( text, Qt::CaseInsensitive ) && ( !cloudsOnly || o->isA( CC_TYPES::POINT_CLOUD ) ) ) { found = o; return; }
+		for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) walk( o->getChild( c ) );
+	};
+	walk( root );
+	return found;
+}
+
+int main( int argc, char** argv )
+{
+	bool gui = false;
+	for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--gui" ) gui = true;
+	if ( !gui && qEnvironmentVariableIsEmpty( "QT_QPA_PLATFORM" ) ) qputenv( "QT_QPA_PLATFORM", "offscreen" );
+	QApplication app( argc, argv );
+	QCoreApplication::setOrganizationName( "LCM harness" ); // its own settings: no Gemini key, nothing of the user's
+	QCoreApplication::setApplicationName( "qAniqAI harness" );
+	setvbuf( stdout, nullptr, _IOFBF, 1 << 16 );
+
+	ccColorScalesManager::GetUniqueInstance();
+	FileIOFilter::InitInternalFilters();
+	HarnessApp stub;
+
+	// message boxes and file dialogs: printed and answered Cancel (an operation that asks waits for nobody)
+	QTimer watchdog;
+	watchdog.setInterval( 250 );
+	QObject::connect( &watchdog, &QTimer::timeout, [&]()
+	{
+		QWidget* modal = QApplication::activeModalWidget();
+		if ( !modal ) return;
+		if ( QMessageBox* box = qobject_cast<QMessageBox*>( modal ) )
+		{
+			say( QStringLiteral( "MESSAGE BOX (answered with Escape): %1 | %2" ).arg( box->windowTitle(), box->text() ) );
+			box->reject();
+		}
+		else if ( qobject_cast<QFileDialog*>( modal ) || qobject_cast<QInputDialog*>( modal ) )
+		{
+			say( QStringLiteral( "DIALOG (cancelled): %1" ).arg( modal->windowTitle() ) );
+			static_cast<QDialog*>( modal )->reject();
+		}
+	} );
+	watchdog.start();
+
+	QString pluginPath = QDir( QCoreApplication::applicationDirPath() ).filePath( "QANIQAI_PLUGIN.dll" );
+	QWidget* dialog = nullptr;
+	QPluginLoader* loader = nullptr;
+	auto ensurePlugin = [&]() -> bool
+	{
+		if ( dialog ) return true;
+		loader = new QPluginLoader( pluginPath );
+		QObject* instance = loader->instance();
+		ccStdPluginInterface* plugin = instance ? qobject_cast<ccStdPluginInterface*>( instance ) : nullptr;
+		if ( !plugin )
+		{
+			say( QStringLiteral( "PLUGIN NOT LOADED: %1 (%2)" ).arg( pluginPath, loader->errorString() ) );
+			return false;
+		}
+		plugin->setMainAppInterface( &stub );
+		plugin->getActions(); // makes the panel (hidden)
+		for ( QWidget* w : QApplication::topLevelWidgets() )
+			if ( QString( w->metaObject()->className() ) == "ccAniqAIDlg" ) dialog = w;
+		if ( !dialog ) say( "PLUGIN LOADED BUT NO PANEL" );
+		else say( QStringLiteral( "PLUGIN %1 (%2)" ).arg( QDir::toNativeSeparators( pluginPath ), QFileInfo( pluginPath ).lastModified().toString( "yyyy-MM-dd HH:mm:ss" ) ) );
+		return dialog != nullptr;
+	};
+	QString chatSeen;
+	auto newChat = [&]() -> QString
+	{
+		QTextBrowser* chat = dialog ? dialog->findChild<QTextBrowser*>() : nullptr;
+		if ( !chat ) return QString();
+		const QString all = chat->toPlainText();
+		const QString fresh = all.startsWith( chatSeen ) ? all.mid( chatSeen.size() ) : all;
+		chatSeen = all;
+		return fresh.trimmed();
+	};
+	auto printReports = [&]( qint64 ms, const QString& error )
+	{
+		for ( const QString& r : stub.reports ) say( QStringLiteral( "REPORT:\n%1\nEND REPORT" ).arg( r ) );
+		if ( !error.isEmpty() ) say( QStringLiteral( "ERROR: %1" ).arg( error ) );
+		say( QStringLiteral( "TIME %1 s" ).arg( ms / 1000.0, 0, 'f', 1 ) );
+		stub.reports.clear();
+	};
+
+	int status = 0;
+	unsigned every = 1; // --clouds writes every n-th point
+	for ( int i = 1; i < argc; ++i )
+	{
+		const QString arg = QString::fromLocal8Bit( argv[i] );
+		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
+		if ( arg == "--gui" ) continue;
+		if ( arg == "--dll" ) { pluginPath = next(); continue; }
+		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }
+		if ( arg == "--io" )
+		{
+			const QDir dir( next() );
+			for ( const QString& name : dir.entryList( { "*IO_PLUGIN.dll" }, QDir::Files ) )
+			{
+				QPluginLoader io( dir.filePath( name ) );
+				ccIOPluginInterface* filters = qobject_cast<ccIOPluginInterface*>( io.instance() );
+				if ( !filters ) { say( QStringLiteral( "IO plugin not loaded: %1 (%2)" ).arg( name, io.errorString() ) ); continue; }
+				for ( const FileIOFilter::Shared& f : filters->getFilters() ) if ( f ) FileIOFilter::Register( f );
+			}
+			continue;
+		}
+		if ( arg == "--open" )
+		{
+			const QString file = next();
+			QElapsedTimer clock;
+			clock.start();
+			ccHObject* loaded = stub.loadFile( file, true );
+			if ( !loaded ) { status = 2; continue; }
+			stub.addToDB( loaded, false, true, false, true );
+			ccHObject::Container clouds;
+			loaded->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+			if ( loaded->isA( CC_TYPES::POINT_CLOUD ) ) clouds.insert( clouds.begin(), loaded );
+			for ( ccHObject* s : ccHObject::Container( stub.selected ) ) stub.setSelectedInDB( s, false );
+			if ( !clouds.empty() ) stub.setSelectedInDB( clouds.front(), true );
+			say( QStringLiteral( "OPENED %1 in %2 s: %3 cloud(s), selected \"%4\" (%5 points)" )
+			         .arg( file ).arg( clock.elapsed() / 1000.0, 0, 'f', 1 ).arg( clouds.size() )
+			         .arg( clouds.empty() ? QString() : clouds.front()->getName() )
+			         .arg( clouds.empty() ? 0u : static_cast<ccPointCloud*>( clouds.front() )->size() ) );
+			continue;
+		}
+		if ( arg == "--select" )
+		{
+			const QString text = next();
+			ccHObject* obj = findByName( stub.root, text, true );
+			if ( !obj ) obj = findByName( stub.root, text, false );
+			for ( ccHObject* s : ccHObject::Container( stub.selected ) ) stub.setSelectedInDB( s, false );
+			if ( obj ) { stub.setSelectedInDB( obj, true ); say( QStringLiteral( "SELECTED \"%1\"" ).arg( obj->getName() ) ); }
+			else { say( QStringLiteral( "NOTHING NAMED \"%1\"" ).arg( text ) ); status = 3; }
+			continue;
+		}
+		if ( arg == "--run" )
+		{
+			QString text = next();
+			if ( text.startsWith( '@' ) )
+			{
+				QFile f( text.mid( 1 ) );
+				if ( f.open( QIODevice::ReadOnly ) ) text = QString::fromUtf8( f.readAll() );
+			}
+			QJsonParseError parseError;
+			const QJsonDocument doc = QJsonDocument::fromJson( text.toUtf8(), &parseError );
+			if ( !doc.isObject() ) { say( QStringLiteral( "BAD JSON: %1 (%2)" ).arg( text, parseError.errorString() ) ); status = 4; continue; }
+			if ( !ensurePlugin() ) return 5;
+			say( QStringLiteral( "RUN %1" ).arg( QString::fromUtf8( doc.toJson( QJsonDocument::Compact ) ) ) );
+			QElapsedTimer clock;
+			clock.start();
+			QString error;
+			QMetaObject::invokeMethod( dialog, "runFromMenu", Qt::DirectConnection, Q_RETURN_ARG( QString, error ), Q_ARG( QJsonObject, doc.object() ) );
+			QCoreApplication::processEvents();
+			newChat();
+			printReports( clock.elapsed(), error );
+			continue;
+		}
+		if ( arg == "--prompt" )
+		{
+			const QString text = next();
+			if ( !ensurePlugin() ) return 5;
+			QPlainTextEdit* edit = dialog->findChild<QPlainTextEdit*>();
+			if ( !edit ) { say( "NO PROMPT BOX" ); return 6; }
+			newChat();
+			say( QStringLiteral( "PROMPT %1" ).arg( text ) );
+			QElapsedTimer clock;
+			clock.start();
+			edit->setPlainText( text );
+			QMetaObject::invokeMethod( dialog, "onAsk", Qt::DirectConnection );
+			for ( int k = 0; k < 20; ++k ) QCoreApplication::processEvents();
+			say( QStringLiteral( "CHAT:\n%1\nEND CHAT" ).arg( newChat() ) );
+			printReports( clock.elapsed(), QString() );
+			continue;
+		}
+		if ( arg == "--tree" )
+		{
+			const QString file = ( i + 1 < argc && !QString( argv[i + 1] ).startsWith( "--" ) ) ? next() : QString();
+			QString text;
+			QTextStream out( &text );
+			dumpTree( stub.root, 0, out, !file.isEmpty() );
+			out.flush();
+			if ( file.isEmpty() ) say( QStringLiteral( "TREE:\n%1END TREE" ).arg( text ) );
+			else
+			{
+				QFile f( file );
+				if ( f.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) { f.write( text.toUtf8() ); say( QStringLiteral( "TREE WRITTEN %1" ).arg( file ) ); }
+			}
+			continue;
+		}
+		if ( arg == "--clouds" )
+		{
+			const QString dirName = next(), text = next();
+			QDir().mkpath( dirName );
+			QFile names( QDir( dirName ).filePath( "names.txt" ) );
+			if ( !names.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) continue;
+			int n = 0;
+			bool haveOrigin = false;
+			double ox = 0, oy = 0, oz = 0;
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				{
+					ccPointCloud* c = static_cast<ccPointCloud*>( o );
+					QFile f( QDir( dirName ).filePath( QStringLiteral( "%1.f32" ).arg( n ) ) );
+					if ( f.open( QIODevice::WriteOnly | QIODevice::Truncate ) && c->size() )
+					{
+						if ( !haveOrigin )
+						{
+							const CCVector3d G = c->toGlobal3d( *c->getPoint( 0 ) );
+							ox = std::floor( G.x ); oy = std::floor( G.y ); oz = 0.0;
+							haveOrigin = true;
+						}
+						std::vector<float> buf;
+						buf.reserve( static_cast<size_t>( c->size() / every + 1 ) * 3 );
+						for ( unsigned p = 0; p < c->size(); p += every )
+						{
+							const CCVector3d G = c->toGlobal3d( *c->getPoint( p ) );
+							buf.push_back( static_cast<float>( G.x - ox ) ); buf.push_back( static_cast<float>( G.y - oy ) ); buf.push_back( static_cast<float>( G.z - oz ) );
+						}
+						f.write( reinterpret_cast<const char*>( buf.data() ), static_cast<qint64>( buf.size() * sizeof( float ) ) );
+						// the LAS classes too, when it has them (<n>.cls, one byte a point)
+						const int sfIndex = c->getScalarFieldIndexByName( "Classification" );
+						if ( sfIndex >= 0 )
+						{
+							const CCCoreLib::ScalarField* sf = c->getScalarField( sfIndex );
+							std::vector<unsigned char> classes;
+							classes.reserve( buf.size() / 3 );
+							for ( unsigned p = 0; p < c->size(); p += every )
+							{
+								const ScalarType v = sf->getValue( p );
+								classes.push_back( static_cast<unsigned char>( std::isfinite( v ) ? std::max( 0.0f, std::min( 255.0f, static_cast<float>( v ) ) ) : 0.0f ) );
+							}
+							QFile fc( QDir( dirName ).filePath( QStringLiteral( "%1.cls" ).arg( n ) ) );
+							if ( fc.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) fc.write( reinterpret_cast<const char*>( classes.data() ), static_cast<qint64>( classes.size() ) );
+						}
+					}
+					names.write( QStringLiteral( "%1\t%2\t%3\t%4 %5\n" ).arg( n ).arg( c->size() ).arg( c->getName() ).arg( ox, 0, 'f', 0 ).arg( oy, 0, 'f', 0 ).toUtf8() );
+					++n;
+				}
+				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+			};
+			walk( stub.root );
+			say( QStringLiteral( "CLOUDS WRITTEN %1: %2" ).arg( dirName ).arg( n ) );
+			continue;
+		}
+		say( QStringLiteral( "UNKNOWN ARGUMENT %1" ).arg( arg ) );
+		status = 1;
+	}
+	fflush( stdout );
+	// leave without tearing down the plugin and the clouds (fast, and no shutdown order to get right)
+	_exit( status );
+}

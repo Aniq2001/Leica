@@ -342,7 +342,16 @@ static const char* SYSTEM_PROMPT =
     "perspective iso view on white fading to black (tutorial_background false keeps the background). colour_by height_above_ground colours "
     "by the height above DTM_1m instead of the elevation (better on sloping ground). cell_sizes changes the DTMs; "
     "source csf ignores the file's classes. Use it for: do it like the tutorial / like this picture, ground and "
-    "vegetation, vegetation coloured by height, csf workflow, separate ground and trees and colour by height.\n"
+    "vegetation, vegetation coloured by height, csf workflow, separate ground and trees (the usual way to ask), split the ground from the vegetation.\n"
+    "{\"operation\": \"split_levels\"}\n"
+    "   Splits the selected building cloud into its levels, floor by floor (a scan with several buildings building by "
+    "building: along its building outlines when made, else told apart by their upper storeys; buildings: [2] for "
+    "some only): a cloud per level named \"building 2 - level 1 (floor at -0.35)\", "
+    "each in its own colour, with its outline traced at its floor (DXF layer LEVEL_n). The floors are found as large "
+    "horizontal surfaces with a storey on them (indoor scans); with none inside, storeys of about 3.3 m (storey) are "
+    "assumed. save_as \"las\" / \"laz\" / \"bin\" / \"e57\" saves each level in a \"<name>_split\" folder with a side view "
+    "picture of the levels. Use it for: split the building into levels / floors / storeys, divide by level, floor by "
+    "floor, each floor separately, the outline of every level.\n"
     "{\"operation\": \"ground_vegetation_view\", \"show\": \"dtm\"}\n"
     "   After ground_vegetation: switches the newest result between its views - show trees, dtm, dtm_plain, low, all "
     "(zoom true also zooms to fit). Use it for: show the dtm coloured by height, show the dtm in black, show the trees "
@@ -582,6 +591,18 @@ static const char* SYSTEM_PROMPT =
     "window size on the wall) and draws each on its wall: windows light blue, doors orange, named with their size. "
     "Use it when the user asks for windows, doors, openings, or the outline of the windows on the building; "
     "usually together with all_sides.\n"
+    "   columns (buildings mode; default true for a scan from the street, false from the air): the columns and posts in front of each building - the piers of a "
+    "five-foot way or an arcade, the posts of a porch or a carport - are outlined at ground level (orange, DXF "
+    "layer BUILDINGS_COLUMNS, <name>_columns.shp): the main poles along the outline, not the columns inside. A scan "
+    "from the air rarely sees them. columns: false leaves them out (\"without the columns / poles\").\n"
+    "   floors (buildings mode; default true): the floors (levels) of each building. On a scan from the ground or from "
+    "inside they are found in the points (the floor slabs: a ceiling seen from below with the floor on it, a walkway's "
+    "ceiling, floors seen inside): the floor heights, each level's outline at its floor fitted to that level's own walls "
+    "(DXF layers BUILDINGS_LEVEL_1, _2...), the building's points level by level as clouds \"Building 2 - level 1 (floor "
+    "at 0.02)\" coloured blue, orange, green... (level_clouds: false leaves the clouds out), storeys, floor levels and gross "
+    "floor area in the SHP / GeoJSON / CSV. From the air the storeys are estimated from the height (storey, 3.3 m); "
+    "floors: true looks for them in the points anyway, floors: false leaves them out. Use it when the user asks for "
+    "outlines with the floors, levels or storeys, how many floors, or the floor levels.\n"
     "   save_as: \"dxf\" (AutoCAD), \"shp\" (shapefile with area and height columns, for GIS), \"geojson\", "
     "\"csv\" (a table of buildings), a list such as [\"dxf\", \"shp\"], or \"all\". The user picks the folder. "
     "Leave it out to save nothing.\n"
@@ -776,9 +797,15 @@ classification map => {"operation": "rasterize", "statistic": "classification", 
 rasterize every file in the folder to geotiff => {"operation": "batch", "source": "folder", "steps": [{"operation": "rasterize", "save_as": "tif"}]}
 dsm to dtm forest => {"operation": "dsm_to_dtm", "scene": "forest"}
 open the dsm geotiff => {"operation": "open_raster"}
+separate ground and trees => {"operation": "ground_vegetation"}
 do it like the tutorial: ground, dtm and vegetation by height => {"operation": "ground_vegetation"}
 separate ground and vegetation and colour it by height => {"operation": "ground_vegetation"}
 show the dtm coloured by height => {"operation": "ground_vegetation_view", "show": "dtm"}
+building outlines with the floors => {"operation": "building_outlines", "mode": "buildings", "floors": true}
+how many floors does each building have => {"operation": "building_outlines", "mode": "buildings", "floors": true}
+building outlines without the floors => {"operation": "building_outlines", "mode": "buildings", "floors": false}
+split the building into levels => {"operation": "split_levels"}
+divide the building by floor and save each level as las => {"operation": "split_levels", "save_as": "las"}
 remove this building from the dtm => {"operation": "edit_dtm", "mode": "remove"}
 put back the hill inside the polygon => {"operation": "edit_dtm", "mode": "restore"}
 flatten the pond in the dtm => {"operation": "edit_dtm", "mode": "flatten"}
@@ -1528,7 +1555,8 @@ static QJsonObject localDisplayAction( const QString& prompt )
 //! Recognises "get the building outline for me", "extract building footprints as dxf"...
 static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 {
-	static const QRegularExpression building( "\\b(buildings?|buidings?|buldings?|buildngs?|builidngs?|bldgs?|houses?|roofs?|shophouses?)\\b",
+	// (the columns and poles of a building too: "outline every corner including the pillars")
+	static const QRegularExpression building( "\\b(buildings?|buidings?|buldings?|buildngs?|builidngs?|bldgs?|houses?|roofs?|shophouses?|columns|pillars?|piers)\\b",
 	                                          QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression outline( "\\b(outlines?|outine|footprints?|foot prints?|boundar(y|ies)|perimeters?|polygons?|edges?)\\b",
 	                                         QRegularExpression::CaseInsensitiveOption );
@@ -1630,6 +1658,25 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	if ( buildingsOnly && wants( "\\b(whole blocks?|as blocks?|merged?|together|don'?t split|do not split|without splitting)\\b" ) )
 	{
 		action["split_by_height"] = false;
+	}
+	// the columns / poles in front of the buildings are outlined by default
+	if ( buildingsOnly && wants( "\\b(without|no|leave out|don'?t want|do not want|skip)( the| any)? (columns?|poles?|pillars?|posts?|piers?)\\b" ) )
+	{
+		action["columns"] = false;
+	}
+	else if ( buildingsOnly && wants( "\\b(columns?|poles?|pillars?|piers?|posts?)\\b" ) )
+	{
+		action["columns"] = true;
+	}
+	// the floors (levels, storeys) of each building: found by default on a scan from the ground; asked for, looked for in
+	// the points from the air too ("ground level", "roof level" are not floors)
+	if ( buildingsOnly && wants( "\\b(without|no|leave out|don'?t want|do not want|skip)( the| any)? (floors|levels|storeys|stories|level clouds)\\b" ) )
+	{
+		action["floors"] = false;
+	}
+	else if ( buildingsOnly && wants( "\\b(floors|levels|storeys|stories|storey|tingkat|aras)\\b" ) )
+	{
+		action["floors"] = true;
 	}
 	if ( atGround )
 	{
@@ -2327,9 +2374,13 @@ static QJsonObject localGroundVegetationAction( const QString& prompt )
 	                      "\\bcsf (?:workflow|twice|two times|2 times|again on the off-?ground)\\b|\\bsame (?:as|like) (?:the )?(?:picture|tutorial|screenshot)\\b" ).hasMatch();
 	const bool groundVeg = rx( "\\bground\\b.*\\b(?:vegetation|veg|trees?|off-?ground)\\b.*\\b(?:colou?r(?:ed)?|height|elevation)\\b|"
 	                           "\\b(?:vegetation|trees?|off-?ground)\\b.*\\b(?:colou?red|colou?r)\\b.*\\bheight\\b.*\\bground\\b|"
-	                           "\\bground and vegetation\\b|\\bvegetation (?:colou?red )?by height\\b|\\bvegetation height map\\b" ).hasMatch();
+	                           "\\bground and vegetation\\b|\\bvegetation (?:colou?red )?by height\\b|\\bvegetation height map\\b|"
+	                           // the plain way to ask: "separate ground and trees", "split the ground from the vegetation"
+	                           "\\b(?:separate|split|extract|divide|seperate)\\b.*\\bground\\b.*\\b(?:trees?|vegetation|veg)\\b|"
+	                           "\\b(?:separate|split|extract|divide|seperate)\\b.*\\b(?:trees?|vegetation|veg)\\b.*\\bground\\b|"
+	                           "\\bground and trees?\\b|\\btrees? and (?:the )?ground\\b" ).hasMatch();
 	if ( !like && !groundVeg ) return QJsonObject();
-	if ( rx( "\\b(outlines?|footprints?|section|contours?|volume|classify|remove the trees|without (?:the )?trees|tree count|count the trees)\\b" ).hasMatch() ) return QJsonObject();
+	if ( rx( "\\b(outlines?|footprints?|section|contours?|volume|classify|remove the trees|without (?:the )?trees|tree count|count the trees|save|export)\\b" ).hasMatch() ) return QJsonObject();
 	// "dsm to dtm like the video" (the PCI tutorial), "a mesh like this picture": another job, told by its own words
 	if ( !groundVeg && rx( "\\b(dsm|dtm|dem|pci|geomatica|raster|geotiff|tiff?|filter|profile|buildings?|mesh|model|floor ?plan|slice|rasteri[sz]e|dxf|pdf)\\b" ).hasMatch() ) return QJsonObject();
 	QJsonObject action;
@@ -2337,6 +2388,28 @@ static QJsonObject localGroundVegetationAction( const QString& prompt )
 	if ( rx( "\\bcsf\\b" ).hasMatch() && !rx( "\\bcsf (?:workflow|twice|again)" ).hasMatch() ) action["source"] = "csf";
 	if ( rx( "\\b(keep|don'?t change|without changing) (?:the |my )?background\\b" ).hasMatch() ) action["tutorial_background"] = false;
 	if ( rx( "\\bheight above (?:the )?ground\\b|\\babove ground\\b|\\bagl\\b|\\btree heights?\\b" ).hasMatch() ) action["colour_by"] = "height_above_ground";
+	return action;
+}
+
+//! Recognises "split the building into levels / floors", "divide by level", "floor by floor", "each floor separately",
+//! "outline every level" (not a floor plan: "floor plan" stays with the plan)
+static QJsonObject localSplitLevelsAction( const QString& prompt )
+{
+	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
+	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	const bool split = rx( "\\b(split|divide|separate|seperate|cut|break|segment|slice)\\b.*\\b(levels?|floors?|storeys?|stories|storys?)\\b|"
+	                       "\\b(levels?|floors?|storeys?) (by|per) (levels?|floors?|storeys?)\\b|\\b(by|per|each|every) (levels?|floors?|storeys?)\\b|"
+	                       "\\b(outlines?|footprints?) (of|for|on) (each|every|all the) (levels?|floors?|storeys?)\\b|\\blevel 1,? level 2\\b" ).hasMatch();
+	if ( !split ) return QJsonObject();
+	if ( rx( "\\b(floor ?plans?|plan view|walls? and doors|rooms?|dtm|dsm|terrain|ground|contours?|tiles?|volume|sections?|by height)\\b" ).hasMatch() ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "split_levels";
+	const QString format = cloudSaveFormatIn( prompt );
+	if ( !format.isEmpty() ) action["save_as"] = format;
+	const QRegularExpressionMatch b = rx( "\\bbuildings? (\\d+)\\b" );
+	if ( b.hasMatch() ) action["buildings"] = QJsonArray{ b.captured( 1 ).toInt() };
+	const QRegularExpressionMatch st = rx( "\\b(\\d+(?:\\.\\d+)?) ?m (storeys?|floors?|levels?)\\b|\\b(storey|floor|level) height (of )?(\\d+(?:\\.\\d+)?)" );
+	if ( st.hasMatch() ) action["storey"] = ( st.captured( 1 ).isEmpty() ? st.captured( 5 ) : st.captured( 1 ) ).toDouble();
 	return action;
 }
 
@@ -5044,11 +5117,12 @@ void ccAniqAIDlg::onClear()
 	appendBlock( "Assistant", "#62c462",
 	             QStringLiteral( "Ask me about your point clouds, or tell me what to do and I will do it, for example:\n\n"
 	                             "- *get the building footprints*\n"
-	                             "- *get the building outlines, buildings only, and save them as DXF*\n"
+	                             "- *get the building outlines, buildings only, and save them as DXF* (with each building's floors: storeys, floor levels, an outline per level)\n"
 	                             "- *run CSF*, *filter class 6*, *make a DTM with 1 m contours*\n"
-	                             "- *do it like the tutorial*: trees coloured by height on the DTM (CSF twice, DTM_1m and DTM_5m); then *show the dtm coloured by height*\n"
+	                             "- *separate ground and trees*: the trees coloured by height on the DTM (DTM_1m, DTM_5m); then *show the dtm coloured by height*\n"
 	                             "- *cross sections every 20 m along the line*, *open the dsm geotiff*, *dsm to dtm like pci*\n"
 	                             "- *building outline on all sides* (top, bottom and a side view on every wall, in 3D)\n"
+	                             "- *split the building into levels* (a cloud and an outline per floor; *... and save as las* saves each level)\n"
 	                             "- *classify the cloud*, *clean the noise*, *hillshade with contours*, *slope analysis*\n"
 	                             "- *remove all the trees*, *rasterize at 0.5 m*, *filter intensity above 100*, *dsm to dtm forest*\n"
 	                             "- *cut and fill volume*, *remove everything above 2.5 m*\n"
@@ -5843,6 +5917,7 @@ void ccAniqAIDlg::onAsk()
 		QJsonObject local;
 		// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
 		local = localSectionsAction( request ); // before the slice ("section at 20 m") and the batch ("every 20 m")
+		if ( local.isEmpty() ) local = localSplitLevelsAction( request ); // before the floor plan and the batch ("every level")
 		if ( local.isEmpty() ) local = localGroundVegetationAction( request );
 		if ( local.isEmpty() && m_app && newestGroundVegetation( m_app->dbRootObject() ) ) local = localGroundVegetationViewAction( request );
 		if ( local.isEmpty() ) local = localEditDtmAction( request );
@@ -6619,6 +6694,12 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		{
 			steps << QStringLiteral( "- buildings scanned only from outside (walls, no roof) filled in from their walls" );
 		}
+		if ( action.value( "floors" ).toBool( true ) )
+		{
+			steps << QStringLiteral( "- the floors of each building: found in the points on a scan from the ground (each level's outline at its "
+			                         "floor, its points level by level), estimated from the height (%1 m a storey) from the air" )
+			             .arg( action.value( "storey" ).toDouble( 3.3 ) );
+		}
 		if ( action.value( "square" ).toBool( true ) )
 		{
 			steps << ( action.value( "both_lines" ).toBool( true )
@@ -7005,6 +7086,11 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	if ( op == "ground_vegetation_view" || op == "tutorial_view" || op == "show_ground_vegetation" )
 	{
 		return QStringLiteral( "About to change what the ground and vegetation result shows (%1)." ).arg( action.value( "show" ).toString( "trees" ) );
+	}
+	if ( op == "split_levels" || op == "split_floors" || op == "levels" || op == "split_by_level" || op == "split_by_floor" || op == "divide_levels" )
+	{
+		return QStringLiteral( "About to split the building into its levels (floor by floor), with an outline at each floor%1." )
+		    .arg( action.contains( "save_as" ) ? QStringLiteral( ", and save each level as %1" ).arg( action.value( "save_as" ).toString().toUpper() ) : QString() );
 	}
 	if ( op == "edit_dtm" || op == "dtm_edit" || op == "touch_up_dtm" || op == "dem_edit" )
 	{
@@ -7695,6 +7781,11 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	{
 		return opGroundVegetationView( action, error );
 	}
+	if ( op == "split_levels" || op == "split_floors" || op == "levels" || op == "split_by_level" || op == "split_by_floor" || op == "divide_levels" )
+	{
+		try { return opSplitLevels( action, error ); }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory. Segment the building first and split it alone."; return false; }
+	}
 	if ( op == "edit_dtm" || op == "dtm_edit" || op == "touch_up_dtm" || op == "dem_edit" )
 	{
 		try { return opEditDtm( action, error ); }
@@ -8327,6 +8418,70 @@ static size_t removeDtmBlobs( std::vector<double>& grid, int cols, int rows, int
 		if ( blob.size() > maxCells ) continue;
 		for ( size_t c : blob ) grid[c] = DTM_NODATA;
 		removed += blob.size();
+	}
+	return removed;
+}
+
+//! Ground under a roof that lies well below the open ground round it: in a photogrammetry scan the camera cannot see
+//! under a roof, so such "ground" is matched through a glass roof or skylight, or is a ghost surface under one (the
+//! user's kch_cbd_2: patches 2 to 5 m under the pavement round buildings). 'top' is the highest point of each cell. A
+//! covered cell (something at least 'roofAbove' over it) whose height is more than 'depth' under the median of the open
+//! ground cells within 'radius' cells is deep; deep cells joined 8-ways are taken out, up to 'maxCells' a patch. Ground
+//! seen under eaves or trees is at the level of the ground round it and stays. Returns the cells taken out.
+static size_t removeCoveredHollows( std::vector<double>& grid, int cols, int rows, const std::vector<double>& top, double roofAbove,
+                                    double depth, int radius, size_t maxCells )
+{
+	const size_t cells = grid.size();
+	if ( top.size() != cells ) return 0;
+	std::vector<unsigned char> covered( cells, 0 );
+	size_t coveredCount = 0;
+	for ( size_t c = 0; c < cells; ++c )
+		if ( grid[c] != DTM_NODATA && top[c] != DTM_NODATA && top[c] >= grid[c] + roofAbove ) { covered[c] = 1; ++coveredCount; }
+	if ( coveredCount == 0 ) return 0;
+	std::vector<unsigned char> deep( cells, 0 );
+	std::vector<double> around;
+	for ( size_t c = 0; c < cells; ++c )
+	{
+		if ( !covered[c] ) continue;
+		const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+		around.clear();
+		for ( int ny = std::max( 0, y - radius ); ny <= std::min( rows - 1, y + radius ); ++ny )
+			for ( int nx = std::max( 0, x - radius ); nx <= std::min( cols - 1, x + radius ); ++nx )
+			{
+				const size_t d = static_cast<size_t>( ny ) * cols + nx;
+				if ( grid[d] != DTM_NODATA && !covered[d] ) around.push_back( grid[d] );
+			}
+		if ( around.size() < 5 ) continue;
+		std::nth_element( around.begin(), around.begin() + around.size() / 2, around.end() );
+		if ( grid[c] < around[around.size() / 2] - depth ) deep[c] = 1;
+	}
+	size_t removed = 0;
+	std::vector<unsigned char> seen( cells, 0 );
+	std::vector<size_t> stack, patch;
+	for ( size_t s0 = 0; s0 < cells; ++s0 )
+	{
+		if ( !deep[s0] || seen[s0] ) continue;
+		patch.clear();
+		stack.assign( 1, s0 );
+		seen[s0] = 1;
+		while ( !stack.empty() )
+		{
+			const size_t c = stack.back();
+			stack.pop_back();
+			patch.push_back( c );
+			const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+			for ( int dy = -1; dy <= 1; ++dy )
+				for ( int dx = -1; dx <= 1; ++dx )
+				{
+					const int nx = x + dx, ny = y + dy;
+					if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+					const size_t d = static_cast<size_t>( ny ) * cols + nx;
+					if ( deep[d] && !seen[d] ) { seen[d] = 1; stack.push_back( d ); }
+				}
+		}
+		if ( patch.size() > maxCells ) continue;
+		for ( size_t c : patch ) grid[c] = DTM_NODATA;
+		removed += patch.size();
 	}
 	return removed;
 }
@@ -10458,6 +10613,25 @@ static bool buildDtmGrid( const ccPointCloud* groundCloud, ccPointCloud* ref, co
 			// there a road between kerbs or below a podium is a real hollow that must stay)
 			if ( s_dtmLaserScan || s_dtmBlobForced )
 				out.pits = removeDtmBlobs( grid, out.cols, out.rows, radius, s_dtmBlobDepth * unit, 2 * maxCells, -1 ); // (a reflection runs along a whole glass front)
+			else if ( ref )
+			{
+				// photogrammetry: a hollow 2 m and more deep with a roof over most of it is not ground the camera saw -
+				// it is matched through a glass roof or skylight (the user's kch_cbd_2: a 90 m2 "basement" 5 m under the
+				// ground round a building with a glass roof). A road between kerbs or under a podium is shallower, or
+				// runs out from under the roof, and stays.
+				std::vector<double> top( grid.size(), DTM_NODATA );
+				for ( unsigned i = 0; i < ref->size(); ++i )
+				{
+					const CCVector3* P = ref->getPoint( i );
+					const int cx = static_cast<int>( ( P->x - out.originX ) / cellSize );
+					const int cy = static_cast<int>( ( P->y - out.originY ) / cellSize );
+					if ( cx < 0 || cx >= out.cols || cy < 0 || cy >= out.rows ) continue;
+					double& t = top[static_cast<size_t>( cy ) * out.cols + cx];
+					if ( t == DTM_NODATA || P->z > t ) t = P->z;
+				}
+				out.pits = removeCoveredHollows( grid, out.cols, out.rows, top, 2.5 * unit, 2.0 * unit,
+				                                 std::max( 2, static_cast<int>( std::lround( 7.0 * unit / cellSize ) ) ), 2 * maxCells );
+			}
 			out.bumps = removeDtmBlobs( grid, out.cols, out.rows, radius, s_dtmBlobDepth * unit, maxCells, +1 );
 			out.measured -= std::min( out.measured, out.pits + out.bumps );
 		}
@@ -13721,6 +13895,14 @@ namespace
 		bool    bottomFromWalls   = false;
 		bool    sidesOnTop        = false; // side views and openings on the top outline (fitted to the facades)
 		std::vector<std::vector<CCVector3d>> windows, doors; // openings on the walls, 3D
+		std::vector<BuildingOutlines::Ring> columns;     // the columns and posts in front of it, at its base (baseZ)
+		// its floors (levels): the height of each floor (real Z, lowest first) and, where they were seen in the scan, each
+		// level's outline at its floor (real X Y; an empty ring where none was drawn)
+		int    storeys    = 0;     // 0: not looked for
+		bool   floorsSeen = false; // the floors were seen in the scan (else estimated from the height)
+		std::vector<double> floors;
+		std::vector<BuildingOutlines::Ring> levelRings;
+		double floorArea  = 0.0;   // gross floor area: the levels' outlines added up (estimated: storeys x footprint)
 	};
 
 	//! ASPRS LAS class names, for the report
@@ -14141,13 +14323,21 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	put( 0, "LTYPE" ); put( 2, "CONTINUOUS" ); put( 70, "0" ); put( 3, "Solid line" );
 	put( 72, "65" ); put( 73, "0" ); put( 40, "0.0" );
 	put( 0, "ENDTAB" );
-	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, "9" );
-	const QString layers[9][2] = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
-	                               { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
-	                               { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", "6" } };
+	// a layer for each level of the buildings' floors (level 1 blue, 2 orange, 3 green, 4 red... as on screen)
+	size_t levelLayers = 0;
+	for ( const OutlineRecord& record : records ) levelLayers = std::max( levelLayers, record.levelRings.size() );
+	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( 10 + levelLayers ) );
+	const QString layers[10][2] = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
+	                                { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
+	                                { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", "6" }, { mainLayer + "_COLUMNS", "30" } };
 	for ( const auto& layer : layers )
 	{
 		put( 0, "LAYER" ); put( 2, layer[0] ); put( 70, "0" ); put( 62, layer[1] ); put( 6, "CONTINUOUS" );
+	}
+	static const char* levelColours[10] = { "5", "30", "3", "1", "6", "34", "221", "8", "50", "4" };
+	for ( size_t l = 0; l < levelLayers; ++l )
+	{
+		put( 0, "LAYER" ); put( 2, QStringLiteral( "%1_LEVEL_%2" ).arg( mainLayer ).arg( l + 1 ) ); put( 70, "0" ); put( 62, levelColours[l % 10] ); put( 6, "CONTINUOUS" );
 	}
 	put( 0, "ENDTAB" );
 	put( 0, "ENDSEC" );
@@ -14197,6 +14387,35 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			}
 			put( 0, "SEQEND" ); put( 8, layer );
 		};
+		for ( const BuildingOutlines::Ring& column : record.columns )
+		{
+			// a column or post in front of the building, at its base
+			const QString columnLayer = mainLayer + "_COLUMNS";
+			put( 0, "POLYLINE" ); put( 8, columnLayer ); put( 66, "1" );
+			put( 10, "0.0" ); put( 20, "0.0" ); put( 30, num( record.baseZ ) );
+			put( 70, "1" ); // closed
+			for ( const BuildingOutlines::Point& p : column )
+			{
+				put( 0, "VERTEX" ); put( 8, columnLayer );
+				put( 10, num( p.x ) ); put( 20, num( p.y ) ); put( 30, num( record.baseZ ) );
+			}
+			put( 0, "SEQEND" ); put( 8, columnLayer );
+		}
+		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l )
+		{
+			// the outline of each level at its floor
+			if ( record.levelRings[l].size() < 3 ) continue;
+			const QString levelLayer = QStringLiteral( "%1_LEVEL_%2" ).arg( mainLayer ).arg( l + 1 );
+			put( 0, "POLYLINE" ); put( 8, levelLayer ); put( 66, "1" );
+			put( 10, "0.0" ); put( 20, "0.0" ); put( 30, num( record.floors[l] ) );
+			put( 70, "1" ); // closed
+			for ( const BuildingOutlines::Point& p : record.levelRings[l] )
+			{
+				put( 0, "VERTEX" ); put( 8, levelLayer );
+				put( 10, num( p.x ) ); put( 20, num( p.y ) ); put( 30, num( record.floors[l] ) );
+			}
+			put( 0, "SEQEND" ); put( 8, levelLayer );
+		}
 		for ( const std::vector<CCVector3d>& side : record.sides )     put3d( side, mainLayer + "_SIDES" );
 		for ( const std::vector<CCVector3d>& window : record.windows ) put3d( window, mainLayer + "_WINDOWS" );
 		for ( const std::vector<CCVector3d>& door : record.doors )     put3d( door, mainLayer + "_DOORS" );
@@ -14230,7 +14449,8 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		put( 0, "TEXT" ); put( 8, mainLayer + "_LABELS" );
 		put( 10, num( record.centreX ) ); put( 20, num( record.centreY ) ); put( 30, num( record.lineZ ) );
 		put( 40, num( textHeight ) );
-		put( 1, QStringLiteral( "%1 (%2 m)" ).arg( record.label ).arg( record.roofZ - record.baseZ, 0, 'f', 1 ) );
+		put( 1, QStringLiteral( "%1 (%2 m%3)" ).arg( record.label ).arg( record.roofZ - record.baseZ, 0, 'f', 1 )
+		            .arg( record.storeys > 0 ? QStringLiteral( ", %1 storey%2" ).arg( record.storeys ).arg( record.storeys == 1 ? "" : "s" ) : QString() ) );
 	}
 	put( 0, "ENDSEC" );
 	put( 0, "EOF" );
@@ -14373,6 +14593,11 @@ static bool writeOutlinesShp( const QString& path, const std::vector<OutlineReco
 	if ( anyUnit ) { fields.push_back( { "BLOCK", 8, 0 } ); fields.push_back( { "UNIT", 8, 0 } ); }
 	for ( const Field& f : { Field{ "AREA_M2", 14, 2 }, Field{ "PERIM_M", 12, 2 }, Field{ "BASE_Z", 12, 3 }, Field{ "ROOF_Z", 12, 3 }, Field{ "HEIGHT_M", 10, 2 } } )
 		fields.push_back( f );
+	// the floors (building outlines): storeys, 1 when the floors were seen in the scan (0: estimated), gross floor area
+	bool anyStoreys = false;
+	for ( const OutlineRecord& record : records ) anyStoreys = anyStoreys || record.storeys > 0;
+	if ( anyStoreys )
+		for ( const Field& f : { Field{ "STOREYS", 4, 0 }, Field{ "FLOOR_SEEN", 2, 0 }, Field{ "FLOOR_M2", 14, 2 } } ) fields.push_back( f );
 	const int fieldCount = static_cast<int>( fields.size() );
 	int recordLength = 1;
 	for ( const Field& f : fields )
@@ -14410,6 +14635,8 @@ static bool writeOutlinesShp( const QString& path, const std::vector<OutlineReco
 		std::vector<double> values{ static_cast<double>( record.id ) };
 		if ( anyUnit ) { values.push_back( record.block ); values.push_back( record.unit ); }
 		for ( double v : { record.area, record.perimeter, record.baseZ, record.roofZ, record.roofZ - record.baseZ } ) values.push_back( v );
+		if ( anyStoreys )
+			for ( double v : { static_cast<double>( record.storeys ), record.floorsSeen ? 1.0 : 0.0, record.floorArea } ) values.push_back( v );
 		dbf.append( ' ' );
 		for ( int i = 0; i < fieldCount; ++i )
 		{
@@ -14461,12 +14688,66 @@ static bool writeOutlinesGeoJson( const QString& path, const std::vector<Outline
 		if ( std::isfinite( record.baseZ ) ) properties["base_z"] = mm( record.baseZ );
 		if ( std::isfinite( record.roofZ ) ) properties["roof_z"] = mm( record.roofZ );
 		if ( std::isfinite( record.baseZ ) && std::isfinite( record.roofZ ) ) properties["height_m"] = std::round( ( record.roofZ - record.baseZ ) * 100.0 ) / 100.0;
+		if ( record.storeys > 0 )
+		{
+			properties["storeys"]       = record.storeys;
+			properties["floors_seen"]   = record.floorsSeen;
+			QJsonArray floorLevels;
+			for ( double z : record.floors ) floorLevels.append( mm( z ) );
+			properties["floor_levels"]  = floorLevels;
+			properties["floor_area_m2"] = std::round( record.floorArea * 100.0 ) / 100.0;
+		}
 
 		QJsonObject feature;
 		feature["type"]       = "Feature";
 		feature["properties"] = properties;
 		feature["geometry"]   = geometry;
 		features.append( feature );
+		// the outline of each level at its floor (floors seen in the scan)
+		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l )
+		{
+			const BuildingOutlines::Ring& ring = record.levelRings[l];
+			if ( ring.size() < 3 ) continue;
+			QJsonArray coordinates;
+			for ( const BuildingOutlines::Point& p : ring ) coordinates.append( QJsonArray{ mm( p.x ), mm( p.y ) } );
+			coordinates.append( QJsonArray{ mm( ring.front().x ), mm( ring.front().y ) } );
+			QJsonObject levelGeometry;
+			levelGeometry["type"]        = "Polygon";
+			levelGeometry["coordinates"] = QJsonArray{ coordinates };
+			QJsonObject levelProperties;
+			levelProperties["kind"]     = "level";
+			levelProperties["building"] = record.id;
+			levelProperties["level"]    = static_cast<int>( l + 1 );
+			levelProperties["floor_z"]  = mm( record.floors[l] );
+			levelProperties["area_m2"]  = std::round( std::fabs( BuildingOutlines::SignedArea( ring ) ) * 100.0 ) / 100.0;
+			QJsonObject levelFeature;
+			levelFeature["type"]       = "Feature";
+			levelFeature["properties"] = levelProperties;
+			levelFeature["geometry"]   = levelGeometry;
+			features.append( levelFeature );
+		}
+		// the columns and posts in front of it, at its base
+		int columnNumber = 0;
+		for ( const BuildingOutlines::Ring& column : record.columns )
+		{
+			if ( column.size() < 3 ) continue;
+			QJsonArray coordinates;
+			for ( const BuildingOutlines::Point& p : column ) coordinates.append( QJsonArray{ mm( p.x ), mm( p.y ) } );
+			coordinates.append( QJsonArray{ mm( column.front().x ), mm( column.front().y ) } );
+			QJsonObject columnGeometry;
+			columnGeometry["type"]        = "Polygon";
+			columnGeometry["coordinates"] = QJsonArray{ coordinates };
+			QJsonObject columnProperties;
+			columnProperties["kind"]     = "column";
+			columnProperties["building"] = record.id;
+			columnProperties["column"]   = ++columnNumber;
+			if ( std::isfinite( record.baseZ ) ) columnProperties["base_z"] = mm( record.baseZ );
+			QJsonObject columnFeature;
+			columnFeature["type"]       = "Feature";
+			columnFeature["properties"] = columnProperties;
+			columnFeature["geometry"]   = columnGeometry;
+			features.append( columnFeature );
+		}
 	}
 	QJsonObject collection;
 	collection["type"]     = "FeatureCollection";
@@ -14477,10 +14758,12 @@ static bool writeOutlinesGeoJson( const QString& path, const std::vector<Outline
 //! One row per building, for a spreadsheet
 static bool writeOutlinesCsv( const QString& path, const std::vector<OutlineRecord>& records, QString& error )
 {
-	QByteArray text = "id,area_m2,perimeter_m,base_z,roof_z,height_m,centre_x,centre_y,corners,courtyards\n";
+	QByteArray text = "id,area_m2,perimeter_m,base_z,roof_z,height_m,centre_x,centre_y,corners,courtyards,columns,storeys,floors_seen,floor_levels,floor_area_m2\n";
 	for ( const OutlineRecord& record : records )
 	{
-		text += QStringLiteral( "%1,%2,%3,%4,%5,%6,%7,%8,%9,%10\n" )
+		QStringList floorLevels;
+		for ( double z : record.floors ) floorLevels << QString::number( z, 'f', 3 );
+		text += QStringLiteral( "%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15\n" )
 		            .arg( record.id )
 		            .arg( record.area, 0, 'f', 2 )
 		            .arg( record.perimeter, 0, 'f', 2 )
@@ -14491,9 +14774,623 @@ static bool writeOutlinesCsv( const QString& path, const std::vector<OutlineReco
 		            .arg( record.centreY, 0, 'f', 3 )
 		            .arg( record.rings.empty() ? 0 : static_cast<int>( record.rings.front().size() ) )
 		            .arg( record.rings.empty() ? 0 : static_cast<int>( record.rings.size() ) - 1 )
+		            .arg( static_cast<int>( record.columns.size() ) )
+		            .arg( record.storeys > 0 ? QString::number( record.storeys ) : QString() )
+		            .arg( record.storeys > 0 ? QString( record.floorsSeen ? "yes" : "estimated" ) : QString() )
+		            .arg( floorLevels.join( ';' ) )
+		            .arg( record.storeys > 0 ? QString::number( record.floorArea, 'f', 2 ) : QString() )
 		            .toUtf8();
 	}
 	return writeBinary( path, text, error );
+}
+
+// ---------------------------------------------------------------------------
+// Levels (floors) of buildings - shared by "split the building into levels" and the building outlines' floors.
+// Each building's points level by level - from one floor up to the next - as clouds of their own ("building 2 - level 1
+// (floor at -0.35)"), each with its outline at its floor, coloured level by level
+// ---------------------------------------------------------------------------
+namespace
+{
+	//! The floors of one building, lowest first: the heights where a floor surface is seen with a storey above it
+	struct LevelSplit
+	{
+		std::vector<double> floors;    //!< local Z of each level's floor
+		double roofZ     = 0.0;        //!< local Z of the roof (a surface with nothing much above it), when one was seen
+		bool   roof      = false;
+		bool   estimated = false;      //!< no floors seen inside: storeys of 'storey' height assumed from the ground up
+	};
+
+	LevelSplit findLevelFloors( const ccPointCloud* cloud, const std::vector<unsigned>& indices, double scale, double storey, double minStorey )
+	{
+		LevelSplit split;
+		if ( indices.size() < 1000 ) return split;
+		double x0 = std::numeric_limits<double>::max(), y0 = x0, z0 = x0, x1 = -x0, y1 = -x0, z1 = -x0;
+		for ( unsigned i : indices )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			x0 = std::min<double>( x0, P->x ); y0 = std::min<double>( y0, P->y ); z0 = std::min<double>( z0, P->z );
+			x1 = std::max<double>( x1, P->x ); y1 = std::max<double>( y1, P->y ); z1 = std::max<double>( z1, P->z );
+		}
+		// a height histogram (5 cm) for the look above and below each floor
+		const double bin = 0.05 * scale;
+		const int bins = static_cast<int>( ( z1 - z0 ) / bin ) + 2;
+		std::vector<size_t> histogram( static_cast<size_t>( bins ), 0 );
+		SurveyTools::LevelFinder finder( scale, x0, y0, x1, y1, z0, z1, indices.size() );
+		for ( unsigned i : indices )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			finder.add( P->x, P->y, P->z );
+			++histogram[static_cast<size_t>( ( P->z - z0 ) / bin )];
+		}
+		auto between = [&]( double a, double b )
+		{
+			size_t n = 0;
+			for ( int k = std::max( 0, static_cast<int>( ( a - z0 ) / bin ) ); k < std::min( bins, static_cast<int>( ( b - z0 ) / bin ) ); ++k ) n += histogram[static_cast<size_t>( k )];
+			return n;
+		};
+		// the 2nd and 98th percentiles of the heights: the building's foot and top without the odd far point
+		auto percentileZ = [&]( double q )
+		{
+			const size_t target = static_cast<size_t>( q * indices.size() );
+			size_t sum = 0;
+			for ( int k = 0; k < bins; ++k )
+			{
+				sum += histogram[static_cast<size_t>( k )];
+				if ( sum >= target ) return z0 + ( k + 0.5 ) * bin;
+			}
+			return z1;
+		};
+		const double top = percentileZ( 0.98 );
+		// the surfaces of 10 m2 or more; of two less than a metre apart (a slab's ceiling and the floor on it) the upper
+		const std::vector<SurveyTools::FloorLevel> all = finder.surfaces( 2.0 * scale * scale );
+		std::vector<SurveyTools::FloorLevel> strong, levels;
+		std::vector<bool> paired; // the upper of two: the slab's top already
+		for ( const SurveyTools::FloorLevel& f : all )
+			if ( f.area >= 10.0 * scale * scale ) strong.push_back( f );
+		for ( size_t k = 0; k < strong.size(); ++k )
+		{
+			if ( k + 1 < strong.size() && strong[k + 1].z - strong[k].z < 1.0 * scale ) continue;
+			levels.push_back( strong[k] );
+			paired.push_back( k > 0 && strong[k].z - strong[k - 1].z < 1.0 * scale );
+		}
+		// a scan from the ground sees a slab from below: its ceiling, and the top it is walked on only here and there
+		// (at its edge, through a window). A weaker surface 0.25 to 0.65 m over a level (not the lowest) is the floor on
+		// that slab (the office scan: ceilings at 3.22 and 6.42 m, the floors on them at 3.67 and 6.87 m - the user's
+		// own split had 3.70 and 7.05)
+		for ( size_t k = 1; k < levels.size(); ++k )
+		{
+			if ( paired[k] ) continue;
+			const SurveyTools::FloorLevel* upper = nullptr;
+			for ( const SurveyTools::FloorLevel& f : all )
+			{
+				if ( f.z <= levels[k].z + 0.25 * scale || f.z > levels[k].z + 0.65 * scale ) continue;
+				if ( k + 1 < levels.size() && f.z > levels[k + 1].z - 1.0 * scale ) continue;
+				if ( f.area < std::max( 2.0 * scale * scale, 0.08 * levels[k].area ) ) continue;
+				if ( !upper || f.area > upper->area ) upper = &f;
+			}
+			if ( upper ) levels[k].z = upper->z;
+		}
+		for ( const SurveyTools::FloorLevel& f : levels )
+		{
+			// a floor has a storey on it (walls, furniture, people); a roof or a ceiling void has little above it
+			const size_t above = between( f.z + 0.3 * scale, f.z + 1.8 * scale );
+			const size_t below = between( f.z - 1.8 * scale, f.z - 0.3 * scale );
+			if ( !split.floors.empty() && above < 0.2 * below )
+			{
+				split.roof  = true;
+				split.roofZ = f.z;
+				break;
+			}
+			if ( above < 0.2 * below && split.floors.empty() ) continue; // a canopy or a ledge under the building's foot
+			if ( !split.floors.empty() && f.z - split.floors.back() < minStorey * scale ) continue; // a landing, a mezzanine, a slab's two faces
+			split.floors.push_back( f.z );
+		}
+		// the top "floor" with less than a storey's headroom under the roof (or the top of the building) is the roof deck
+		// with its parapets and rooftop rooms on it, not a level (building 2 of the office scan: a deck at 9.77 m, the
+		// parapets' tops at 11.77 m)
+		while ( split.floors.size() > 1 && ( split.roof ? split.roofZ : top ) - split.floors.back() < minStorey * scale )
+		{
+			if ( !split.roof ) { split.roof = true; split.roofZ = split.floors.back(); }
+			else split.roofZ = std::min( split.roofZ, split.floors.back() );
+			split.floors.pop_back();
+		}
+		// nothing seen inside (a scan from the street or the air): storeys of 'storey' height from the foot up
+		const double foot = split.floors.empty() ? percentileZ( 0.02 ) : split.floors.front();
+		const double head = split.roof ? split.roofZ : top;
+		if ( split.floors.size() <= 1 && head - foot > 1.6 * storey * scale )
+		{
+			const int n = std::max( 1, static_cast<int>( std::lround( ( head - foot ) / ( storey * scale ) ) ) );
+			split.floors.clear();
+			for ( int k = 0; k < n; ++k ) split.floors.push_back( foot + k * ( head - foot ) / n );
+			split.estimated = true;
+		}
+		if ( split.floors.empty() ) split.floors.push_back( foot );
+		return split;
+	}
+
+	//! A level's outline at its floor: its points from 0.3 to 2.5 m above the floor on a 0.25 m grid, traced and squared
+	//! The cells (0.5 m) the building's upper levels stand on, grown by 1.5 m: the ground level's outline keeps to them
+	//! (its band also holds the cars, the trees and the neighbours' walls round the building)
+	struct FootprintMask
+	{
+		double x0 = 0.0, y0 = 0.0, cell = 0.0;
+		int    cols = 0, rows = 0;
+		std::vector<unsigned char> on;
+		bool has( double x, double y ) const
+		{
+			if ( on.empty() ) return true;
+			const int cx = static_cast<int>( ( x - x0 ) / cell ), cy = static_cast<int>( ( y - y0 ) / cell );
+			return cx >= 0 && cy >= 0 && cx < cols && cy < rows && on[static_cast<size_t>( cy ) * cols + cx];
+		}
+	};
+
+	FootprintMask upperFootprint( const ccPointCloud* cloud, const std::vector<unsigned>& indices, double fromZ, double scale )
+	{
+		FootprintMask mask;
+		double x0 = std::numeric_limits<double>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+		size_t used = 0;
+		for ( unsigned i : indices )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			if ( P->z < fromZ ) continue;
+			x0 = std::min<double>( x0, P->x ); y0 = std::min<double>( y0, P->y ); x1 = std::max<double>( x1, P->x ); y1 = std::max<double>( y1, P->y );
+			++used;
+		}
+		if ( used < 500 ) return mask;
+		mask.cell = 0.5 * scale;
+		const int grow = static_cast<int>( std::ceil( 0.75 * scale / mask.cell ) );
+		mask.x0 = x0 - ( grow + 1 ) * mask.cell; mask.y0 = y0 - ( grow + 1 ) * mask.cell;
+		mask.cols = static_cast<int>( ( x1 - mask.x0 ) / mask.cell ) + grow + 2;
+		mask.rows = static_cast<int>( ( y1 - mask.y0 ) / mask.cell ) + grow + 2;
+		std::vector<unsigned char> seen( static_cast<size_t>( mask.cols ) * mask.rows, 0 );
+		for ( unsigned i : indices )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			if ( P->z < fromZ ) continue;
+			seen[static_cast<size_t>( ( P->y - mask.y0 ) / mask.cell ) * mask.cols + static_cast<size_t>( ( P->x - mask.x0 ) / mask.cell )] = 1;
+		}
+		mask.on = seen;
+		for ( int y = 0; y < mask.rows; ++y )
+			for ( int x = 0; x < mask.cols; ++x )
+			{
+				if ( !seen[static_cast<size_t>( y ) * mask.cols + x] ) continue;
+				for ( int dy = -grow; dy <= grow; ++dy )
+					for ( int dx = -grow; dx <= grow; ++dx )
+					{
+						const int nx = x + dx, ny = y + dy;
+						if ( nx >= 0 && ny >= 0 && nx < mask.cols && ny < mask.rows ) mask.on[static_cast<size_t>( ny ) * mask.cols + nx] = 1;
+					}
+			}
+		return mask;
+	}
+
+	//! The cells (0.5 m) inside a ring or within "reach" of it
+	FootprintMask ringMask( const BuildingOutlines::Ring& ring, double reach, double scale )
+	{
+		FootprintMask mask;
+		if ( ring.size() < 3 ) return mask;
+		double x0 = std::numeric_limits<double>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+		for ( const auto& v : ring ) { x0 = std::min( x0, v.x ); y0 = std::min( y0, v.y ); x1 = std::max( x1, v.x ); y1 = std::max( y1, v.y ); }
+		mask.cell = 0.5 * scale;
+		mask.x0 = x0 - reach - mask.cell; mask.y0 = y0 - reach - mask.cell;
+		mask.cols = static_cast<int>( ( x1 + reach - mask.x0 ) / mask.cell ) + 2;
+		mask.rows = static_cast<int>( ( y1 + reach - mask.y0 ) / mask.cell ) + 2;
+		if ( static_cast<double>( mask.cols ) * mask.rows > 20.0e6 ) return FootprintMask();
+		mask.on.assign( static_cast<size_t>( mask.cols ) * mask.rows, 0 );
+		const size_t n = ring.size();
+		for ( int y = 0; y < mask.rows; ++y )
+			for ( int x = 0; x < mask.cols; ++x )
+			{
+				const double px = mask.x0 + ( x + 0.5 ) * mask.cell, py = mask.y0 + ( y + 0.5 ) * mask.cell;
+				bool inside = false;
+				double nearest = std::numeric_limits<double>::max();
+				for ( size_t i = 0, j = n - 1; i < n; j = i++ )
+				{
+					const auto& a = ring[i];
+					const auto& b = ring[j];
+					if ( ( a.y > py ) != ( b.y > py ) && px < ( b.x - a.x ) * ( py - a.y ) / ( b.y - a.y ) + a.x ) inside = !inside;
+					const double ex = b.x - a.x, ey = b.y - a.y, len2 = ex * ex + ey * ey;
+					const double t = len2 > 0 ? std::clamp( ( ( px - a.x ) * ex + ( py - a.y ) * ey ) / len2, 0.0, 1.0 ) : 0.0;
+					nearest = std::min( nearest, std::hypot( a.x + t * ex - px, a.y + t * ey - py ) );
+				}
+				mask.on[static_cast<size_t>( y ) * mask.cols + x] = ( inside || nearest <= reach ) ? 1 : 0;
+			}
+		return mask;
+	}
+
+	BuildingOutlines::Ring levelOutline( const ccPointCloud* cloud, const std::vector<unsigned>& indices, double floorZ, double scale,
+	                                     const FootprintMask& mask = FootprintMask() )
+	{
+		BuildingOutlines::Ring best;
+		double x0 = std::numeric_limits<double>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+		size_t used = 0;
+		for ( unsigned i : indices )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			if ( P->z < floorZ + 0.3 * scale || P->z > floorZ + 2.5 * scale || !mask.has( P->x, P->y ) ) continue;
+			x0 = std::min<double>( x0, P->x ); y0 = std::min<double>( y0, P->y ); x1 = std::max<double>( x1, P->x ); y1 = std::max<double>( y1, P->y );
+			++used;
+		}
+		if ( used < 200 ) return best;
+		const double cell = 0.25 * scale;
+		x0 -= 2.0 * cell; y0 -= 2.0 * cell;
+		const int cols = static_cast<int>( ( x1 - x0 ) / cell ) + 3, rows = static_cast<int>( ( y1 - y0 ) / cell ) + 3;
+		if ( static_cast<double>( cols ) * rows > 30.0e6 ) return best;
+		std::vector<unsigned char> occupancy( static_cast<size_t>( cols ) * rows, 0 );
+		for ( unsigned i : indices )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			if ( P->z < floorZ + 0.3 * scale || P->z > floorZ + 2.5 * scale || !mask.has( P->x, P->y ) ) continue;
+			occupancy[static_cast<size_t>( ( P->y - y0 ) / cell ) * cols + static_cast<size_t>( ( P->x - x0 ) / cell )] = 1;
+		}
+		BuildingOutlines::Params params;
+		params.cellSize      = cell;
+		params.closeCells    = 2;     // bridge doorways and windows in the walls
+		params.openCells     = 1;
+		params.minArea       = 8.0 * scale * scale;
+		params.holeArea      = 1.0e12; // the rooms inside are the level's, not courtyards
+		params.splitByHeight = false;
+		params.square        = true;
+		params.rightAngles   = true;
+		params.unit          = scale;
+		std::vector<int> labels;
+		BuildingOutlines::Stats stats;
+		const std::vector<BuildingOutlines::Building> parts = BuildingOutlines::Extract( occupancy, std::vector<float>(), cols, rows, x0, y0, params, labels, stats );
+		double bestArea = 0.0;
+		for ( const BuildingOutlines::Building& b : parts )
+			if ( b.area > bestArea && b.outer.size() >= 3 ) { bestArea = b.area; best = b.outer; }
+		return best;
+	}
+
+	ccColor::Rgb levelColour( size_t k );
+
+	//! A side view of a building's levels, as a plot: each level's points in its colour, seen across the building's
+	//! length (its main horizontal direction), height up, with a legend - the picture a "split by level" is checked with
+	bool writeLevelsSideView( const std::vector<const ccPointCloud*>& levels, const QString& path )
+	{
+		if ( levels.empty() ) return false;
+		// the building's length direction from all its points (a sample)
+		double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, n = 0;
+		for ( const ccPointCloud* c : levels )
+			for ( unsigned i = 0; i < c->size(); i += std::max( 1u, c->size() / 20000u ) )
+			{
+				const CCVector3d G = c->toGlobal3d( *c->getPoint( i ) );
+				sx += G.x; sy += G.y; sxx += G.x * G.x; syy += G.y * G.y; sxy += G.x * G.y; n += 1;
+			}
+		if ( n < 10 ) return false;
+		const double mx = sx / n, my = sy / n;
+		const double cxx = sxx / n - mx * mx, cyy = syy / n - my * my, cxy = sxy / n - mx * my;
+		const double angle = 0.5 * std::atan2( 2.0 * cxy, cxx - cyy );
+		const double ux = std::cos( angle ), uy = std::sin( angle );
+		double u0 = 1e300, u1 = -1e300, z0 = 1e300, z1 = -1e300;
+		std::vector<std::vector<std::pair<float, float>>> pts( levels.size() );
+		for ( size_t k = 0; k < levels.size(); ++k )
+		{
+			const ccPointCloud* c = levels[k];
+			const unsigned step = std::max( 1u, c->size() / 150000u );
+			for ( unsigned i = 0; i < c->size(); i += step )
+			{
+				const CCVector3d G = c->toGlobal3d( *c->getPoint( i ) );
+				const double u = ( G.x - mx ) * ux + ( G.y - my ) * uy;
+				pts[k].push_back( { static_cast<float>( u ), static_cast<float>( G.z ) } );
+				u0 = std::min( u0, u ); u1 = std::max( u1, u ); z0 = std::min( z0, G.z ); z1 = std::max( z1, G.z );
+			}
+		}
+		const int W = 1600, H = 720, left = 70, right = 30, topM = 30, bottom = 50;
+		const double sc = std::min( ( W - left - right ) / std::max( 1e-6, u1 - u0 ), ( H - topM - bottom ) / std::max( 1e-6, z1 - z0 ) );
+		QImage img( W, H, QImage::Format_RGB32 );
+		img.fill( Qt::white );
+		QPainter painter( &img );
+		painter.setRenderHint( QPainter::Antialiasing, false );
+		const double ox = left + 0.5 * ( ( W - left - right ) - ( u1 - u0 ) * sc ), oz = H - bottom - 0.5 * ( ( H - topM - bottom ) - ( z1 - z0 ) * sc );
+		for ( size_t k = 0; k < levels.size(); ++k )
+		{
+			const ccColor::Rgb c = levelColour( k );
+			painter.setPen( QColor( c.r, c.g, c.b ) );
+			for ( const auto& p : pts[k] ) painter.drawPoint( QPointF( ox + ( p.first - u0 ) * sc, oz - ( p.second - z0 ) * sc ) );
+		}
+		// axes: metres along the building and heights
+		painter.setPen( QColor( 60, 60, 60 ) );
+		painter.drawRect( QRectF( left - 10, topM - 10, W - left - right + 20, H - topM - bottom + 20 ) );
+		QFont font = painter.font();
+		font.setPixelSize( 13 );
+		painter.setFont( font );
+		const double zStep = ( z1 - z0 ) > 20 ? 5.0 : 2.5;
+		for ( double z = std::ceil( z0 / zStep ) * zStep; z <= z1; z += zStep )
+		{
+			const double y = oz - ( z - z0 ) * sc;
+			painter.drawLine( QPointF( left - 10, y ), QPointF( left - 4, y ) );
+			painter.drawText( QRectF( 0, y - 8, left - 14, 16 ), Qt::AlignRight | Qt::AlignVCenter, QString::number( z, 'f', 1 ) );
+		}
+		const double uStep = ( u1 - u0 ) > 60 ? 10.0 : 5.0;
+		for ( double u = std::ceil( 0.0 / uStep ) * uStep; u <= u1 - u0; u += uStep )
+		{
+			const double x = ox + u * sc;
+			painter.drawLine( QPointF( x, H - bottom + 10 ), QPointF( x, H - bottom + 4 ) );
+			painter.drawText( QRectF( x - 30, H - bottom + 12, 60, 16 ), Qt::AlignHCenter | Qt::AlignTop, QString::number( u, 'f', 0 ) );
+		}
+		// the legend
+		int lx = left + 280, ly = topM;
+		const int boxW = 520, rowH = 22;
+		painter.setPen( QColor( 200, 200, 200 ) );
+		painter.setBrush( QColor( 255, 255, 255, 230 ) );
+		painter.drawRect( lx, ly, boxW, rowH * static_cast<int>( levels.size() ) + 8 );
+		for ( size_t k = 0; k < levels.size(); ++k )
+		{
+			const ccColor::Rgb c = levelColour( k );
+			painter.setPen( Qt::NoPen );
+			painter.setBrush( QColor( c.r, c.g, c.b ) );
+			painter.drawEllipse( QPointF( lx + 16, ly + 15 + rowH * static_cast<int>( k ) ), 6, 6 );
+			painter.setPen( QColor( 30, 30, 30 ) );
+			painter.drawText( QRectF( lx + 30, ly + 5 + rowH * static_cast<int>( k ), boxW - 36, rowH ), Qt::AlignLeft | Qt::AlignVCenter, levels[k]->getName() );
+		}
+		painter.end();
+		return img.save( path, "PNG" );
+	}
+
+	//! The colours of the levels (as a plotting program draws its series: blue, orange, green, red, purple...)
+	ccColor::Rgb levelColour( size_t k )
+	{
+		static const unsigned char palette[10][3] = { { 31, 119, 180 }, { 255, 127, 14 }, { 44, 160, 44 }, { 214, 39, 40 }, { 148, 103, 189 },
+		                                              { 140, 86, 75 }, { 227, 119, 194 }, { 127, 127, 127 }, { 188, 189, 34 }, { 23, 190, 207 } };
+		const unsigned char* c = palette[k % 10];
+		return ccColor::Rgb( c[0], c[1], c[2] );
+	}
+
+	//! The buildings of a scan without building outlines, from its upper storeys: the cells (0.5 m) where something stands
+	//! a metre or more tall between the first upper floor and the roof (walls, corridors, rooms - not the overhead wires,
+	//! which are thin), joined where they touch; a building is such a group covering 100 m2 or more with its courtyards
+	//! (tree crowns stay smaller). Each building's points: those within 1 m of it (courtyards included). Returns fewer than
+	//! two when the scan is one building (or no floors were seen); 'around' gets the points outside every building.
+	std::vector<std::vector<unsigned>> findBuildingsByStoreys( ccPointCloud* cloud, double scale, double storey, double minStorey,
+	                                                           std::vector<unsigned>& around )
+	{
+		std::vector<std::vector<unsigned>> buildings;
+		std::vector<unsigned> all( cloud->size() );
+		for ( unsigned i = 0; i < cloud->size(); ++i ) all[i] = i;
+		const LevelSplit split = findLevelFloors( cloud, all, scale, storey, minStorey );
+		if ( split.estimated || split.floors.size() < 2 ) return buildings;
+		const double low = split.floors[1] + 0.3 * scale;
+		const double high = split.roof ? split.roofZ + 1.0 * scale : std::numeric_limits<double>::max();
+		const ccBBox box = cloud->getOwnBB();
+		const double cell = 0.5 * scale;
+		const double gx0 = box.minCorner().x, gy0 = box.minCorner().y;
+		const int cols = static_cast<int>( ( box.maxCorner().x - gx0 ) / cell ) + 2, rows = static_cast<int>( ( box.maxCorner().y - gy0 ) / cell ) + 2;
+		if ( static_cast<double>( cols ) * rows > 40.0e6 ) return buildings;
+		const size_t N = static_cast<size_t>( cols ) * rows;
+		std::vector<float> zMin( N, std::numeric_limits<float>::max() ), zMax( N, -std::numeric_limits<float>::max() );
+		auto cellOf = [&]( const CCVector3* P ) { return static_cast<size_t>( ( P->y - gy0 ) / cell ) * cols + static_cast<size_t>( ( P->x - gx0 ) / cell ); };
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			if ( P->z <= low || P->z >= high ) continue;
+			const size_t c = cellOf( P );
+			zMin[c] = std::min( zMin[c], P->z );
+			zMax[c] = std::max( zMax[c], P->z );
+		}
+		std::vector<unsigned char> stand( N, 0 );
+		for ( size_t c = 0; c < N; ++c ) stand[c] = zMax[c] - zMin[c] >= 1.0 * scale ? 1 : 0;
+		// close one cell (gaps in a wall)
+		auto morph = [&]( const std::vector<unsigned char>& in, bool dilate )
+		{
+			std::vector<unsigned char> out( N, 0 );
+			for ( int y = 0; y < rows; ++y )
+				for ( int x = 0; x < cols; ++x )
+				{
+					bool any = false, every = true;
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int nx = x + dx, ny = y + dy;
+							const bool v = nx >= 0 && ny >= 0 && nx < cols && ny < rows && in[static_cast<size_t>( ny ) * cols + nx];
+							any = any || v;
+							every = every && v;
+						}
+					out[static_cast<size_t>( y ) * cols + x] = ( dilate ? any : every ) ? 1 : 0;
+				}
+			return out;
+		};
+		stand = morph( morph( stand, true ), false );
+		// the groups (8-connected), each with its courtyards filled in
+		std::vector<int> label( N, -1 );
+		struct Group { std::vector<size_t> cells; int x0, y0, x1, y1; size_t filled = 0; std::vector<unsigned char> inside; };
+		std::vector<Group> groups;
+		std::vector<size_t> stack;
+		for ( size_t s = 0; s < N; ++s )
+		{
+			if ( !stand[s] || label[s] >= 0 ) continue;
+			Group g;
+			g.x0 = cols; g.y0 = rows; g.x1 = -1; g.y1 = -1;
+			const int id = static_cast<int>( groups.size() );
+			label[s] = id;
+			stack.assign( 1, s );
+			while ( !stack.empty() )
+			{
+				const size_t c = stack.back();
+				stack.pop_back();
+				g.cells.push_back( c );
+				const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+				g.x0 = std::min( g.x0, x ); g.y0 = std::min( g.y0, y ); g.x1 = std::max( g.x1, x ); g.y1 = std::max( g.y1, y );
+				for ( int dy = -1; dy <= 1; ++dy )
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int nx = x + dx, ny = y + dy;
+						if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+						const size_t n = static_cast<size_t>( ny ) * cols + nx;
+						if ( stand[n] && label[n] < 0 ) { label[n] = id; stack.push_back( n ); }
+					}
+			}
+			groups.push_back( std::move( g ) );
+		}
+		const double minFilled = 100.0 * scale * scale / ( cell * cell );
+		std::vector<size_t> kept;
+		for ( size_t gi = 0; gi < groups.size(); ++gi )
+		{
+			Group& g = groups[gi];
+			if ( static_cast<double>( g.cells.size() ) < 0.2 * minFilled ) continue;
+			const int w = g.x1 - g.x0 + 3, h = g.y1 - g.y0 + 3; // a free cell all round
+			std::vector<unsigned char> outside( static_cast<size_t>( w ) * h, 0 ), mine( static_cast<size_t>( w ) * h, 0 );
+			for ( size_t c : g.cells ) mine[static_cast<size_t>( c / cols - g.y0 + 1 ) * w + ( c % cols - g.x0 + 1 )] = 1;
+			stack.assign( 1, 0 );
+			outside[0] = 1;
+			while ( !stack.empty() )
+			{
+				const size_t c = stack.back();
+				stack.pop_back();
+				const int x = static_cast<int>( c % w ), y = static_cast<int>( c / w );
+				const int nb[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+				for ( const auto& d : nb )
+				{
+					const int nx = x + d[0], ny = y + d[1];
+					if ( nx < 0 || ny < 0 || nx >= w || ny >= h ) continue;
+					const size_t n = static_cast<size_t>( ny ) * w + nx;
+					if ( !outside[n] && !mine[n] ) { outside[n] = 1; stack.push_back( n ); }
+				}
+			}
+			g.inside.assign( static_cast<size_t>( w ) * h, 0 );
+			for ( size_t c = 0; c < g.inside.size(); ++c )
+				if ( !outside[c] ) { g.inside[c] = 1; ++g.filled; }
+			if ( static_cast<double>( g.filled ) >= minFilled ) kept.push_back( gi );
+		}
+		if ( kept.size() < 2 ) return buildings;
+		std::sort( kept.begin(), kept.end(), [&]( size_t a, size_t b ) { return groups[a].filled > groups[b].filled; } );
+		// each cell to the building it is in, else to the nearest one within 1 m
+		std::vector<int> owner( N, -1 );
+		std::vector<float> dist( N, std::numeric_limits<float>::max() );
+		const int reach = std::max( 1, static_cast<int>( std::lround( 1.0 * scale / cell ) ) );
+		for ( size_t b = 0; b < kept.size(); ++b )
+		{
+			const Group& g = groups[kept[b]];
+			const int w = g.x1 - g.x0 + 3;
+			for ( size_t c = 0; c < g.inside.size(); ++c )
+			{
+				if ( !g.inside[c] ) continue;
+				const int x = static_cast<int>( c % w ) + g.x0 - 1, y = static_cast<int>( c / w ) + g.y0 - 1;
+				for ( int dy = -reach; dy <= reach; ++dy )
+					for ( int dx = -reach; dx <= reach; ++dx )
+					{
+						const int nx = x + dx, ny = y + dy;
+						if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+						const float d = static_cast<float>( std::hypot( dx, dy ) );
+						if ( d > reach + 0.01f ) continue;
+						const size_t n = static_cast<size_t>( ny ) * cols + nx;
+						if ( d < dist[n] ) { dist[n] = d; owner[n] = static_cast<int>( b ); }
+					}
+			}
+		}
+		buildings.resize( kept.size() );
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			const int o = owner[cellOf( cloud->getPoint( i ) )];
+			if ( o >= 0 ) buildings[static_cast<size_t>( o )].push_back( i );
+			else around.push_back( i );
+		}
+		return buildings;
+	}
+
+	//! Each point to the building whose outline it is inside, or within 'reach' of (local units), on a 0.5 m grid of the
+	//! outlines ('rings', local). Returns the indices of each ring's points; empty (and 'tooBig') when the grid over the
+	//! cloud would be too large.
+	std::vector<std::vector<unsigned>> pointsOfRings( ccPointCloud* cloud, const std::vector<BuildingOutlines::Ring>& rings,
+	                                                  double reach, double scale, bool* tooBig = nullptr )
+	{
+		std::vector<std::vector<unsigned>> mine( rings.size() );
+		if ( tooBig ) *tooBig = false;
+		const ccBBox box = cloud->getOwnBB();
+		const double cell = 0.5 * scale;
+		const double gx0 = box.minCorner().x, gy0 = box.minCorner().y;
+		const int cols = static_cast<int>( ( box.maxCorner().x - gx0 ) / cell ) + 2, rows = static_cast<int>( ( box.maxCorner().y - gy0 ) / cell ) + 2;
+		if ( static_cast<double>( cols ) * rows > 60.0e6 )
+		{
+			if ( tooBig ) *tooBig = true;
+			return mine;
+		}
+		std::vector<int> owner( static_cast<size_t>( cols ) * rows, -1 );
+		std::vector<unsigned char> inside( owner.size(), 0 );
+		const int grow = std::max( 1, static_cast<int>( std::ceil( reach / cell ) ) );
+		for ( size_t r = 0; r < rings.size(); ++r )
+		{
+			const BuildingOutlines::Ring& ring = rings[r];
+			if ( ring.size() < 3 ) continue;
+			double rx0 = 1e300, ry0 = 1e300, rx1 = -1e300, ry1 = -1e300;
+			for ( const BuildingOutlines::Point& q : ring ) { rx0 = std::min( rx0, q.x ); ry0 = std::min( ry0, q.y ); rx1 = std::max( rx1, q.x ); ry1 = std::max( ry1, q.y ); }
+			const int cx0 = std::max( 0, static_cast<int>( ( rx0 - gx0 ) / cell ) - grow ), cx1 = std::min( cols - 1, static_cast<int>( ( rx1 - gx0 ) / cell ) + grow );
+			const int cy0 = std::max( 0, static_cast<int>( ( ry0 - gy0 ) / cell ) - grow ), cy1 = std::min( rows - 1, static_cast<int>( ( ry1 - gy0 ) / cell ) + grow );
+			for ( int y = cy0; y <= cy1; ++y )
+				for ( int x = cx0; x <= cx1; ++x )
+				{
+					const double px = gx0 + ( x + 0.5 ) * cell, py = gy0 + ( y + 0.5 ) * cell;
+					bool in = false;
+					double nearest = 1e300;
+					for ( size_t a = 0, b = ring.size() - 1; a < ring.size(); b = a++ )
+					{
+						const BuildingOutlines::Point& p = ring[a];
+						const BuildingOutlines::Point& q = ring[b];
+						if ( ( p.y > py ) != ( q.y > py ) && px < ( q.x - p.x ) * ( py - p.y ) / ( q.y - p.y ) + p.x ) in = !in;
+						const double dx = q.x - p.x, dy = q.y - p.y, len2 = dx * dx + dy * dy;
+						double t = len2 > 0.0 ? ( ( px - p.x ) * dx + ( py - p.y ) * dy ) / len2 : 0.0;
+						t = std::max( 0.0, std::min( 1.0, t ) );
+						nearest = std::min( nearest, std::hypot( px - ( p.x + t * dx ), py - ( p.y + t * dy ) ) );
+					}
+					const size_t c = static_cast<size_t>( y ) * cols + x;
+					if ( in || nearest <= reach )
+					{
+						// inside one outline beats near another
+						if ( owner[c] < 0 || ( in && !inside[c] ) ) { owner[c] = static_cast<int>( r ); inside[c] = in ? 1 : 0; }
+					}
+				}
+		}
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			const int x = static_cast<int>( ( P->x - gx0 ) / cell ), y = static_cast<int>( ( P->y - gy0 ) / cell );
+			if ( x < 0 || y < 0 || x >= cols || y >= rows ) continue;
+			const int o = owner[static_cast<size_t>( y ) * cols + x];
+			if ( o >= 0 ) mine[static_cast<size_t>( o )].push_back( i );
+		}
+		return mine;
+	}
+
+	//! One building's levels: its points level by level (from each floor, less 5 cm, up to the next) and each level's
+	//! outline traced at its floor (empty when none could be traced). The ground level keeps to the footprint of the
+	//! level above it (within 1 m of its outline), else to 'outline' (the building's own, local; may be empty), else to
+	//! where there are points above it: at street level the scan also has cars, fences, people and the neighbours'
+	//! ground floors.
+	struct BuildingLevels
+	{
+		std::vector<std::vector<unsigned>>  points;
+		std::vector<BuildingOutlines::Ring> rings;
+	};
+
+	BuildingLevels levelsOf( const ccPointCloud* cloud, const std::vector<unsigned>& indices, const LevelSplit& split, double scale,
+	                         const BuildingOutlines::Ring& outline, bool traceRings = true )
+	{
+		BuildingLevels levels;
+		const size_t n = split.floors.size();
+		levels.points.resize( n );
+		levels.rings.resize( n );
+		if ( n == 0 ) return levels;
+		for ( unsigned i : indices )
+		{
+			const double z = cloud->getPoint( i )->z;
+			size_t k = 0;
+			while ( k + 1 < n && z >= split.floors[k + 1] - 0.05 * scale ) ++k; // a floor's surface goes with the level on it
+			levels.points[k].push_back( i );
+		}
+		if ( !traceRings ) return levels;
+		const FootprintMask building = outline.size() >= 3 ? ringMask( outline, 1.0 * scale, scale ) : FootprintMask();
+		if ( n > 1 && !levels.points[1].empty() ) levels.rings[1] = levelOutline( cloud, levels.points[1], split.floors[1], scale, building );
+		const FootprintMask upper = n > 1 && levels.rings[1].size() >= 3 ? ringMask( levels.rings[1], 1.0 * scale, scale )
+		                            : outline.size() >= 3      ? building
+		                            : n > 1                    ? upperFootprint( cloud, indices, split.floors[1], scale )
+		                                                       : FootprintMask();
+		for ( size_t k = 0; k < n; ++k )
+		{
+			if ( k == 1 || levels.points[k].empty() ) continue;
+			levels.rings[k] = levelOutline( cloud, levels.points[k], split.floors[k], scale, k == 0 ? upper : building );
+		}
+		return levels;
+	}
 }
 
 //! Area-weighted centre of a ring
@@ -15066,6 +15963,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// and on a conifer forest 17 "buildings" were filled in)
 	bool   fromStreet = false;
 	double holeShare  = 0.0;
+	double insideArea = 0.0; // m², the insides of buildings never seen (see below)
+	size_t insideCount = 0;
 	if ( !footprints )
 	{
 		// ... on cells coarse enough for the scan's density (about 10 points per cell, 1 to 4 m): on the outline grid a
@@ -15079,12 +15978,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const int    gcols    = static_cast<int>( ( box.maxCorner().x - box.minCorner().x ) / gateCell ) + 1;
 		const int    grows    = static_cast<int>( ( box.maxCorner().y - box.minCorner().y ) / gateCell ) + 1;
 		std::vector<unsigned char> gateSeen( static_cast<size_t>( gcols ) * grows, 0 );
+		std::vector<float> gateTop( gateSeen.size(), -std::numeric_limits<float>::max() ), gateLow( gateSeen.size(), std::numeric_limits<float>::max() );
 		for ( unsigned i = 0; i < count; ++i )
 		{
 			const CCVector3* P = cloud->getPoint( i );
 			const int gx = std::min( gcols - 1, std::max( 0, static_cast<int>( ( P->x - box.minCorner().x ) / gateCell ) ) );
 			const int gy = std::min( grows - 1, std::max( 0, static_cast<int>( ( P->y - box.minCorner().y ) / gateCell ) ) );
-			gateSeen[static_cast<size_t>( gy ) * gcols + gx] = 1;
+			const size_t c = static_cast<size_t>( gy ) * gcols + gx;
+			gateSeen[c] = 1;
+			gateTop[c] = std::max( gateTop[c], P->z );
+			gateLow[c] = std::min( gateLow[c], P->z );
 		}
 		const int reach = std::max( 1, static_cast<int>( std::lround( 3.0 * scale / gateCell ) ) ); // 3 m
 		size_t near = 0, holes = 0;
@@ -15108,9 +16011,55 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 		fromStreet = near > 0 && holes * 100 >= near * 10;
 		holeShare  = near ? 100.0 * holes / near : 0.0;
+		// ... or the insides of buildings never seen. A building more than 6 m wide scanned from outside leaves most of
+		// its inside beyond the 3 m of the holes above: the user's office scan (two office blocks round a car park,
+		// scanned from the ground: walls, and the ceilings seen through the windows) had 3.5 % holes and went through as
+		// a scan from above - its unseen insides cut out of the buildings as courtyards. An area closed in all round by
+		// scanned cells, most of its border standing 2.5 m or more above the ground, is a building's inside seen only
+		// from outside; from the street they add up to a good share of what stands tall (the walls are thin), from
+		// above the roofs are seen and such areas are rare and small next to them (a glass roof, a pond in the trees).
+		// Measured: street and terrestrial scans 0.14-0.29 of the tall area, drone and airborne scans 0.00-0.01
+		double tallArea = 0.0;
+		insideArea = BuildingOutlines::UnseenInsides( gateSeen, gateTop, gateLow, gcols, grows, gateCell, scale, 25.0, 2.5, &tallArea, &insideCount )
+		             / ( scale * scale );
+		tallArea /= scale * scale;
+		const bool byInsides = !fromStreet && insideArea >= 100.0 && insideArea >= 0.1 * tallArea;
+		if ( byInsides ) fromStreet = true;
+		else insideArea = 0.0;
+		// ... or a terrestrial scan: thousands of points a square metre with unseen holes in it. The TSS indoor/outdoor
+		// scan (66,000 points a m², the inside of one shop scanned too) has 6.8 % holes and went through as a scan from
+		// above - its walls taken for trees, its outlines drawn round the parked cars. From above: 0 to 1.3 % holes, up to
+		// 5.5 % on a drone scan cut down to its buildings, and at most a few hundred to 2,000 points a m²
+		if ( !fromStreet && density >= 5000.0 && holes * 100 >= near * 5 ) fromStreet = true;
 #ifdef RT_FULL
-		fprintf( stderr, "TREETEST gate: %.0f points/m2, %.1f m cells, %zu cells near the scan, %zu unseen holes (%.1f%%) -> %s\n", density, gateCell / scale, near, holes, holeShare, fromStreet ? "street" : "above" );
+		fprintf( stderr, "TREETEST gate: %.0f points/m2, %.1f m cells, %zu cells near the scan, %zu unseen holes (%.1f%%), unseen insides %.0f m2 (%zu) of %.0f m2 standing -> %s\n", density, gateCell / scale, near, holes, holeShare, insideArea, insideCount, tallArea, fromStreet ? "street" : "above" );
 #endif
+	}
+	// a classified scan from the ground (its buildings from class 6): the ground model too, from the file's ground class,
+	// so that the outlines are fitted to the facades (6e) as on any street scan - without it the office scan's long block
+	// was outlined round its walkway's canopy posts, 2 m outside its facade - the walls closing in an unseen inside are
+	// measured (a yard behind a fence is not a building), and the heights are taken from the ground at the walls' foot
+	if ( fromStreet && useClass && !haveDtm && hasGroundClass && !footprints && action.value( "fit_walls" ).toBool( true ) )
+	{
+		step( "Gridding the ground points (class 2)..." );
+		ccPointCloud* groundCloud = new ccPointCloud( "ground" );
+		if ( groundCloud->reserve( static_cast<unsigned>( classCount[2] ) ) )
+		{
+			for ( unsigned i = 0; i < count; ++i )
+				if ( pointClass[i] == 2 ) groundCloud->addPoint( *cloud->getPoint( i ) );
+			const double dtmCell = std::max( 1.0, std::ceil( std::sqrt( width * depth / 4.0e6 ) ) );
+			QString dtmError;
+			haveDtm = buildDtmGrid( groundCloud, cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
+			                        30.0 * scale, false, false, 0, 0, true, 0.0, dtm, dtmError );
+			delete dtm.points; // only the grid is needed
+			dtm.points = nullptr;
+			if ( haveDtm )
+			{
+				fillDtmNearest( dtm );
+				groundSource = "the ground class (2) in the file";
+			}
+		}
+		delete groundCloud;
 	}
 	if ( !useClass && !footprints && needDtm && haveDtm && action.value( "tree_test" ).toBool( true ) )
 	{
@@ -15121,8 +16070,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 		else
 		{
-			vegetationNote = QStringLiteral( "a scan from the street (%1% of the scanned area is unseen holes - the insides of buildings) - \"tree_test\": true runs it anyway" )
-			                     .arg( holeShare, 0, 'f', 0 );
+			vegetationNote = ( insideArea > 0.0
+			                       ? QStringLiteral( "a scan from the ground (the insides of %1 building%2, %3 m², were never seen)" )
+			                             .arg( insideCount ).arg( insideCount == 1 ? "" : "s" ).arg( insideArea, 0, 'f', 0 )
+			                       : QStringLiteral( "a scan from the street (%1% of the scanned area is unseen holes - the insides of buildings)" ).arg( holeShare, 0, 'f', 0 ) )
+			                 + QStringLiteral( " - \"tree_test\": true runs it anyway" );
 		}
 	}
 	size_t candidates = 0;
@@ -16243,7 +17195,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// per building (by record index): what the all-sides step needs
 	std::vector<const BuildingOutlines::Building*> buildingOf;
 	std::vector<ccPolyline*> lineOf;
-	std::vector<double>      baseOf, topOf; // local Z of the base and of the highest cell (masts included)
+	std::vector<double>      baseOf, topOf, eaveOf; // local Z of the base, of the highest cell (masts included) and of the eaves
 	double     totalArea      = 0.0;
 	ccHObject* irregularGroup = nullptr;
 	size_t     irregularCount = 0;
@@ -16494,6 +17446,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		buildingOf.push_back( &b );
 		lineOf.push_back( line );
 		baseOf.push_back( baseLocal );
+		eaveOf.push_back( eaveLocal );
 		double highest = roofLocal;
 		for ( float z : roofSamples[l] ) highest = std::max( highest, static_cast<double>( z ) );
 		topOf.push_back( highest );
@@ -17069,6 +18022,339 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 	}
 
+	// ---- 8d. the columns and posts in front of each building: the piers of a five-foot way or an arcade, the posts
+	// of a porch or a carport. Only those along the outline (the main poles in front of the building, not inside it):
+	// a stack of points standing straight from the ground to whatever it holds up, on its own (not part of a wall).
+	// A scan from the air sees none under the eaves - then there are none to draw.
+	size_t columnsFound = 0, columnsRound = 0, columnsOneSide = 0, columnBuildings = 0;
+	// on by default for a scan from the street (where the columns' faces are seen from the ground up); from the air a
+	// lamp post, a bollard or a person on the paving round a building looks the same, so only when asked
+	const bool wantColumns = !footprints && action.value( "columns" ).toBool( action.value( "poles" ).toBool( fromStreet ) );
+	if ( wantColumns && !records.empty() )
+	{
+		step( "Looking for the columns in front of the buildings..." );
+		const size_t n = records.size();
+		BuildingOutlines::ColumnParams cp;
+		cp.unit = scale;
+		// the cells within reach of each building's outline: its own cells near its edge, and a metre round it
+		std::vector<int> zone( cells, 0 );
+		{
+			const int inner = std::max( 1, static_cast<int>( std::ceil( ( cp.frontDepth + 1.0 ) * scale / csLocal ) ) );
+			const int outer = std::max( 1, static_cast<int>( std::ceil( 1.0 * scale / csLocal ) ) );
+			std::vector<int> depth( cells, -1 );
+			std::vector<size_t> frontier;
+			for ( size_t c = 0; c < cells; ++c )
+			{
+				const int l = labels[c] > 0 ? ownerOf( labels[c] ) : 0;
+				if ( l <= 0 || l > labelCount || labelToId[l] == 0 ) continue;
+				const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+				const bool edge = x == 0 || y == 0 || x + 1 == cols || y + 1 == rows || labels[c - 1] != labels[c] || labels[c + 1] != labels[c]
+				                  || labels[c - cols] != labels[c] || labels[c + cols] != labels[c];
+				if ( edge ) { depth[c] = 0; zone[c] = labelToId[l]; frontier.push_back( c ); }
+			}
+			// inwards along the building's own cells, and outwards over cells of no building
+			for ( int pass = 0; pass < std::max( inner, outer ) && !frontier.empty(); ++pass )
+			{
+				std::vector<size_t> next;
+				for ( size_t c : frontier )
+				{
+					const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+					const size_t nb[4] = { c - 1, c + 1, c - cols, c + cols };
+					const bool   ok[4] = { x > 0, x + 1 < cols, y > 0, y + 1 < rows };
+					for ( int q = 0; q < 4; ++q )
+					{
+						if ( !ok[q] || depth[nb[q]] >= 0 ) continue;
+						const bool own = labels[nb[q]] > 0 && ownerOf( labels[nb[q]] ) > 0 && labelToId[ownerOf( labels[nb[q]] )] == zone[c];
+						const bool free = labels[nb[q]] <= 0;
+						if ( ( own && pass < inner ) || ( free && pass < outer ) )
+						{
+							depth[nb[q]] = pass + 1;
+							zone[nb[q]] = zone[c];
+							next.push_back( nb[q] );
+						}
+					}
+				}
+				frontier.swap( next );
+			}
+		}
+		std::vector<std::vector<BuildingOutlines::ColumnPoint>> columnPointsOf( n );
+		const bool columnColours = cloud->hasColors();
+		const double topReach = ( cp.high + cp.aboveReach ) * scale;
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			const int z = zone[cellOf( P )];
+			if ( z <= 0 ) continue;
+			const size_t k = static_cast<size_t>( z - 1 );
+			double g = DTM_NODATA;
+			if ( haveDtm && !groundless ) g = groundAt( P->x, P->y );
+			if ( g == DTM_NODATA ) g = baseOf[k];
+			const double h = P->z - g;
+			if ( h < 0.2 * scale || h > topReach ) continue;
+			if ( columnColours && h < cp.high * scale )
+			{
+				const ccColor::Rgba& rgb = cloud->getPointColor( i );
+				const float r = rgb.r, gr = rgb.g, b = rgb.b;
+				if ( ( 2.0f * gr - r - b ) / ( r + gr + b + 1.0f ) > 0.08f ) continue; // a plant in a pot is not a column
+			}
+			columnPointsOf[k].push_back( { P->x, P->y, h } );
+		}
+		const ccColor::Rgb columnColour( 255, 120, 0 );
+		for ( size_t k = 0; k < n; ++k )
+		{
+			if ( columnPointsOf[k].size() < 50 ) continue;
+			OutlineRecord& record = records[k];
+			const BuildingOutlines::Building& b = *buildingOf[k];
+			// the building's main direction: its longest side
+			double theta = 0.0, longest = 0.0;
+			for ( size_t e = 0; e < b.outer.size(); ++e )
+			{
+				const BuildingOutlines::Point& a = b.outer[e];
+				const BuildingOutlines::Point& c = b.outer[( e + 1 ) % b.outer.size()];
+				const double len = std::hypot( c.x - a.x, c.y - a.y );
+				if ( len > longest ) { longest = len; theta = std::atan2( c.y - a.y, c.x - a.x ); }
+			}
+			BuildingOutlines::Ring bottomLocal;
+			if ( record.bottomFromWalls && record.bottom.size() >= 3 )
+			{
+				for ( const BuildingOutlines::Point& q : record.bottom )
+				{
+					const CCVector3d L = cloud->toLocal3d( CCVector3d( q.x, q.y, 0.0 ) );
+					bottomLocal.push_back( { L.x, L.y } );
+				}
+			}
+			std::vector<BuildingOutlines::Column> found =
+			    BuildingOutlines::FindColumns( columnPointsOf[k], b.outer, bottomLocal.size() >= 3 ? &bottomLocal : nullptr, theta, cp );
+			std::vector<BuildingOutlines::ColumnPoint>().swap( columnPointsOf[k] );
+			if ( found.empty() ) continue;
+			// along the outline, so the numbers run round the building
+			std::sort( found.begin(), found.end(), [&]( const BuildingOutlines::Column& a, const BuildingOutlines::Column& c )
+			           { return std::atan2( a.cy - b.outer.front().y, a.cx - b.outer.front().x ) < std::atan2( c.cy - b.outer.front().y, c.cx - b.outer.front().x ); } );
+			ccHObject* columnGroup = new ccHObject( "columns" );
+			int number = 0;
+			for ( const BuildingOutlines::Column& col : found )
+			{
+				double g = DTM_NODATA;
+				if ( haveDtm && !groundless ) g = groundAt( col.cx, col.cy );
+				if ( g == DTM_NODATA ) g = baseOf[k];
+				const QString name = col.round ? QStringLiteral( "pole %1 (%2 %3 m%4)" ).arg( ++number ).arg( QChar( 0x00D8 ) ).arg( col.width, 0, 'f', 2 )
+				                                                     .arg( col.oneSide ? QStringLiteral( ", seen from one side" ) : QString() )
+				                               : QStringLiteral( "column %1 (%2 x %3 m%4)" ).arg( ++number ).arg( col.width, 0, 'f', 2 ).arg( col.depth, 0, 'f', 2 )
+				                                     .arg( col.oneSide ? QStringLiteral( ", one face seen: taken as square" ) : QString() );
+				ccPolyline* line = outlinePolyline( col.outline, g, cloud, name, columnColour, lineWidth );
+				if ( !line ) continue;
+				line->setMetaData( "dxf_layer", footprints ? QStringLiteral( "FOOTPRINTS_COLUMNS" ) : QStringLiteral( "BUILDINGS_COLUMNS" ) );
+				columnGroup->addChild( line );
+				BuildingOutlines::Ring global;
+				for ( const BuildingOutlines::Point& q : col.outline )
+				{
+					const CCVector3d G = cloud->toGlobal3d( CCVector3d( q.x, q.y, g ) );
+					global.push_back( { G.x, G.y } );
+				}
+				record.columns.push_back( global );
+				++columnsFound;
+				columnsRound   += col.round ? 1 : 0;
+				columnsOneSide += col.oneSide ? 1 : 0;
+			}
+			if ( columnGroup->getChildrenNumber() == 0 ) { delete columnGroup; continue; }
+			columnGroup->setName( QStringLiteral( "Building %1 columns in front (%2)" ).arg( record.id ).arg( columnGroup->getChildrenNumber() ) );
+			lineOf[k]->addChild( columnGroup );
+			++columnBuildings;
+		}
+	}
+
+	// ---- 8e. the floors of each building: the height of each storey's floor, each level's outline at its floor and its
+	// points level by level (as "split the building into levels" does them). A scan from the ground or from inside sees
+	// the floors (the slabs, the ceilings through the windows, a walkway's ceiling); from the air only the roofs are
+	// seen, so there the storeys are estimated from the height (about 3.3 m each) ----
+	size_t floorsSeenCount = 0, floorsEstimatedCount = 0, levelCloudCount = 0;
+	double levelFloorArea = 0.0;
+	QStringList floorLines, estimatedFloors;
+	QString floorsNote;
+	const double storeyHeight    = std::max( 2.0, action.value( "storey" ).toDouble( 3.3 ) );
+	const double minStoreyHeight = std::max( 1.0, action.value( "min_storey" ).toDouble( 2.2 ) );
+	const bool   wantFloors      = !footprints && action.value( "floors" ).toBool( action.value( "levels" ).toBool( true ) );
+	// looked for in the points from the ground (or when asked for: "floors": true), estimated from the height from above
+	const bool   lookForFloors   = wantFloors && ( fromStreet || action.value( "floors" ).toBool( false ) || action.value( "levels" ).toBool( false ) );
+	// the level clouds are copies of the buildings' points: up to 30 million points in all
+	const bool   wantLevelClouds = action.value( "level_clouds" ).toBool( true );
+	const size_t levelCloudBudget = 30000000;
+	bool         sourceHidden    = false;
+	if ( wantFloors && !records.empty() )
+	{
+		step( "Finding the floors of each building..." );
+		const size_t n = records.size();
+		std::vector<std::vector<unsigned>> pointsOf;
+		if ( lookForFloors )
+		{
+			std::vector<BuildingOutlines::Ring> rings( n );
+			for ( size_t k = 0; k < n; ++k ) rings[k] = buildingOf[k]->outer;
+			bool tooBig = false;
+			pointsOf = pointsOfRings( cloud, rings, 1.0 * scale, scale, &tooBig );
+			if ( tooBig ) floorsNote = QStringLiteral( "the scan is too large to look for the floors building by building - they are estimated from the heights" );
+		}
+		size_t levelPoints = 0;
+		for ( size_t k = 0; k < n; ++k )
+		{
+			OutlineRecord& record = records[k];
+			const BuildingOutlines::Building& b = *buildingOf[k];
+			LevelSplit split;
+			if ( k < pointsOf.size() && pointsOf[k].size() >= 1000 )
+			{
+				progress.setLabelText( QStringLiteral( "Finding the floors of Building %1..." ).arg( record.id ) );
+				QCoreApplication::processEvents();
+				split = findLevelFloors( cloud, pointsOf[k], scale, storeyHeight, minStoreyHeight );
+			}
+			const auto toGlobalZ = [&]( double z ) { return cloud->toGlobal3d( CCVector3d( 0, 0, z ) ).z; };
+			const auto ringToGlobal = [&]( const BuildingOutlines::Ring& ring )
+			{
+				BuildingOutlines::Ring g;
+				for ( const BuildingOutlines::Point& p : ring )
+				{
+					const CCVector3d G = cloud->toGlobal3d( CCVector3d( p.x, p.y, 0.0 ) );
+					g.push_back( { G.x, G.y } );
+				}
+				return g;
+			};
+			const double footprint = record.area;
+			if ( split.estimated || split.floors.size() < 2 )
+			{
+				// not seen: storeys of about 3.3 m from its base to its eaves
+				const double height = ( eaveOf[k] - baseOf[k] ) / scale;
+				const int storeys = std::max( 1, static_cast<int>( std::lround( height / storeyHeight ) ) );
+				record.storeys    = storeys;
+				record.floorsSeen = false;
+				record.floors.clear();
+				for ( int s = 0; s < storeys; ++s ) record.floors.push_back( toGlobalZ( baseOf[k] + s * ( eaveOf[k] - baseOf[k] ) / storeys ) );
+				record.floorArea = storeys * footprint;
+				lineOf[k]->setMetaData( "Storeys (estimated)", storeys );
+				estimatedFloors << QStringLiteral( "Building %1: %2" ).arg( record.id ).arg( storeys );
+				++floorsEstimatedCount;
+				continue;
+			}
+			// seen - often only the lowest (from the street: the ground and the ceiling of the walkway in front). The storeys
+			// above the last floor seen, up to the roof (or the eaves), are added at the spacing seen below, as estimated
+			const size_t seenCount = split.floors.size();
+			{
+				std::vector<double> gaps;
+				for ( size_t f = 1; f < split.floors.size(); ++f ) gaps.push_back( split.floors[f] - split.floors[f - 1] );
+				std::nth_element( gaps.begin(), gaps.begin() + static_cast<long>( gaps.size() / 2 ), gaps.end() );
+				const double spacing = std::max( 2.5 * scale, std::min( 5.0 * scale, gaps[gaps.size() / 2] ) );
+				const double head = split.roof ? split.roofZ : eaveOf[k];
+				const double remaining = head - split.floors.back();
+				const int extra = static_cast<int>( std::lround( remaining / spacing ) ) - 1;
+				for ( int e = 1; e <= extra && extra <= 40; ++e ) split.floors.push_back( split.floors[seenCount - 1] + e * remaining / ( extra + 1 ) );
+			}
+			const size_t levelCount = split.floors.size();
+			const BuildingLevels levels = levelsOf( cloud, pointsOf[k], split, scale, b.outer, false );
+			ccHObject* floorGroup = new ccHObject( QStringLiteral( "Building %1 floors (%2 levels%3)" ).arg( record.id ).arg( levelCount )
+			                                           .arg( levelCount > seenCount ? QStringLiteral( ", %1 seen" ).arg( seenCount ) : QString() ) );
+			record.storeys    = static_cast<int>( levelCount );
+			record.floorsSeen = true;
+			record.floors.clear();
+			record.levelRings.clear();
+			record.floorArea  = 0.0;
+			QStringList heights;
+			std::vector<ccPointCloud*> levelClouds;
+			for ( size_t l = 0; l < levelCount; ++l )
+			{
+				const double floorLocal = split.floors[l], floorGlobal = toGlobalZ( floorLocal );
+				// the level's outline: the building's, each wall moved onto that level's own walls where they run along most of
+				// it (a scan from outside sees no floor to trace a level's outline from, only its walls). The ground floor as
+				// the bottom outline is found: up to 20 cm in front or 4.5 m behind, the wall behind the columns of a walkway
+				// or set back under the floors above; the floors above up to 1.5 m in front (an overhang) or 3 m behind, on
+				// their outermost line (the railing of an open corridor or a balcony: the floor reaches out to it)
+				BuildingOutlines::Ring ring = b.outer;
+				bool own = false;
+				{
+					const double from = floorLocal + ( l == 0 ? 1.0 : 0.5 ) * scale, to = floorLocal + ( l == 0 ? 2.8 : 2.5 ) * scale;
+					std::vector<BuildingOutlines::Point> band;
+					const std::vector<unsigned>& pts = levels.points[l];
+					const size_t stride = std::max<size_t>( 1, ( pts.size() + 3999999 ) / 4000000 );
+					for ( size_t j = 0; j < pts.size(); j += stride )
+					{
+						const CCVector3* P = cloud->getPoint( pts[j] );
+						if ( P->z >= from && P->z <= to ) band.push_back( { P->x, P->y } );
+					}
+					if ( band.size() >= 200 )
+					{
+						BuildingOutlines::Ring fitted = b.outer;
+						const size_t moved = l == 0 ? BuildingOutlines::SnapToWalls( fitted, band, scale, 0.2, 4.5, 1.5, 8.0, nullptr, false, true )
+						                            : BuildingOutlines::SnapToWalls( fitted, band, scale, 1.5, 3.0, 1.5, 8.0, nullptr, false, true );
+						if ( moved > 0 && fitted.size() >= 3 )
+						{
+							ring = fitted;
+							own  = true;
+						}
+					}
+				}
+				const double levelArea = std::fabs( BuildingOutlines::SignedArea( ring ) ) / ( scale * scale );
+				record.floors.push_back( floorGlobal );
+				record.levelRings.push_back( ringToGlobal( ring ) );
+				record.floorArea += levelArea;
+				const bool guessed = l >= seenCount; // above the last floor seen: estimated
+				heights << QString::number( floorGlobal, 'f', 2 ) + ( guessed ? QStringLiteral( " (estimated)" ) : QString() );
+				ccPolyline* line = outlinePolyline( ring, floorLocal, cloud,
+				                                    QStringLiteral( "level %1 outline (floor at %2 m%6, %3 m%4%5)" ).arg( l + 1 ).arg( floorGlobal, 0, 'f', 2 )
+				                                        .arg( std::round( levelArea ) ).arg( QChar( 0x00B2 ) )
+				                                        .arg( own ? QString() : QStringLiteral( ", the building's outline" ) )
+				                                        .arg( guessed ? QStringLiteral( " estimated" ) : QString() ),
+				                                    levelColour( l ), lineWidth );
+				if ( line )
+				{
+					line->setMetaData( "dxf_layer", QStringLiteral( "BUILDINGS_LEVEL_%1" ).arg( l + 1 ) );
+					line->setMetaData( "Floor seen", !guessed );
+					line->setMetaData( "Level", static_cast<int>( l + 1 ) );
+					line->setMetaData( "Floor Z", floorGlobal );
+					line->setMetaData( "Area (m2)", levelArea );
+					floorGroup->addChild( line );
+				}
+				// the level's points, in its colour (the original colours stay in the points)
+				if ( wantLevelClouds && !levels.points[l].empty() && levelPoints + levels.points[l].size() <= levelCloudBudget )
+				{
+					CCCoreLib::ReferenceCloud ref( cloud );
+					if ( ref.reserve( static_cast<unsigned>( levels.points[l].size() ) ) )
+					{
+						for ( unsigned i : levels.points[l] ) ref.addPointIndex( i );
+						if ( ccPointCloud* levelCloud = cloneShown( cloud, &ref ) )
+						{
+							levelCloud->copyGlobalShiftAndScale( *cloud );
+							levelCloud->setName( QStringLiteral( "Building %1 - level %2 (floor at %3%4)" ).arg( record.id ).arg( l + 1 ).arg( floorGlobal, 0, 'f', 2 )
+							                         .arg( guessed ? QStringLiteral( ", estimated" ) : QString() ) );
+							levelCloud->setTempColor( levelColour( l ), true );
+							levelCloud->setEnabled( true );
+							levelCloud->setVisible( true );
+							levelClouds.push_back( levelCloud );
+							levelPoints += levels.points[l].size();
+						}
+					}
+				}
+				else if ( wantLevelClouds && !levels.points[l].empty() && floorsNote.isEmpty() )
+				{
+					floorsNote = QStringLiteral( "the level clouds stop at %1 million points in all (copies of the buildings' points) - ask "
+					                             "\"split the building into levels\" on one building for the rest" ).arg( levelCloudBudget / 1000000 );
+				}
+			}
+			for ( ccPointCloud* c : levelClouds ) floorGroup->addChild( c );
+			levelCloudCount += levelClouds.size();
+			lineOf[k]->addChild( floorGroup );
+			lineOf[k]->setMetaData( "Storeys", static_cast<int>( levelCount ) );
+			lineOf[k]->setMetaData( "Floor levels", heights.join( " / " ) );
+			levelFloorArea += record.floorArea;
+			floorLines << QStringLiteral( "    Building %1: %2 storey%3, floors at %4 m%5 - %6 m%7 of floor in all" )
+			                  .arg( record.id ).arg( levelCount ).arg( levelCount == 1 ? "" : "s" ).arg( heights.join( ", " ) )
+			                  .arg( split.roof ? QStringLiteral( " (roof at %1 m)" ).arg( toGlobalZ( split.roofZ ), 0, 'f', 2 ) : QString() )
+			                  .arg( QLocale( QLocale::English ).toString( record.floorArea, 'f', 0 ) ).arg( QChar( 0x00B2 ) );
+			++floorsSeenCount;
+		}
+		// the level clouds stand for the scan itself (the same points, each storey in its colour): it is hidden under them
+		if ( levelCloudCount > 0 && m_batchOutputFolder.isEmpty() )
+		{
+			cloud->setEnabled( false );
+			sourceHidden = true;
+		}
+	}
+
 	// the points that made each building, with its number, for checking
 	// (buildings only, and not when that would copy a huge part of a big cloud)
 	if ( !footprints && candidates <= 10000000 )
@@ -17196,6 +18482,29 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				{
 					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? QStringLiteral( " (+ .shx, .dbf)" ) : QString() );
 				}
+				if ( ok && format == "shp" && columnsFound > 0 )
+				{
+					// the columns in a shapefile of their own (a polygon each; ID = the building's)
+					std::vector<OutlineRecord> columnRecords;
+					for ( const OutlineRecord& record : records )
+					{
+						for ( const BuildingOutlines::Ring& column : record.columns )
+						{
+							OutlineRecord c;
+							c.id    = record.id;
+							c.rings = { column };
+							c.area  = std::fabs( BuildingOutlines::SignedArea( column ) );
+							for ( size_t q = 0; q < column.size(); ++q )
+								c.perimeter += std::hypot( column[( q + 1 ) % column.size()].x - column[q].x, column[( q + 1 ) % column.size()].y - column[q].y );
+							c.baseZ = c.roofZ = record.baseZ;
+							columnRecords.push_back( c );
+						}
+					}
+					const QString columnsPath = stem + "_columns.shp";
+					QString columnsError;
+					if ( writeOutlinesShp( columnsPath, columnRecords, columnsError ) ) savedFiles << QDir::toNativeSeparators( columnsPath ) + QStringLiteral( " (+ .shx, .dbf: the columns)" );
+					else m_app->dispToConsole( columnsError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
+				}
 				else
 				{
 					m_app->dispToConsole( writeError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
@@ -17296,6 +18605,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 		report << QStringLiteral( "  Grid:            %1 m cells (%2 x %3)" ).arg( cellSize, 0, 'f', 2 ).arg( cols ).arg( rows );
+		report << QStringLiteral( "  Scanned from:    %1" )
+		              .arg( !fromStreet ? QStringLiteral( "above (a drone or airborne scan: the roofs are seen)" )
+		                    : insideArea > 0.0 ? QStringLiteral( "the ground (a terrestrial or mobile scan: the insides of %1 building%2, %3 m%4, were never "
+		                                                         "seen - they are filled in as the buildings')" )
+		                                             .arg( insideCount ).arg( insideCount == 1 ? "" : "s" ).arg( insideArea, 0, 'f', 0 ).arg( QChar( 0x00B2 ) )
+		                                       : QStringLiteral( "the street (%1% of the scanned area is unseen holes - the insides of buildings)" ).arg( holeShare, 0, 'f', 0 ) );
 		if ( stats.wallEnclosed )
 		{
 			report << QStringLiteral( "  Walls only:      %1 area%2 closed in by walls with no ground scanned inside (buildings seen "
@@ -17383,6 +18698,43 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					                : QStringLiteral( "  Roof lines:      none found (flat roofs at one height, or roofs not scanned from above)" ) );
 				}
 			}
+			if ( wantColumns )
+			{
+				report << ( columnsFound
+				                ? QStringLiteral( "  Columns:         %1 column%2 and post%3 in front of %4 building%5 (orange, at ground level: the piers of a "
+				                                  "five-foot way or an arcade, porch and carport posts - each a stack of points standing straight from the "
+				                                  "ground to what it holds up, on its own; the inside of the building is left out)%6%7. In a DXF they go on "
+				                                  "the BUILDINGS_COLUMNS layer, in a shapefile in <name>_columns.shp. \"columns\": false leaves them out" )
+				                      .arg( columnsFound ).arg( columnsFound == 1 ? "" : "s" ).arg( columnsFound == 1 ? "" : "s" )
+				                      .arg( columnBuildings ).arg( columnBuildings == 1 ? "" : "s" )
+				                      .arg( columnsRound ? QStringLiteral( "; %1 round (poles)" ).arg( columnsRound ) : QString() )
+				                      .arg( columnsOneSide ? QStringLiteral( "; %1 seen on one face only, drawn square" ).arg( columnsOneSide ) : QString() )
+				                : QStringLiteral( "  Columns:         none seen in front of the buildings (a scan from the air does not see under the eaves; "
+				                                  "a street scan needs the columns' faces from the ground up, not hidden behind cars)" ) );
+			}
+			if ( floorsSeenCount )
+			{
+				report << QStringLiteral( "  Floors:          seen in %1 building%2 (the floor slabs: a ceiling seen from below with the floor on it, a walkway's "
+				                          "ceiling, floors seen inside), %3 m%4 of floor in all. Each level's outline is drawn at its floor in its own "
+				                          "colour (DXF layers BUILDINGS_LEVEL_1, _2...)%5. Storeys above the last floor seen, up to the roof, are added "
+				                          "at the spacing seen below (marked estimated); from outside a ledge can pass for a floor - check them in a side view:" )
+				              .arg( floorsSeenCount ).arg( floorsSeenCount == 1 ? "" : "s" )
+				              .arg( english.toString( levelFloorArea, 'f', 0 ) ).arg( QChar( 0x00B2 ) )
+				              .arg( levelCloudCount ? QStringLiteral( ", with the building's points level by level (\"Building N - level 1 (floor at ...)\", "
+				                                                      "blue, orange, green...)" )
+				                                    : QString() );
+				report << floorLines;
+			}
+			if ( floorsEstimatedCount )
+			{
+				report << QStringLiteral( "  Storeys:         %1 building%2 estimated from %3 height, about %4 m a storey (%5): %6%7" )
+				              .arg( floorsEstimatedCount ).arg( floorsEstimatedCount == 1 ? "" : "s" ).arg( floorsEstimatedCount == 1 ? "its" : "their" )
+				              .arg( storeyHeight )
+				              .arg( lookForFloors ? QStringLiteral( "no floors seen in the scan" ) : QStringLiteral( "from the air the floors inside are not seen" ) )
+				              .arg( estimatedFloors.mid( 0, 12 ).join( ", " ) )
+				              .arg( estimatedFloors.size() > 12 ? QStringLiteral( "..." ) : QString() );
+			}
+			if ( !floorsNote.isEmpty() ) report << QStringLiteral( "  Floors note:     %1" ).arg( floorsNote );
 			if ( rectangleCount )
 			{
 				report << QStringLiteral( "  Small buildings: %1 drawn as rectangles (a sparse scan, %2 m cells: under 600 m2 and filling "
@@ -17466,6 +18818,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		                        ? QStringLiteral( ", each with its true edge as scanned as a white smooth line underneath%1" )
 		                              .arg( trueEdgesLeftOut ? QStringLiteral( " (not the %1 fitted to their facades: the outline is the facade as scanned there)" ).arg( trueEdgesLeftOut ) : QString() )
 		                        : QString() );
+		if ( sourceHidden )
+		{
+			report << QStringLiteral( "The scan \"%1\" is hidden under the level clouds (the same points, each storey in its own colour): tick it to see "
+			                          "it again. \"floors\": false leaves the floors out." ).arg( cloud->getName() );
+		}
 		if ( !useClass )
 		{
 			report << "Trees with flat, even tops and parked buses or lorries can show up as small buildings: "
@@ -29840,7 +31197,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 	                          "\"off-ground points_csf\": off-ground points, ground points and %3 (the 1 m DTM as a point per cell).%2" )
 	              .arg( group->getName(), looks, gridCloud ? QStringLiteral( "\"%1\"" ).arg( gridCloud->getName() ) : QStringLiteral( "(no DTM grid)" ) );
 	report << QStringLiteral( "Shown: %1. Other views: \"show the dtm coloured by height\", \"show the dtm in black\", \"show the trees on the dtm\", "
-	                          "\"show the blue low points\", \"show everything\"." ).arg( shownText );
+	                          "\"show the blue low points\", \"show everything\". To do it again on another cloud: select it and type \"separate ground and trees\"." ).arg( shownText );
 	showReport( report.join( "\n" ) );
 	return true;
 }
@@ -29853,14 +31210,14 @@ bool ccAniqAIDlg::opGroundVegetationView( const QJsonObject& action, QString& er
 	ccHObject* group = m_app ? newestGroundVegetation( m_app->dbRootObject() ) : nullptr;
 	if ( !group )
 	{
-		error = "There is no ground and vegetation result yet. Select the point cloud and ask \"do it like the tutorial\" first.";
+		error = "There is no ground and trees result yet. Select the point cloud and type \"separate ground and trees\" first.";
 		return false;
 	}
 	QString shownText;
 	ccPointCloud* toSelect = applyGroundVegetationLook( group, action.value( "show" ).toString( "trees" ), shownText );
 	if ( !toSelect )
 	{
-		error = QStringLiteral( "\"%1\" is not complete (its \"off-ground points_csf\" group is missing). Run \"do it like the tutorial\" again." ).arg( group->getName() );
+		error = QStringLiteral( "\"%1\" is not complete (its \"off-ground points_csf\" group is missing). Select the cloud and type \"separate ground and trees\" again." ).arg( group->getName() );
 		return false;
 	}
 	m_app->setSelectedInDB( toSelect, true );
@@ -29873,5 +31230,370 @@ bool ccAniqAIDlg::opGroundVegetationView( const QJsonObject& action, QString& er
 	}
 	m_app->refreshAll();
 	showReport( QStringLiteral( "Showing %1 (\"%2\")." ).arg( shownText, group->getName() ) );
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Split buildings into their levels (floors), saved as files in a "<cloud>_split" folder when asked, with a side view
+// picture of the levels. The helpers (findLevelFloors...) are with the building outlines, which find the floors too.
+// ---------------------------------------------------------------------------
+bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
+{
+	// the clouds to split: the selected ones (each a building), or the one selected with its building outlines
+	std::vector<ccPointCloud*> clouds;
+	for ( ccHObject* obj : resolvedSelection() )
+		if ( obj && obj->isA( CC_TYPES::POINT_CLOUD ) ) clouds.push_back( static_cast<ccPointCloud*>( obj ) );
+	if ( clouds.empty() )
+	{
+		if ( ccPointCloud* c = firstSelectedCloud() ) clouds.push_back( c );
+	}
+	if ( clouds.empty() )
+	{
+		error = "Select the building's point cloud (or the scan, after \"get the building outlines\") first.";
+		return false;
+	}
+	const double storey    = std::max( 2.0, action.value( "storey" ).toDouble( 3.3 ) );
+	const double minStorey = std::max( 1.0, action.value( "min_storey" ).toDouble( 2.2 ) );
+	std::vector<int> onlyBuildings;
+	if ( action.value( "buildings" ).isArray() )
+		for ( const QJsonValue& v : action.value( "buildings" ).toArray() ) onlyBuildings.push_back( v.toInt() );
+	else if ( action.value( "building" ).isDouble() )
+		onlyBuildings.push_back( action.value( "building" ).toInt() );
+
+	struct Piece
+	{
+		ccPointCloud*         cloud = nullptr;
+		QString               name;     // "building 2" or the cloud's name
+		std::vector<unsigned> indices;
+		BuildingOutlines::Ring outline; // the building's own outline (local), when it came from the outlines
+	};
+	std::vector<Piece> pieces;
+	std::vector<std::pair<ccPointCloud*, std::vector<unsigned>>> arounds; // the points outside the buildings found
+	QStringList notes;
+	for ( ccPointCloud* cloud : clouds )
+	{
+		// the building outlines made on this cloud: split building by building
+		ccHObject* outlinesGroup = nullptr;
+		if ( m_app && action.value( "per_building" ).toBool( true ) )
+		{
+			std::function<void( ccHObject* )> find = [&]( ccHObject* o )
+			{
+				if ( o->getName() == cloud->getName() + QStringLiteral( " - Building outlines" ) ) outlinesGroup = o;
+				for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) find( o->getChild( c ) );
+			};
+			find( m_app->dbRootObject() );
+		}
+		std::vector<std::pair<int, BuildingOutlines::Ring>> rings;
+		if ( outlinesGroup )
+		{
+			static const QRegularExpression buildingName( "^Building (\\d+) \\(" );
+			std::function<void( ccHObject* )> collect = [&]( ccHObject* o )
+			{
+				if ( o->isA( CC_TYPES::POLY_LINE ) )
+				{
+					const QRegularExpressionMatch m = buildingName.match( o->getName() );
+					ccPolyline* poly = static_cast<ccPolyline*>( o );
+					if ( m.hasMatch() && poly->size() >= 3 )
+					{
+						BuildingOutlines::Ring ring;
+						for ( unsigned v = 0; v < poly->size(); ++v )
+						{
+							const CCVector3* P = poly->getPoint( v );
+							const CCVector3d G = poly->toGlobal3d( CCVector3d( P->x, P->y, P->z ) );
+							const CCVector3d L = cloud->toLocal3d( G );
+							ring.push_back( { L.x, L.y } );
+						}
+						const int number = m.captured( 1 ).toInt();
+						if ( onlyBuildings.empty() || std::find( onlyBuildings.begin(), onlyBuildings.end(), number ) != onlyBuildings.end() )
+							rings.push_back( { number, ring } );
+						return; // its children are its bottom, side views...
+					}
+				}
+				for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) collect( o->getChild( c ) );
+			};
+			collect( outlinesGroup );
+		}
+		const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+		if ( rings.empty() && !outlinesGroup && action.value( "per_building" ).toBool( true ) )
+		{
+			// no building outlines: when the scan holds several buildings, find them from their upper storeys
+			std::vector<unsigned> around;
+			std::vector<std::vector<unsigned>> found = findBuildingsByStoreys( cloud, scale, storey, minStorey, around );
+			if ( found.size() >= 2 )
+			{
+				size_t used = 0;
+				for ( size_t b = 0; b < found.size(); ++b )
+				{
+					const int number = static_cast<int>( b ) + 1;
+					if ( !onlyBuildings.empty() && std::find( onlyBuildings.begin(), onlyBuildings.end(), number ) == onlyBuildings.end() )
+					{
+						around.insert( around.end(), found[b].begin(), found[b].end() );
+						continue;
+					}
+					if ( found[b].size() < 1000 ) continue;
+					Piece p;
+					p.cloud   = cloud;
+					p.name    = QStringLiteral( "building %1" ).arg( number );
+					p.indices = std::move( found[b] );
+					pieces.push_back( std::move( p ) );
+					++used;
+				}
+				if ( used > 0 )
+				{
+					notes << QStringLiteral( "\"%1\" holds %2 buildings, told apart by their upper storeys (numbered from the largest)%3" )
+					             .arg( cloud->getName() ).arg( found.size() )
+					             .arg( around.empty() ? QString() : QStringLiteral( "; what is round them (ground, trees, wires...) is in \"%1 - around the buildings\"" ).arg( cloud->getName() ) );
+					if ( !around.empty() ) arounds.push_back( { cloud, std::move( around ) } );
+					continue;
+				}
+			}
+		}
+		if ( rings.empty() )
+		{
+			if ( !onlyBuildings.empty() )
+				notes << QStringLiteral( "no building numbers on \"%1\" (no building outlines, one building found), so all of it is split - "
+				                         "ask for \"building outlines\" first to pick one building" ).arg( cloud->getName() );
+			Piece p;
+			p.cloud = cloud;
+			p.name  = cloud->getName();
+			p.indices.resize( cloud->size() );
+			for ( unsigned i = 0; i < cloud->size(); ++i ) p.indices[i] = i;
+			pieces.push_back( std::move( p ) );
+			continue;
+		}
+		// each point to the building whose outline (and a metre round it) it falls in, on a 0.5 m grid of the outlines
+		const ccBBox box = cloud->getOwnBB();
+		const double cell = 0.5 * scale;
+		const double gx0 = box.minCorner().x, gy0 = box.minCorner().y;
+		const int cols = static_cast<int>( ( box.maxCorner().x - gx0 ) / cell ) + 2, rows = static_cast<int>( ( box.maxCorner().y - gy0 ) / cell ) + 2;
+		if ( static_cast<double>( cols ) * rows > 60.0e6 )
+		{
+			error = "The scan is too large to split building by building in one go: segment the building and split it alone.";
+			return false;
+		}
+		std::vector<int> owner( static_cast<size_t>( cols ) * rows, -1 );
+		const int grow = std::max( 1, static_cast<int>( std::lround( 1.0 * scale / cell ) ) );
+		for ( size_t r = 0; r < rings.size(); ++r )
+		{
+			const BuildingOutlines::Ring& ring = rings[r].second;
+			double rx0 = 1e300, ry0 = 1e300, rx1 = -1e300, ry1 = -1e300;
+			for ( const BuildingOutlines::Point& q : ring ) { rx0 = std::min( rx0, q.x ); ry0 = std::min( ry0, q.y ); rx1 = std::max( rx1, q.x ); ry1 = std::max( ry1, q.y ); }
+			const int cx0 = std::max( 0, static_cast<int>( ( rx0 - gx0 ) / cell ) - grow ), cx1 = std::min( cols - 1, static_cast<int>( ( rx1 - gx0 ) / cell ) + grow );
+			const int cy0 = std::max( 0, static_cast<int>( ( ry0 - gy0 ) / cell ) - grow ), cy1 = std::min( rows - 1, static_cast<int>( ( ry1 - gy0 ) / cell ) + grow );
+			for ( int y = cy0; y <= cy1; ++y )
+				for ( int x = cx0; x <= cx1; ++x )
+				{
+					const double px = gx0 + ( x + 0.5 ) * cell, py = gy0 + ( y + 0.5 ) * cell;
+					bool in = false;
+					double nearest = 1e300;
+					for ( size_t a = 0, b = ring.size() - 1; a < ring.size(); b = a++ )
+					{
+						const BuildingOutlines::Point& p = ring[a];
+						const BuildingOutlines::Point& q = ring[b];
+						if ( ( p.y > py ) != ( q.y > py ) && px < ( q.x - p.x ) * ( py - p.y ) / ( q.y - p.y ) + p.x ) in = !in;
+						const double dx = q.x - p.x, dy = q.y - p.y, len2 = dx * dx + dy * dy;
+						double t = len2 > 0.0 ? ( ( px - p.x ) * dx + ( py - p.y ) * dy ) / len2 : 0.0;
+						t = std::max( 0.0, std::min( 1.0, t ) );
+						nearest = std::min( nearest, std::hypot( px - ( p.x + t * dx ), py - ( p.y + t * dy ) ) );
+					}
+					if ( in || nearest <= 1.0 * scale )
+					{
+						int& o = owner[static_cast<size_t>( y ) * cols + x];
+						if ( o < 0 || in ) o = static_cast<int>( r );
+					}
+				}
+		}
+		std::vector<Piece> mine( rings.size() );
+		for ( size_t r = 0; r < rings.size(); ++r )
+		{
+			mine[r].cloud   = cloud;
+			mine[r].name    = QStringLiteral( "building %1" ).arg( rings[r].first );
+			mine[r].outline = rings[r].second;
+		}
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			const int x = static_cast<int>( ( P->x - gx0 ) / cell ), y = static_cast<int>( ( P->y - gy0 ) / cell );
+			if ( x < 0 || y < 0 || x >= cols || y >= rows ) continue;
+			const int o = owner[static_cast<size_t>( y ) * cols + x];
+			if ( o >= 0 ) mine[static_cast<size_t>( o )].indices.push_back( i );
+		}
+		std::sort( mine.begin(), mine.end(), []( const Piece& a, const Piece& b ) { return a.name.mid( 9 ).toInt() < b.name.mid( 9 ).toInt(); } );
+		for ( Piece& p : mine ) if ( p.indices.size() >= 1000 ) pieces.push_back( std::move( p ) );
+		notes << QStringLiteral( "\"%1\" split building by building along its %2 building outline%3" ).arg( cloud->getName() ).arg( rings.size() ).arg( rings.size() == 1 ? "" : "s" );
+	}
+	if ( pieces.empty() )
+	{
+		error = onlyBuildings.empty() ? QStringLiteral( "Nothing to split (too few points)." ) : QStringLiteral( "No building with that number in the outlines." );
+		return false;
+	}
+
+	StepProgress progress( this, QStringLiteral( "Levels" ) );
+	const QLocale english( QLocale::English );
+	ccHObject* group = new ccHObject( ( clouds.size() == 1 ? clouds.front()->getName() : QStringLiteral( "Buildings" ) ) + QStringLiteral( " - levels" ) );
+	QStringList report, savedFiles, failed;
+	std::vector<std::pair<QString, std::vector<ccPointCloud*>>> levelClouds; // per piece, for saving and the side view
+	size_t totalLevels = 0;
+	for ( Piece& piece : pieces )
+	{
+		progress.step( QStringLiteral( "Finding the floors of %1..." ).arg( piece.name ) );
+		ccPointCloud* cloud = piece.cloud;
+		const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+		const LevelSplit split = findLevelFloors( cloud, piece.indices, scale, storey, minStorey );
+		const size_t n = split.floors.size();
+		const BuildingLevels levels = levelsOf( cloud, piece.indices, split, scale, piece.outline );
+		const std::vector<std::vector<unsigned>>& perLevel = levels.points;
+		ccHObject* buildingGroup = new ccHObject( QStringLiteral( "%1 (%2 level%3%4)" ).arg( piece.name ).arg( n ).arg( n == 1 ? "" : "s" )
+		                                              .arg( split.estimated ? QStringLiteral( ", estimated" ) : QString() ) );
+		QStringList levelLines;
+		std::vector<ccPointCloud*> made;
+		for ( size_t k = 0; k < n; ++k )
+		{
+			if ( perLevel[k].empty() ) continue;
+			progress.step( QStringLiteral( "%1, level %2..." ).arg( piece.name ).arg( k + 1 ) );
+			const double floorGlobal = cloud->toGlobal3d( CCVector3d( 0, 0, split.floors[k] ) ).z;
+			CCCoreLib::ReferenceCloud ref( cloud );
+			if ( !ref.reserve( static_cast<unsigned>( perLevel[k].size() ) ) ) { failed << QStringLiteral( "%1 level %2 (not enough memory)" ).arg( piece.name ).arg( k + 1 ); continue; }
+			for ( unsigned i : perLevel[k] ) ref.addPointIndex( i );
+			ccPointCloud* level = cloneShown( cloud, &ref );
+			if ( !level ) { failed << QStringLiteral( "%1 level %2 (not enough memory)" ).arg( piece.name ).arg( k + 1 ); continue; }
+			level->copyGlobalShiftAndScale( *cloud );
+			level->setName( QStringLiteral( "%1 - level %2 (floor at %3)" ).arg( piece.name ).arg( k + 1 ).arg( floorGlobal, 0, 'f', 2 ) );
+			level->setTempColor( levelColour( k ), true );
+			level->setEnabled( true );
+			level->setVisible( true );
+			// its outline at its floor
+			BuildingOutlines::Ring ring = levels.rings[k];
+			bool traced = ring.size() >= 3;
+			if ( !traced && piece.outline.size() >= 3 ) ring = piece.outline;
+			if ( ring.size() >= 3 )
+			{
+				ccPolyline* line = outlinePolyline( ring, split.floors[k], cloud,
+				                                    QStringLiteral( "level %1 outline (floor at %2 m%3)" ).arg( k + 1 ).arg( floorGlobal, 0, 'f', 2 )
+				                                        .arg( traced ? QString() : QStringLiteral( ", the building's outline" ) ),
+				                                    levelColour( k ), 2 );
+				if ( line )
+				{
+					line->setMetaData( "dxf_layer", QStringLiteral( "LEVEL_%1" ).arg( k + 1 ) );
+					level->addChild( line );
+				}
+			}
+			buildingGroup->addChild( level );
+			made.push_back( level );
+			levelLines << QStringLiteral( "level %1 floor at %2 m (%3 points)" ).arg( k + 1 ).arg( floorGlobal, 0, 'f', 2 )
+			                  .arg( english.toString( static_cast<qulonglong>( perLevel[k].size() ) ) );
+			++totalLevels;
+		}
+		if ( made.empty() ) { delete buildingGroup; continue; }
+		group->addChild( buildingGroup );
+		levelClouds.push_back( { piece.name, made } );
+		report << QStringLiteral( "  %1: %2%3%4" ).arg( piece.name ).arg( levelLines.join( ", " ) )
+		              .arg( split.roof ? QStringLiteral( "; roof at %1 m" ).arg( cloud->toGlobal3d( CCVector3d( 0, 0, split.roofZ ) ).z, 0, 'f', 2 ) : QString() )
+		              .arg( split.estimated ? QStringLiteral( " - no floors seen inside, so storeys of about %1 m are assumed (ask with \"storey\": 3.5 to change)" ).arg( storey ) : QString() );
+	}
+	if ( group->getChildrenNumber() == 0 )
+	{
+		delete group;
+		error = "No level could be made.";
+		return false;
+	}
+	// what is round the buildings found (ground, trees, wires, lamp posts...): kept, hidden, so that nothing is lost
+	for ( auto& entry : arounds )
+	{
+		CCCoreLib::ReferenceCloud ref( entry.first );
+		if ( !ref.reserve( static_cast<unsigned>( entry.second.size() ) ) ) continue;
+		for ( unsigned i : entry.second ) ref.addPointIndex( i );
+		ccPointCloud* rest = cloneShown( entry.first, &ref );
+		if ( !rest ) continue;
+		rest->copyGlobalShiftAndScale( *entry.first );
+		rest->setName( entry.first->getName() + QStringLiteral( " - around the buildings" ) );
+		rest->setEnabled( false );
+		group->addChild( rest );
+	}
+
+	// ---- saving: each level as a file in a "<name>_split" folder, and a side view picture of the levels ----
+	const QString wanted = action.value( "save_as" ).toString( action.value( "format" ).toString() ).toLower();
+	if ( !wanted.isEmpty() && wanted != "none" )
+	{
+		const QString format = cloudFormat( wanted );
+		const FileIOFilter::Shared filter = saveFilterFor( CC_TYPES::POINT_CLOUD, format );
+		QString base = m_batchOutputFolder;
+		if ( base.isEmpty() && filter )
+		{
+			QSettings settings;
+			settings.beginGroup( "qAniqAI" );
+			base = QFileDialog::getExistingDirectory( this, QStringLiteral( "Folder for the levels (a \"%1_split\" folder is made in it)" ).arg( clouds.front()->getName() ),
+			                                          settings.value( "saveDir", QDir::homePath() ).toString() );
+			if ( !base.isEmpty() ) settings.setValue( "saveDir", base );
+			settings.endGroup();
+		}
+		if ( !filter )
+		{
+			failed << QStringLiteral( "this build cannot save point clouds as %1" ).arg( format.toUpper() );
+		}
+		else if ( !base.isEmpty() )
+		{
+			const QString folder = base + "/" + safeFileName( clouds.front()->getName() ) + "_split";
+			QDir().mkpath( folder );
+			for ( const auto& entry : levelClouds )
+			{
+				for ( ccPointCloud* level : entry.second )
+				{
+					progress.step( QStringLiteral( "Saving %1..." ).arg( level->getName() ) );
+					const QString path = folder + "/" + safeFileName( level->getName() ) + "." + format;
+					QString saveError;
+					if ( saveQuietly( level, path, filter, saveError ) ) savedFiles << QFileInfo( path ).fileName();
+					else failed << saveError;
+				}
+				// the side view: the building seen along its length, each level in its colour (as in a plot of the split)
+				std::vector<const ccPointCloud*> parts( entry.second.begin(), entry.second.end() );
+				const QString picture = folder + "/" + safeFileName( entry.first ) + " - levels side view.png";
+				if ( writeLevelsSideView( parts, picture ) ) savedFiles << QFileInfo( picture ).fileName();
+			}
+			report << QStringLiteral( "Saved in %1: %2" ).arg( QDir::toNativeSeparators( folder ) ).arg( savedFiles.join( ", " ) );
+		}
+		else
+		{
+			s_saveCancelled = true;
+		}
+	}
+	progress.close();
+
+	const QString groupName = group->getName();
+	const QString exampleName = levelClouds.front().second.front()->getName();
+	for ( ccPointCloud* c : clouds ) c->setEnabled( false );
+	if ( m_app )
+	{
+		m_app->addToDB( group );
+		if ( m_batchOutputFolder.isEmpty() )
+		{
+			QJsonObject view;
+			view["view"] = "front";
+			view["zoom"] = "fit";
+			QString displayError;
+			opDisplay( view, displayError );
+		}
+		m_app->refreshAll();
+	}
+	else
+	{
+		delete group;
+	}
+
+	QStringList head;
+	head << QStringLiteral( "Split into levels: %1 level%2 in %3 building%4 (each level from its floor up to the next floor; the floor's own "
+	                        "surface goes with the level standing on it):" )
+	            .arg( totalLevels ).arg( totalLevels == 1 ? "" : "s" ).arg( levelClouds.size() ).arg( levelClouds.size() == 1 ? "" : "s" );
+	if ( !notes.isEmpty() ) head << QStringLiteral( "  (%1)" ).arg( notes.join( "; " ) );
+	head << report;
+	head << QStringLiteral( "In the tree: \"%1\" - a cloud per level named like \"%4\", each in its own colour "
+	                        "(the original colours are kept in the points), with its outline traced at its floor (DXF layers LEVEL_1, LEVEL_2...). "
+	                        "The floors are the heights where a floor surface is seen with a storey on it - an indoor or indoor/outdoor scan "
+	                        "shows them; a scan of the outside only gets storeys of about %2 m assumed.%3" )
+	            .arg( groupName ).arg( storey )
+	            .arg( wanted.isEmpty() ? QStringLiteral( " To save each level as a file, ask \"split into levels and save as las\"." ) : QString() )
+	            .arg( exampleName );
+	if ( !failed.isEmpty() ) head << QStringLiteral( "Not done: %1" ).arg( failed.mid( 0, 5 ).join( "; " ) );
+	showReport( head.join( "\n" ) );
 	return true;
 }

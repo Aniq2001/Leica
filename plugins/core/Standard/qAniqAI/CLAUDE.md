@@ -7,11 +7,10 @@ plugin runs it on the selected point cloud. Most common requests are recognised 
 anything else goes to the Google Gemini API, which answers with a JSON action that the plugin runs.
 
 Read `HANDOVER.md` (same folder) for what is in progress and what to do next.
-The whole-app notes (build, branding, the other plugins, git) are in `CLAUDE.md` at the source root.
-History: updates 1-36 (and the rebranding) are in `doc/leica/handover-2026-09-28.md` at the source root.
-`docs/HISTORY.md` (the full change log of updates 34-83, written in the earlier chat sessions) was **never copied
-to this PC** - it is not in the source tree or in any update zip in Downloads. Most rules in the code were added
-for a reason measured on a real scan; when a rule looks odd, look for a comment next to it before changing it.
+`docs/HISTORY.md` is the full change log of updates 34-85 (long; grep it for a feature name before changing it -
+most rules in the code were added for a reason measured on a real scan, and the reason is written there).
+The whole-app notes (build, git branch `leica`, branding, the other plugins, the installer) are in `CLAUDE.md` at the
+source root; updates 1-36 and the rebranding are in `doc/leica/handover-2026-09-28.md`.
 
 ## Paths on this PC
 
@@ -55,7 +54,7 @@ C:\CloudCompare\CloudCompare\LeicaCloudMapper.exe
 | File | What is in it |
 |---|---|
 | `src/qAniqAI.cpp`, `include/qAniqAI.h` | The plugin class: toolbar action (Leica-red AI icon), the dock with the chat panel |
-| `src/ccAniqAIDlg.cpp`, `include/ccAniqAIDlg.h` | Everything else: the chat panel, the Gemini call, the local phrase recognisers, all the operations, undo/redo, the writers (DXF/SHP/GeoJSON/CSV/GLB/PDF) |
+| `src/ccAniqAIDlg.cpp`, `include/ccAniqAIDlg.h` | Everything else: the chat panel, the Gemini call, the local phrase recognisers, all the operations (incl. **split into levels, new in update 84**), undo/redo, the writers (DXF/SHP/GeoJSON/CSV/GLB/PDF) |
 | `src/ccBuildingOutlines.cpp/.h` | Plain C++ (no CloudCompare types, testable alone): building outlines from a grid (trace, simplify, square, regularize), envelopes, wall fitting (`SnapToWalls`), side views, windows/doors (`Openings`), roof wireframe, **columns (`FindColumns`, new in update 83)** |
 | `src/ccTerrainTools.cpp/.h` | Plain C++: DTM helpers (`HeightAt`, `FillGaps`, `FillSmooth`), the PCI-style DSM filter `FilterDsm` |
 | `src/ccRasterIO.cpp/.h` | Plain C++: GeoTIFF / BigTIFF / Arc ASCII reader (LZW, Deflate, PackBits, predictors) without GDAL |
@@ -71,7 +70,7 @@ Landmarks in `ccAniqAIDlg.cpp` (line numbers drift; search for the names):
 - `extractAction` (~6175), `describeAction` (~6394, the "About to ..." line), `handleAction`/`runPending`.
 - `runAction( action, error )` (~7411): the dispatch, `if ( op == "..." )` per operation, each calling `opXxx(...)`.
 - The operations: `opDsmToDtm`, `opBuildingOutlines` (~14745, the biggest: steps 1-10 marked `// ---- N.`),
-  `opGroundVegetation` (end of file), `opSections`, `opOpenRaster`, `opEditDtm`, `opClassify`, `opFilterTrees`,
+  `opGroundVegetation`, `opSplitLevels` (end of file), `opSections`, `opOpenRaster`, `opEditDtm`, `opClassify`, `opFilterTrees`,
   `opRasterize`, `opMakeModel`, `opFloorPlan`, `opFootprintLines`, `opCompareScans`, `opSplitTiles`, `opCommandLine`...
 - `showReport( text )`: what the user reads after an operation. Plain English, numbers with units, what is where in
   the tree, and how to ask for the other option ("\"columns\": false leaves them out").
@@ -108,14 +107,25 @@ Landmarks in `ccAniqAIDlg.cpp` (line numbers drift; search for the names):
 
 ## Testing
 
-- There is no automated test suite on this PC. The earlier sessions used a Linux harness (headless CloudCompare
-  with the plugin, plans of steps, screenshots) - not available here. Test by building and running the app on the
-  user's scans, and check the report text and the tree.
-- The plain-C++ modules can be tested alone with a small console driver compiled together with the module
-  (`cl /O2 /std:c++17 /EHsc /I include <driver>.cpp src\ccBuildingOutlines.cpp`). The earlier sessions had one,
-  `docs/dev/coldrv.cpp` for `BuildingOutlines::FindColumns`, but like `docs/HISTORY.md` it was never copied to this
-  PC - write a new one when needed. Building `ccBuildingOutlines.cpp` with `/DCOLUMNS_DEBUG` prints every rejected
-  column candidate and why.
+- **Headless harness (update 85):** `docs/dev/harness/` - a console program that loads the plugin DLL as built, gives it
+  a stand-in main window (DB tree, selection, console; no 3D view), opens scans with CloudCompare's own readers (BIN, and
+  LAS/LAZ/E57 through the installed file plugins) and runs actions or typed requests, printing each report and the DB
+  tree. Runs offscreen in a few seconds a scan, without touching the app the user has open. Build once with
+  `cmake -DQANIQAI_HARNESS=ON build` (an option in the plugin's CMakeLists, off by default), then
+  `cmake --build build --config Release --target QANIQAI_HARNESS` (rebuilds the plugin DLL too). Run through
+  `docs\dev\harness\run_harness.cmd` (sets PATH / QT_PLUGIN_PATH), e.g.
+  `run_harness.cmd --open "%USERPROFILE%\Downloads\Office_TSS.bin" --prompt "building outlines" --tree out.txt`.
+  Options: `--dll <plugin.dll>` (another build, e.g. the installed one for a before/after; not `--plugin`, Qt takes that),
+  `--select <name>`, `--run <json | @file>`, `--prompt <text>`, `--tree [file]` (with a file: polyline vertices too),
+  `--every n --clouds <dir> <name part>` (dumps clouds as float32 xyz + .cls). Message boxes and file dialogs are
+  answered Cancel and printed (so `save_as` asks nothing and saves nothing here).
+  Note: every outline run writes an "outline grid <date>.bin" in `Documents\Leica Cloud Mapper\AI runs` (the newest 3 are
+  kept), harness runs included.
+- Otherwise test by building and running the app on the user's scans, and check the report text and the tree.
+- The plain-C++ modules can be tested alone: `docs/dev/coldrv.cpp` is a small console driver for
+  `BuildingOutlines::FindColumns` (reads x, y, height-above-ground float32 triples and polygons from a text file).
+  Compile it with `ccBuildingOutlines.cpp` (`cl /O2 /std:c++17 /EHsc /I include docs\dev\coldrv.cpp src\ccBuildingOutlines.cpp`).
+  Building `ccBuildingOutlines.cpp` with `/DCOLUMNS_DEBUG` prints every rejected column candidate and why.
 - Before calling something done, run at least: a drone scan (kch_cbd.1.las or kch_cbd_2.las), the street scan
   (Sample-Layout.bin - it has the boss's 16 reference outlines in it, the "1-ok.segmented.contour" polylines), and a
   small airborne file; compare with the previous result.
