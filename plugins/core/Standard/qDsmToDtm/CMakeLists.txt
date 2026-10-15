@@ -57,3 +57,8 @@ if( PLUGIN_STANDARD_QDSMTODTM )
 	find_package( Qt6 COMPONENTS Network REQUIRED )
 	target_link_libraries( ${PROJECT_NAME} Qt6::Network )
 endif()
+
+# it compiles the assistant's ccAniqAIDlg.cpp too, which needs /bigobj with MSVC (error C1128)
+if( MSVC AND TARGET QDSMTODTM_PLUGIN )
+	target_compile_options( QDSMTODTM_PLUGIN PRIVATE /bigobj )
+endif()

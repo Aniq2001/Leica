@@ -2429,6 +2429,9 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 }
 
 static ccHObject* newestGroundVegetation( ccHObject* root ); // defined with the ground and vegetation operation
+static ccPointCloud* applyGroundVegetationLook( ccHObject* group, QString show, QString& shownText );
+static bool addHeightColours( ccPointCloud* pc, const QString& name, const std::function<double( const CCVector3* )>& value, bool colourBar );
+static void backOffPerspective( ccMainAppInterface* app, double diagonal );
 
 //! After a ground and vegetation result: "show the dtm coloured by height", "show the dtm in black", "show the trees
 //! (on the dtm)", "show the blue / low points", "show everything" switch its views
@@ -2442,6 +2445,7 @@ static QJsonObject localGroundVegetationViewAction( const QString& prompt )
 	const bool dtm = rx( "\\b(dtm|dem|ground grid|terrain|raster|ground)\\b" ).hasMatch();
 	if ( rx( "\\b(everything|all of (?:it|them)|all the (?:layers|clouds|results)|show all)\\b" ).hasMatch() ) show = "all";
 	else if ( rx( "\\b(blue|low points?|lowest points?)\\b" ).hasMatch() ) show = "low";
+	else if ( rx( "\\b(buildings?|bangunan|houses?|roofs?)\\b" ).hasMatch() ) show = "low"; // the buildings coloured by height on the blue ground
 	else if ( rx( "\\b(trees?|vegetation|canopy|forest|off-?ground)\\b" ).hasMatch() ) show = "trees";
 	else if ( dtm && rx( "\\b(black|dark|plain|grey|gray|no colou?rs?|without colou?rs?|uncolou?red)\\b" ).hasMatch() ) show = "dtm_plain";
 	else if ( dtm ) show = "dtm";
@@ -12191,14 +12195,58 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	groundCloud->copyGlobalShiftAndScale( *cloud );
 	groundCloud->setEnabled( false );
 	const unsigned groundCount = groundCloud->size();
-	group->addChild( groundCloud );
-
-	if ( offGroundCloud )
+	// shown as in the CloudMapper "DSM2DTM Forest" video (the user's reference): the ground points in blue and what stands
+	// on them coloured by height (green > yellow > red) in "off-ground points_csf" with the finest DTM as a point per cell,
+	// "ground points.raster(1)" - the same layout as "separate ground and trees", so its views ("show the trees on the
+	// dtm", "show the dtm in black"...) switch this one too. A DSM raster has no off-ground points: shown as before
+	const bool videoLook = !rasterInput && offGroundCloud && offGroundCloud->size() > 0 && !results.empty() && results.front().points
+	                       && action.value( "video_look" ).toBool( true );
+	ccHObject* csfGroup = nullptr;
+	if ( videoLook )
 	{
-		offGroundCloud->setName( "Off-ground points" );
+		csfGroup = new ccHObject( QStringLiteral( "off-ground points_csf" ) );
+		offGroundCloud->setName( "off-ground points" );
 		offGroundCloud->copyGlobalShiftAndScale( *cloud );
-		offGroundCloud->setEnabled( false );
-		group->addChild( offGroundCloud );
+		if ( addHeightColours( offGroundCloud, QStringLiteral( "Coord. Z" ), [&]( const CCVector3* P ) -> double { return offGroundCloud->toGlobal3d( *P ).z; }, false ) )
+		{
+			offGroundCloud->showSF( true );
+			offGroundCloud->showColors( false );
+		}
+		offGroundCloud->setPointSize( 2 );
+		csfGroup->addChild( offGroundCloud );
+		groundCloud->setName( "ground points" );
+		if ( groundCloud->resizeTheRGBTable( false ) )
+		{
+			for ( unsigned i = 0; i < groundCloud->size(); ++i ) groundCloud->setPointColor( i, ccColor::Rgb( 0, 0, 220 ) );
+			groundCloud->showColors( true );
+			groundCloud->showSF( false );
+		}
+		groundCloud->setPointSize( 2 );
+		csfGroup->addChild( groundCloud );
+		ccPointCloud* gridCloud = results.front().points->cloneThis( nullptr, true );
+		if ( gridCloud )
+		{
+			gridCloud->setName( QStringLiteral( "ground points.raster(%1)" ).arg( results.front().cellSize ) );
+			gridCloud->copyGlobalShiftAndScale( *cloud );
+			while ( gridCloud->getNumberOfScalarFields() ) gridCloud->deleteScalarField( 0 );
+			addHeightColours( gridCloud, QStringLiteral( "Coord. Z" ), [&]( const CCVector3* P ) -> double { return gridCloud->toGlobal3d( *P ).z; }, false );
+			if ( gridCloud->resizeTheRGBTable( false ) )
+				for ( unsigned i = 0; i < gridCloud->size(); ++i ) gridCloud->setPointColor( i, ccColor::Rgb( 25, 25, 25 ) );
+			gridCloud->setPointSize( 2 );
+			csfGroup->addChild( gridCloud );
+		}
+		group->addChild( csfGroup );
+	}
+	else
+	{
+		group->addChild( groundCloud );
+		if ( offGroundCloud )
+		{
+			offGroundCloud->setName( "Off-ground points" );
+			offGroundCloud->copyGlobalShiftAndScale( *cloud );
+			offGroundCloud->setEnabled( false );
+			group->addChild( offGroundCloud );
+		}
 	}
 
 	cloud->setEnabled( heightsAdded ); // keep the cloud visible when it now carries heights
@@ -12211,6 +12259,33 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	}
 	m_app->addToDB( group );
 	const QStringList hiddenMaps = m_batchOutputFolder.isEmpty() ? showOnlyNewMap( m_app, group ) : QStringList(); // a batch leaves the tree as it was
+	QString videoShown;
+	if ( csfGroup && m_batchOutputFolder.isEmpty() )
+	{
+		// the DTM grid coloured by height, in perspective on the video's white fading to black (the DTM levels stay in the
+		// tree, hidden: the grid is the same DTM as a point per cell)
+		for ( unsigned c = 0; c < group->getChildrenNumber(); ++c )
+			if ( group->getChild( c ) != csfGroup ) group->getChild( c )->setEnabled( false );
+		cloud->setEnabled( false );
+		ccPointCloud* toSelect = applyGroundVegetationLook( group, action.value( "show" ).isString() ? action.value( "show" ).toString() : QStringLiteral( "dtm" ), videoShown );
+		if ( action.value( "display" ).toBool( true ) )
+		{
+			QJsonObject view;
+			view["view"]       = action.value( "view" ).toString( "iso" );
+			view["projection"] = action.value( "projection" ).toString( "perspective" );
+			view["zoom"]       = "fit";
+			if ( action.value( "tutorial_background" ).toBool( true ) )
+			{
+				view["background"] = QJsonArray{ 255, 255, 255 };
+				view["gradient"]   = QJsonArray{ 0, 0, 0 };
+			}
+			QString displayError;
+			opDisplay( view, displayError );
+			backOffPerspective( m_app, cloud->getOwnBB().getDiagNorm() );
+			if ( toSelect ) m_app->setSelectedInDB( toSelect, true );
+			m_app->refreshAll();
+		}
+	}
 
 	// ---- 5. saving ----
 	if ( !saveAs.isEmpty() && saveAs != "none" )
@@ -12406,12 +12481,19 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	              .arg( cloud->toGlobal3d( CCVector3d( 0, 0, results.front().lowestZ ) ).z, 0, 'f', 2 )
 	              .arg( cloud->toGlobal3d( CCVector3d( 0, 0, results.front().highestZ ) ).z, 0, 'f', 2 );
 	report << QString();
-	report << QStringLiteral( "In the tree: Ground points, Off-ground points, and %1 DTM%2 "
+	if ( csfGroup )
+		report << QStringLiteral( "Shown as in the CloudMapper DSM2DTM video: %1, in perspective on white fading to black. Other views: \"show the "
+		                          "buildings\" (what stands on the ground coloured by height, the ground in blue), \"show the trees on the dtm\", "
+		                          "\"show the dtm in black\", \"show the dtm coloured by height\", \"show everything\"; \"background default\" puts the "
+		                          "Leica red back." ).arg( videoShown.isEmpty() ? QStringLiteral( "the DTM" ) : videoShown );
+	report << QStringLiteral( "In the tree: %4, and %1 DTM%2 "
 	                          "(a point per cell, plus a surface)%3" )
 	              .arg( results.size() ).arg( results.size() > 1 ? "s" : "" )
 	              .arg( useFilter ? QStringLiteral( "; \"Taken out\" (hidden: red what the terrain filter removed, orange bumps, blue pits)%1" )
 	                                    .arg( dsmLevel ? QStringLiteral( " and the clean DSM (hidden)" ) : QString() )
-	                              : QString() );
+	                              : QString() )
+	              .arg( csfGroup ? QStringLiteral( "\"off-ground points_csf\" (off-ground points coloured by height, ground points in blue, the DTM as a point per cell)" )
+	                             : QStringLiteral( "Ground points, Off-ground points" ) );
 	if ( heightsAdded )
 	{
 		report << QStringLiteral( "\"Height above ground\" added to the original cloud as a scalar field "
@@ -31518,6 +31600,10 @@ static ccHObject* newestGroundVegetation( ccHObject* root )
 	std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
 	{
 		if ( o->getName().endsWith( QStringLiteral( " - ground and vegetation" ) ) && !o->isA( CC_TYPES::POINT_CLOUD ) ) found = o; // the last one added wins
+		// (a "dsm to dtm" result shown the video's way has the same "off-ground points_csf" group: its views switch the same)
+		else if ( o->getName().endsWith( QStringLiteral( " - DSM to DTM" ) ) && !o->isA( CC_TYPES::POINT_CLOUD ) )
+			for ( unsigned c = 0; c < o->getChildrenNumber(); ++c )
+				if ( o->getChild( c )->getName() == QStringLiteral( "off-ground points_csf" ) ) { found = o; break; }
 		for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) walk( o->getChild( c ) );
 	};
 	walk( root );
@@ -31577,7 +31663,14 @@ static ccPointCloud* applyGroundVegetationLook( ccHObject* group, QString show, 
 		{ "dtm_plain", "the 1 m DTM grid in dark points" },
 		{ "low", "the trees coloured by height and the low points of the second CSF in blue" },
 		{ "all", "the trees coloured by height, the blue low points and the 1 m DTM grid" } };
-	shownText = texts.value( show, texts.value( "trees" ) );
+	static const QMap<QString, QString> dtmTexts = { // a "dsm to dtm" result: its ground points, what stands on them
+		{ "trees", "what stands on the ground (buildings, trees) coloured by height on the 1 m DTM grid (dark points)" },
+		{ "dtm", "the 1 m DTM grid coloured by height" },
+		{ "dtm_plain", "the 1 m DTM grid in dark points" },
+		{ "low", "what stands on the ground (buildings, trees) coloured by height, and the ground points in blue" },
+		{ "all", "what stands on the ground coloured by height, the ground points in blue and the 1 m DTM grid" } };
+	const QMap<QString, QString>& words = group->getName().endsWith( QStringLiteral( " - DSM to DTM" ) ) ? dtmTexts : texts;
+	shownText = words.value( show, words.value( "trees" ) );
 	return ( show == "dtm" || show == "dtm_plain" ) ? grid : veg;
 }
 

@@ -27,6 +27,10 @@ if( PLUGIN_STANDARD_QANIQAI )
 		PRIVATE
 			${CMAKE_CURRENT_LIST_DIR}/include
 	)
+	# ccAniqAIDlg.cpp has outgrown the default object file format (MSVC error C1128: number of sections exceeded)
+	if( MSVC )
+		target_compile_options( ${PROJECT_NAME} PRIVATE /bigobj )
+	endif()
 
 	# DSM to DTM uses the CSF ground filter. Its sources live in the qCSF plugin
 	# folder and are compiled straight into this plugin (qCSF itself can be on or off).

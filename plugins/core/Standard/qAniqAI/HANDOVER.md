@@ -78,6 +78,15 @@ than TSS, and "i dont want any GIF so I can send it in telegram".
   AAC track (`docs/dev/tools/with_silence.ps1`, Windows MediaComposition - no ffmpeg; `subtitle_video.py` does it at
   the end) and they are copied to `Videos\Leica videos for Telegram`.
 
+- **The CloudMapper "DSM2DTM Forest" look for "dsm to dtm"** (the user: "i want the result looks like this",
+  youtube.com/watch?v=UOu3VWebg20, "dont change the prompt"): a point-cloud DTM is now laid out like "separate ground and
+  trees" - "off-ground points_csf" with the off-ground points coloured by height, the ground points in blue and the
+  finest DTM as "ground points.raster(1)" - shown as the DTM grid coloured green > yellow > red, perspective, iso, white
+  fading to black (`video_look`, default on; a DSM raster is shown as before). The view prompts work on it ("show the
+  trees on the dtm", "show the dtm in black", and new **"show the buildings"**: what stands on the ground coloured by
+  height on the blue ground - no black, for a city). `ccAniqAIDlg.cpp` now needs `/bigobj` (MSVC C1128), set in both
+  CMakeLists. Videos 10 (forest) and 11 (kch_cbd_2 buildings) in `Videos\Leica videos for Telegram`.
+
 ### Still to do after 89 (from the DSM-to-DTM test)
 1. **Files in feet** (Madison, Autzen): every report says "m"; a 1 ft cloth is 16-25 M particles (CSF did not finish in
    10 minutes); "object size 100 m" is 30 m (the Autzen stadium stayed in the filter's DTM). Read the LAS units (WKT /

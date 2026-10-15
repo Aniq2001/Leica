@@ -1,7 +1,7 @@
-# Makes an H.264 MP4 with a silent AAC sound track (Windows' MediaComposition): a video with no sound track at all is
+﻿# Makes an H.264 MP4 with a silent AAC sound track (Windows' MediaComposition): a video with no sound track at all is
 # shown as a looping GIF by chat apps (Telegram, the Claude app); with a silent track it is a normal, muted video.
 # with_silence.ps1 <input.mp4> <silence.wav (as long as the video or longer)> <output.mp4> [bitrate bit/s]
-param([string]$In, [string]$Wav, [string]$Out, [int]$Bitrate = 3000000)
+param([string]$In, [string]$Wav, [string]$Out, [int]$Bitrate = 2400000)
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.Media.Editing.MediaComposition, Windows.Media.Editing, ContentType = WindowsRuntime]
@@ -30,3 +30,4 @@ $profile.Audio.Bitrate = 96000
 $op = $comp.RenderToFileAsync($dst, [Windows.Media.Editing.MediaTrimmingPreference]::Precise, $profile)
 $task = $asTaskP.MakeGenericMethod([Windows.Media.Transcoding.TranscodeFailureReason], [double]).Invoke($null, @($op)); $task.Wait(-1) | Out-Null
 "result: {0}, {1:N1} MB" -f $task.Result, ((Get-Item $Out).Length / 1MB)
+
