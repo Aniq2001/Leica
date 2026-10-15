@@ -117,7 +117,7 @@ namespace SurveyTools
 		                  + static_cast<uint64_t>( b ) );
 	}
 
-	std::vector<FloorLevel> LevelFinder::finish( double minArea )
+	std::vector<FloorLevel> LevelFinder::finish( double minArea, bool mergeSlabs )
 	{
 		std::vector<FloorLevel> levels;
 		if ( m_keys.empty() ) return levels;
@@ -188,7 +188,7 @@ namespace SurveyTools
 		// a slab: the ceiling under it and the floor on it lie less than a metre apart - the floor counts
 		for ( size_t k = 0; k < peaks.size(); ++k )
 		{
-			if ( k + 1 < peaks.size() && peaks[k + 1].first - peaks[k].first < 1.0 * m_unit ) continue;
+			if ( mergeSlabs && k + 1 < peaks.size() && peaks[k + 1].first - peaks[k].first < 1.0 * m_unit ) continue;
 			FloorLevel level;
 			level.z    = peaks[k].first;
 			level.area = peaks[k].second;

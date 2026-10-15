@@ -37,8 +37,9 @@ namespace SurveyTools
 	public:
 		LevelFinder( double unit, double minX, double minY, double maxX, double maxY, double minZ, double maxZ, size_t expectedPoints );
 		void add( double x, double y, double z );
-		//! The floors, lowest first. 'minArea' in grid units squared (default: 30 m2)
-		std::vector<FloorLevel> finish( double minArea = -1.0 );
+		//! The floors, lowest first. 'minArea' in grid units squared (default: 30 m2). With 'mergeSlabs' false every
+		//! surface found is returned (a slab's ceiling and floor both, the ground and the car roofs on it...)
+		std::vector<FloorLevel> finish( double minArea = -1.0, bool mergeSlabs = true );
 
 	private:
 		double m_unit, m_minX, m_minY, m_minZ, m_bin, m_column;

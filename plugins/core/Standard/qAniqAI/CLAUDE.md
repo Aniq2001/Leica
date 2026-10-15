@@ -7,7 +7,7 @@ plugin runs it on the selected point cloud. Most common requests are recognised 
 anything else goes to the Google Gemini API, which answers with a JSON action that the plugin runs.
 
 Read `HANDOVER.md` (same folder) for what is in progress and what to do next.
-`docs/HISTORY.md` is the full change log of updates 34-84 (long; grep it for a feature name before changing it -
+`docs/HISTORY.md` is the full change log of updates 34-85 (long; grep it for a feature name before changing it -
 most rules in the code were added for a reason measured on a real scan, and the reason is written there).
 
 ## Paths on this PC
@@ -112,9 +112,11 @@ Landmarks in `ccAniqAIDlg.cpp` (line numbers drift; search for the names):
   `BuildingOutlines::FindColumns` (reads x, y, height-above-ground float32 triples and polygons from a text file).
   Compile it with `ccBuildingOutlines.cpp` (`cl /O2 /std:c++17 /EHsc /I include docs\dev\coldrv.cpp src\ccBuildingOutlines.cpp`).
   Building `ccBuildingOutlines.cpp` with `/DCOLUMNS_DEBUG` prints every rejected column candidate and why.
-- Before calling something done, run at least: a drone scan (kch_cbd.1.las or kch_cbd_2.las), the street scan
-  (Sample-Layout.bin - it has the boss's 16 reference outlines in it, the "1-ok.segmented.contour" polylines), and a
-  small airborne file; compare with the previous result.
+- **Before calling something done, run it on every kind of scan the user has** (they test on all of them and are rightly
+  upset when something was tried on one file only): a scan made inside and round a building (TSS_Indoor_OutDoor.bin,
+  Office_TSS.bin), a drone scan (kch_cbd.1.las or kch_cbd_2.las), the street scan (Sample-Layout.bin - it has the boss's
+  16 reference outlines in it, the "1-ok.segmented.contour" polylines), BUILDING_ROOF_3D.bin, and an airborne lidar file
+  (Madison / Autzen laz); compare with the previous result, and look at the result, not only the report.
 
 ## Data and privacy
 

@@ -1,4 +1,4 @@
-# Handover — where the work stands (14 Oct 2026, after update 84)
+# Handover — where the work stands (14 Oct 2026, after update 85)
 
 The plugin has been developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -19,7 +19,22 @@ needed: edit, build (see CLAUDE.md), run. `docs/HISTORY.md` has every update's n
   DSM to DTM: in photogrammetry scans, "ground" more than 2 m under the open ground nearby and under a roof is taken
   out (ghost surfaces matched through glass roofs - the user's kch_cbd_2.las had a fake 5 m hole). `removeCoveredHollows`.
 - **83** **Columns / poles in front of buildings** in the building outlines - see below.
-- **84** (this one) **Split a building into levels** ("split the building into levels [and save as las]") - see below.
+- **84** **Split a building into levels** ("split the building into levels [and save as las]") - see below.
+- **85** (this one) Levels on **any** scan (the user's TSS_Indoor_OutDoor gave one level), and building outlines on
+  scans made inside a building (they were eaten by the tree test). The user was right to be angry: 84 had been tested
+  on one scan only. **Test every change on all the scan types** (see "Testing" in CLAUDE.md).
+
+## Update 85: what changed for levels and outlines
+
+- `insideShare(cloud, scale)` (near `findLevelFloors`): share of 0.5 m columns with a floor under its ceiling.
+  >= 0.045 = a scan made inside (TLS indoor/outdoor); below = seen from outside only (drone, airborne, street).
+  TSS_Indoor_OutDoor 0.20, Office_TSS 0.055 (closest to the line), kch_cbd_2 0.035, Zurich 0.035, Sample-Layout 0.022.
+- Inside scans: floors from the points (roof only where the building ends; storeys above the last floor seen are
+  estimated); buildings told apart by their upper storeys; existing outlines ignored.
+- Outside-only scans: building outlines run first, each building gets estimated storeys (3.3 m) from foot to roof.
+- `opBuildingOutlines`: inside scans count as ground scans (no tree test, walls-only fill, columns).
+- Still wrong: Office_TSS long block merged with the car-park trees (no tree test now); TSS_Indoor_OutDoor has a
+  separate 101 m2 "building" strip along the north arcade with the parked cars in it.
 
 ## Update 84: split into levels (done, first version)
 
@@ -113,7 +128,8 @@ Suggested approach:
 
 ## Other known open points (from the history)
 
-- Office_TSS (TLS, buildings + car park): building outlines poor (see 84 above).
+- Building outlines on TLS indoor/outdoor scans (see 85 above): trees merge, arcades become strips. Idea: use the
+  "standing >= 1 m in the upper storeys" cells (`findBuildingsByStoreys`) as the building mask on such scans.
 - Sample-Layout: buildings 87 and 92 still merged; small houses 112/117/127/140 missed; "Building 3" is a false
   building made of tree blobs.
 - DSM to DTM on drone data still keeps some 1-3 m lumps where CSF stood on raised planters / steps (kch_cbd_2 north
