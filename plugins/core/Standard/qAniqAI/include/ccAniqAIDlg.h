@@ -141,6 +141,7 @@ protected:
 	bool opEditDtm( const QJsonObject& action, QString& error );
 	bool opGroundVegetation( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	bool opGroundVegetationView( const QJsonObject& action, QString& error );
+	bool opSplitLevels( const QJsonObject& action, QString& error );
 	//! Traces building footprints (LAS class 6, or height above the ground) and saves them as DXF, SHP...
 	bool opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! Background colour, point size, standard views, zoom, projection, colour mode

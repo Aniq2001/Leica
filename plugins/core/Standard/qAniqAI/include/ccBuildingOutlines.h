@@ -355,6 +355,53 @@ namespace BuildingOutlines
 	//! (or clockwise). Fewer than three points come back as they are. Triangulate() cleans its rings this way, so a caller
 	//! that cleans them first gets its own points back in 'vertices', in order.
 	Ring CleanRing( const Ring& ring, bool counterClockwise );
+
+	//! A point near a building for the column search: plan position and height above the ground (grid units)
+	struct ColumnPoint
+	{
+		double x;
+		double y;
+		double h;
+	};
+	//! How columns and posts are looked for (metres, turned to grid units by 'unit')
+	struct ColumnParams
+	{
+		double cell         = 0.05; //!< grid cell
+		double low          = 0.3;  //!< the band above the ground a column must fill: from ...
+		double high         = 2.8;  //!< ... to
+		int    slices       = 10;   //!< height slices in the band
+		double fill         = 0.8;  //!< share of the slices with points (including the lowest and the highest two)
+		double minSize      = 0.2;  //!< its longest side (or diameter) at least
+		double maxSize      = 1.2;  //!< and at most
+		double frontDepth   = 1.5;  //!< in front: its middle at most this far inside the outline (the outer edge of a five-foot way, a porch, an arcade)
+		double outsideReach = 0.6;  //!< or this far outside it
+		double ringIn       = 0.35; //!< on its own: the ring round it from this far ...
+		double ringOut      = 0.9;  //!< ... to this far holds little else standing:
+		double ringShare    = 0.08; //!< at most this share of its cells
+		double maxDrift     = 0.15; //!< straight: the middle of each slice within this of the middle
+		double aboveReach   = 3.0;  //!< something held up: points up to this far above the band ...
+		size_t minAbove     = 5;    //!< ... at least this many, over it
+		double unit         = 1.0;  //!< grid units per metre
+	};
+	struct Column
+	{
+		Ring   outline;          //!< counter-clockwise, at the ground (a rectangle, or 16 points round a round one)
+		double cx = 0.0, cy = 0.0;
+		double width = 0.0;      //!< metres (the diameter of a round one)
+		double depth = 0.0;
+		double height = 0.0;     //!< the band it was seen standing in (metres)
+		bool   round = false;
+		bool   oneSide = false;  //!< only one or two faces seen: its size across is taken as its width
+		size_t points = 0;
+	};
+	struct ColumnStats
+	{
+		size_t candidates = 0, tooBig = 0, tooSmall = 0, notInFront = 0, notAlone = 0, notStraight = 0, holdsNothing = 0, found = 0;
+	};
+	//! The columns and posts in front of a building (outline: its top outline; bottom: where its ground-floor walls
+	//! stand, or null; theta: its main direction, radians). Interior columns are left out.
+	std::vector<Column> FindColumns( const std::vector<ColumnPoint>& points, const Ring& outline, const Ring* bottom, double theta,
+	                                 const ColumnParams& params, ColumnStats* stats = nullptr );
 }
 
 #endif

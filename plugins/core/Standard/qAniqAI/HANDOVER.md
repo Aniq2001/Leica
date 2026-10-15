@@ -1,4 +1,4 @@
-# Handover — where the work stands (14 Oct 2026, after update 83)
+# Handover — where the work stands (14 Oct 2026, after update 84)
 
 The plugin has been developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -18,7 +18,36 @@ needed: edit, build (see CLAUDE.md), run. `docs/HISTORY.md` has every update's n
 - **82** The main prompt is now **"separate ground and trees"** (the user found "do it like the tutorial" unclear).
   DSM to DTM: in photogrammetry scans, "ground" more than 2 m under the open ground nearby and under a roof is taken
   out (ghost surfaces matched through glass roofs - the user's kch_cbd_2.las had a fake 5 m hole). `removeCoveredHollows`.
-- **83** (this one) **Columns / poles in front of buildings** in the building outlines - see below.
+- **83** **Columns / poles in front of buildings** in the building outlines - see below.
+- **84** (this one) **Split a building into levels** ("split the building into levels [and save as las]") - see below.
+
+## Update 84: split into levels (done, first version)
+
+The user sent a side view of "building 2" of their office scan cut into coloured levels ("building 2 - level 1 (floor
+at -0.35)", "level 2 (floor at 3.70)", "level 3 (floor at 7.05)", files in an "office_split" folder) and asked for that.
+
+- `opSplitLevels` (end of `ccAniqAIDlg.cpp`; helpers just above it in an anonymous namespace: `findLevelFloors`,
+  `findBuildingsByStoreys`, `upperFootprint`, `ringMask`, `levelOutline`, `writeLevelsSideView`, `levelColour`).
+- Floors = large horizontal surfaces (`LevelFinder`, >= 10 m2) with a storey on them (points 0.3-1.8 m above); the
+  roof = a surface with little above it; a top "level" with < 2.2 m headroom is a roof deck. No floors seen (scan of
+  the outside only) -> storeys of 3.3 m assumed ("estimated"; `storey` changes it).
+- Several buildings: along the building outlines if made on the cloud, else `findBuildingsByStoreys` (cells where
+  something stands >= 1 m tall in the upper storeys - this drops overhead wires - grouped, >= 100 m2 with courtyards);
+  the rest goes to a hidden "<cloud> - around the buildings".
+- Each level: a cloud from its floor to the next (temp colour blue/orange/green/red...), its outline at the floor
+  (DXF layer LEVEL_k; ground floor kept within 1 m of the level-2 outline); `save_as` -> "<cloud>_split" folder with a
+  file per level and "<building> - levels side view.png".
+- Office scan: building 1 floors 0.17 / 3.67 / 6.92, building 2 -0.13 / 3.67 / 6.42 (the user's picture: -0.35 / 3.70
+  / 7.05 - the points show the level-3 floor surface at 6.35-6.45).
+
+### Still to do on levels
+1. Split-level buildings / mezzanines (a floor over part of the plan only) - `LevelFinder` keeps any surface >= 10 m2
+   but the levels are cut at one height for the whole building. Per-zone floors would need the plan divided first.
+2. Sloping sites: the ground-floor "floor" is the lowest large surface (often the road outside). Fine for the office,
+   check on a hillside scan.
+3. "building outlines" on the office scan itself is still poor (the tree test takes 3.5 M points; the "seen from above"
+   gate; 2 buildings of 233 + 19 m2) - `findBuildingsByStoreys` finds the two buildings properly; its idea (standing
+   >= 1 m in a height band drops wires) could help the outline tool's gate on TLS scans.
 
 ## Update 83: columns in front of the buildings (done, first version)
 
@@ -84,6 +113,7 @@ Suggested approach:
 
 ## Other known open points (from the history)
 
+- Office_TSS (TLS, buildings + car park): building outlines poor (see 84 above).
 - Sample-Layout: buildings 87 and 92 still merged; small houses 112/117/127/140 missed; "Building 3" is a false
   building made of tree blobs.
 - DSM to DTM on drone data still keeps some 1-3 m lumps where CSF stood on raised planters / steps (kch_cbd_2 north
