@@ -5132,12 +5132,12 @@ void ccAniqAIDlg::onClear()
 	appendBlock( "Assistant", "#62c462",
 	             QStringLiteral( "Ask me about your point clouds, or tell me what to do and I will do it, for example:\n\n"
 	                             "- *get the building footprints*\n"
-	                             "- *get the building outlines, buildings only, and save them as DXF* (with each building's floors: storeys, floor levels, an outline per level)\n"
+	                             "- *get the building outlines, buildings only, and save them as DXF* (in 3D: each building's floors, an outline per level, and the columns in front)\n"
 	                             "- *run CSF*, *filter class 6*, *make a DTM with 1 m contours*\n"
 	                             "- *separate ground and trees*: the trees coloured by height on the DTM (DTM_1m, DTM_5m); then *show the dtm coloured by height*\n"
 	                             "- *cross sections every 20 m along the line*, *open the dsm geotiff*, *dsm to dtm like pci*\n"
 	                             "- *building outline on all sides* (top, bottom and a side view on every wall, in 3D)\n"
-	                             "- *split the building into levels* (a cloud and an outline per floor; *... and save as las* saves each level)\n"
+	                             "- *split the building into levels* (the outline of each floor and the building in 3D; *... and save as las* saves each level)\n"
 	                             "- *classify the cloud*, *clean the noise*, *hillshade with contours*, *slope analysis*\n"
 	                             "- *remove all the trees*, *rasterize at 0.5 m*, *filter intensity above 100*, *dsm to dtm forest*\n"
 	                             "- *cut and fill volume*, *remove everything above 2.5 m*\n"
@@ -15748,6 +15748,8 @@ static CCCoreLib::ReferenceCloud* evenSample( ccPointCloud* cloud, unsigned targ
 static bool vegetationByClassifier( ccPointCloud* cloud, ccMainAppInterface* app, QWidget* parent, std::vector<unsigned char>& vegetation,
                                     size_t& vegetationCount, QString& note );
 
+static void fitView( ccMainAppInterface* app, double margin ); // (with the display operation)
+
 bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
 	if ( !cloud || cloud->size() < 100 )
@@ -18761,7 +18763,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		// a scan from the ground: the buildings in 3D (their walls, floors and columns were seen; from the air the
 		// view is left as it was - the outlines read best from above there)
 		m_app->setView( CC_ISO_VIEW_1 );
-		m_app->setGlobalZoom();
+		fitView( m_app, 1.6 );
 	}
 
 	// ---- 9. saving ----
@@ -19238,6 +19240,29 @@ static QString colourText( const QColor& c )
 
 static void showClasses( ccPointCloud* cloud, int sfIndex ); // (defined with the classification below)
 
+//! Zoom to fit everything shown, with room round it: 'margin' 1 is the plain fit, 1.6 the box of what is shown made
+//! 1.6 times bigger first (for an angled view, where the plain fit can cut the top of a building off)
+static void fitView( ccMainAppInterface* app, double margin )
+{
+	if ( !app ) return;
+	ccGLWindowInterface* window = app->getActiveGLWindow();
+	if ( window && margin > 1.0 )
+	{
+		ccBBox box;
+		window->getVisibleObjectsBB( box );
+		if ( box.isValid() )
+		{
+			const CCVector3 centre = box.getCenter();
+			const CCVector3 half   = box.getDiagVec() * static_cast<PointCoordinateType>( 0.5 * margin );
+			ccBBox bigger( centre - half, centre + half, true );
+			window->updateConstellationCenterAndZoom( &bigger );
+			window->redraw();
+			return;
+		}
+	}
+	app->setGlobalZoom();
+}
+
 bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 {
 	if ( !m_app )
@@ -19482,7 +19507,10 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 		}
 		else
 		{
-			m_app->setGlobalZoom();
+			// at an angle (iso) the fit leaves room round the scene: the plain fit fills the 3D view's width, and a
+			// building in 3D seen from above at an angle ran off its top (the view is wide and short under the console)
+			const QString wanted = action.value( "view" ).toString().toLower().remove( ' ' ).remove( "view" );
+			fitView( m_app, wanted.startsWith( "iso" ) || wanted == "3d" ? 1.6 : 1.0 );
 			done << "zoomed to fit everything";
 		}
 	}
