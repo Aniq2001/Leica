@@ -7,7 +7,7 @@ plugin runs it on the selected point cloud. Most common requests are recognised 
 anything else goes to the Google Gemini API, which answers with a JSON action that the plugin runs.
 
 Read `HANDOVER.md` (same folder) for what is in progress and what to do next.
-`docs/HISTORY.md` is the full change log of updates 34-86 (long; grep it for a feature name before changing it -
+`docs/HISTORY.md` is the full change log of updates 34-87 (long; grep it for a feature name before changing it -
 most rules in the code were added for a reason measured on a real scan, and the reason is written there).
 The whole-app notes (build, git branch `leica`, branding, the other plugins, the installer) are in `CLAUDE.md` at the
 source root; updates 1-36 and the rebranding are in `doc/leica/handover-2026-09-28.md`.
@@ -121,6 +121,10 @@ Landmarks in `ccAniqAIDlg.cpp` (line numbers drift; search for the names):
   answered Cancel and printed (so `save_as` asks nothing and saves nothing here).
   Note: every outline run writes an "outline grid <date>.bin" in `Documents\Leica Cloud Mapper\AI runs` (the newest 3 are
   kept), harness runs included.
+- **Tools (update 87):** `docs/dev/tools/` - before/after runs of the harness, the key report lines side by side,
+  top-view pictures scored against a file's LAS class 6 (IoU, buildings caught), 3D pictures of the outlines, and the
+  progress videos for the user's boss (Snipping Tool + subtitles). See its README.md. Public test scans:
+  `Downloads\LCM test datasets (public)` (README.txt there has the sources and licences).
 - Otherwise test by building and running the app on the user's scans, and check the report text and the tree.
 - The plain-C++ modules can be tested alone: `docs/dev/coldrv.cpp` is a small console driver for
   `BuildingOutlines::FindColumns` (reads x, y, height-above-ground float32 triples and polygons from a text file).

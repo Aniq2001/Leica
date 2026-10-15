@@ -1,0 +1,109 @@
+"""Burns subtitles into a screen recording (and writes the same as an .srt next to it), trimmed and scaled, no sound.
+
+py -I subtitle_video.py <subs.json>
+subs.json: {"input": "...mp4", "output": "...mp4", "start": 9.0, "end": 63.0, "width": 1280,
+            "subs": [[t0, t1, "text"], ...]}   (times in seconds of the input video)
+"""
+import json
+import os
+import sys
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+cfg = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+src, dst = cfg["input"], cfg["output"]
+start, end = float(cfg.get("start", 0.0)), cfg.get("end")
+width = int(cfg.get("width", 1280))
+subs = cfg["subs"]
+
+cap = cv2.VideoCapture(src)
+fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+w0, h0 = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+end = float(end) if end is not None else n / fps
+height = int(round(h0 * width / w0 / 2)) * 2
+
+font_path = next((p for p in (r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf")
+                  if os.path.exists(p)), None)
+font = ImageFont.truetype(font_path, max(18, width // 44)) if font_path else ImageFont.load_default()
+
+
+def overlay(text):
+    """An RGBA strip with the text, wrapped, on a dark rounded box, for the bottom of the frame."""
+    draw = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    words, lines, line = text.split(), [], ""
+    for word in words:
+        trial = (line + " " + word).strip()
+        if draw.textlength(trial, font=font) > width * 0.86 and line:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    if line:
+        lines.append(line)
+    asc, desc = font.getmetrics()
+    lh = asc + desc + 4
+    bw = int(max(draw.textlength(l, font=font) for l in lines)) + 36
+    bh = lh * len(lines) + 20
+    im = Image.new("RGBA", (width, bh + 24), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    x0 = (width - bw) // 2
+    d.rounded_rectangle([x0, 12, x0 + bw, 12 + bh], radius=10, fill=(10, 10, 12, 190))
+    for k, l in enumerate(lines):
+        tw = d.textlength(l, font=font)
+        d.text(((width - tw) / 2, 22 + k * lh), l, font=font, fill=(255, 255, 255, 255))
+    a = np.asarray(im).astype(np.float32)
+    return a[:, :, :3][:, :, ::-1].copy(), a[:, :, 3:4] / 255.0  # BGR, alpha
+
+
+strips = [(float(t0), float(t1), *overlay(text)) for t0, t1, text in subs]
+
+writer = None
+# MPEG-4 at about 2.5 Mbit/s (20 MB a minute) through OpenCV's FFmpeg; Media Foundation's H.264 here is fixed at
+# fps x width x height bits a second (200 MB a minute), so it is only the fallback
+os.environ["OPENCV_FFMPEG_WRITER_OPTIONS"] = "b;" + str(int(cfg.get("bitrate", 2500000)))
+for backend, code, name in ((cv2.CAP_FFMPEG, "mp4v", "MPEG-4"), (cv2.CAP_MSMF, "H264", "H.264 (Media Foundation)")):
+    wr = cv2.VideoWriter(dst, backend, cv2.VideoWriter_fourcc(*code), fps, (width, height))
+    if wr.isOpened():
+        writer, codec = wr, name
+        break
+if writer is None:
+    sys.exit("no video writer")
+
+cap.set(cv2.CAP_PROP_POS_FRAMES, int(start * fps))
+f = int(start * fps)
+written = 0
+while f < end * fps:
+    ok, frame = cap.read()
+    if not ok:
+        break
+    t = f / fps
+    # a close-up: [t0, t1, x0, y0, x1, y1] in the input's pixels (same shape as the frame, or it is stretched)
+    for z in cfg.get("zoom", []):
+        if z[0] <= t < z[1]:
+            x0, y0, x1, y1 = (int(v) for v in z[2:6])
+            frame = frame[y0:y1, x0:x1]
+            break
+    frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA if frame.shape[1] >= width else cv2.INTER_CUBIC)
+    for t0, t1, rgb, alpha in strips:
+        if t0 <= t < t1:
+            sh = rgb.shape[0]
+            y = height - sh - 8
+            roi = frame[y:y + sh].astype(np.float32)
+            frame[y:y + sh] = (roi * (1 - alpha) + rgb * alpha).astype(np.uint8)
+    writer.write(frame)
+    written += 1
+    f += 1
+writer.release()
+cap.release()
+
+# the same subtitles as an .srt (times of the trimmed video)
+def stamp(s):
+    s = max(0.0, s)
+    return "%02d:%02d:%02d,%03d" % (s // 3600, (s % 3600) // 60, s % 60, (s * 1000) % 1000)
+with open(os.path.splitext(dst)[0] + ".srt", "w", encoding="utf-8") as srt:
+    for k, (t0, t1, text) in enumerate(subs, 1):
+        srt.write(f"{k}\n{stamp(float(t0) - start)} --> {stamp(min(float(t1), end) - start)}\n{text}\n\n")
+print(f"{dst}: {written} frames, {written / fps:.1f} s, {width}x{height}, {codec}, {os.path.getsize(dst) / 1e6:.1f} MB")

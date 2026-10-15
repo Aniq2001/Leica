@@ -16833,8 +16833,18 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		for ( BuildingOutlines::Building& b : buildings )
 		{
 			if ( b.rightAngled ) continue;
-			const double widthM = b.perimeter > 0.0 ? 2.0 * b.area / b.perimeter / scale : 0.0;
-			if ( b.area / ( scale * scale ) >= 20.0 && widthM >= 3.0 )
+			// its width from the outline simplified to half a metre: the traced edge zigzags along the cells, and its
+			// length made classified buildings of 28 to 70 m2 (IGN, Autzen) look under 3 m wide - they were set aside as trees
+			double perimeter = 0.0;
+			{
+				const BuildingOutlines::Ring simple = BuildingOutlines::SimplifyRing( b.outer, 0.5 * scale );
+				const BuildingOutlines::Ring& r = simple.size() >= 3 ? simple : b.outer;
+				for ( size_t i = 0; i < r.size(); ++i ) perimeter += std::hypot( r[( i + 1 ) % r.size()].x - r[i].x, r[( i + 1 ) % r.size()].y - r[i].y );
+			}
+			if ( perimeter <= 0.0 ) perimeter = b.perimeter;
+			// (2 x area / perimeter is about half the width: 2.5 for a 5 m square, under 1 for a wall a metre thick)
+			const double widthM = perimeter > 0.0 ? 2.0 * b.area / perimeter / scale : 0.0;
+			if ( b.area / ( scale * scale ) >= 15.0 && widthM >= 1.8 )
 			{
 				b.rightAngled = true;
 				++classKept;
@@ -17438,11 +17448,24 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 	}
 	std::vector<double> beside;
-	if ( !haveDtm )
+	bool groundMissing = !haveDtm;
+	// with a ground model, a building over a gap in it (none of its cells has ground under it: at the edge of the
+	// model) takes the ground beside it as well - not the lowest point of the whole scan (Zurich: a 153 m2 building
+	// 18 m high came out 65.6 m high, its base 45 m under the street, and its 3D frame went down to it)
+	for ( int l = 1; l <= labelCount && !groundMissing; ++l ) groundMissing = groundSamples[static_cast<size_t>( l )].empty() && !roofSamples[static_cast<size_t>( l )].empty();
+	if ( groundMissing )
 	{
 		const int radius = std::max( 2, static_cast<int>( std::ceil( 3.0 * scale / csLocal ) ) );
 		beside = BuildingOutlines::GroundBeside( labels, lowZ, cols, rows, radius, labelCount );
 	}
+	// the lowest point of a building's own cells: the last resort for its base
+	auto lowestOf = [&]( int label ) -> double
+	{
+		double low = std::numeric_limits<double>::quiet_NaN();
+		for ( size_t c = 0; c < labels.size(); ++c )
+			if ( labels[c] == label && !std::isnan( lowZ[c] ) && !( low <= lowZ[c] ) ) low = lowZ[c];
+		return low;
+	};
 	auto percentile = []( std::vector<float>& v, double q ) -> double
 	{
 		if ( v.empty() ) return std::numeric_limits<double>::quiet_NaN();
@@ -17513,7 +17536,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 			continue;
 		}
-		double baseLocal = haveDtm ? percentile( groundSamples[l], 0.5 ) : beside[l];
+		double baseLocal = haveDtm && !groundSamples[l].empty() ? percentile( groundSamples[l], 0.5 )
+		                 : static_cast<size_t>( l ) < beside.size() ? beside[l] : std::numeric_limits<double>::quiet_NaN();
 		if ( wallsSnapped( l ) )
 		{
 			// fitted to its walls: its base is the ground at their foot - the lowest point of each cell from a
@@ -17546,6 +17570,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 			if ( foot.size() >= 20 ) baseLocal = percentile( foot, 0.5 );
 		}
+		if ( !std::isfinite( baseLocal ) ) baseLocal = lowestOf( l );
 		if ( !std::isfinite( baseLocal ) )
 		{
 			baseLocal = box.minCorner().z;
@@ -17605,6 +17630,31 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					if ( shape ) thinGroup->addChild( shape );
 					continue;
 				}
+			}
+		}
+		// a tree crown taken for a small, tall building (a scan without building classes): slender - more than 2.5 times
+		// as high as it is wide - and changed by more than a quarter when squared (the lidR forest sample: "51 m2, 23.9 m
+		// high", squared from a round crown). Set aside with the shapes that cannot be squared
+		if ( setAsideIrregular && !useClass && b.rawArea > 0.0 && b.outer.size() >= 3 )
+		{
+			const double squaredArea = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
+			const double areaM2      = squaredArea / ( scale * scale );
+			const double hgt         = ( roofLocal - baseLocal ) / scale;
+			const double change      = std::fabs( squaredArea - b.rawArea ) / b.rawArea;
+			// (not over 30 m: a slender thing that tall in a city is a structure - Toronto: 63 m2, 33 m)
+			if ( areaM2 < 150.0 && hgt > 2.5 * std::sqrt( areaM2 ) && hgt <= 30.0 && change > 0.25 )
+			{
+				if ( !irregularGroup )
+				{
+					irregularGroup = new ccHObject( "Not square (probably trees)" );
+					irregularGroup->setEnabled( false );
+				}
+				ccPolyline* shape = outlinePolyline( b.smooth.size() >= 3 ? b.smooth : b.outer, roofLocal, cloud,
+				                                     QStringLiteral( "shape %1 (%2 m%3, %4 m high - a tree crown?)" )
+				                                         .arg( ++irregularCount ).arg( std::round( areaM2 ) ).arg( QChar( 0x00B2 ) ).arg( hgt, 0, 'f', 1 ),
+				                                     ccColor::Rgb( 150, 150, 150 ), 1 );
+				if ( shape ) irregularGroup->addChild( shape );
+				continue;
 			}
 		}
 		// the outline is drawn where the roof's edge is (the eaves: the middle of the tops along the edge), not at the

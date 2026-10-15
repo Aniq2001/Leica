@@ -1,4 +1,4 @@
-# Handover — where the work stands (15 Oct 2026, after update 86)
+# Handover — where the work stands (15 Oct 2026, after update 87)
 
 The plugin was developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -28,8 +28,60 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   ground model for classified ground scans; the slab-top floor fix; a **test harness** (`docs/dev/harness`).
 - **85 (chat)** **Levels on any scan** (TSS_Indoor_OutDoor gave one level) and building outlines on scans made inside
   a building (they were eaten by the tree test); `insideShare`.
-- **86** (this one) The two 85s merged, tested before / after on 10 scans with the harness; "split into levels" on
+- **86** The two 85s merged, tested before / after on 10 scans with the harness; "split into levels" on
   large airborne tiles no longer stops; ASCII STL keeps full coordinates.
+- **87** (this one) **Buildings and columns in 3D**, levels shown as **outlines** (not coloured points); outline fixes
+  found on public scans; the first progress **videos** for the user's boss.
+
+## Update 87: 3D outlines, outline fixes, videos
+
+The user (after seeing the levels as coloured point bands): "fix the problem above and for the outline i want to add that
+its can scanned pole for main building only not the inside the building only outside of the building make it 3D and
+improve outline"; then "try test outline on any files open source u found in github or google".
+
+- **8f frame** (`opBuildingOutlines`): each building's outline stood up from its base to its **main roof**
+  (`frameTopOf`: the 75th percentile of its roof's cell tops, at least the drawn line, at most the top; at least its top
+  floor + 2.2 m when floors were found) with an edge up each corner (`ringCorners`: turns of 30 deg+, at most 64) - one
+  open line per building (`prismPath`), "Building N in 3D (x m from the ground to the roof)", DXF layer BUILDINGS_3D.
+  `"frame": false` leaves it out. (The drawn outline's height - the middle of the edge's tops - sat on the walkway
+  roof at 4.6 m on TSS, so it could not be the frame's top.)
+- **Columns in 3D**: `FindColumns` measures `Column::top` - where the points spread out round the column above its
+  band (a beam, the walkway's ceiling: a 0.3-1 m ring with 4x the band's count, 6+ points a 10 cm bin), else as high as
+  its own points go without a 0.5 m gap (points reach 5.8 m: band 2.8 + 3) - and 8d draws each as one open 3D line
+  (ground ring, top ring, edges; 4 edges on a round pole), name "column 3 (0.55 x 0.50 m, 3.4 m high)",
+  `record.columns3d` -> 3D polylines on BUILDINGS_COLUMNS. Measured: mostly 3-4 m (walkway ceilings) on Sample-Layout,
+  Office and TSS; pilasters reach the 5.8 m cap.
+- **Levels as outlines**: 8e's level clouds are made but **hidden** (the scan stays shown); `split_levels` puts the
+  level outlines straight in the building's group, adds the building in 3D (white, lowest floor to the roof or the
+  top's 98th percentile), the level clouds hidden in "<piece> - points level by level" (`"show_points": true` or
+  "... and show the points in colour" shows them, front view); the view is iso.
+- **Views**: after outlines a scan from the ground opens in an iso view; "3d view" / "show it in 3d" (built-in
+  examples, `"view": "3d"`); `fitView( app, 1.6 )`: an iso fit with room round it (the plain fit filled the width of the
+  short 3D view and cut the top of a building off).
+- **Outline fixes** (public scans, `docs/dev/tools/plot_outlines.py` scores against the file's class 6):
+  - a building over a gap in the ground model took **the lowest point of the whole scan** as its base (Zurich
+    "Building 1, 153 m², 65.6 m high" - really 17.9 m; its 3D frame went 45 m under the street): now the ground
+    beside it (`GroundBeside`), else the lowest point of its own cells;
+  - **class-6 shapes that cannot be squared** were kept only from 20 m² and "width" 3 (2 x area / traced perimeter,
+    about half the real width, and the zigzag trace made it smaller): now the perimeter of the outline simplified to
+    0.5 m, from 15 m² and 1.8 - the steep-site house 1/2 -> **2/2** buildings (IoU 0.83 -> 0.89), IGN 10/12 -> **11/12**,
+    Autzen keeps 26 more;
+  - a **tree crown taken for a small tall building** (no building class): under 150 m², taller than 2.5 x sqrt(area),
+    at most 30 m, and changed over 25 % by the squaring -> "Not square (probably trees)" ("shape N (51 m², 23.9 m high -
+    a tree crown?)"); the lidR forest sample 1 -> 0 buildings, Madison 416 -> 377.
+  - The user's 5 scans (kch_cbd_2, BUILDING_ROOF_3D, Sample-Layout, Office_TSS, TSS_Indoor_OutDoor): the same buildings
+    and areas before and after.
+- **Videos** (Videos\Leica progress videos, with subtitles): 1 split into levels -> 3D outline (TSS), 2 building
+  outlines with floors and 3D columns (Sample-Layout), 3 building outlines in 3D on the public Zurich scan. How:
+  `docs/dev/tools/README.md`.
+
+### Still to do after 87
+1. **"Outline every corner"** - still the next job (below).
+2. Toronto (public): Building 1, 90 x 10 m, 5.5 m high - the elevated expressway or the enclosed SkyWalk footbridge;
+   a bridge test (long, narrow, a deck sloping along its length, no class 6) was not added - it could take long
+   shophouse rows (the user's data) for bridges. Leaning towers come out unsquared.
+3. Files in feet (Madison, Autzen) are treated as metres (see "Still to do on floors and levels" 5).
+4. TSS_Indoor_OutDoor's "Building 2" strip with the parked cars (its 3D frame shows it plainly now).
 
 ## Update 86: the two update 85s merged
 

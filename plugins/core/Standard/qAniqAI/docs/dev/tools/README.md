@@ -1,0 +1,30 @@
+# Test and video tools (Windows, made in update 87)
+
+Python: `py -I` (Python 3.13 with numpy, matplotlib, Pillow, OpenCV 5; no scipy). The harness is `docs/dev/harness`.
+
+| Tool | What it does |
+|---|---|
+| `run_tests.ps1 -Tag before -ExeDir <folder with QANIQAI_HARNESS.exe + QANIQAI_PLUGIN.dll> -Scans a,b -Ops outlines,split` | Runs the harness on each scan, one action per run (`tests\<op>.json`), report + tree in `results\<tag>\`. Copy a build's two files to a folder first to keep a "before" while building the "after". |
+| `compare.ps1 -Names scan1,scan2` | The key report lines of `results\before` and `results\after` side by side. |
+| `plot_outlines.py <dir>...` | Top view (points by height, green outlines, white true edges, orange columns) and, where the file has LAS class 6, IoU / precision / recall of the outlines against it and buildings caught. A dir = harness `--tree <dir>\tree.txt --every n --clouds <dir> <cloud name>`. |
+| `before_after.py out.jpg <before dir> <after dir> ...` / `contact_sheet.py` | Sheets of those pictures. |
+| `plot3d.py tree.txt out.png [elev azim]` | 3D picture of the outlines, 3D frames, level outlines and columns in a tree file. |
+| `outline_shapes.py tree.txt [name regex]` | Area, length, width, height, elongation of each outline. |
+| `inspect_building.py <dir> tree.txt N` | Heights and classes of the points in and round building N (found the Zurich base bug). |
+| `video_frames.py video.mp4 out.jpg [s]` | Size, fps, length and a frame every s seconds - **look at it before sending a video**. |
+| `subtitle_video.py cfg.json` | Trims, scales (1280), burns subtitles in (Segoe UI on a dark box) and writes an .srt; optional close-ups `"zoom": [[t0, t1, x0, y0, x1, y1]]`. MPEG-4 at 2.5 Mbit/s (~20 MB a minute) through OpenCV's FFmpeg - OpenCV's Media Foundation H.264 here is fixed at fps x w x h bit/s (~190 MB a minute), and H.264 through FFmpeg needs Cisco's openh264 DLL (not installed). No sound. |
+
+## Recording a test video (the user's boss gets them; one test a video, about a minute)
+
+- The Snipping Tool (the user asked for it, not OBS): video mode, New, drag over the app (not the taskbar), then
+  start / stop / discard through UI Automation (PowerShell `UIAutomationClient`: window "Snipping Tool Overlay"
+  button `StartButton`, `SystemAudioToggleButton`; while recording window "Recording toolbar" buttons `StopButton`,
+  `DiscardButton`, `MicrophoneToggleButton`) - the toolbar is hidden from screenshots. Saved in
+  `Videos\Screen Recordings`; finished videos go to `Videos\Leica progress videos`.
+- Prepare the scan before recording (open it, LAS dialog, global shift, select the cloud). The user wants the full
+  Leica screen: open the AI panel only to type, then close it (it is a separate window "Gemini AI Assistant": close it
+  through UI Automation `WindowPattern.Close()`; its X did not respond to clicks).
+- **Minimize the Claude window first** and check the frames afterwards: computer-use screenshots mask other apps, the
+  recording does not (a first take had the chat over the app for 35 s).
+- Do not use computer-use `open_application` on Leica: it starts a second copy. Bring it forward with Alt +
+  `SetForegroundWindow` (user32) instead.

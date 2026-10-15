@@ -147,4 +147,6 @@ macos_bundle_warnings.json
 *.egg-info
 # Leica Cloud Mapper: build log written by the old install_updateNN.cmd scripts
 /qaniqai_build.txt
+# the qAniqAI test tools' output
+plugins/core/Standard/qAniqAI/docs/dev/tools/results/
 
