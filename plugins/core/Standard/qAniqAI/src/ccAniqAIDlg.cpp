@@ -17155,7 +17155,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// every side, the shophouses seen only as walls within 5 cm). From above (airborne, drone) the roof's edge is
 	// the outline and the facades are hardly scanned, so nothing moves there
 	const bool fitStreetWalls = fromStreet && action.value( "fit_walls" ).toBool( true );
-	if ( !footprints && haveDtm && !groundless && params.square && action.value( "fit_walls" ).toBool( true ) )
+	// (also on a cut-out cloud scanned from the street - TSS_Indoor_OutDoor.laz.segmented: its streets are scanned, so the
+	// ground beside the walls is sound; left out, its outline stayed on the grid and its white true edge wandered round
+	// the trees and lamp posts at its corners)
+	if ( !footprints && haveDtm && ( !groundless || fromStreet ) && params.square && action.value( "fit_walls" ).toBool( true ) )
 	{
 		std::vector<size_t> which;
 		int maxLabel = 0;
@@ -19316,7 +19319,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		              .arg( bothLines && trueEdgesLeftOut < records.size()
 		                        ? QStringLiteral( ", each with its true edge as scanned as a white smooth line underneath%1" )
 		                              .arg( trueEdgesLeftOut ? QStringLiteral( " (not the %1 fitted to their facades: the outline is the facade as scanned there)" ).arg( trueEdgesLeftOut ) : QString() )
-		                        : QString() );
+		                        : bothLines && trueEdgesLeftOut
+		                              ? QStringLiteral( ", fitted to the facades as scanned - so no white \"true edge\" under it (the grid's traced edge "
+		                                                "wandered round trees, lamp posts and clutter at the walls; \"both_lines\": true draws it anyway)" )
+		                              : QString() );
 		if ( sourceHidden )
 		{
 			report << QStringLiteral( "The scan \"%1\" is hidden under the level clouds (the same points, each storey in its own colour): tick it to see "
