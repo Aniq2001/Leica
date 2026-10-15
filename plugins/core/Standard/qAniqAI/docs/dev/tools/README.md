@@ -28,3 +28,12 @@ Python: `py -I` (Python 3.13 with numpy, matplotlib, Pillow, OpenCV 5; no scipy)
   recording does not (a first take had the chat over the app for 35 s).
 - Do not use computer-use `open_application` on Leica: it starts a second copy. Bring it forward with Alt +
   `SetForegroundWindow` (user32) instead.
+
+## Added after the column fix (update 87)
+
+| Tool | What it does |
+|---|---|
+| `coverage.py <dir> tree.txt N out.png [title]` | Which walls of building N the scan saw: along its outline every 0.25 m, points within 0.6 m at the ground floor (1-3 m) and higher up - green both, yellow one, red none - and the share of its roof seen. TSS block: 75 / 23 / 2 %, roof 5 %. The picture that explains to the boss why an outline cannot be complete. |
+| `reasons_slide.py out.png cfg.json` | A text slide (title, "Heading: text" lines, footer); `reasons_example.json` is the "why the AI cannot always outline a building completely" slide. |
+| `columns_compare.py <dir> before.tree after.tree N out.png` | Top view of building N's columns kept (green) / removed (red) between two runs, over the points 0.5-2.5 m up. |
+| `subtitle_video.py` | also `"skip": [[t0, t1]]` (cut a wait) and `"slides": [{"image": png, "seconds": 10}]` (stills at the end). |

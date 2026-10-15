@@ -1,0 +1,13 @@
+﻿{
+    "title":  "Why the AI cannot always outline a building completely",
+    "footer":  "Fix: scan the missing sides too (another scanner position, or a drone flight) and merge the scans.",
+    "lines":  [
+                  "The AI only traces what the scanner saw: where there are no points there is nothing to trace - it does not invent walls it never saw.",
+                  "Street / terrestrial scans (TSS, Sample-Layout): the scanner stands at street level, so roofs, back walls and walls against the neighbours are not seen (TSS: only 5% of the roof).",
+                  "Drone / airborne scans (kch_cbd, Zurich): the roofs are seen, but not the walls under the eaves - the outline follows the roof edge.",
+                  "Things in the way: parked cars, trees, people and awnings hide parts of the walls, or get mixed into an outline (TSS: a 101 m2 strip with the parked cars).",
+                  "Glass and dark surfaces: windows and shop fronts return few points and leave holes.",
+                  "The LAS file itself: no building class or wrong classes, a tile cut at its edge, coordinates in feet instead of metres.",
+                  "Small corners: steps under 2 m are squared away on purpose to keep outlines clean - this is the next improvement."
+              ]
+}

@@ -75,11 +75,15 @@ if writer is None:
 cap.set(cv2.CAP_PROP_POS_FRAMES, int(start * fps))
 f = int(start * fps)
 written = 0
+skips = [(float(a), float(b)) for a, b in cfg.get("skip", [])]  # parts left out (waiting for a result)
 while f < end * fps:
     ok, frame = cap.read()
     if not ok:
         break
     t = f / fps
+    if any(a <= t < b for a, b in skips):
+        f += 1
+        continue
     # a close-up: [t0, t1, x0, y0, x1, y1] in the input's pixels (same shape as the frame, or it is stretched)
     for z in cfg.get("zoom", []):
         if z[0] <= t < z[1]:
@@ -96,6 +100,24 @@ while f < end * fps:
     writer.write(frame)
     written += 1
     f += 1
+# still pictures at the end (an explanation): {"image": path, "seconds": 8, "caption": "text"}
+for slide in cfg.get("slides", []):
+    still = cv2.imread(slide["image"])
+    if still is None:
+        continue
+    sh, sw = still.shape[:2]
+    scale_ = min(width / sw, height / sh)
+    canvas = np.full((height, width, 3), (27, 24, 22), np.uint8)
+    nw, nh = int(sw * scale_), int(sh * scale_)
+    canvas[(height - nh) // 2:(height - nh) // 2 + nh, (width - nw) // 2:(width - nw) // 2 + nw] = cv2.resize(still, (nw, nh), interpolation=cv2.INTER_AREA)
+    if slide.get("caption"):
+        rgb, alpha = overlay(slide["caption"])
+        y = height - rgb.shape[0] - 8
+        roi = canvas[y:y + rgb.shape[0]].astype(np.float32)
+        canvas[y:y + rgb.shape[0]] = (roi * (1 - alpha) + rgb * alpha).astype(np.uint8)
+    for _ in range(int(float(slide.get("seconds", 8)) * fps)):
+        writer.write(canvas)
+        written += 1
 writer.release()
 cap.release()
 
@@ -103,7 +125,10 @@ cap.release()
 def stamp(s):
     s = max(0.0, s)
     return "%02d:%02d:%02d,%03d" % (s // 3600, (s % 3600) // 60, s % 60, (s * 1000) % 1000)
+def out_time(t):
+    """the input's time t in the output (after the start and the skipped parts)"""
+    return t - start - sum(max(0.0, min(t, b) - a) for a, b in skips)
 with open(os.path.splitext(dst)[0] + ".srt", "w", encoding="utf-8") as srt:
     for k, (t0, t1, text) in enumerate(subs, 1):
-        srt.write(f"{k}\n{stamp(float(t0) - start)} --> {stamp(min(float(t1), end) - start)}\n{text}\n\n")
+        srt.write(f"{k}\n{stamp(out_time(float(t0)))} --> {stamp(out_time(min(float(t1), end)))}\n{text}\n\n")
 print(f"{dst}: {written} frames, {written / fps:.1f} s, {width}x{height}, {codec}, {os.path.getsize(dst) / 1e6:.1f} MB")

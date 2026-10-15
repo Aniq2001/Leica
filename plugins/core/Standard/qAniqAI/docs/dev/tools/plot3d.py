@@ -1,4 +1,4 @@
-"""3D picture of the building outlines in a harness tree file: py -I plot3d.py <tree.txt> <out.png> [elev azim]"""
+﻿"""3D picture of the building outlines in a harness tree file: py -I plot3d.py <tree.txt> <out.png> [elev azim]"""
 import re
 import sys
 
@@ -32,7 +32,9 @@ def colour(n):
     if " in 3D" in n:
         return "#39ff5a", 1.0
     if n.startswith("column") or n.startswith("pole"):
-        return "#ff9a1f", 1.2
+        return "#ff9a1f", 1.6
+    if n.startswith("window") or n.startswith("door"):
+        return "#7fd3ff", 0.6
     m = re.match(r"level (\d+) outline", n)
     if m:
         return ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b"][(int(m.group(1)) - 1) % 6], 1.6
@@ -58,3 +60,4 @@ ax.set_axis_off()
 fig.tight_layout()
 fig.savefig(out, facecolor=fig.get_facecolor())
 print(out, len(lines), "lines")
+
