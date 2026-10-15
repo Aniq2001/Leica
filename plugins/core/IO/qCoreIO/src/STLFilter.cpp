@@ -218,6 +218,7 @@ CC_FILE_ERROR STLFilter::saveToASCIIFile(ccGenericMesh* mesh, QFile& theFile, QW
 	CCCoreLib::NormalizedProgress nprogress(pDlg.data(), faceCount);
 
 	QTextStream stream(&theFile);
+	stream.setRealNumberPrecision(12); // full coordinates: the default 6 significant digits rounds 6143455 m to 6.14346e+06
 	stream << "solid " << mesh->getName() << Qt::endl;
 	if (theFile.error() != QFile::NoError) // empty names are acceptable!
 	{

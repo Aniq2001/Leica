@@ -1,12 +1,13 @@
-# Handover — where the work stands (14 Oct 2026, after update 85)
+# Handover — where the work stands (15 Oct 2026, after update 86)
 
-The plugin has been developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
+The plugin was developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
-sources here, rebuilds and installs). With Claude Code working in this folder directly, that packaging is no longer
-needed: edit, build (see CLAUDE.md), run. `docs/HISTORY.md` has every update's notes.
-**Careful:** an `install_updateNN.cmd` made in a chat copies its whole zip over the plugin folder - sources, CMakeLists
-and docs - so one made from older sources undoes later Claude Code work (update 84 was installed from a chat while update
-85 was being made here; 85 was built on top of it).
+sources here, rebuilds and installs). Now Claude Code works in this folder directly: edit, build (see CLAUDE.md),
+test with the harness, install, commit on the git branch `leica`. `docs/HISTORY.md` has every update's notes.
+**Make code changes only here.** Update 85 was made twice at the same time - in a chat and here, both from update 84 -
+and had to be merged by hand (update 86). An `install_updateNN.cmd` from a chat copies its whole zip over this folder
+(sources, CMakeLists, docs), so one made from older sources silently undoes later work: do not run them any more. The
+chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 
 ## What the last updates did
 
@@ -23,60 +24,101 @@ and docs - so one made from older sources undoes later Claude Code work (update 
   out (ghost surfaces matched through glass roofs - the user's kch_cbd_2.las had a fake 5 m hole). `removeCoveredHollows`.
 - **83** **Columns / poles in front of buildings** in the building outlines - see below.
 - **84** **Split a building into levels** ("split the building into levels [and save as las]") - see below.
-- **85** (this one, made in Claude Code) **Building outlines find the floors**; the "street or air" test fixed for
-  terrestrial scans (office, TSS); a ground model for classified ground scans; the slab-top floor fix; a **test harness**
-  (`docs/dev/harness`, see CLAUDE.md "Testing") - see below.
+- **85 (Claude Code)** **Building outlines find the floors**; the "street or air" test fixed for terrestrial scans; a
+  ground model for classified ground scans; the slab-top floor fix; a **test harness** (`docs/dev/harness`).
+- **85 (chat)** **Levels on any scan** (TSS_Indoor_OutDoor gave one level) and building outlines on scans made inside
+  a building (they were eaten by the tree test); `insideShare`.
+- **86** (this one) The two 85s merged, tested before / after on 10 scans with the harness; "split into levels" on
+  large airborne tiles no longer stops; ASCII STL keeps full coordinates.
 
-## Update 85: floors in the building outlines (done, first version)
+## Update 86: the two update 85s merged
+
+- **The floor finder** (`findLevelFloors`, now with the building outlines' helpers, before `opBuildingOutlines`): every
+  surface of 10 m2 or more (`LevelFinder::surfaces`, Claude Code; the chat's `finish(..., false)` is the same and was
+  dropped); of a slab's two faces < 1 m apart the upper counts only when it is at least 0.4 x the lower's area (chat:
+  the ground with car roofs keeps the ground); then the slab-top fix (Claude Code: a weaker surface 0.25-0.65 m over a
+  ceiling is the floor on it); the chat's roof rule (a roof needs little above it **and** the building ending there),
+  estimated storeys above the last floor seen (`LevelSplit::seen`), `outsideOnly`, one level under 1000 points.
+- **8e (floors in the outlines)** no longer adds the estimated storeys itself - the finder does; it uses `split.seen`.
+- **The "street or air" gate** keeps all tests: holes (>= 10 %), unseen insides (`UnseenInsides`), dense terrestrial
+  (>= 5,000 pts/m2 and >= 5 % holes), then the chat's `insideShare >= 0.045`, then `"scan_from"`. The report says why
+  (`groundWhy`): "Scanned from: the ground (a terrestrial scan: 77,318 points a m2 with 6.4% unseen holes)".
+- **split_levels** uses Claude Code's `levelsOf()` with the chat's changes (no levels when there are no points, estimated
+  levels take the building's outline). When it runs "building outlines" first (scans of the outside only) it asks for
+  them with `"floors": false` - the outlines' own floors would make every level twice.
+- The building-ownership grid of split_levels gets coarser on huge scans instead of stopping ("too large to split"):
+  Madison and Autzen are in **feet** (5,000 x 5,000 units) - 64 to 100 M cells at 0.5 units.
+- `STLFilter.cpp` (qCoreIO): ASCII STL written with 12 significant digits (6143455 m became 6.14346e+06). The chat's
+  patch expected another CloudCompare version; only this line of it matters.
+
+**Measured (harness, before = update 85 Claude Code as installed yesterday, after = 86):**
+
+| Scan | Building outlines | Split into levels |
+|---|---|---|
+| TSS_Indoor_OutDoor | same 3 buildings; the main block now has floors 41.35 / 44.00 / 47.15 (was "1 storey estimated"); "Scanned from" explains | 3 levels 40.08 / 43.98 / 46.73, roof 50.08 (was 1 level) |
+| Office_TSS | same 4 buildings, same floors for both blocks; Building 2 (112 m2, 30.4 m tall) 7 levels, 2 seen (was 2) - the new roof rule | same (0.17 / 3.67 / 6.92 and -0.13 / 3.67 / 6.87) |
+| Sample-Layout | identical (6 buildings, 56 columns, floors in 3) | the 6 outlined buildings, storeys estimated (was 4 "buildings by storeys" with street-scan "floors") |
+| kch_cbd_2 (drone) | identical (23 buildings) | 23 buildings, estimated storeys (was 8 lumps with floors at 53 m...) |
+| BUILDING_ROOF_3D | identical | 1 building, 3 estimated storeys |
+| Madison, Autzen (airborne, feet) | identical | 121 / 99 buildings (was 1 "building" of 28 / 26 levels; without the grid fix: "too large") |
+| Zurich, IGN (airborne) | identical | 9 / 18 buildings (was 5 lumps / 1 level) |
+
+## Update 85 (Claude Code): floors in the building outlines
 
 The user: "i want you improve my AI and i want my outline can detect floors too" (after update 84's split).
 
 - `opBuildingOutlines` step **8e**: per building (buildings mode), the floors from its points when scanned from the
-  ground (`findLevelFloors`, the split-levels finder), storeys above the last floor seen added as estimated; each level's
-  outline = the building outline fitted to that level's walls (`SnapToWalls`), drawn at its floor (DXF
-  `BUILDINGS_LEVEL_n`), level clouds "Building N - level k (floor at Z)" coloured by level (scan hidden under them); from
-  the air storeys estimated from the height. Storeys / floor levels / gross floor area in SHP, GeoJSON, CSV; report lines
-  "Floors:" and "Storeys:". Keys `floors`, `storey`, `min_storey`, `level_clouds`.
+  ground (`findLevelFloors`, the split-levels finder); each level's outline = the building outline fitted to that level's
+  walls (`SnapToWalls`), drawn at its floor (DXF `BUILDINGS_LEVEL_n`), level clouds "Building N - level k (floor at Z)"
+  coloured by level (scan hidden under them); from the air storeys estimated from the height. Storeys / floor levels /
+  gross floor area in SHP, GeoJSON, CSV; report lines "Floors:" and "Storeys:". Keys `floors`, `storey`, `min_storey`,
+  `level_clouds`.
 - Gate (step 4): also "from the ground" when unseen building insides add up (`BuildingOutlines::UnseenInsides`) or the
-  scan is dense (≥ 5,000 pts/m²) with ≥ 5 % holes. Report line "Scanned from:".
+  scan is dense (>= 5,000 pts/m2) with >= 5 % holes. Report line "Scanned from:".
 - Classified ground scans now get a ground model from class 2 so the outlines are fitted to the facades (6e).
-- Office (Office_TSS.bin): long block 518 → 1,138 m², east block 191 → 460 m²; floors 0.17 / 3.67 / 6.92 and 0.02 / 3.67 /
-  6.87 (the user's picture: -0.35 / 3.70 / 7.05). 17 other scans: same buildings, storeys line added.
+- Office (Office_TSS.bin): long block 518 -> 1,138 m2, east block 191 -> 460 m2; floors 0.17 / 3.67 / 6.92 and 0.02 / 3.67 /
+  6.87 (the user's picture: -0.35 / 3.70 / 7.05).
 
-### Still to do on floors
-1. Street (mobile) scans: a ledge or an awning can pass for a floor (Sample-Layout: one block has a level at 1.90 m).
-   A check against the facade's window rows (`Openings` finds them) would help.
+## Update 85 (chat): levels on any scan, outlines on scans made inside
+
+The user ran "split the building into levels" on TSS_Indoor_OutDoor and got one level: "u didnt test any of that ...
+I WANT IT WORKED ON ANY FILES". **Test every change on all the scan types** (see "Testing" in CLAUDE.md).
+
+- `insideShare(cloud, scale)`: share of 0.5 m columns with a floor under its ceiling. >= 0.045 = a scan made inside
+  (TLS indoor/outdoor); below = seen from outside only (drone, airborne, street). TSS_Indoor_OutDoor 0.20, Office_TSS
+  0.055 (closest to the line), kch_cbd_2 0.035, Zurich 0.035, Sample-Layout 0.022. `"inside": true/false` overrides.
+- Inside scans: floors from the points (roof only where the building ends; storeys above the last floor seen are
+  estimated); buildings told apart by their upper storeys; existing outlines ignored (`"use_outlines": true` uses them).
+- Outside-only scans: building outlines run first, each building gets estimated storeys (3.3 m) from foot to roof.
+- `opBuildingOutlines`: inside scans count as ground scans (no tree test, walls-only fill, columns); `"scan_from":
+  "street" / "air"` overrides.
+- "cut and fill above base level 12.5 m" no longer goes to split_levels; split_levels sets stray points aside first.
+
+### Still to do on floors and levels
+1. Street (mobile) scans: a ledge or an awning can pass for a floor in the outlines' floors (Sample-Layout: one block has
+   a level at 1.90 m). A check against the facade's window rows (`Openings` finds them) would help.
 2. The ground floor's "floor" is the lowest large surface within the outline + 1 m (the walkway or the road outside on a
-   street scan): fine for the levels, but the reported height can be the pavement's.
-3. Split-level buildings / mezzanines (as for update 84).
+   street scan): fine for the levels, but the reported height can be the pavement's. Check on a hillside scan too.
+3. Split-level buildings / mezzanines (a floor over part of the plan only): levels are cut at one height per building.
+4. Office_TSS Building 2 (112 m2, 30.4 m tall - what is it?) now gets 7 levels, 2 seen: check it in the app.
+5. **Files in feet** (Madison, Autzen: US survey / international feet) are treated as metres everywhere - areas,
+   heights, the 3.3 m storey, the 0.5 m cells. A unit factor from the LAS header / EPSG would fix all of it.
 
 ## Update 84: split into levels (done, first version)
 
 The user sent a side view of "building 2" of their office scan cut into coloured levels ("building 2 - level 1 (floor
 at -0.35)", "level 2 (floor at 3.70)", "level 3 (floor at 7.05)", files in an "office_split" folder) and asked for that.
 
-- `opSplitLevels` (end of `ccAniqAIDlg.cpp`; helpers just above it in an anonymous namespace: `findLevelFloors`,
-  `findBuildingsByStoreys`, `upperFootprint`, `ringMask`, `levelOutline`, `writeLevelsSideView`, `levelColour`).
-- Floors = large horizontal surfaces (`LevelFinder`, >= 10 m2) with a storey on them (points 0.3-1.8 m above); the
-  roof = a surface with little above it; a top "level" with < 2.2 m headroom is a roof deck. No floors seen (scan of
-  the outside only) -> storeys of 3.3 m assumed ("estimated"; `storey` changes it).
-- Several buildings: along the building outlines if made on the cloud, else `findBuildingsByStoreys` (cells where
-  something stands >= 1 m tall in the upper storeys - this drops overhead wires - grouped, >= 100 m2 with courtyards);
-  the rest goes to a hidden "<cloud> - around the buildings".
+- `opSplitLevels` (end of `ccAniqAIDlg.cpp`); its helpers (`findLevelFloors`, `levelsOf`, `findBuildingsByStoreys`,
+  `upperFootprint`, `ringMask`, `levelOutline`, `writeLevelsSideView`, `levelColour`, `insideShare`) are in the
+  anonymous namespace just before `opBuildingOutlines`, which uses them too.
+- Floors = large horizontal surfaces (`LevelFinder`, >= 10 m2) with a storey on them (points 0.3-1.8 m above); a top
+  "level" with < 2.2 m headroom is a roof deck. No floors seen -> storeys of 3.3 m assumed ("estimated"; `storey`).
+- Several buildings: along the building outlines, or `findBuildingsByStoreys` on inside scans (cells where something
+  stands >= 1 m tall in the upper storeys - this drops overhead wires - grouped, >= 100 m2 with courtyards); the rest
+  goes to a hidden "<cloud> - around the buildings".
 - Each level: a cloud from its floor to the next (temp colour blue/orange/green/red...), its outline at the floor
-  (DXF layer LEVEL_k; ground floor kept within 1 m of the level-2 outline); `save_as` -> "<cloud>_split" folder with a
-  file per level and "<building> - levels side view.png".
-- Office scan: building 1 floors 0.17 / 3.67 / 6.92, building 2 -0.13 / 3.67 / 6.42 (the user's picture: -0.35 / 3.70
-  / 7.05 - the points show the level-3 floor surface at 6.35-6.45).
-
-### Still to do on levels
-1. Split-level buildings / mezzanines (a floor over part of the plan only) - `LevelFinder` keeps any surface >= 10 m2
-   but the levels are cut at one height for the whole building. Per-zone floors would need the plan divided first.
-2. Sloping sites: the ground-floor "floor" is the lowest large surface (often the road outside). Fine for the office,
-   check on a hillside scan.
-3. "building outlines" on the office scan itself is still poor (the tree test takes 3.5 M points; the "seen from above"
-   gate; 2 buildings of 233 + 19 m2) - `findBuildingsByStoreys` finds the two buildings properly; its idea (standing
-   >= 1 m in a height band drops wires) could help the outline tool's gate on TLS scans.
+  (DXF layer LEVEL_k); `save_as` -> "<cloud>_split" folder with a file per level and "<building> - levels side view.png".
 
 ## Update 83: columns in front of the buildings (done, first version)
 
@@ -97,13 +139,11 @@ then: "for pole only the in front of the building, like the main pole for the bu
   each building as "Building N columns in front (k)" > "column 3 (0.55 x 0.50 m)" / "pole 2 (Ø 0.30 m)", orange, at
   ground level; `OutlineRecord::columns` (global rings) -> DXF layer `BUILDINGS_COLUMNS`, GeoJSON features
   `kind: "column"`, `<name>_columns.shp`, a `columns` count in the CSV. Report line "Columns: ...".
-- **Default:** on for a scan from the street (`fromStreet`, the walls-only test), **off for scans from the air**
-  (drone / airborne): there it found lamp posts, bollards and people on the paving round the buildings (kch_cbd_2:
-  155 "columns", most not columns). Asking "building outlines with the columns / poles" turns it on;
-  "without the columns" turns it off (`"columns": true/false`).
+- **Default:** on for a scan from the ground (`fromStreet`), **off for scans from the air** (drone / airborne): there it
+  found lamp posts, bollards and people on the paving round the buildings (kch_cbd_2: 155 "columns", most not columns).
+  "building outlines with the columns / poles" turns it on; "without the columns" turns it off (`"columns"`).
 - Measured on Sample-Layout (street scan): the walkway columns of the north building (a regular row ~5.8 m apart) and
-  the five-foot-way columns of the south shophouse row (11, ~6.1 m apart, at the party walls) are found; a few small
-  posts along the facades too.
+  the five-foot-way columns of the south shophouse row (11, ~6.1 m apart, at the party walls) are found.
 
 ### Still to do on columns
 1. **Drone / airborne scans:** make it reliable enough to turn on: e.g. keep only columns that line up in a row (2+ at
@@ -132,7 +172,8 @@ Suggested approach:
    group "Layout Plan Frm Cloud"); the previous best overall IoU against them was 0.837. Also count corner recall:
    reference corners (turn >= 20 deg, both edges >= 0.4 m) with an outline vertex within 0.5 m (it was 11 of 24, but
    several misses are buildings not found at all). For scans from above, a class-6 (building) footprint traced at
-   0.25 m from IGN / Zurich / House data gives the true corners.
+   0.25 m from IGN / Zurich / House data gives the true corners. The harness (`--tree <file>` writes the polylines'
+   vertices in global coordinates) makes this measurable without the app.
 2. Then add corners where the points show them: along each fitted edge (6e/6f already sample the facade / roof edge
    every 0.5 m), find steps where the offset changes by >= 0.3-0.4 m and stays for >= 1 m -> split the edge into two
    parallel pieces joined by a perpendicular jog; lower `minJog` to about 0.75 m and the regularize grid to 0.5 m
@@ -142,10 +183,11 @@ Suggested approach:
 
 ## Other known open points (from the history)
 
-- Office_TSS (TLS, buildings + car park): outlines fixed in update 85.
-- TSS_Indoor_OutDoor: "street" again since 85 (it had become "from above": 2 blobs round parked cars), but the block comes
-  out as 423 m² + a 101 m² strip along the north/east that takes in the parked cars; with `split_by_height` false the
-  block fails the square test. Update 56 had it as one 512 m² building - something in the tracing changed since.
+- TSS_Indoor_OutDoor outlines: the block comes out as 423 m2 + a 101 m2 strip along the north arcade that takes in the
+  parked cars, + a 23 m2 piece (update 56 had it as one 512 m2 building). Idea: use the "standing >= 1 m in the upper
+  storeys" cells (`findBuildingsByStoreys`) as the building mask on scans made inside.
+- Office_TSS (the chat's run of its 85 without Claude Code's gate): the long block merged with the car-park trees; with
+  both 85s merged the office's outlines are Claude Code's (1,138 + 460 m2) - check the long block's west side.
 - Sample-Layout: buildings 87 and 92 still merged; small houses 112/117/127/140 missed; "Building 3" is a false
   building made of tree blobs.
 - DSM to DTM on drone data still keeps some 1-3 m lumps where CSF stood on raised planters / steps (kch_cbd_2 north

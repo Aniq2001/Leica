@@ -349,7 +349,8 @@ static const char* SYSTEM_PROMPT =
     "some only): a cloud per level named \"building 2 - level 1 (floor at -0.35)\", "
     "each in its own colour, with its outline traced at its floor (DXF layer LEVEL_n). The floors are found as large "
     "horizontal surfaces with a storey on them (indoor scans); with none inside, storeys of about 3.3 m (storey) are "
-    "assumed. save_as \"las\" / \"laz\" / \"bin\" / \"e57\" saves each level in a \"<name>_split\" folder with a side view "
+    "assumed. A scan of the outside only (drone, airborne, street) gets its buildings from building outlines first, each "
+    "split into storeys of about 3.3 m from its foot to its roof (inside: true / false overrides the check). save_as \"las\" / \"laz\" / \"bin\" / \"e57\" saves each level in a \"<name>_split\" folder with a side view "
     "picture of the levels. Use it for: split the building into levels / floors / storeys, divide by level, floor by "
     "floor, each floor separately, the outline of every level.\n"
     "{\"operation\": \"ground_vegetation_view\", \"show\": \"dtm\"}\n"
@@ -2402,6 +2403,9 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 	                       "\\b(outlines?|footprints?) (of|for|on) (each|every|all the) (levels?|floors?|storeys?)\\b|\\blevel 1,? level 2\\b" ).hasMatch();
 	if ( !split ) return QJsonObject();
 	if ( rx( "\\b(floor ?plans?|plan view|walls? and doors|rooms?|dtm|dsm|terrain|ground|contours?|tiles?|volume|sections?|by height)\\b" ).hasMatch() ) return QJsonObject();
+	// a level that is a height, not a storey: "cut and fill above base level 12.5 m", "sea level", "the water level"
+	if ( rx( "\\bcut ?(?:and|&|/|n) ?fill\\b|\\bfill\\b|\\b(base|sea|water|reduced|datum|road|flood) levels?\\b|\\blevels? (?:of|at) \\d|\\bat level\\b|"
+	         "\\blevel \\d+(?:\\.\\d+)? ?m\\b|\\bstockpiles?\\b|\\bearthworks?\\b" ).hasMatch() ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "split_levels";
 	const QString format = cloudSaveFormatIn( prompt );
@@ -7512,7 +7516,8 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		                                     "filter_trees", "remove_trees", "trees", "rasterize", "raster", "grid", "make_model", "mesh",
 		                                     "model", "surface", "floor_plan", "floor_plans", "floorplan", "compare", "compare_scans",
 		                                     "changes", "change_detection", "split_tiles", "tiles", "tile", "batch", "footprint_lines",
-		                                     "footprint_by_colour", "footprint_by_color", "colour_footprint", "wall_lines" };
+		                                     "footprint_by_colour", "footprint_by_color", "colour_footprint", "wall_lines", "split_levels",
+		                                     "split_floors", "levels", "split_by_level", "split_by_floor", "divide_levels" };
 		const QString source  = action.value( "source" ).toString().toLower();
 		const bool batchFiles = op == "batch" && source != "tiles" && !action.contains( "tile_size" );
 		const bool fromLowest = op == "slice" && action.value( "relative" ).toBool( true );
@@ -14798,12 +14803,22 @@ namespace
 		double roofZ     = 0.0;        //!< local Z of the roof (a surface with nothing much above it), when one was seen
 		bool   roof      = false;
 		bool   estimated = false;      //!< no floors seen inside: storeys of 'storey' height assumed from the ground up
+		size_t seen      = 0;          //!< the floors seen in the points (the ones after them are estimated)
 	};
 
-	LevelSplit findLevelFloors( const ccPointCloud* cloud, const std::vector<unsigned>& indices, double scale, double storey, double minStorey )
+	LevelSplit findLevelFloors( const ccPointCloud* cloud, const std::vector<unsigned>& indices, double scale, double storey, double minStorey,
+	                            bool outsideOnly = false )
 	{
 		LevelSplit split;
-		if ( indices.size() < 1000 ) return split;
+		if ( indices.size() < 1000 )
+		{
+			// too few points to look for floors (a small house in a sparse airborne scan): one level from its lowest point
+			double low = std::numeric_limits<double>::max();
+			for ( unsigned i : indices ) low = std::min<double>( low, cloud->getPoint( i )->z );
+			split.floors.push_back( indices.empty() ? 0.0 : low );
+			split.estimated = true;
+			return split;
+		}
 		double x0 = std::numeric_limits<double>::max(), y0 = x0, z0 = x0, x1 = -x0, y1 = -x0, z1 = -x0;
 		for ( unsigned i : indices )
 		{
@@ -14841,17 +14856,21 @@ namespace
 			return z1;
 		};
 		const double top = percentileZ( 0.98 );
-		// the surfaces of 10 m2 or more; of two less than a metre apart (a slab's ceiling and the floor on it) the upper
-		const std::vector<SurveyTools::FloorLevel> all = finder.surfaces( 2.0 * scale * scale );
-		std::vector<SurveyTools::FloorLevel> strong, levels;
+		// every horizontal surface of 10 m2 or more; a slab shows twice (its ceiling seen from the storey under it, its
+		// floor from the storey on it, less than a metre apart): the floor counts - when the two are of a size. The
+		// ground with the bonnets and roofs of the cars parked on it (0.9 and 1.4 m up, much smaller) keeps the ground.
+		// (a scan of the outside only - from the air or the street - has no floors in it: its roofs, the ground and
+		// the tops of what stands round would be taken for floors; storeys are estimated instead)
+		const std::vector<SurveyTools::FloorLevel> all = outsideOnly ? std::vector<SurveyTools::FloorLevel>() : finder.surfaces( 2.0 * scale * scale );
+		std::vector<SurveyTools::FloorLevel> surfaces, levels;
 		std::vector<bool> paired; // the upper of two: the slab's top already
 		for ( const SurveyTools::FloorLevel& f : all )
-			if ( f.area >= 10.0 * scale * scale ) strong.push_back( f );
-		for ( size_t k = 0; k < strong.size(); ++k )
+			if ( f.area >= 10.0 * scale * scale ) surfaces.push_back( f );
+		for ( size_t k = 0; k < surfaces.size(); ++k )
 		{
-			if ( k + 1 < strong.size() && strong[k + 1].z - strong[k].z < 1.0 * scale ) continue;
-			levels.push_back( strong[k] );
-			paired.push_back( k > 0 && strong[k].z - strong[k - 1].z < 1.0 * scale );
+			if ( k + 1 < surfaces.size() && surfaces[k + 1].z - surfaces[k].z < 1.0 * scale && surfaces[k + 1].area >= 0.4 * surfaces[k].area ) continue;
+			levels.push_back( surfaces[k] );
+			paired.push_back( k > 0 && surfaces[k].z - surfaces[k - 1].z < 1.0 * scale && surfaces[k].area >= 0.4 * surfaces[k - 1].area );
 		}
 		// a scan from the ground sees a slab from below: its ceiling, and the top it is walked on only here and there
 		// (at its edge, through a window). A weaker surface 0.25 to 0.65 m over a level (not the lowest) is the floor on
@@ -14870,19 +14889,24 @@ namespace
 			}
 			if ( upper ) levels[k].z = upper->z;
 		}
+		const double total = static_cast<double>( indices.size() );
 		for ( const SurveyTools::FloorLevel& f : levels )
 		{
-			// a floor has a storey on it (walls, furniture, people); a roof or a ceiling void has little above it
+			// a floor has a storey on it (walls, furniture, people); a roof has little above it - and little of the
+			// building higher up. A slab with little over it but the building going on above is a floor whose storey
+			// was not scanned inside (a scan of the ground floor and the outside: TSS_Indoor_OutDoor)
 			const size_t above = between( f.z + 0.3 * scale, f.z + 1.8 * scale );
 			const size_t below = between( f.z - 1.8 * scale, f.z - 0.3 * scale );
-			if ( !split.floors.empty() && above < 0.2 * below )
+			const bool   bare  = above < 0.2 * below;
+			const double higher = static_cast<double>( between( f.z + 0.3 * scale, z1 + bin ) ) / std::max( 1.0, total );
+			if ( !split.floors.empty() && bare && ( top - f.z < minStorey * scale || higher < 0.03 ) )
 			{
 				split.roof  = true;
 				split.roofZ = f.z;
 				break;
 			}
-			if ( above < 0.2 * below && split.floors.empty() ) continue; // a canopy or a ledge under the building's foot
-			if ( !split.floors.empty() && f.z - split.floors.back() < minStorey * scale ) continue; // a landing, a mezzanine, a slab's two faces
+			if ( bare && split.floors.empty() ) continue; // a canopy or a ledge under the building's foot
+			if ( !split.floors.empty() && f.z - split.floors.back() < minStorey * scale ) continue; // a landing, a mezzanine, a counter
 			split.floors.push_back( f.z );
 		}
 		// the top "floor" with less than a storey's headroom under the roof (or the top of the building) is the roof deck
@@ -14894,17 +14918,36 @@ namespace
 			else split.roofZ = std::min( split.roofZ, split.floors.back() );
 			split.floors.pop_back();
 		}
-		// nothing seen inside (a scan from the street or the air): storeys of 'storey' height from the foot up
+		split.seen = split.floors.size();
 		const double foot = split.floors.empty() ? percentileZ( 0.02 ) : split.floors.front();
 		const double head = split.roof ? split.roofZ : top;
-		if ( split.floors.size() <= 1 && head - foot > 1.6 * storey * scale )
+		if ( split.floors.size() <= 1 )
 		{
-			const int n = std::max( 1, static_cast<int>( std::lround( ( head - foot ) / ( storey * scale ) ) ) );
-			split.floors.clear();
-			for ( int k = 0; k < n; ++k ) split.floors.push_back( foot + k * ( head - foot ) / n );
-			split.estimated = true;
+			// nothing seen inside (a scan from the street or the air): storeys of 'storey' height from the foot up
+			if ( head - foot > 1.6 * storey * scale )
+			{
+				const int n = std::max( 1, static_cast<int>( std::lround( ( head - foot ) / ( storey * scale ) ) ) );
+				split.floors.clear();
+				for ( int k = 0; k < n; ++k ) split.floors.push_back( foot + k * ( head - foot ) / n );
+				split.estimated = true;
+				split.seen = 0;
+			}
 		}
-		if ( split.floors.empty() ) split.floors.push_back( foot );
+		else
+		{
+			// floors seen up to a point and the building going on above (its upper storeys not scanned inside): the
+			// storeys above at the height of the ones seen, up to the roof
+			const double seenStorey = ( split.floors.back() - split.floors.front() ) / static_cast<double>( split.floors.size() - 1 );
+			const double step = std::max( 2.5 * scale, std::min( 5.0 * scale, seenStorey ) );
+			const double last = split.floors.back();
+			const int more = static_cast<int>( std::lround( ( head - last ) / step ) ) - 1;
+			for ( int k = 1; k <= more; ++k ) split.floors.push_back( last + k * ( head - last ) / ( more + 1 ) );
+		}
+		if ( split.floors.empty() )
+		{
+			split.floors.push_back( foot );
+			split.estimated = split.seen == 0; // one storey, not a floor seen
+		}
 		return split;
 	}
 
@@ -14942,6 +14985,7 @@ namespace
 		mask.x0 = x0 - ( grow + 1 ) * mask.cell; mask.y0 = y0 - ( grow + 1 ) * mask.cell;
 		mask.cols = static_cast<int>( ( x1 - mask.x0 ) / mask.cell ) + grow + 2;
 		mask.rows = static_cast<int>( ( y1 - mask.y0 ) / mask.cell ) + grow + 2;
+		if ( static_cast<double>( mask.cols ) * mask.rows > 30.0e6 ) return FootprintMask();
 		std::vector<unsigned char> seen( static_cast<size_t>( mask.cols ) * mask.rows, 0 );
 		for ( unsigned i : indices )
 		{
@@ -15137,6 +15181,106 @@ namespace
 		return ccColor::Rgb( c[0], c[1], c[2] );
 	}
 
+	//! How much of a scan was seen from inside: the share of its 0.5 m columns with a horizontal surface (one seen in
+	//! the neighbouring columns too) and another one 2.2 to 4.5 m over it - a floor under its ceiling, a walkway under
+	//! its roof. Measured: indoor / indoor+outdoor laser scans 0.05-0.19 (Office_TSS 0.054, TSS_Indoor_OutDoor 0.19,
+	//! the 76 M indoor scan 0.087); street scans, drone and airborne scans 0-0.033 (Sample-Layout 0.021, Kuching drone
+	//! 0.018, Zurich 0.033, BUILDING_ROOF_3D 0.013, Madison / Autzen 0)
+	double insideShare( const ccPointCloud* cloud, double scale )
+	{
+		const unsigned n = cloud->size();
+		if ( n < 1000 ) return 0.0;
+		const unsigned every = std::max( 1u, n / 4000000u );
+		double x0 = std::numeric_limits<double>::max(), y0 = x0, z0 = x0, x1 = -x0, z1 = -x0;
+		for ( unsigned i = 0; i < n; i += every )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			x0 = std::min<double>( x0, P->x ); y0 = std::min<double>( y0, P->y ); z0 = std::min<double>( z0, P->z );
+			x1 = std::max<double>( x1, P->x ); z1 = std::max<double>( z1, P->z );
+		}
+		const double column = 0.5 * scale, bin = 0.05 * scale;
+		const uint64_t cols = static_cast<uint64_t>( ( x1 - x0 ) / column ) + 3;
+		const uint64_t bins = static_cast<uint64_t>( ( z1 - z0 ) / bin ) + 20;
+		std::vector<uint64_t> keys;
+		keys.reserve( n / every + 1 );
+		for ( unsigned i = 0; i < n; i += every )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			const uint64_t c = ( static_cast<uint64_t>( ( P->y - y0 ) / column ) + 1 ) * cols + static_cast<uint64_t>( ( P->x - x0 ) / column ) + 1;
+			keys.push_back( c * bins + static_cast<uint64_t>( ( P->z - z0 ) / bin ) + 7 );
+		}
+		std::sort( keys.begin(), keys.end() );
+		std::vector<uint64_t> u;
+		std::vector<uint32_t> count;
+		for ( size_t i = 0; i < keys.size(); )
+		{
+			size_t j = i;
+			while ( j < keys.size() && keys[j] == keys[i] ) ++j;
+			u.push_back( keys[i] );
+			count.push_back( static_cast<uint32_t>( j - i ) );
+			i = j;
+		}
+		std::vector<uint64_t>().swap( keys );
+		auto countAt = [&]( uint64_t k ) -> uint32_t
+		{
+			const auto it = std::lower_bound( u.begin(), u.end(), k );
+			return it != u.end() && *it == k ? count[static_cast<size_t>( it - u.begin() )] : 0u;
+		};
+		// thin horizontal surfaces: most of what is within 30 cm lies within 5 cm (as LevelFinder)
+		std::vector<uint64_t> surface;
+		for ( size_t i = 0; i < u.size(); ++i )
+		{
+			const uint64_t k = u[i];
+			const uint32_t near = count[i] + countAt( k + 1 ) + countAt( k - 1 );
+			if ( near < 3 ) continue;
+			uint32_t wide = 0;
+			for ( int d = 2; d <= 6; ++d ) wide += countAt( k + d ) + countAt( k - d );
+			if ( near * 10 >= 6 * wide ) surface.push_back( k );
+		}
+		if ( surface.empty() ) return 0.0;
+		auto has = [&]( uint64_t k ) { return std::binary_search( surface.begin(), surface.end(), k ); };
+		// extended: 3 of the 4 neighbouring columns have a surface within a bin
+		std::vector<std::pair<uint64_t, uint64_t>> flat; // column, bin
+		std::vector<uint64_t> columns;
+		for ( const uint64_t k : surface )
+		{
+			columns.push_back( k / bins );
+			int around = 0;
+			for ( const int64_t dc : { static_cast<int64_t>( 1 ), static_cast<int64_t>( -1 ), static_cast<int64_t>( cols ), -static_cast<int64_t>( cols ) } )
+			{
+				const uint64_t o = k + static_cast<uint64_t>( dc * static_cast<int64_t>( bins ) );
+				if ( has( o ) || has( o + 1 ) || has( o - 1 ) ) ++around;
+			}
+			if ( around >= 3 ) flat.push_back( { k / bins, k % bins } );
+		}
+		std::sort( columns.begin(), columns.end() );
+		const size_t surfaceColumns = static_cast<size_t>( std::unique( columns.begin(), columns.end() ) - columns.begin() );
+		// columns with two flat surfaces a storey apart
+		size_t stacked = 0;
+		for ( size_t i = 0; i < flat.size(); )
+		{
+			size_t j = i;
+			while ( j < flat.size() && flat[j].first == flat[i].first ) ++j;
+			bool storey = false;
+			for ( size_t a = i; a + 1 < j && !storey; ++a )
+				for ( size_t b = a + 1; b < j; ++b )
+				{
+					const double gap = static_cast<double>( flat[b].second - flat[a].second ) * bin;
+					if ( gap > 4.5 * scale ) break;
+					if ( gap >= 2.2 * scale )
+					{
+						// nothing flat between them (a floor and its ceiling, not a shelf)
+						bool between = false;
+						for ( size_t c = a + 1; c < b; ++c ) if ( flat[c].second - flat[a].second > 2 && flat[b].second - flat[c].second > 2 ) between = true;
+						if ( !between ) { storey = true; break; }
+					}
+				}
+			if ( storey ) ++stacked;
+			i = j;
+		}
+		return surfaceColumns ? static_cast<double>( stacked ) / static_cast<double>( surfaceColumns ) : 0.0;
+	}
+
 	//! The buildings of a scan without building outlines, from its upper storeys: the cells (0.5 m) where something stands
 	//! a metre or more tall between the first upper floor and the roof (walls, corridors, rooms - not the overhead wires,
 	//! which are thin), joined where they touch; a building is such a group covering 100 m2 or more with its courtyards
@@ -15149,7 +15293,7 @@ namespace
 		std::vector<unsigned> all( cloud->size() );
 		for ( unsigned i = 0; i < cloud->size(); ++i ) all[i] = i;
 		const LevelSplit split = findLevelFloors( cloud, all, scale, storey, minStorey );
-		if ( split.estimated || split.floors.size() < 2 ) return buildings;
+		if ( split.estimated || split.seen < 2 ) return buildings;
 		const double low = split.floors[1] + 0.3 * scale;
 		const double high = split.roof ? split.roofZ + 1.0 * scale : std::numeric_limits<double>::max();
 		const ccBBox box = cloud->getOwnBB();
@@ -15965,6 +16109,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	double holeShare  = 0.0;
 	double insideArea = 0.0; // m², the insides of buildings never seen (see below)
 	size_t insideCount = 0;
+	QString groundWhy; // why a scan counts as from the ground when it is not for its holes or its unseen insides
 	if ( !footprints )
 	{
 		// ... on cells coarse enough for the scan's density (about 10 points per cell, 1 to 4 m): on the outline grid a
@@ -16030,7 +16175,34 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		// scan (66,000 points a m², the inside of one shop scanned too) has 6.8 % holes and went through as a scan from
 		// above - its walls taken for trees, its outlines drawn round the parked cars. From above: 0 to 1.3 % holes, up to
 		// 5.5 % on a drone scan cut down to its buildings, and at most a few hundred to 2,000 points a m²
-		if ( !fromStreet && density >= 5000.0 && holes * 100 >= near * 5 ) fromStreet = true;
+		if ( !fromStreet && density >= 5000.0 && holes * 100 >= near * 5 )
+		{
+			fromStreet = true;
+			groundWhy  = QStringLiteral( "a terrestrial scan: %1 points a m%2 with %3% unseen holes" )
+			                 .arg( QLocale( QLocale::English ).toString( density, 'f', 0 ) ).arg( QChar( 0x00B2 ) ).arg( holeShare, 0, 'f', 1 );
+		}
+		// ... or a laser scan made inside and round a building: it sees its insides (few holes) but is a scan from the
+		// ground all the same - floors under their ceilings tell it (TSS_Indoor_OutDoor, Office_TSS: the tree test took
+		// 3.5 to 5 M points of their walls, and the outline was traced round the walkway only)
+		if ( !fromStreet )
+		{
+			const double share = insideShare( cloud, scale );
+			if ( share >= 0.045 )
+			{
+				fromStreet = true;
+				groundWhy  = QStringLiteral( "a scan made inside and round the buildings: floors under their ceilings in %1% of it" ).arg( 100.0 * share, 0, 'f', 0 );
+			}
+		}
+		const QString scanFrom = action.value( "scan_from" ).toString().toLower();
+		if ( scanFrom == "street" || scanFrom == "ground" || scanFrom == "inside" || scanFrom == "tls" )
+		{
+			if ( !fromStreet ) groundWhy = QStringLiteral( "as asked (\"scan_from\")" );
+			fromStreet = true;
+		}
+		else if ( scanFrom == "air" || scanFrom == "above" || scanFrom == "drone" || scanFrom == "airborne" )
+		{
+			fromStreet = false;
+		}
 #ifdef RT_FULL
 		fprintf( stderr, "TREETEST gate: %.0f points/m2, %.1f m cells, %zu cells near the scan, %zu unseen holes (%.1f%%), unseen insides %.0f m2 (%zu) of %.0f m2 standing -> %s\n", density, gateCell / scale, near, holes, holeShare, insideArea, insideCount, tallArea, fromStreet ? "street" : "above" );
 #endif
@@ -16073,6 +16245,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			vegetationNote = ( insideArea > 0.0
 			                       ? QStringLiteral( "a scan from the ground (the insides of %1 building%2, %3 m², were never seen)" )
 			                             .arg( insideCount ).arg( insideCount == 1 ? "" : "s" ).arg( insideArea, 0, 'f', 0 )
+			                       : !groundWhy.isEmpty() ? QStringLiteral( "a scan from the ground (%1)" ).arg( groundWhy )
 			                       : QStringLiteral( "a scan from the street (%1% of the scanned area is unseen holes - the insides of buildings)" ).arg( holeShare, 0, 'f', 0 ) )
 			                 + QStringLiteral( " - \"tree_test\": true runs it anyway" );
 		}
@@ -18233,18 +18406,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				continue;
 			}
 			// seen - often only the lowest (from the street: the ground and the ceiling of the walkway in front). The storeys
-			// above the last floor seen, up to the roof (or the eaves), are added at the spacing seen below, as estimated
-			const size_t seenCount = split.floors.size();
-			{
-				std::vector<double> gaps;
-				for ( size_t f = 1; f < split.floors.size(); ++f ) gaps.push_back( split.floors[f] - split.floors[f - 1] );
-				std::nth_element( gaps.begin(), gaps.begin() + static_cast<long>( gaps.size() / 2 ), gaps.end() );
-				const double spacing = std::max( 2.5 * scale, std::min( 5.0 * scale, gaps[gaps.size() / 2] ) );
-				const double head = split.roof ? split.roofZ : eaveOf[k];
-				const double remaining = head - split.floors.back();
-				const int extra = static_cast<int>( std::lround( remaining / spacing ) ) - 1;
-				for ( int e = 1; e <= extra && extra <= 40; ++e ) split.floors.push_back( split.floors[seenCount - 1] + e * remaining / ( extra + 1 ) );
-			}
+			// above the last floor seen, up to the roof, come from findLevelFloors at the spacing seen below, as estimated
+			const size_t seenCount = std::max<size_t>( 1, std::min( split.seen, split.floors.size() ) );
 			const size_t levelCount = split.floors.size();
 			const BuildingLevels levels = levelsOf( cloud, pointsOf[k], split, scale, b.outer, false );
 			ccHObject* floorGroup = new ccHObject( QStringLiteral( "Building %1 floors (%2 levels%3)" ).arg( record.id ).arg( levelCount )
@@ -18610,6 +18773,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		                    : insideArea > 0.0 ? QStringLiteral( "the ground (a terrestrial or mobile scan: the insides of %1 building%2, %3 m%4, were never "
 		                                                         "seen - they are filled in as the buildings')" )
 		                                             .arg( insideCount ).arg( insideCount == 1 ? "" : "s" ).arg( insideArea, 0, 'f', 0 ).arg( QChar( 0x00B2 ) )
+		                    : !groundWhy.isEmpty() ? QStringLiteral( "the ground (%1)" ).arg( groundWhy )
 		                                       : QStringLiteral( "the street (%1% of the scanned area is unseen holes - the insides of buildings)" ).arg( holeShare, 0, 'f', 0 ) );
 		if ( stats.wallEnclosed )
 		{
@@ -31266,6 +31430,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		QString               name;     // "building 2" or the cloud's name
 		std::vector<unsigned> indices;
 		BuildingOutlines::Ring outline; // the building's own outline (local), when it came from the outlines
+		bool                  outside = false; // scanned from outside only: no floors to find, storeys estimated
 	};
 	std::vector<Piece> pieces;
 	std::vector<std::pair<ccPointCloud*, std::vector<unsigned>>> arounds; // the points outside the buildings found
@@ -31274,15 +31439,44 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 	{
 		// the building outlines made on this cloud: split building by building
 		ccHObject* outlinesGroup = nullptr;
-		if ( m_app && action.value( "per_building" ).toBool( true ) )
+		std::function<void( ccHObject* )> find = [&]( ccHObject* o )
 		{
-			std::function<void( ccHObject* )> find = [&]( ccHObject* o )
+			if ( o->getName() == cloud->getName() + QStringLiteral( " - Building outlines" ) ) outlinesGroup = o;
+			for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) find( o->getChild( c ) );
+		};
+		const bool perBuilding = action.value( "per_building" ).toBool( true );
+		const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+		// seen from inside (floors under their ceilings) or from outside only (from the air, from the street)
+		const double inside = insideShare( cloud, scale );
+		const bool outsideOnly = action.contains( "inside" ) ? !action.value( "inside" ).toBool( true ) : inside < 0.045;
+		// the building outlines are used for a scan from outside only: inside a building scan the buildings are told
+		// apart by their storeys, which also works when the outlines came out wrong (an arcade, the cars in front)
+		if ( m_app && perBuilding && ( outsideOnly || action.value( "use_outlines" ).toBool( false ) ) ) find( m_app->dbRootObject() );
+#ifdef RT_FULL
+		fprintf( stderr, "LEVELS %s: inside share %.3f -> %s\n", qPrintable( cloud->getName() ), inside, outsideOnly ? "outside only" : "inside" );
+#endif
+		bool outlinesMade = false;
+		if ( !outlinesGroup && outsideOnly && m_app && perBuilding )
+		{
+			// from outside only, the buildings are found by "building outlines" first (trees, cars and the ground left out)
+			QJsonObject outlinesAction;
+			outlinesAction["operation"] = "building_outlines";
+			outlinesAction["mode"]      = "buildings";
+			outlinesAction["floors"]    = false; // the levels are made here (the outlines' own floors would make them twice)
+			QString outlinesError;
+			const QString keptReport = m_lastReport;
+			if ( opBuildingOutlines( cloud, outlinesAction, outlinesError ) )
 			{
-				if ( o->getName() == cloud->getName() + QStringLiteral( " - Building outlines" ) ) outlinesGroup = o;
-				for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) find( o->getChild( c ) );
-			};
-			find( m_app->dbRootObject() );
+				find( m_app->dbRootObject() );
+				outlinesMade = outlinesGroup != nullptr;
+			}
+			m_lastReport = keptReport;
 		}
+		if ( outsideOnly )
+			notes << QStringLiteral( "\"%1\" is a scan of the outside only (from the air or the street: no floors under ceilings in it), so each "
+			                         "building is split into storeys of about %2 m from its foot to its roof%3" )
+			             .arg( cloud->getName() ).arg( storey )
+			             .arg( outlinesMade ? QStringLiteral( "; its buildings were found with \"building outlines\" first (in the tree too)" ) : QString() );
 		std::vector<std::pair<int, BuildingOutlines::Ring>> rings;
 		if ( outlinesGroup )
 		{
@@ -31313,8 +31507,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			};
 			collect( outlinesGroup );
 		}
-		const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
-		if ( rings.empty() && !outlinesGroup && action.value( "per_building" ).toBool( true ) )
+		if ( rings.empty() && !outlinesGroup && perBuilding && !outsideOnly )
 		{
 			// no building outlines: when the scan holds several buildings, find them from their upper storeys
 			std::vector<unsigned> around;
@@ -31335,6 +31528,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 					p.cloud   = cloud;
 					p.name    = QStringLiteral( "building %1" ).arg( number );
 					p.indices = std::move( found[b] );
+					p.outside = outsideOnly;
 					pieces.push_back( std::move( p ) );
 					++used;
 				}
@@ -31354,23 +31548,23 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 				notes << QStringLiteral( "no building numbers on \"%1\" (no building outlines, one building found), so all of it is split - "
 				                         "ask for \"building outlines\" first to pick one building" ).arg( cloud->getName() );
 			Piece p;
-			p.cloud = cloud;
-			p.name  = cloud->getName();
+			p.cloud   = cloud;
+			p.name    = cloud->getName();
+			p.outside = outsideOnly;
 			p.indices.resize( cloud->size() );
 			for ( unsigned i = 0; i < cloud->size(); ++i ) p.indices[i] = i;
 			pieces.push_back( std::move( p ) );
 			continue;
 		}
-		// each point to the building whose outline (and a metre round it) it falls in, on a 0.5 m grid of the outlines
+		// each point to the building whose outline (and a metre round it) it falls in, on a 0.5 m grid of the outlines -
+		// coarser on a very large scan, up to 60 M cells (the Madison and Autzen airborne tiles, in feet: 64 to 100 M
+		// cells at 0.5 units; they stopped here with "too large" when the levels came to use the outlines in update 85)
 		const ccBBox box = cloud->getOwnBB();
-		const double cell = 0.5 * scale;
 		const double gx0 = box.minCorner().x, gy0 = box.minCorner().y;
-		const int cols = static_cast<int>( ( box.maxCorner().x - gx0 ) / cell ) + 2, rows = static_cast<int>( ( box.maxCorner().y - gy0 ) / cell ) + 2;
-		if ( static_cast<double>( cols ) * rows > 60.0e6 )
-		{
-			error = "The scan is too large to split building by building in one go: segment the building and split it alone.";
-			return false;
-		}
+		const double spanX = box.maxCorner().x - gx0, spanY = box.maxCorner().y - gy0;
+		double cell = 0.5 * scale;
+		while ( ( spanX / cell + 2.0 ) * ( spanY / cell + 2.0 ) > 60.0e6 ) cell *= 1.25;
+		const int cols = static_cast<int>( spanX / cell ) + 2, rows = static_cast<int>( spanY / cell ) + 2;
 		std::vector<int> owner( static_cast<size_t>( cols ) * rows, -1 );
 		const int grow = std::max( 1, static_cast<int>( std::lround( 1.0 * scale / cell ) ) );
 		for ( size_t r = 0; r < rings.size(); ++r )
@@ -31409,6 +31603,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			mine[r].cloud   = cloud;
 			mine[r].name    = QStringLiteral( "building %1" ).arg( rings[r].first );
 			mine[r].outline = rings[r].second;
+			mine[r].outside = outsideOnly;
 		}
 		for ( unsigned i = 0; i < cloud->size(); ++i )
 		{
@@ -31419,7 +31614,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			if ( o >= 0 ) mine[static_cast<size_t>( o )].indices.push_back( i );
 		}
 		std::sort( mine.begin(), mine.end(), []( const Piece& a, const Piece& b ) { return a.name.mid( 9 ).toInt() < b.name.mid( 9 ).toInt(); } );
-		for ( Piece& p : mine ) if ( p.indices.size() >= 1000 ) pieces.push_back( std::move( p ) );
+		for ( Piece& p : mine ) if ( p.indices.size() >= 100 ) pieces.push_back( std::move( p ) ); // airborne: a few hundred points a house
 		notes << QStringLiteral( "\"%1\" split building by building along its %2 building outline%3" ).arg( cloud->getName() ).arg( rings.size() ).arg( rings.size() == 1 ? "" : "s" );
 	}
 	if ( pieces.empty() )
@@ -31439,12 +31634,15 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		progress.step( QStringLiteral( "Finding the floors of %1..." ).arg( piece.name ) );
 		ccPointCloud* cloud = piece.cloud;
 		const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
-		const LevelSplit split = findLevelFloors( cloud, piece.indices, scale, storey, minStorey );
+		const LevelSplit split = findLevelFloors( cloud, piece.indices, scale, storey, minStorey, piece.outside );
 		const size_t n = split.floors.size();
+		if ( n == 0 || piece.indices.empty() ) continue;
 		const BuildingLevels levels = levelsOf( cloud, piece.indices, split, scale, piece.outline );
 		const std::vector<std::vector<unsigned>>& perLevel = levels.points;
+		const size_t guessed = split.estimated ? n : n - std::min( n, split.seen ); // levels above the last floor seen
 		ccHObject* buildingGroup = new ccHObject( QStringLiteral( "%1 (%2 level%3%4)" ).arg( piece.name ).arg( n ).arg( n == 1 ? "" : "s" )
-		                                              .arg( split.estimated ? QStringLiteral( ", estimated" ) : QString() ) );
+		                                              .arg( split.estimated ? QStringLiteral( ", estimated" )
+		                                                    : guessed > 0 ? QStringLiteral( ", %1 estimated" ).arg( guessed ) : QString() ) );
 		QStringList levelLines;
 		std::vector<ccPointCloud*> made;
 		for ( size_t k = 0; k < n; ++k )
@@ -31463,7 +31661,9 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			level->setEnabled( true );
 			level->setVisible( true );
 			// its outline at its floor
-			BuildingOutlines::Ring ring = levels.rings[k];
+			// a level whose floor is estimated (not seen) takes the building's outline when there is one
+			const bool guessedLevel = split.estimated || k >= split.seen;
+			BuildingOutlines::Ring ring = guessedLevel && piece.outline.size() >= 3 ? BuildingOutlines::Ring() : levels.rings[k];
 			bool traced = ring.size() >= 3;
 			if ( !traced && piece.outline.size() >= 3 ) ring = piece.outline;
 			if ( ring.size() >= 3 )
@@ -31480,8 +31680,9 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			}
 			buildingGroup->addChild( level );
 			made.push_back( level );
-			levelLines << QStringLiteral( "level %1 floor at %2 m (%3 points)" ).arg( k + 1 ).arg( floorGlobal, 0, 'f', 2 )
-			                  .arg( english.toString( static_cast<qulonglong>( perLevel[k].size() ) ) );
+			levelLines << QStringLiteral( "level %1 floor at %2 m%4 (%3 points)" ).arg( k + 1 ).arg( floorGlobal, 0, 'f', 2 )
+			                  .arg( english.toString( static_cast<qulonglong>( perLevel[k].size() ) ) )
+			                  .arg( !split.estimated && guessedLevel ? QStringLiteral( " (estimated)" ) : QString() );
 			++totalLevels;
 		}
 		if ( made.empty() ) { delete buildingGroup; continue; }
@@ -31489,7 +31690,10 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		levelClouds.push_back( { piece.name, made } );
 		report << QStringLiteral( "  %1: %2%3%4" ).arg( piece.name ).arg( levelLines.join( ", " ) )
 		              .arg( split.roof ? QStringLiteral( "; roof at %1 m" ).arg( cloud->toGlobal3d( CCVector3d( 0, 0, split.roofZ ) ).z, 0, 'f', 2 ) : QString() )
-		              .arg( split.estimated ? QStringLiteral( " - no floors seen inside, so storeys of about %1 m are assumed (ask with \"storey\": 3.5 to change)" ).arg( storey ) : QString() );
+		              .arg( split.estimated && n == 1 ? QStringLiteral( " - one storey (no floors seen inside, and lower than two storeys of about %1 m)" ).arg( storey )
+		                    : split.estimated ? QStringLiteral( " - no floors seen inside, so storeys of about %1 m are assumed (ask with \"storey\": 3.5 to change)" ).arg( storey )
+		                    : guessed > 0 ? QStringLiteral( " - the storeys above level %1 were not scanned inside, so their floors are spaced like the ones below" ).arg( split.seen )
+		                                  : QString() );
 	}
 	if ( group->getChildrenNumber() == 0 )
 	{
