@@ -390,6 +390,7 @@ namespace BuildingOutlines
 		double width = 0.0;      //!< metres (the diameter of a round one)
 		double depth = 0.0;
 		double height = 0.0;     //!< the band it was seen standing in (metres)
+		double top = 0.0;        //!< metres above the ground: up to what it holds (a beam, a walkway's ceiling), else as high as it was seen
 		bool   round = false;
 		bool   oneSide = false;  //!< only one or two faces seen: its size across is taken as its width
 		size_t points = 0;

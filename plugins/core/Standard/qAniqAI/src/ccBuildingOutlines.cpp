@@ -6120,6 +6120,48 @@ std::vector<Column> FindColumns( const std::vector<ColumnPoint>& points, const R
 				col.cy = cy + 0.5 * ( minU + maxU ) * uy + 0.5 * ( minV + maxV ) * vy;
 			}
 		}
+		// its top (for drawing it in 3D): up to what it holds - where the points spread out round it (a beam, the ceiling
+		// of a five-foot way, the floor above) - else as high as its own points go on without a gap of half a metre; looked
+		// for from half a metre under the band's top up to 'aboveReach' over it
+		{
+			const double binH  = 0.1 * m;
+			const int    nBins = std::max( 1, static_cast<int>( std::ceil( ( hi - lo + p.aboveReach * m ) / binH ) ) );
+			std::vector<double> own( nBins, 0.0 ), around( nBins, 0.0 );
+			const double half  = 0.5 * std::max( col.width, col.depth ) * m;
+			const double near0 = half + 0.1 * m, ring0 = half + 0.3 * m, ring1 = half + 1.0 * m;
+			for ( int by = std::max( 0, static_cast<int>( ( col.cy - ring1 - y0 ) / bucket ) ); by <= std::min( bRows - 1, static_cast<int>( ( col.cy + ring1 - y0 ) / bucket ) ); ++by )
+				for ( int bx = std::max( 0, static_cast<int>( ( col.cx - ring1 - x0 ) / bucket ) ); bx <= std::min( bCols - 1, static_cast<int>( ( col.cx + ring1 - x0 ) / bucket ) ); ++bx )
+					for ( unsigned qi : buckets[static_cast<size_t>( by ) * bCols + bx] )
+					{
+						const ColumnPoint& q = points[qi];
+						if ( q.h < lo || q.h >= hi + p.aboveReach * m ) continue;
+						const double d = std::hypot( q.x - col.cx, q.y - col.cy );
+						const int b = std::min( nBins - 1, static_cast<int>( ( q.h - lo ) / binH ) );
+						if ( d <= near0 ) own[static_cast<size_t>( b )] += 1.0;
+						else if ( d >= ring0 && d <= ring1 ) around[static_cast<size_t>( b )] += 1.0;
+					}
+			// round it in the band it stands alone (little there); a ceiling over it brings many times that
+			const int bandBins = std::max( 1, std::min( nBins, static_cast<int>( ( hi - lo ) / binH ) ) );
+			double aroundBand = 0.0, ownBand = 0.0;
+			for ( int b = 0; b < bandBins; ++b ) { aroundBand += around[static_cast<size_t>( b )]; ownBand += own[static_cast<size_t>( b )]; }
+			aroundBand /= bandBins;
+			ownBand /= bandBins;
+			const double spread = std::max( { 6.0, 4.0 * aroundBand, 0.5 * ownBand } );
+			double top = -1.0;
+			for ( int b = std::max( 0, bandBins - 5 ); b < nBins; ++b )
+				if ( around[static_cast<size_t>( b )] >= spread ) { top = lo + b * binH; break; }
+			if ( top < 0.0 )
+			{
+				int last = -1, gap = 0;
+				for ( int b = 0; b < nBins; ++b )
+				{
+					if ( own[static_cast<size_t>( b )] > 0.0 ) { last = b; gap = 0; }
+					else if ( last >= 0 && ++gap >= 5 ) break;
+				}
+				top = last >= 0 ? lo + ( last + 1 ) * binH : hi;
+			}
+			col.top = std::max( 2.0 * m, top ) / m;
+		}
 		// not a second time (two parts of one column split by a gap)
 		bool twice = false;
 		for ( const Column& other : found )
