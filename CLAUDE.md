@@ -89,9 +89,15 @@ turn back on without asking: Animation, Broom, Compass, Facets, Hough Normals, H
 
 ## Installer
 
-Inno Setup, output to `C:\installer-output`; `THIRD-PARTY-NOTICES.txt` and `GPL-2.0.txt` ship in the app folder.
-The current `LeicaCloudMapper.iss` is **not** in this source tree and was not found in Downloads / Documents /
-Desktop (only an older `Downloads\PostTerraCloudMapper.iss`). Ask the user where it is before changing the installer.
+Kept outside the source tree, in **`C:\Leica Installer`**: `LeicaCloudMapper.iss`, `THIRD-PARTY-NOTICES.txt`,
+`GPL-2.0.txt`, `vc_redist.x64.exe` (the .iss expects the other three next to it). Compiler: Inno Setup 7
+(`C:\Program Files\Inno Setup 7\ISCC.exe`). Output: `C:\installer-output\LeicaCloudMapper-2.14-Setup.exe`.
+
+- It packs everything in `C:\CloudCompare\CloudCompare` (so build + install first), minus debug files and a
+  leftover `leica_dark.qss`. AppId `{246546F3-5864-4C15-87E9-CA3B8B872C4A}` must never change (upgrades rely on it).
+- Build it: `"C:\Program Files\Inno Setup 7\ISCC.exe" "C:\Leica Installer\LeicaCloudMapper.iss"`.
+- No licence page in the wizard (boss's request); the notices and GPL text ship in the app folder instead.
+  `THIRD-PARTY-NOTICES.txt` offers the source on request from the publisher (Philoentree IT Digital Sdn. Bhd.).
 
 ## Conventions
 
