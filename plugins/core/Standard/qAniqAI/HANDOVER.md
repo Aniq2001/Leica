@@ -1,4 +1,4 @@
-# Handover — where the work stands (15 Oct 2026, after update 88)
+# Handover — where the work stands (15 Oct 2026, after update 89)
 
 The plugin was developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -32,9 +32,64 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   large airborne tiles no longer stops; ASCII STL keeps full coordinates.
 - **87** **Buildings and columns in 3D**, levels shown as **outlines** (not coloured points); outline fixes
   found on public scans; the first progress **videos** for the user's boss; columns no longer on window piers.
-- **88** (this one) **Vehicles left out** of the outlines on ground scans; cut corners checked against the wall points
+- **88** **Vehicles left out** of the outlines on ground scans; cut corners checked against the wall points
   ("outline every corner"); steps in walls; videos without the remote-control glow.
+- **89** (this one) TSS's **white line** gone (outline on the facades); **DSM to DTM tested** and nine faults fixed;
+  test videos 6-9; every video H.264 with a silent sound track for Telegram.
 
+
+## Update 89: the white line on TSS, DSM to DTM tested and fixed, videos for Telegram
+
+The user (15 Oct): "can you fix the white line ? also can you test dsm to dtm AI make sure its working perfectly fine",
+then "try all prompt for dsm to dtm", videos of the outlines with windows and doors and of DSM to DTM on other files
+than TSS, and "i dont want any GIF so I can send it in telegram".
+
+- **White line** (commit 479c3551): a cut-out cloud (`groundless`, e.g. "....laz.segmented") skipped the wall fit, so
+  TSS's outline stayed on the grid and its white "true edge" (`b.smooth`) wandered round the tree and lamp posts at its
+  corners. The wall fit now runs on a cut-out cloud scanned from the street (`!groundless || fromStreet`): TSS's
+  outline sits on the facades (8 edges, up to 0.4 m; the four splayed corners checked against the wall points) and, as
+  on every building fitted to its facades, no white line is drawn (the report says so; `"both_lines": true` draws it).
+  Columns on TSS 8 -> 6 (the six on the five-foot-way line).
+- **DSM to DTM tested** by a sub-agent (harness only; report and 20 pictures in the session's scratchpad `dtm-test`):
+  CSF on lidar is accurate (p95 0.05-0.29 m against class 2 on Zurich / IGN / forest crops), the GeoTIFF reader exact,
+  the touch-ups work. Fixed here:
+  - the glass-roof ghost hollow (update 82) came back from the **Extensions menu** (it always sent `cloth_resolution`
+    1, skipping the dense-scan 2 m cloth: the box is now "auto" by default, key `clothResolutionAuto`), with the
+    **filter** method (`filterDtmGrid` now runs `removeCoveredHollows` on photogrammetry) and in **any 5 m grid**;
+  - **coarser grids** (DTM_5m, `cell_sizes [1, 5]`) take each cell from the finer DTM made before (`buildDtmGrid(...,
+    finer)`, the median of its cells), and every cell of the robust statistic stays within its own points' heights (the
+    slope centring put kch_cbd_2's DTM_5m 1.9 m under the lowest point of the scan) - kch spot 33.72 -> 39.19 m;
+  - the **filter cut hill tops** (SAMPLE_DATA_DSM_DTM, a forest on a 24-34 % hillside: top 293 -> 268 m): with no
+    terrain or slope given, `FilterDsm` measures the ground's median slope (10 m blocks' lowest points) and lets the
+    terrain rise 1.35 x that (`autoSlope`, report "Steep ground") - top 285 m;
+  - the filter's "0 things taken out (29,786 m2)" on flat / hilly_aggressive: the parts are counted on the final mask;
+  - **class 12** (overlap) left out of the filter: Zurich's reflections 11 m under the street made 7 m craters;
+  - **raster no-data holes**: filled before the filter only up to 20 m across (the reach was 20 m from each side, so
+    40 m); a larger hole gets a floor (its lowest edge) for the filter and is filled from the terrain afterwards - the
+    IGN DSM's 40 m hole: in the hole median +2.24 -> +0.18 m, cells over 1 m off outside it 822 -> 1;
+  - a **touch-up after "separate ground and trees"** picked the coloured copy "ground points.raster(1)" and hid the
+    whole trees group: it now edits DTM_1m, hides only the copy, and never hides a group holding other clouds;
+  - the stale "Steep ground: cloth run again" line (reset at the start of each ground job);
+  - **wordings**: "flatten the pond", "make a dem", "generate dem", "digital elevation model", "filter the dsm",
+    "remove buildings from the dsm", "make dtm 1 m and 5 m" (both sizes), "dtm with ndsm", "remove buildings and
+    trees to get dtm" (no forest scene). All 32 prompts checked through the harness `--prompt`.
+- **Videos** for the boss (Telegram): 6 vehicles, 7 the white line, 8 outline with windows and doors (TSS), 9 DSM to
+  DTM on the forest sample. A video with no sound track is a GIF on Telegram: every video is now H.264 with a silent
+  AAC track (`docs/dev/tools/with_silence.ps1`, Windows MediaComposition - no ffmpeg; `subtitle_video.py` does it at
+  the end) and they are copied to `Videos\Leica videos for Telegram`.
+
+### Still to do after 89 (from the DSM-to-DTM test)
+1. **Files in feet** (Madison, Autzen): every report says "m"; a 1 ft cloth is 16-25 M particles (CSF did not finish in
+   10 minutes); "object size 100 m" is 30 m (the Autzen stadium stayed in the filter's DTM). Read the LAS units (WKT /
+   GeoTIFF keys) and convert the sizes.
+2. Filter misjudgements on hillside towns: a 3.5 m low roof kept as ground (Zurich DSM), a 3 m plateau that is ground
+   removed (IGN), +4 m at kch's pyramid-tower podium.
+3. Small artefacts on the default path: 1.4-2.4 m pockmarks where two surfaces overlap (kch), unscanned concave
+   corners filled (6 % of kch cells over 3 m from any point), a rough DTM under dense canopy.
+4. Report text: ground_vegetation calls raster(5) "the 1 m DTM" when DTM_1m failed; a degrees raster runs without a
+   warning; a TIFF without GDAL_NODATA reads -9999 as a height; "make a dtm and ndsm" makes the nDSM only when saving tif.
+5. A DTM GeoTIFF from a LAS gets no EPSG (only from a raster or "epsg"); grid origins are the cloud's corner, so tiles
+   do not line up.
 
 ## Update 88: vehicles out of the outlines, cut corners checked, steps in walls
 

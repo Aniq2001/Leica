@@ -174,8 +174,11 @@ void qDsmToDtm::doAction()
 	form->addRow( "CSF terrain", scene );
 
 	QDoubleSpinBox* cloth = new QDoubleSpinBox( &dialog );
-	cloth->setRange( 0.1, 20.0 ); cloth->setDecimals( 2 ); cloth->setSuffix( " m" );
-	cloth->setValue( settings.value( "clothResolution", 1.0 ).toDouble() );
+	// "auto": the assistant picks the cloth by the scan's density (2 m on a dense scan, 1 m otherwise) and runs it again
+	// finer on steep ground. A fixed 1 m cloth on a dense photogrammetry scan let it sink into the hollow matched through a
+	// glass roof (kch_cbd_2: the 5 m "basement" the assistant takes out came back from this menu)
+	cloth->setRange( 0.0, 20.0 ); cloth->setDecimals( 2 ); cloth->setSuffix( " m" ); cloth->setSpecialValueText( "auto (by the scan's density)" );
+	cloth->setValue( settings.value( "clothResolutionAuto", 0.0 ).toDouble() );
 	form->addRow( "CSF cloth resolution", cloth );
 
 	QDoubleSpinBox* threshold = new QDoubleSpinBox( &dialog );
@@ -234,7 +237,7 @@ void qDsmToDtm::doAction()
 
 	settings.setValue( "cellSize", cell->value() );
 	settings.setValue( "rigidness", scene->currentIndex() + 1 );
-	settings.setValue( "clothResolution", cloth->value() );
+	settings.setValue( "clothResolutionAuto", cloth->value() );
 	settings.setValue( "classThreshold", threshold->value() );
 	settings.setValue( "statistic", statistic->currentIndex() );
 	settings.setValue( "contourInterval", contour->value() );
@@ -272,7 +275,7 @@ void qDsmToDtm::doAction()
 	{
 		action["method"]           = "csf";
 		action["rigidness"]        = scene->currentIndex() + 1;
-		action["cloth_resolution"] = cloth->value();
+		if ( cloth->value() > 0.0 ) action["cloth_resolution"] = cloth->value();
 		action["class_threshold"]  = threshold->value();
 		action["statistic"]        = statistic->currentIndex() == 0 ? "lowest" : "mean";
 	}

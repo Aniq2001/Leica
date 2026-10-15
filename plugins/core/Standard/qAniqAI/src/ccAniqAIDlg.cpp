@@ -2459,9 +2459,10 @@ static QJsonObject localEditDtmAction( const QString& prompt )
 {
 	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
-	const bool dtmWord     = rx( "\\b(dtm|dem|bare ?earth|terrain model|ground model)\\b" ).hasMatch()
-	                         || rx( "\\b(flatten|level)\\b.*\\b(pond|lake|water|platform|kolam|tasik)\\b|\\b(pond|lake|kolam|tasik)\\b.*\\b(flatten|level|flat)\\b" ).hasMatch();
-	const bool polygonWord = rx( "\\b(polygons?|polylines?|the line|this line|outline i drew|area i drew|inside|here|this (?:building|tree|house|object|area|hill|pond|lake))\\b" ).hasMatch();
+	const bool pondWord    = rx( "\\b(flatten|level)\\b.*\\b(pond|lake|water|platform|kolam|tasik)\\b|\\b(pond|lake|kolam|tasik)\\b.*\\b(flatten|level|flat)\\b" ).hasMatch();
+	const bool dtmWord     = rx( "\\b(dtm|dem|bare ?earth|terrain model|ground model)\\b" ).hasMatch() || pondWord;
+	// (a pond or a platform to flatten is always the one inside a polygon the user drew: "flatten the pond")
+	const bool polygonWord = pondWord || rx( "\\b(polygons?|polylines?|the line|this line|outline i drew|area i drew|inside|here|this (?:building|tree|house|object|area|hill|pond|lake))\\b" ).hasMatch();
 	const bool touchUp     = rx( "\\btouch ?-?up\\b|\\bdem edit|\\bdtm edit|\\bedit (?:the )?(?:dtm|dem)\\b" ).hasMatch();
 	if ( !touchUp && !( dtmWord && polygonWord ) && !rx( "\\bput back the (?:hill|hilltop|hill top|mound|bank)\\b" ).hasMatch() ) return QJsonObject();
 	if ( rx( "\\b(dsm ?(to|2) ?dtm|make|create|generate|build|buat)\\b" ).hasMatch() && !touchUp ) return QJsonObject(); // making one
@@ -2501,13 +2502,14 @@ static QJsonObject localDsmFilterAction( const QString& prompt )
 {
 	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
 	if ( looksLikeQuestion( prompt ) ) return QJsonObject();
-	if ( !rx( "\\b(dsm ?(to|2|-) ?dtm|dtm|bare ?earth|terrain model|ground model)\\b" ).hasMatch() ) return QJsonObject();
-	const bool filterWords = rx( "\\b(pci|geomatica|catalyst|focus|dsm2dtm filter|filter(?:ing)?|object ?size|gradient|bump|pit|median|clamp|terrain type|"
+	const bool filterDsm = rx( "\\bfilter(?:ing)? (?:the |this |a )?dsm\\b|\\bdsm filter\\b" ).hasMatch();
+	if ( !filterDsm && !rx( "\\b(dsm ?(to|2|-) ?dtm|dtm|bare ?earth|terrain model|ground model)\\b" ).hasMatch() ) return QJsonObject();
+	const bool filterWords = filterDsm || rx( "\\b(pci|geomatica|catalyst|focus|dsm2dtm filter|filter(?:ing)?|object ?size|gradient|bump|pit|median|clamp|terrain type|"
 	                             "mountainous|hilly|smrf|morpholog\\w*|like (?:the|in the|this) (?:video|tutorial|youtube))\\b" ).hasMatch();
 	// ... or the DTM with the DSM / nDSM, or as GeoTIFF: what this job saves
 	const bool dsmToo = rx( "\\bdtm\\b.*\\b(n?dsm)\\b|\\b(n?dsm)\\s+(?:and|&)\\s+dtm\\b|\\b(dtm|bare ?earth)\\b.*\\b(geo ?tiff?|tiff?)\\b" ).hasMatch();
 	if ( !filterWords && !dsmToo ) return QJsonObject();
-	if ( rx( "\\bdsm ?(to|2|-) ?dtm\\b" ).hasMatch() == false && !filterWords && !rx( "\\b(make|create|generate|build|buat|get|produce|export|save)\\b" ).hasMatch() )
+	if ( rx( "\\bdsm ?(to|2|-) ?dtm\\b" ).hasMatch() == false && !filterWords && !rx( "\\b(make|create|generate|build|buat|get|produce|export|save|with|and|plus)\\b" ).hasMatch() )
 		return QJsonObject();
 	if ( rx( "\\b(outlines?|footprints?|volume|hillshade|classif|noise|segmented)\\b" ).hasMatch() ) return QJsonObject();
 	QJsonObject action;
@@ -2554,7 +2556,11 @@ static QJsonObject localDsmFilterAction( const QString& prompt )
 //! Recognises "dsm to dtm forest", "dtm for the building area", "dsm2dtm mobile lidar"
 static QJsonObject localDtmSceneAction( const QString& prompt )
 {
-	static const QRegularExpression dtm( "\\b(dsm ?(to|2) ?dtm|dtm|bare earth|terrain model|ground model)\\b", QRegularExpression::CaseInsensitiveOption );
+	// (a DEM is asked for as a DTM: "make a dem", "digital elevation model"; and the buildings / trees taken off a DSM)
+	static const QRegularExpression dtm( "\\b(dsm ?(to|2) ?dtm|dtm|dem|digital (?:elevation|terrain) model|elevation model|bare earth|terrain model|ground model)\\b"
+	                                     "|\\b(?:remove|take (?:off|out)|strip)\\b.*\\b(?:buildings?|trees|vegetation)\\b.*\\b(?:from|off|of) (?:the |this )?dsm\\b",
+	                                     QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression twoSizes( "\\b(\\d+(?:\\.\\d+)?)\\s*m\\s*(?:and|&|,|\\+)\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(outlines?|footprints?|volume|command|hillshade|hill shade|classif|noise|check|edit|segmented)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression contourAt( "\\b(?:contours?\\s*(?:every|at|of|interval)?\\s*(\\d+(?:\\.\\d+)?)\\s*m|(\\d+(?:\\.\\d+)?)\\s*m\\s*contours?)",
@@ -2571,6 +2577,17 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	action["operation"] = "dsm_to_dtm";
 	// the numbers it may carry: a contour interval and a cell size; anything else is for Gemini
 	QString rest = prompt;
+	// "dtm 1 m and 5 m": a DTM at each size (the second used to be dropped)
+	const QRegularExpressionMatch two = twoSizes.match( prompt );
+	if ( two.hasMatch() && !QRegularExpression( "contour", QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch() )
+	{
+		QJsonArray sizes;
+		sizes.append( two.captured( 1 ).toDouble() );
+		sizes.append( two.captured( 2 ).toDouble() );
+		action["cell_sizes"] = sizes;
+		action["cell_size"]  = std::min( two.captured( 1 ).toDouble(), two.captured( 2 ).toDouble() );
+		rest.remove( two.capturedStart(), two.capturedLength() );
+	}
 	const QRegularExpressionMatch cm = contourAt.match( prompt );
 	if ( cm.hasMatch() )
 	{
@@ -2591,7 +2608,10 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	{
 		return QJsonObject();
 	}
-	if ( wants( "\\b(forest|jungle|trees|hutan|hill|hilly|steep|slope)\\b" ) )              action["scene"] = "forest";
+	// (buildings and trees together - "remove buildings and trees to get the dtm" - is the general job, not a forest)
+	const bool bothKinds = wants( "\\b(buildings?|bangunan)\\b" ) && wants( "\\b(trees|vegetation|pokok)\\b" );
+	if ( bothKinds ) {}
+	else if ( wants( "\\b(forest|jungle|trees|hutan|hill|hilly|steep|slope)\\b" ) )      action["scene"] = "forest";
 	else if ( wants( "\\b(buildings?|urban|city|town|bangunan|flat)\\b" ) )                 action["scene"] = "building";
 	else if ( wants( "\\b(mobile|mls|street|road|ips ?3|ground scan|car)\\b" ) )            action["scene"] = "mobile";
 	if ( wants( "\\b(save|export)\\b.*\\b(asc|ascii|grid)\\b" ) )      action["save_as"] = "asc";
@@ -10463,7 +10483,7 @@ static bool buildDtmGrid( const ccPointCloud* groundCloud, ccPointCloud* ref, co
                           double cellSize, int statistic, bool despike, double spikeTolerance,
                           double fillDistance, bool wantSurface, bool cleanEdges, size_t minIsland,
                           int smoothPasses, bool interpolate, double maxEdge,
-                          DtmGrid& out, QString& error, double robustBand = 0.2 )
+                          DtmGrid& out, QString& error, double robustBand = 0.2, const DtmGrid* finer = nullptr )
 {
 	const bool useLowest = ( statistic == 1 );
 	out.cellSize = cellSize;
@@ -10595,6 +10615,47 @@ static bool buildDtmGrid( const ccPointCloud* groundCloud, ccPointCloud* ref, co
 				for ( size_t c = 0; c < grid.size(); ++c )
 					if ( grid[c] != DTM_NODATA && again[c] != DTM_NODATA && ( gx[c] != 0.0f || gy[c] != 0.0f ) ) grid[c] = again[c];
 			}
+		}
+		// a cell stays within the heights of its own ground points: on coarse cells (5 m) the "slope" through a cell next to
+		// a building or a hollow is the wall's, and bringing the points to the centre along it put the cell below every
+		// point it had (kch_cbd_2's DTM_5m: 1.9 m under the lowest point of the whole scan, sagging 4 m under a building)
+		{
+			std::vector<double> lo( grid.size(), std::numeric_limits<double>::max() ), hi( grid.size(), -std::numeric_limits<double>::max() );
+			for ( unsigned i = 0; i < groundCloud->size(); ++i )
+			{
+				const size_t c = cellOf[i];
+				if ( c >= grid.size() ) continue;
+				lo[c] = std::min( lo[c], z[i] );
+				hi[c] = std::max( hi[c], z[i] );
+			}
+			for ( size_t c = 0; c < grid.size(); ++c )
+				if ( grid[c] != DTM_NODATA && lo[c] <= hi[c] ) grid[c] = std::max( lo[c], std::min( hi[c], grid[c] ) );
+		}
+	}
+	// a coarser grid made beside a finer one (DTM_5m beside DTM_1m) takes its cells from the finer DTM - the middle of the
+	// finer cells in each - where the finer one covers most of the cell: the ghost hollows under glass roofs, the bumps and
+	// pits the finer grid took out stay out (from the ground points again, kch_cbd_2's 5 m DTM sank 5 m into the hollow
+	// under the glass roof that its 1 m DTM had taken out)
+	if ( finer && finer->cellSize > 0.0 && finer->cellSize < cellSize && !finer->heights.empty() )
+	{
+		std::vector<std::vector<double>> inCell( grid.size() );
+		for ( int fy = 0; fy < finer->rows; ++fy )
+			for ( int fx = 0; fx < finer->cols; ++fx )
+			{
+				const double v = finer->heights[static_cast<size_t>( fy ) * finer->cols + fx];
+				if ( v == DTM_NODATA ) continue;
+				const double x = finer->originX + ( fx + 0.5 ) * finer->cellSize, y = finer->originY + ( fy + 0.5 ) * finer->cellSize;
+				const int cx = static_cast<int>( ( x - out.originX ) / cellSize ), cy = static_cast<int>( ( y - out.originY ) / cellSize );
+				if ( cx < 0 || cy < 0 || cx >= out.cols || cy >= out.rows ) continue;
+				inCell[static_cast<size_t>( cy ) * out.cols + cx].push_back( v );
+			}
+		const double per = ( cellSize / finer->cellSize ) * ( cellSize / finer->cellSize );
+		for ( size_t c = 0; c < grid.size(); ++c )
+		{
+			std::vector<double>& v = inCell[c];
+			if ( v.size() < 0.5 * per ) continue;
+			std::nth_element( v.begin(), v.begin() + static_cast<std::ptrdiff_t>( v.size() / 2 ), v.end() );
+			grid[c] = v[v.size() / 2];
 		}
 	}
 	out.measured = 0;
@@ -11255,6 +11316,8 @@ static TerrainTools::DsmFilterSettings dsmFilterSettings( const QJsonObject& act
 	if ( action.contains( "object_size" ) ) st.objectSize = std::max( 1.0, action.value( "object_size" ).toDouble() );
 	if ( action.contains( "gradient" ) ) st.gradient = std::max( 1.0, std::min( 89.0, action.value( "gradient" ).toDouble() ) );
 	if ( action.contains( "terrain_slope" ) ) st.terrainSlope = std::max( 0.02, std::min( 3.0, action.value( "terrain_slope" ).toDouble() ) );
+	// no terrain named (or "hilly", the default) and no slope given: the filter measures how steep the ground is
+	st.autoSlope = !action.contains( "terrain_slope" ) && action.value( "auto_slope" ).toBool( terrainName == "hilly" || terrainName == "mountainous" );
 	if ( action.contains( "elevation_threshold" ) ) st.elevationThreshold = std::max( 0.05, std::min( 5.0, action.value( "elevation_threshold" ).toDouble() ) );
 	if ( action.contains( "keep_hills" ) ) st.keepHills = action.value( "keep_hills" ).toBool( true );
 	if ( action.contains( "buffer" ) ) st.buffer = std::max( 0, std::min( 5, action.value( "buffer" ).toInt() ) );
@@ -11381,6 +11444,15 @@ static bool filterDtmGrid( ccPointCloud* cloud, const std::vector<unsigned char>
 		return false;
 	}
 	const double unit = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+	// a photogrammetry scan: "ground" matched through a glass roof, well under the open ground round it, goes before the
+	// filter fills from the ground round it (as the CSF path does: kch_cbd_2's 5 m "basement" came back with the filter)
+	size_t hollows = 0;
+	if ( !s_dtmLaserScan )
+	{
+		const size_t maxCells = std::max<size_t>( 1, static_cast<size_t>( s_dtmBlobArea * unit * unit / ( cellSize * cellSize ) ) );
+		hollows = removeCoveredHollows( low, cols, rows, high, 2.5 * unit, 2.0 * unit,
+		                                std::max( 2, static_cast<int>( std::lround( 7.0 * unit / cellSize ) ) ), 2 * maxCells );
+	}
 	if ( dsm )
 	{
 		cleanDsm( high, cols, rows, unit, cellSize );
@@ -11393,6 +11465,7 @@ static bool filterDtmGrid( ccPointCloud* cloud, const std::vector<unsigned char>
 	}
 	out.heights      = std::move( low );
 	out.filled       = stats.filled + stats.objectCells + stats.bumpCells + stats.pitCells;
+	out.pits         = hollows;
 	out.interpolated = true;
 	return gridEntities( out, cellSize, cloud, wantSurface, QStringLiteral( "DTM %1 m" ).arg( cellSize ), error );
 }
@@ -11460,6 +11533,7 @@ static bool writeComparisonPng( const QString& path, const std::vector<double>& 
 
 bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
+	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 10 )
 	{
 		error = "The selected cloud is empty or too small.";
@@ -11704,7 +11778,9 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			for ( unsigned i = 0; i < cloud->size(); ++i )
 			{
 				const ScalarType v = sf->getValue( i );
-				if ( std::isfinite( v ) && ( std::lround( v ) == 7 || std::lround( v ) == 18 ) ) filterSkip[i] = 1;
+				// (12: the overlap of neighbouring flight lines - the other line has the same ground; Zurich's held the
+				// reflections 11 m under the street that made 7 m craters in the filter's DTM)
+				if ( std::isfinite( v ) && ( std::lround( v ) == 7 || std::lround( v ) == 18 || std::lround( v ) == 12 ) ) filterSkip[i] = 1;
 			}
 		}
 	}
@@ -11849,6 +11925,11 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				                   .arg( stats.hillsKept ? QStringLiteral( ", %1 hills kept (gentle sides, %2 m²)" ).arg( stats.hillsKept ).arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( stats.hillCells * m2 ) ) ) : QString() )
 				                   .arg( static_cast<qulonglong>( stats.bumpCells ) ).arg( static_cast<qulonglong>( stats.pitCells ) )
 				                   .arg( stats.windows.empty() ? 0.0 : stats.windows.back() * size, 0, 'f', 0 );
+				if ( stats.measuredSlope > 0.0 && stats.slopeUsed > ( filterSettings.terrainSlope > 0.0 ? filterSettings.terrainSlope : 0.0 ) + 1e-9 )
+					filterLines << QStringLiteral( "  Steep ground:    the ground slopes %1% (median), so the filter let the terrain rise up to %2% before "
+					                               "taking anything out (hill tops kept; \"terrain_slope\": %3 gives the preset)" )
+					                   .arg( 100.0 * stats.measuredSlope, 0, 'f', 0 ).arg( 100.0 * stats.slopeUsed, 0, 'f', 0 )
+					                   .arg( filterSettings.terrainSlope, 0, 'f', 2 );
 				filterDsms.push_back( std::move( dsmGrid ) );
 				filterRemoved.push_back( std::move( stats.removed ) );
 			}
@@ -11856,7 +11937,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		else
 			built = buildDtmGrid( groundCloud, cloud, box, size, statisticCode, despike, tolerance,
 			                      fillDistance, wantSurface, cleanEdges, minIsland, smoothPasses,
-			                      interpolate, maxEdge, result, gridError );
+			                      interpolate, maxEdge, result, gridError, 0.2, results.empty() ? nullptr : &results.front() );
 		if ( !built )
 		{
 			if ( cellSizes.size() == 1 )
@@ -15752,6 +15833,7 @@ static void fitView( ccMainAppInterface* app, double margin ); // (with the disp
 
 bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
+	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 100 )
 	{
 		error = "The selected cloud is empty or too small.";
@@ -19932,6 +20014,7 @@ bool ccAniqAIDlg::opFilterByValue( const QJsonObject& action, QString& error )
 // ---------------------------------------------------------------------------
 bool ccAniqAIDlg::opGroundFilter( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
+	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 10 )
 	{
 		error = "The selected cloud is empty or too small.";
@@ -31140,6 +31223,27 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 		error = "No DTM under the polygon: make one first (\"dsm to dtm\"), then select it and the polygon.";
 		return false;
 	}
+	// "separate ground and trees" shows a coloured copy of its finest DTM ("ground points.raster(1)") in the trees' group:
+	// the edit goes to the DTM itself (DTM_1m), and only the copy is hidden afterwards - hiding the group round the copy
+	// hid the user's 12 million coloured tree points
+	ccPointCloud* shownCopy = nullptr;
+	if ( dtm->getName().startsWith( QStringLiteral( "ground points.raster(" ) ) )
+	{
+		ccHObject* top = dtm->getParent() ? dtm->getParent()->getParent() : nullptr;
+		if ( top )
+		{
+			ccHObject::Container inGroup;
+			top->filterChildren( inGroup, true, CC_TYPES::POINT_CLOUD, true );
+			for ( ccHObject* o : inGroup )
+			{
+				if ( o == dtm || !isDtm( o ) || o->getName().startsWith( QStringLiteral( "ground points.raster(" ) ) ) continue;
+				if ( std::fabs( o->getMetaData( "LCM.dtmCell" ).toDouble() - dtm->getMetaData( "LCM.dtmCell" ).toDouble() ) > 1e-9 ) continue;
+				shownCopy = dtm;
+				dtm = static_cast<ccPointCloud*>( o );
+				break;
+			}
+		}
+	}
 
 	// ---- the DTM's grid back from its points ----
 	const double cell = dtm->getMetaData( "LCM.dtmCell" ).toDouble();
@@ -31296,7 +31400,19 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 	}
 	for ( const QString& key : { "LCM.dtmCell", "LCM.dtmOriginX", "LCM.dtmOriginY", "LCM.dtmCols", "LCM.dtmRows", "LCM.dtmSource", "LCM.dtmContours", "LCM.epsg" } )
 		if ( dtm->hasMetaData( key ) ) g.points->setMetaData( key, dtm->getMetaData( key ) );
-	ccHObject* oldLevel = dtm->getParent() && !dtm->getParent()->isA( CC_TYPES::POINT_CLOUD ) ? dtm->getParent() : dtm;
+	// the DTM's own group ("DTM 1 m": the DTM, its surface, its contours) is what the edit replaces; a group holding other
+	// clouds as well is not hidden, only the DTM
+	ccHObject* oldLevel = dtm;
+	if ( dtm->getParent() && !dtm->getParent()->isA( CC_TYPES::POINT_CLOUD ) )
+	{
+		bool ownGroup = true;
+		for ( unsigned i = 0; i < dtm->getParent()->getChildrenNumber(); ++i )
+		{
+			ccHObject* c = dtm->getParent()->getChild( i );
+			if ( c != dtm && c->isA( CC_TYPES::POINT_CLOUD ) ) ownGroup = false;
+		}
+		if ( ownGroup ) oldLevel = dtm->getParent();
+	}
 	ccHObject* level = new ccHObject( oldLevel->getName().section( " (edited", 0, 0 ) + QStringLiteral( " (edited)" ) );
 	level->addChild( g.points );
 	if ( g.surface ) level->addChild( g.surface );
@@ -31314,6 +31430,7 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 		if ( parent && parent != m_app->dbRootObject() ) { parent->addChild( level ); m_app->addToDB( level, false, true, false, false ); }
 		else m_app->addToDB( level );
 		oldLevel->setEnabled( false );
+		if ( shownCopy ) shownCopy->setEnabled( false );
 		for ( ccPolyline* pl : polygons ) pl->setEnabled( true );
 		m_app->refreshAll();
 	}
@@ -31470,6 +31587,7 @@ static ccPointCloud* applyGroundVegetationLook( ccHObject* group, QString show, 
 // ---------------------------------------------------------------------------
 bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
+	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 100 )
 	{
 		error = "Select the point cloud (a LAS / LAZ file) first.";
@@ -31545,6 +31663,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 	std::vector<double> dtmSizes;
 	if ( action.value( "cell_sizes" ).isArray() ) for ( const QJsonValue& v : action.value( "cell_sizes" ).toArray() ) { if ( v.toDouble() > 0.0 ) dtmSizes.push_back( v.toDouble() ); }
 	if ( dtmSizes.empty() ) dtmSizes = { 1.0, 5.0 };
+	std::sort( dtmSizes.begin(), dtmSizes.end() ); // the finest first: the coarser take their cells from it
 	DtmGrid finestDtm;
 	ccPointCloud* finestPoints = nullptr;
 	double finestSize = 0.0;
@@ -31553,7 +31672,8 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 		progress.step( QStringLiteral( "DTM %1 m..." ).arg( size ) );
 		DtmGrid r;
 		QString gridError;
-		if ( !buildDtmGrid( ground, cloud, box, size, 2, true, std::max( 2.0, 4.0 * size ), 30.0, true, true, 25, 0, true, 0.0, r, gridError ) )
+		if ( !buildDtmGrid( ground, cloud, box, size, 2, true, std::max( 2.0, 4.0 * size ), 30.0, true, true, 25, 0, true, 0.0, r, gridError, 0.2,
+		                    finestDtm.heights.empty() ? nullptr : &finestDtm ) )
 		{
 			dtmLines << QStringLiteral( "DTM_%1m: %2" ).arg( size ).arg( gridError );
 			continue;

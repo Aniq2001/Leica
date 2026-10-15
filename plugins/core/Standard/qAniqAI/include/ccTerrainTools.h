@@ -148,12 +148,14 @@ namespace TerrainTools
 		double elevationScalar    = 1.25; //!< ... plus this times the terrain's slope across a cell
 		bool   keepHills    = true;  //!< parts taken out with gentle sides all round go back (hills)
 		int    buffer       = 0;     //!< cells around each thing taken out that go with it (the cells mixing roof and ground)
+		bool   autoSlope    = false; //!< measure how steep the ground is and allow for it when steeper than terrainSlope
 	};
 	struct DsmFilterResult
 	{
 		std::vector<unsigned char> removed; //!< per cell: 1 taken out by the terrain filter, 2 a bump, 3 a pit
 		size_t objectCells = 0, bumpCells = 0, pitCells = 0, filled = 0;
 		size_t objects     = 0, hillsKept = 0, hillCells = 0; //!< parts taken out; parts kept as terrain (gentle sides)
+		double measuredSlope = 0.0, slopeUsed = 0.0; //!< autoSlope: the ground's median slope, and the slope the filter allowed
 		std::vector<int> windows; //!< the terrain filter's windows (cells)
 		std::string error;
 	};

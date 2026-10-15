@@ -48,3 +48,12 @@ Python: `py -I` (Python 3.13 with numpy, matplotlib, Pillow, OpenCV 5; no scipy)
 
 Debug prints from the plugin (stderr, harness): `RT_CORNERDBG=1` each cut-corner decision, `RT_STEPDBG=1` each edge's
 flat runs for the wall steps (`RT_WALLDBG=<dir>` as before).
+
+## Added in update 89
+
+| Tool | What it does |
+|---|---|
+| `with_silence.ps1 <in.mp4> <silence.wav> <out.mp4>` | H.264 with a silent AAC sound track through Windows' MediaComposition (no ffmpeg). **Telegram turns a video with no sound track into a GIF** - the user sends these to their boss there. `subtitle_video.py` runs it at the end (`"telegram": false` skips it). |
+| `to_h264.ps1 <in.mp4> <out.mp4>` | Re-encodes to H.264 only (MediaTranscoder). |
+| `dtm_sheet.py out.png <dsm dump dir> <dtm dump dir>:<label> ...` | DTMs of several runs side by side (shaded relief) and a height profile across the scan with the DSM - how the filter's cut hill top was seen. |
+| `zoom_ref.py` | Close-ups of Sample-Layout's reference outlines against the AI's. |

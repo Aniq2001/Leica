@@ -1784,7 +1784,43 @@ namespace TerrainTools
 		const double cellM = cellSize / unit; // the cell in metres
 		// holes inside the data first (the filters need a height everywhere inside): up to 20 m across - a larger
 		// one (water, an area not flown) stays empty, as does the outside of the survey
-		result.filled += FillGaps( z, cols, rows, nodata, 5, 20, nullptr, std::max( 2, static_cast<int>( std::ceil( 20.0 / cellM ) ) ) );
+		// (reach: 10 m from each side - a hole up to 20 m across. A larger one, filled here from the roofs round it, stood
+		// as a 6 m lump in the DTM - the IGN DSM's 40 m hole beside buildings; it is filled after the filter, from the ground)
+		result.filled += FillGaps( z, cols, rows, nodata, 5, 20, nullptr, std::max( 2, static_cast<int>( std::ceil( 10.0 / cellM ) ) ) );
+		// a larger hole inside the data gets a floor for the filter: the lowest height where it ends in the 8 directions (the
+		// ground round it, not a roof). Without one, a building beside the hole had no ground on that side, was kept as
+		// terrain and the hole filled from its roof (IGN: a 40 m hole, a 3 m lump beside it). The floor goes again after the
+		// filter, and the hole is filled from the terrain made
+		std::vector<unsigned char> floorCell( n, 0 );
+		{
+			const int reach = std::max( 2, static_cast<int>( std::ceil( 150.0 / cellM ) ) );
+			static const int dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+			std::vector<double> floorZ( n, nodata );
+			for ( int y = 0; y < rows; ++y )
+				for ( int x = 0; x < cols; ++x )
+				{
+					const size_t k = static_cast<size_t>( y ) * cols + x;
+					if ( z[k] != nodata ) continue;
+					int found = 0;
+					double low = std::numeric_limits<double>::max();
+					for ( int d = 0; d < 8; ++d )
+					{
+						for ( int step = 1; step <= reach; ++step )
+						{
+							const int nx = x + dx[d] * step, ny = y + dy[d] * step;
+							if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) break;
+							const double v = z[static_cast<size_t>( ny ) * cols + nx];
+							if ( v == nodata ) continue;
+							++found;
+							low = std::min( low, v );
+							break;
+						}
+					}
+					if ( found >= 5 ) floorZ[k] = low; // inside the data (the outside of the survey stays empty)
+				}
+			for ( size_t k = 0; k < n; ++k )
+				if ( floorZ[k] != nodata ) { z[k] = floorZ[k]; floorCell[k] = 1; }
+		}
 		std::vector<unsigned char> valid( n, 0 );
 		size_t have = 0;
 		for ( size_t k = 0; k < n; ++k ) { valid[k] = z[k] != nodata ? 1 : 0; have += valid[k]; }
@@ -1837,7 +1873,44 @@ namespace TerrainTools
 		// ---- 1. the terrain filter (SMRF-like): openings of growing windows up to the object size; a cell the opening
 		// lowers by more than the terrain's slope allows over the window stands on the ground ----
 		const double dh0    = std::max( 0.05, st.startStep ) * unit;
-		const double s      = st.terrainSlope > 0.0 ? st.terrainSlope : ( st.terrain == 0 ? 0.15 : st.terrain == 2 ? 0.45 : 0.25 );
+		double       s      = st.terrainSlope > 0.0 ? st.terrainSlope : ( st.terrain == 0 ? 0.15 : st.terrain == 2 ? 0.45 : 0.25 );
+		// how steep the ground itself is: the lowest height in each block of about 10 m (a gap between trees or houses, the
+		// street), and the median slope between neighbouring blocks. Where it is steeper than the terrain type allows, the
+		// openings would take the hill tops for objects (a forested hillside sloping 24 %: the "hilly" filter cut its top
+		// 25 m down), so the filter allows a third more than the ground's median slope
+		if ( st.autoSlope )
+		{
+			const int block = std::max( 2, static_cast<int>( std::lround( 10.0 / cellM ) ) );
+			const int bc = ( cols + block - 1 ) / block, br = ( rows + block - 1 ) / block;
+			std::vector<double> low( static_cast<size_t>( bc ) * br, std::numeric_limits<double>::max() );
+			for ( int y = 0; y < rows; ++y )
+				for ( int x = 0; x < cols; ++x )
+				{
+					const size_t k = static_cast<size_t>( y ) * cols + x;
+					if ( !valid[k] ) continue;
+					double& b = low[static_cast<size_t>( y / block ) * bc + x / block];
+					b = std::min( b, z[k] );
+				}
+			std::vector<double> slopes;
+			const double run = block * cellSize;
+			for ( int y = 0; y < br; ++y )
+				for ( int x = 0; x < bc; ++x )
+				{
+					const double a = low[static_cast<size_t>( y ) * bc + x];
+					if ( a == std::numeric_limits<double>::max() ) continue;
+					if ( x + 1 < bc && low[static_cast<size_t>( y ) * bc + x + 1] != std::numeric_limits<double>::max() )
+						slopes.push_back( std::fabs( low[static_cast<size_t>( y ) * bc + x + 1] - a ) / run );
+					if ( y + 1 < br && low[static_cast<size_t>( y + 1 ) * bc + x] != std::numeric_limits<double>::max() )
+						slopes.push_back( std::fabs( low[static_cast<size_t>( y + 1 ) * bc + x] - a ) / run );
+				}
+			if ( slopes.size() >= 8 )
+			{
+				std::nth_element( slopes.begin(), slopes.begin() + static_cast<long>( slopes.size() / 2 ), slopes.end() );
+				result.measuredSlope = slopes[slopes.size() / 2];
+				s = std::max( s, std::min( 1.5, 1.35 * result.measuredSlope ) );
+			}
+		}
+		result.slopeUsed = s;
 		const double edgeS  = std::tan( std::max( 1.0, std::min( 89.0, st.gradient ) ) * kPiF / 180.0 );
 		int maxR = static_cast<int>( std::ceil( 0.5 * st.objectSize / cellM ) );
 		maxR = std::max( 1, std::min( 2000, maxR ) );
@@ -1963,6 +2036,35 @@ namespace TerrainTools
 				}
 			flag.swap( grown );
 		}
+		// the things taken out: the parts of what is left flagged (also when no hill test ran - flat terrain, "hilly
+		// aggressive" - where the count stayed 0 while thousands of m2 went)
+		{
+			std::vector<unsigned char> seen( n, 0 );
+			std::vector<size_t> stack;
+			size_t parts = 0;
+			for ( size_t seed = 0; seed < n; ++seed )
+			{
+				if ( !flag[seed] || !valid[seed] || seen[seed] ) continue;
+				++parts;
+				seen[seed] = 1;
+				stack.push_back( seed );
+				while ( !stack.empty() )
+				{
+					const size_t k = stack.back();
+					stack.pop_back();
+					const int x = static_cast<int>( k % cols ), y = static_cast<int>( k / cols );
+					for ( int oy = -1; oy <= 1; ++oy )
+						for ( int ox = -1; ox <= 1; ++ox )
+						{
+							const int nx = x + ox, ny = y + oy;
+							if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+							const size_t q = static_cast<size_t>( ny ) * cols + nx;
+							if ( flag[q] && valid[q] && !seen[q] ) { seen[q] = 1; stack.push_back( q ); }
+						}
+				}
+			}
+			result.objects = parts;
+		}
 		takeOut( flag, 1, result.objectCells );
 
 		// ---- 2. bumps and pits left ----
@@ -2043,6 +2145,10 @@ namespace TerrainTools
 				}
 			z.swap( out );
 		}
+		// the larger holes inside the data (water, a gap in the flight - more than 20 m across), from the terrain round
+		// them now that what stood on it is gone (their floor for the filter taken away first)
+		for ( size_t k = 0; k < n; ++k ) if ( floorCell[k] ) z[k] = nodata;
+		result.filled += FillGaps( z, cols, rows, nodata, 5, 20, nullptr, std::max( 2, static_cast<int>( std::ceil( 100.0 / cellM ) ) ) );
 		return true;
 	}
 }

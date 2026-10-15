@@ -1,4 +1,5 @@
-"""Burns subtitles into a screen recording (and writes the same as an .srt next to it), trimmed and scaled, no sound.
+"""Burns subtitles into a screen recording (and writes the same as an .srt next to it), trimmed and scaled, muted (a silent
+sound track, so Telegram sends it as a video, not a GIF).
 
 py -I subtitle_video.py <subs.json>
 subs.json: {"input": "...mp4", "output": "...mp4", "start": 9.0, "end": 63.0, "width": 1280,
@@ -140,3 +141,27 @@ with open(os.path.splitext(dst)[0] + ".srt", "w", encoding="utf-8") as srt:
     for k, (t0, t1, text) in enumerate(subs, 1):
         srt.write(f"{k}\n{stamp(out_time(float(t0)))} --> {stamp(out_time(min(float(t1), end)))}\n{text}\n\n")
 print(f"{dst}: {written} frames, {written / fps:.1f} s, {width}x{height}, {codec}, {os.path.getsize(dst) / 1e6:.1f} MB")
+
+# finished as H.264 with a silent sound track (Windows' own MediaComposition, with_silence.ps1 next to this script): a
+# video with no sound track at all is sent as a GIF by Telegram and looped like one by chat apps - the user sends these
+# to their boss on Telegram. "telegram": false skips it
+if cfg.get("telegram", True):
+    import subprocess
+    import tempfile
+    import wave
+    here = os.path.dirname(os.path.abspath(__file__))
+    wav = os.path.join(tempfile.gettempdir(), "leica_video_silence.wav")
+    seconds = int(written / fps) + 5
+    with wave.open(wav, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(b"\x00" * (48000 * 4 * seconds))
+    tmp = os.path.splitext(dst)[0] + ".tmp.mp4"
+    res = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(here, "with_silence.ps1"),
+                          "-In", dst, "-Wav", wav, "-Out", tmp], capture_output=True, text=True)
+    if os.path.exists(tmp) and os.path.getsize(tmp) > 100000 and b"mp4a" in open(tmp, "rb").read():
+        os.replace(tmp, dst)
+        print(f"{dst}: H.264 with a silent sound track (plays as a video on Telegram), {os.path.getsize(dst) / 1e6:.1f} MB")
+    else:
+        print("could not add the silent sound track (Telegram will show it as a GIF):", res.stdout[-300:], res.stderr[-300:])
