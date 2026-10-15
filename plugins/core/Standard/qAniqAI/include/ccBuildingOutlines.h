@@ -397,7 +397,7 @@ namespace BuildingOutlines
 	};
 	struct ColumnStats
 	{
-		size_t candidates = 0, tooBig = 0, tooSmall = 0, notInFront = 0, notAlone = 0, notStraight = 0, holdsNothing = 0, found = 0;
+		size_t candidates = 0, tooBig = 0, tooSmall = 0, notInFront = 0, notAlone = 0, notStraight = 0, holdsNothing = 0, inWall = 0, found = 0;
 	};
 	//! The columns and posts in front of a building (outline: its top outline; bottom: where its ground-floor walls
 	//! stand, or null; theta: its main direction, radians). Interior columns are left out.

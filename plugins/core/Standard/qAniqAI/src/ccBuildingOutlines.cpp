@@ -5993,6 +5993,53 @@ std::vector<Column> FindColumns( const std::vector<ColumnPoint>& points, const R
 		if ( slicesSeen < need || drift > std::max( p.maxDrift * m, 0.35 * length ) ) { COLUMN_REJECT( "not straight" ); if ( stats ) ++stats->notStraight; continue; }
 		if ( above < p.minAbove ) { COLUMN_REJECT( "holds nothing" ); if ( stats ) ++stats->holdsNothing; continue; }
 
+		// not a pier of a wall: the strip of wall between two windows (or at a corner, next to one) stands alone in the
+		// band too - the windows beside it have few points - but along the wall it has the wall under the windows (the
+		// sills, the band's lowest 0.7 m) and over them (the lintels, from 2.1 m up), within a metre or so, on two sides.
+		// A five-foot way's or a porch's column has the walkway beside it: a balustrade at most, or a beam over it - not
+		// both. Looked for in four directions, along the nearest wall of the outline and square to it (the user's full
+		// building outline: posts drawn on the facades between the windows)
+		{
+			double wallAngle = theta, nearest = std::numeric_limits<double>::max();
+			for ( size_t i = 0; i < outline.size(); ++i )
+			{
+				const Point& a = outline[i];
+				const Point& b = outline[( i + 1 ) % outline.size()];
+				const double dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+				if ( len2 < 9.0 * m * m ) continue;
+				double t = ( ( cx - a.x ) * dx + ( cy - a.y ) * dy ) / len2;
+				t = std::max( 0.0, std::min( 1.0, t ) );
+				const double d = std::hypot( cx - ( a.x + t * dx ), cy - ( a.y + t * dy ) );
+				if ( d < nearest ) { nearest = d; wallAngle = std::atan2( dy, dx ); }
+			}
+			const double ux = std::cos( wallAngle ), uy = std::sin( wallAngle ), vx = -uy, vy = ux;
+			const double half = 0.5 * length, from = half + 0.25 * m, to = half + 1.25 * m, across = 0.3 * m;
+			const double lowTop = lo + 0.7 * m, highFrom = 2.1 * m;
+			const int    bins = 10;
+			unsigned lowBits[4] = { 0, 0, 0, 0 }, highBits[4] = { 0, 0, 0, 0 };
+			const double reach2 = to + across;
+			for ( int by = std::max( 0, static_cast<int>( ( cy - reach2 - y0 ) / bucket ) ); by <= std::min( bRows - 1, static_cast<int>( ( cy + reach2 - y0 ) / bucket ) ); ++by )
+				for ( int bx = std::max( 0, static_cast<int>( ( cx - reach2 - x0 ) / bucket ) ); bx <= std::min( bCols - 1, static_cast<int>( ( cx + reach2 - x0 ) / bucket ) ); ++bx )
+					for ( unsigned qi : buckets[static_cast<size_t>( by ) * bCols + bx] )
+					{
+						const ColumnPoint& q = points[qi];
+						if ( q.h < lo || q.h >= hi || ( q.h >= lowTop && q.h < highFrom ) ) continue;
+						const double du = ( q.x - cx ) * ux + ( q.y - cy ) * uy, dv = ( q.x - cx ) * vx + ( q.y - cy ) * vy;
+						int dir = -1;
+						double along = 0.0;
+						if ( std::fabs( dv ) <= across && std::fabs( du ) >= from && std::fabs( du ) <= to ) { dir = du > 0.0 ? 0 : 1; along = std::fabs( du ); }
+						else if ( std::fabs( du ) <= across && std::fabs( dv ) >= from && std::fabs( dv ) <= to ) { dir = dv > 0.0 ? 2 : 3; along = std::fabs( dv ); }
+						if ( dir < 0 ) continue;
+						const int bin = std::min( bins - 1, static_cast<int>( ( along - from ) / ( ( to - from ) / bins ) ) );
+						if ( q.h < lowTop ) lowBits[dir] |= 1u << bin;
+						else highBits[dir] |= 1u << bin;
+					}
+			int wallSides = 0;
+			for ( int d = 0; d < 4; ++d )
+				if ( popcount16( lowBits[d] ) >= 5 && popcount16( highBits[d] ) >= 5 ) ++wallSides;
+			if ( wallSides >= 2 ) { COLUMN_REJECT( "in a wall" ); if ( stats ) ++stats->inWall; continue; }
+		}
+
 		// its shape: round (a pole, a round column) or a rectangle; turned to the building when nearly square to it
 		Column col;
 		col.height = hi / m;
@@ -6162,10 +6209,12 @@ std::vector<Column> FindColumns( const std::vector<ColumnPoint>& points, const R
 			}
 			col.top = std::max( 2.0 * m, top ) / m;
 		}
-		// not a second time (two parts of one column split by a gap)
+		// not a second time (two parts of one column split by a gap): two that overlap are one (the TSS corner had two
+		// posts drawn one into the other)
 		bool twice = false;
 		for ( const Column& other : found )
-			if ( std::hypot( other.cx - col.cx, other.cy - col.cy ) < 0.5 * ( std::max( other.width, col.width ) ) * m ) twice = true;
+			if ( std::hypot( other.cx - col.cx, other.cy - col.cy )
+			     < 0.5 * ( std::max( other.width, other.depth ) + std::max( col.width, col.depth ) ) * m ) twice = true;
 		if ( twice ) continue;
 		found.push_back( col );
 	}
