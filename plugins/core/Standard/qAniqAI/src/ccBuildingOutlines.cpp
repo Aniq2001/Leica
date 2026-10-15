@@ -6339,4 +6339,432 @@ double UnseenInsides( const std::vector<unsigned char>& seen, const std::vector<
 	return inside;
 }
 
+size_t AddWallSteps( Ring& ringIn, const std::vector<Point>& points, double unit, double minStep, double minRun, double reach )
+{
+	const size_t n = ringIn.size();
+	if ( n < 3 || points.size() < 100 || unit <= 0.0 || minRun <= 0.0 ) return 0;
+	const double area0 = SignedArea( ringIn );
+	if ( area0 == 0.0 ) return 0;
+	// worked counter-clockwise: outwards is to the right of each edge
+	const bool flipped = area0 < 0.0;
+	Ring r = ringIn;
+	if ( flipped ) std::reverse( r.begin(), r.end() );
+	static const bool debug = std::getenv( "RT_STEPDBG" ) != nullptr;
+	const double nan  = std::numeric_limits<double>::quiet_NaN();
+	const double inf  = std::numeric_limits<double>::max();
+	const double step = 0.5 * unit, fine = 0.025 * unit, lo = -reach * unit, hi = reach * unit;
+	const double jump = minStep * unit, flat = 0.12 * unit; // a step at least; a run's faces within this of each other
+	const int    fineBins = std::max( 1, static_cast<int>( std::lround( ( hi - lo ) / fine ) ) );
+	const int    run      = std::max( 2, static_cast<int>( std::lround( minRun * unit / step ) ) ); // slices in the shortest run
+	const double penalty  = 0.4 * run * jump * jump; // a new run costs this (squared distances): a step of 'jump' between two shortest runs pays for it
+
+	struct Run
+	{
+		int    s0 = 0, s1 = 0; // its half-metre slices [s0, s1)
+		double d  = 0.0;       // its distance from the edge, + = outwards (grid units)
+		double u1 = 0.0;       // where it ends along the edge
+	};
+	std::vector<std::vector<Run>> runsOf( n );
+	std::vector<std::pair<double, double>> near;
+	std::vector<double> vals;
+	for ( size_t i = 0; i < n; ++i )
+	{
+		const Point& A = r[i];
+		const Point& B = r[( i + 1 ) % n];
+		const double L = std::hypot( B.x - A.x, B.y - A.y );
+		if ( L < 2.0 * minRun * unit ) continue;
+		const int slices = static_cast<int>( std::ceil( L / step ) );
+		if ( slices > 600 ) continue;
+		const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L, nx = ey, ny = -ex;
+		near.clear();
+		const double bx0 = std::min( A.x, B.x ) - hi, bx1 = std::max( A.x, B.x ) + hi;
+		const double by0 = std::min( A.y, B.y ) - hi, by1 = std::max( A.y, B.y ) + hi;
+		for ( const Point& p : points )
+		{
+			if ( p.x < bx0 || p.x > bx1 || p.y < by0 || p.y > by1 ) continue;
+			const double qx = p.x - A.x, qy = p.y - A.y;
+			const double u = qx * ex + qy * ey, d = qx * nx + qy * ny;
+			if ( u < 0.0 || u >= L || d <= lo || d >= hi ) continue;
+			near.emplace_back( u, d );
+		}
+		if ( near.size() < 100 ) continue;
+		// the wall's outer face every half metre: the outermost surface with at least a third as many points as the
+		// densest one there (as SnapToWalls takes it), over the whole band
+		std::vector<unsigned> hist( static_cast<size_t>( slices ) * fineBins, 0 ), inSlice( static_cast<size_t>( slices ), 0 );
+		for ( const auto& ud : near )
+		{
+			const int sl = std::min( slices - 1, static_cast<int>( ud.first / step ) );
+			const int b  = std::min( fineBins - 1, std::max( 0, static_cast<int>( ( ud.second - lo ) / fine ) ) );
+			++hist[static_cast<size_t>( sl ) * fineBins + b];
+			++inSlice[static_cast<size_t>( sl )];
+		}
+		std::vector<double> face( static_cast<size_t>( slices ), nan );
+		int known = 0;
+		for ( int sl = 0; sl < slices; ++sl )
+		{
+			if ( inSlice[static_cast<size_t>( sl )] < 20 ) continue;
+			const unsigned* h = &hist[static_cast<size_t>( sl ) * fineBins];
+			int j = static_cast<int>( std::max_element( h, h + fineBins ) - h );
+			if ( h[j] < 8 ) continue;
+			const unsigned floorCount = std::max( 8u, ( h[j] + 2 ) / 3 );
+			for ( int k = fineBins - 1; k > j; --k )
+			{
+				if ( h[k] >= floorCount ) { j = k; break; }
+			}
+			face[static_cast<size_t>( sl )] = lo + ( j + 0.5 ) * fine;
+			++known;
+		}
+		if ( known * 2 < slices ) continue; // the wall not seen along half of it
+		// a single half metre off both its neighbours (which agree) is a ledge or a pipe, not a step
+		for ( int sl = 1; sl + 1 < slices; ++sl )
+		{
+			const double a = face[static_cast<size_t>( sl - 1 )], b = face[static_cast<size_t>( sl )], c = face[static_cast<size_t>( sl + 1 )];
+			if ( std::isnan( a ) || std::isnan( b ) || std::isnan( c ) ) continue;
+			if ( std::fabs( a - c ) <= flat && std::fabs( b - a ) > jump && std::fabs( b - c ) > jump ) face[static_cast<size_t>( sl )] = nan;
+		}
+		// the fewest runs that fit the faces: squared distances from each run's mean, plus 'penalty' a run
+		std::vector<double> cnt( static_cast<size_t>( slices ) + 1, 0.0 ), sum( cnt ), sum2( cnt );
+		for ( int sl = 0; sl < slices; ++sl )
+		{
+			const double v = face[static_cast<size_t>( sl )];
+			const bool   k = !std::isnan( v );
+			cnt[static_cast<size_t>( sl ) + 1]  = cnt[static_cast<size_t>( sl )] + ( k ? 1.0 : 0.0 );
+			sum[static_cast<size_t>( sl ) + 1]  = sum[static_cast<size_t>( sl )] + ( k ? v : 0.0 );
+			sum2[static_cast<size_t>( sl ) + 1] = sum2[static_cast<size_t>( sl )] + ( k ? v * v : 0.0 );
+		}
+		auto cost = [&]( int a, int b ) -> double
+		{
+			const double c = cnt[static_cast<size_t>( b )] - cnt[static_cast<size_t>( a )];
+			if ( c < std::max( 2.0, 0.5 * ( b - a ) ) ) return inf; // a run must have been seen along half of it
+			const double s1 = sum[static_cast<size_t>( b )] - sum[static_cast<size_t>( a )];
+			return std::max( 0.0, sum2[static_cast<size_t>( b )] - sum2[static_cast<size_t>( a )] - s1 * s1 / c );
+		};
+		std::vector<double> best( static_cast<size_t>( slices ) + 1, inf );
+		std::vector<int>    from( static_cast<size_t>( slices ) + 1, -1 );
+		best[0] = 0.0;
+		for ( int e = run; e <= slices; ++e )
+		{
+			for ( int b = 0; b + run <= e; ++b )
+			{
+				if ( best[static_cast<size_t>( b )] == inf ) continue;
+				const double c = cost( b, e );
+				if ( c == inf ) continue;
+				const double total = best[static_cast<size_t>( b )] + c + penalty;
+				if ( total < best[static_cast<size_t>( e )] )
+				{
+					best[static_cast<size_t>( e )] = total;
+					from[static_cast<size_t>( e )] = b;
+				}
+			}
+		}
+		if ( best[static_cast<size_t>( slices )] == inf ) continue;
+		std::vector<Run> runs;
+		for ( int e = slices; e > 0; e = from[static_cast<size_t>( e )] )
+		{
+			Run rn;
+			rn.s0 = from[static_cast<size_t>( e )];
+			rn.s1 = e;
+			runs.push_back( rn );
+		}
+		std::reverse( runs.begin(), runs.end() );
+		// each run's distance: the middle of its faces; runs closer than a step are one; every run flat
+		auto settle = [&]( Run& rn ) -> double // the run's spread
+		{
+			vals.clear();
+			for ( int sl = rn.s0; sl < rn.s1; ++sl )
+			{
+				if ( !std::isnan( face[static_cast<size_t>( sl )] ) ) vals.push_back( face[static_cast<size_t>( sl )] );
+			}
+			if ( vals.empty() ) return inf;
+			std::nth_element( vals.begin(), vals.begin() + static_cast<long>( vals.size() / 2 ), vals.end() );
+			rn.d = vals[vals.size() / 2];
+			for ( double& v : vals ) v = std::fabs( v - rn.d );
+			std::nth_element( vals.begin(), vals.begin() + static_cast<long>( vals.size() / 2 ), vals.end() );
+			return 1.4826 * vals[vals.size() / 2];
+		};
+		bool ok = true;
+		for ( Run& rn : runs ) ok = settle( rn ) <= flat && ok;
+		for ( size_t k = 0; ok && k + 1 < runs.size(); )
+		{
+			if ( std::fabs( runs[k + 1].d - runs[k].d ) >= jump ) { ++k; continue; }
+			runs[k].s1 = runs[k + 1].s1;
+			runs.erase( runs.begin() + static_cast<long>( k ) + 1 );
+			ok = settle( runs[k] ) <= flat;
+		}
+		if ( debug )
+		{
+			fprintf( stderr, "STEPS edge %zu: %.1f m, %d of %d half metres seen ->", i, L / unit, known, slices );
+			for ( const Run& rn : runs ) fprintf( stderr, " [%.1f-%.1f m: %+.2f]", rn.s0 * 0.5, rn.s1 * 0.5, rn.d / unit );
+			fprintf( stderr, "%s\n", ok ? "" : " (not flat: left)" );
+		}
+		if ( !ok || runs.size() < 2 ) continue;
+		// where each step is: along the step's side where it was scanned, or else where one run's points give way to the next
+		for ( size_t k = 0; k + 1 < runs.size(); ++k )
+		{
+			const double ua  = std::max( ( runs[k].s0 + 1 ) * step, ( runs[k].s1 - 2 ) * step );
+			const double ub  = std::min( ( runs[k + 1].s1 - 1 ) * step, ( runs[k + 1].s0 + 2 ) * step );
+			const double dLo = std::min( runs[k].d, runs[k + 1].d ) + 0.1 * unit, dHi = std::max( runs[k].d, runs[k + 1].d ) - 0.1 * unit;
+			vals.clear();
+			for ( const auto& ud : near )
+			{
+				if ( ud.first > ua && ud.first < ub && ud.second > dLo && ud.second < dHi ) vals.push_back( ud.first );
+			}
+			double at = runs[k].s1 * step;
+			if ( vals.size() >= 10 )
+			{
+				std::nth_element( vals.begin(), vals.begin() + static_cast<long>( vals.size() / 2 ), vals.end() );
+				at = vals[vals.size() / 2];
+			}
+			else
+			{
+				// the place (every 10 cm) with the fewest points on the wrong side of it
+				const double band = 0.1 * unit;
+				double bestWrong = inf;
+				for ( double u = ua; u <= ub; u += 0.1 * unit )
+				{
+					double wrong = 0.0;
+					for ( const auto& ud : near )
+					{
+						if ( ud.first <= ua || ud.first >= ub ) continue;
+						if ( ud.first > u && std::fabs( ud.second - runs[k].d ) < band ) wrong += 1.0;
+						if ( ud.first < u && std::fabs( ud.second - runs[k + 1].d ) < band ) wrong += 1.0;
+					}
+					if ( wrong < bestWrong ) { bestWrong = wrong; at = u; }
+				}
+			}
+			runs[k].u1 = std::max( ua, std::min( ub, at ) );
+		}
+		runs.back().u1 = L;
+		runsOf[i] = runs;
+	}
+	auto unitDir = [&]( size_t i, double& ex, double& ey )
+	{
+		const Point& A = r[i];
+		const Point& B = r[( i + 1 ) % n];
+		const double L = std::hypot( B.x - A.x, B.y - A.y );
+		ex = L > 0.0 ? ( B.x - A.x ) / L : 1.0;
+		ey = L > 0.0 ? ( B.y - A.y ) / L : 0.0;
+	};
+	// a corner moves along its other edge: a run off the edge at its end needs a neighbour that turns away from it
+	for ( size_t i = 0; i < n; ++i )
+	{
+		std::vector<Run>& runs = runsOf[i];
+		if ( runs.size() < 2 ) { runs.clear(); continue; }
+		double ex, ey, px, py, qx, qy;
+		unitDir( i, ex, ey );
+		unitDir( ( i + n - 1 ) % n, px, py );
+		unitDir( ( i + 1 ) % n, qx, qy );
+		const bool startTurns = std::fabs( px * ey - py * ex ) >= 0.5, endTurns = std::fabs( ex * qy - ey * qx ) >= 0.5;
+		if ( ( !startTurns && std::fabs( runs.front().d ) >= 0.5 * jump ) || ( !endTurns && std::fabs( runs.back().d ) >= 0.5 * jump ) )
+		{
+			runs.clear();
+			continue;
+		}
+		if ( !startTurns ) runs.front().d = 0.0;
+		if ( !endTurns ) runs.back().d = 0.0;
+	}
+	auto build = [&]( const std::vector<unsigned char>& use ) -> Ring
+	{
+		Ring out;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const size_t p  = ( i + n - 1 ) % n;
+			const double dp = use[p] ? runsOf[p].back().d : 0.0;
+			const double di = use[i] ? runsOf[i].front().d : 0.0;
+			double ex, ey, px, py;
+			unitDir( i, ex, ey );
+			unitDir( p, px, py );
+			Point C = r[i];
+			if ( dp != 0.0 || di != 0.0 )
+			{
+				// the previous edge's line moved out by dp meets this edge's moved out by di (outwards = (dy, -dx))
+				const double ax = r[i].x + dp * py, ay = r[i].y - dp * px;
+				const double bx = r[i].x + di * ey, by = r[i].y - di * ex;
+				const double cross = px * ey - py * ex;
+				if ( std::fabs( cross ) > 1e-9 )
+				{
+					const double t = ( ( bx - ax ) * ey - ( by - ay ) * ex ) / cross;
+					C = { ax + t * px, ay + t * py };
+				}
+			}
+			out.push_back( C );
+			if ( !use[i] ) continue;
+			const std::vector<Run>& runs = runsOf[i];
+			for ( size_t k = 0; k + 1 < runs.size(); ++k )
+			{
+				const double u = runs[k].u1;
+				out.push_back( { r[i].x + u * ex + runs[k].d * ey, r[i].y + u * ey - runs[k].d * ex } );
+				out.push_back( { r[i].x + u * ex + runs[k + 1].d * ey, r[i].y + u * ey - runs[k + 1].d * ex } );
+			}
+		}
+		return out;
+	};
+	std::vector<unsigned char> use( n, 0 );
+	size_t steps = 0;
+	for ( size_t i = 0; i < n; ++i )
+	{
+		if ( runsOf[i].size() < 2 ) continue;
+		use[i] = 1;
+		const Ring   trial = build( use );
+		const double area  = SignedArea( trial );
+		if ( trial.size() < 3 || area <= 0.0 || std::fabs( area - area0 * ( flipped ? -1.0 : 1.0 ) ) > 0.25 * std::fabs( area0 ) || selfIntersects( trial ) )
+		{
+			use[i] = 0;
+			continue;
+		}
+		steps += runsOf[i].size() - 1;
+	}
+	if ( steps == 0 ) return 0;
+	Ring out = build( use );
+	if ( flipped ) std::reverse( out.begin(), out.end() );
+	ringIn.swap( out );
+	return steps;
+}
+
+//! The chamfers of 'ring' (a short edge about 45 degrees to its two neighbours, which are square to each other):
+//! 'decide' (b, P, c, outer corner) says whether the corner P the chamfer b -> c cut off is to be put back; the two
+//! sides then run on to meet at P. Returns how many were put back.
+static size_t restoreChamfers( Ring& ring, double maxLength, const std::function<bool( const Point&, const Point&, const Point&, bool )>& decide )
+{
+	if ( ring.size() < 5 )
+	{
+		return 0;
+	}
+	const double orient   = SignedArea( ring ) >= 0.0 ? 1.0 : -1.0; // counter-clockwise: an outer corner turns left
+	const double square   = std::sin( 10.0 * PI / 180.0 );          // the two sides: within 10 degrees of square
+	const double diagonal = std::cos( PI / 4.0 );                    // the chamfer: about 45 degrees to each
+	size_t restored = 0;
+	bool   changed  = true;
+	while ( changed && ring.size() >= 5 )
+	{
+		changed = false;
+		const size_t n = ring.size();
+		for ( size_t i = 0; i < n && !changed; ++i )
+		{
+			// a -> b, the chamfer b -> c, c -> d
+			const size_t ib = ( i + 1 ) % n, ic = ( i + 2 ) % n;
+			const Point a = ring[i], b = ring[ib], c = ring[ic], d = ring[( i + 3 ) % n];
+			const double l1 = std::hypot( b.x - a.x, b.y - a.y );
+			const double lc = std::hypot( c.x - b.x, c.y - b.y );
+			const double l2 = std::hypot( d.x - c.x, d.y - c.y );
+			if ( lc <= 0.0 || lc > maxLength || l1 < 0.7 * lc || l2 < 0.7 * lc ) continue;
+			const double u1x = ( b.x - a.x ) / l1, u1y = ( b.y - a.y ) / l1;
+			const double ucx = ( c.x - b.x ) / lc, ucy = ( c.y - b.y ) / lc;
+			const double u2x = ( d.x - c.x ) / l2, u2y = ( d.y - c.y ) / l2;
+			const double turn = u1x * u2y - u1y * u2x;
+			if ( std::fabs( u1x * u2x + u1y * u2y ) > square ) continue;
+			if ( std::fabs( u1x * ucx + u1y * ucy - diagonal ) > 0.2 || std::fabs( ucx * u2x + ucy * u2y - diagonal ) > 0.2 ) continue;
+			// both turns the same way as the corner (a cut-off corner, not a step)
+			if ( ( u1x * ucy - u1y * ucx ) * turn <= 0.0 || ( ucx * u2y - ucy * u2x ) * turn <= 0.0 ) continue;
+			// where the two sides meet: b + s u1 = c - t u2
+			const double ex = c.x - b.x, ey = c.y - b.y;
+			const double sAlong = ( ex * u2y - ey * u2x ) / turn;
+			const double tAlong = ( u1x * ey - u1y * ex ) / turn;
+			if ( sAlong <= 0.0 || tAlong <= 0.0 || sAlong > maxLength || tAlong > maxLength ) continue;
+			const Point P{ b.x + sAlong * u1x, b.y + sAlong * u1y };
+			if ( !decide( b, P, c, turn * orient > 0.0 ) ) continue;
+			Ring trial = ring;
+			trial[ib] = P;
+			trial.erase( trial.begin() + static_cast<std::ptrdiff_t>( ic ) );
+			if ( trial.size() < 3 || selfIntersects( trial ) ) continue;
+			ring.swap( trial );
+			++restored;
+			changed = true;
+		}
+	}
+	return restored;
+}
+
+size_t RestoreCorners( Ring& ring, const std::vector<int>& labels, int cols, int rows, int label, double originX, double originY,
+                       double cell, double maxLength, double minCover )
+{
+	if ( cell <= 0.0 || cols <= 0 || rows <= 0 || labels.size() < static_cast<size_t>( cols ) * rows )
+	{
+		return 0;
+	}
+	static const bool debug = std::getenv( "RT_CORNERDBG" ) != nullptr;
+	return restoreChamfers( ring, maxLength, [&]( const Point& b, const Point& P, const Point& c, bool outerCorner )
+	{
+		// the cells whose centres are in the triangle the chamfer cut off
+		const int x0 = std::max( 0, static_cast<int>( std::floor( ( std::min( { b.x, c.x, P.x } ) - originX ) / cell ) ) );
+		const int x1 = std::min( cols - 1, static_cast<int>( std::floor( ( std::max( { b.x, c.x, P.x } ) - originX ) / cell ) ) );
+		const int y0 = std::max( 0, static_cast<int>( std::floor( ( std::min( { b.y, c.y, P.y } ) - originY ) / cell ) ) );
+		const int y1 = std::min( rows - 1, static_cast<int>( std::floor( ( std::max( { b.y, c.y, P.y } ) - originY ) / cell ) ) );
+		auto side = []( const Point& p, const Point& q, double x, double y ) { return ( q.x - p.x ) * ( y - p.y ) - ( q.y - p.y ) * ( x - p.x ); };
+		size_t total = 0, covered = 0;
+		for ( int y = y0; y <= y1; ++y )
+		{
+			for ( int x = x0; x <= x1; ++x )
+			{
+				const double cx = originX + ( x + 0.5 ) * cell, cy = originY + ( y + 0.5 ) * cell;
+				const double s1 = side( b, P, cx, cy ), s2 = side( P, c, cx, cy ), s3 = side( c, b, cx, cy );
+				if ( ( s1 < 0.0 || s2 < 0.0 || s3 < 0.0 ) && ( s1 > 0.0 || s2 > 0.0 || s3 > 0.0 ) ) continue;
+				++total;
+				const int v = labels[static_cast<size_t>( y ) * cols + x];
+				// an outer corner grows over this building's own cells; an inner one gives up only cells no building has
+				if ( outerCorner ? v == label : v != 0 ) ++covered;
+			}
+		}
+		const double share = total ? static_cast<double>( covered ) / total : ( outerCorner ? 1.0 : 0.0 ); // smaller than a cell: square it
+		const bool restore = outerCorner ? share >= minCover : share <= 1.0 - minCover;
+		if ( debug )
+		{
+			fprintf( stderr, "CORNER label %d %s chamfer %.2f at (%.1f %.1f): %zu of %zu cells -> %s\n", label, outerCorner ? "outer" : "inner",
+			         std::hypot( c.x - b.x, c.y - b.y ), P.x, P.y, covered, total, restore ? "restored" : "kept" );
+		}
+		return restore;
+	} );
+}
+
+size_t RestoreCorners( Ring& ring, const std::vector<Point>& points, double unit, double maxLength )
+{
+	if ( points.empty() || unit <= 0.0 )
+	{
+		return 0;
+	}
+	static const bool debug = std::getenv( "RT_CORNERDBG" ) != nullptr;
+	const double band = 0.3 * unit;
+	return restoreChamfers( ring, maxLength, [&]( const Point& b, const Point& P, const Point& c, bool outerCorner )
+	{
+		// the wall's points along the two sides towards the corner (their far 60 %, where the chamfer is well away) and
+		// along the middle 60 % of the chamfer, per metre
+		struct Piece
+		{
+			Point  from, to;
+			double t0, t1;
+			double length = 0.0, count = 0.0;
+		};
+		Piece pieces[3] = { { b, P, 0.4, 1.0 }, { P, c, 0.0, 0.6 }, { b, c, 0.2, 0.8 } };
+		double bx0 = std::min( { b.x, c.x, P.x } ) - band, bx1 = std::max( { b.x, c.x, P.x } ) + band;
+		double by0 = std::min( { b.y, c.y, P.y } ) - band, by1 = std::max( { b.y, c.y, P.y } ) + band;
+		for ( Piece& pc : pieces ) pc.length = std::hypot( pc.to.x - pc.from.x, pc.to.y - pc.from.y );
+		for ( const Point& p : points )
+		{
+			if ( p.x < bx0 || p.x > bx1 || p.y < by0 || p.y > by1 ) continue;
+			for ( Piece& pc : pieces )
+			{
+				if ( pc.length <= 0.0 ) continue;
+				const double ux = ( pc.to.x - pc.from.x ) / pc.length, uy = ( pc.to.y - pc.from.y ) / pc.length;
+				const double t = ( ( p.x - pc.from.x ) * ux + ( p.y - pc.from.y ) * uy ) / pc.length;
+				if ( t < pc.t0 || t > pc.t1 ) continue;
+				if ( std::fabs( ( p.x - pc.from.x ) * uy - ( p.y - pc.from.y ) * ux ) <= band ) pc.count += 1.0;
+			}
+		}
+		const double sides   = pieces[0].count + pieces[1].count;
+		const double sideLen = 0.6 * ( pieces[0].length + pieces[1].length ) / unit;
+		const double cutLen  = 0.6 * pieces[2].length / unit;
+		const double sideDensity = sideLen > 0.0 ? sides / sideLen : 0.0;
+		const double cutDensity  = cutLen > 0.0 ? pieces[2].count / cutLen : 0.0;
+		// the walls run on into the corner, and not along the cut: square it. Nothing seen of either: left as it is
+		const bool restore = sides >= 20.0 && sideDensity >= 2.0 * cutDensity;
+		if ( debug )
+		{
+			fprintf( stderr, "CORNER %s chamfer %.2f m at (%.1f %.1f): %.0f points along the sides (%.0f a metre), %.0f along the cut (%.0f a metre) -> %s\n",
+			         outerCorner ? "outer" : "inner", std::hypot( c.x - b.x, c.y - b.y ) / unit, P.x, P.y, sides, sideDensity, pieces[2].count,
+			         cutDensity, restore ? "restored" : "kept" );
+		}
+		return restore;
+	} );
+}
+
 } // namespace BuildingOutlines

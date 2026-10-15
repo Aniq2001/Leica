@@ -37,3 +37,14 @@ Python: `py -I` (Python 3.13 with numpy, matplotlib, Pillow, OpenCV 5; no scipy)
 | `reasons_slide.py out.png cfg.json` | A text slide (title, "Heading: text" lines, footer); `reasons_example.json` is the "why the AI cannot always outline a building completely" slide. |
 | `columns_compare.py <dir> before.tree after.tree N out.png` | Top view of building N's columns kept (green) / removed (red) between two runs, over the points 0.5-2.5 m up. |
 | `subtitle_video.py` | also `"skip": [[t0, t1]]` (cut a wait) and `"slides": [{"image": png, "seconds": 10}]` (stills at the end). |
+
+## Added in update 88 (vehicles, corners)
+
+| Tool | What it does |
+|---|---|
+| `score_reference.py tree.txt [out.png] [points dir]` | Sample-Layout: each of the boss's 16 reference outlines ("1-ok.segmented.contour") against the best AI outline - IoU, cover, its corners (turn >= 20 deg, edges >= 0.4 m) hit within 0.5 m; overall IoU / precision / recall. Picture: references white, outlines green, corners hit green / missed red. Update 88: IoU 0.877, 12/16, corners 5/20. |
+| `zoom_changes.py <before dir> <after dir> out.png [half m] [views]` | Close-ups wherever two runs' outlines differ (new corners), over the points 2.5 m and up (walls) - how the cut corners and wall steps were checked. |
+| `subtitle_video.py` | also `"crop": [left, top, right, bottom]` px cut off every frame: `[46, 42, 46, 10]` takes off the red glow round the screen while computer-use runs (the user asked for it gone). |
+
+Debug prints from the plugin (stderr, harness): `RT_CORNERDBG=1` each cut-corner decision, `RT_STEPDBG=1` each edge's
+flat runs for the wall steps (`RT_WALLDBG=<dir>` as before).

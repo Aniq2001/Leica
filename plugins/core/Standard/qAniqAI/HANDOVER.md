@@ -1,4 +1,4 @@
-# Handover — where the work stands (15 Oct 2026, after update 87)
+# Handover — where the work stands (15 Oct 2026, after update 88)
 
 The plugin was developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -30,8 +30,65 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   a building (they were eaten by the tree test); `insideShare`.
 - **86** The two 85s merged, tested before / after on 10 scans with the harness; "split into levels" on
   large airborne tiles no longer stops; ASCII STL keeps full coordinates.
-- **87** (this one) **Buildings and columns in 3D**, levels shown as **outlines** (not coloured points); outline fixes
-  found on public scans; the first progress **videos** for the user's boss.
+- **87** **Buildings and columns in 3D**, levels shown as **outlines** (not coloured points); outline fixes
+  found on public scans; the first progress **videos** for the user's boss; columns no longer on window piers.
+- **88** (this one) **Vehicles left out** of the outlines on ground scans; cut corners checked against the wall points
+  ("outline every corner"); steps in walls; videos without the remote-control glow.
+
+
+## Update 88: vehicles out of the outlines, cut corners checked, steps in walls
+
+The user (15 Oct, TSS screenshot): "also can fix the outline because it detect VEHICLE TOO PLEASE FIX IT"; and
+"outline every corner" (yes to the handover's next job); and "HIDE THE AMBIENCE ... WHEN U TAKIN CONTROL MY LAPTOP"
+(the red glow round the screen while computer-use runs, which the recordings caught).
+
+- **Vehicles** (`opBuildingOutlines`, after 5. Classify): a cloud with almost no ground (`groundless`: cut out, under 5 %
+  ground) counts everything 0.5 m up as building, so on TSS_Indoor_OutDoor the parked cars along two streets made a
+  101 m² "Building 2" and sat in the block's front. Now, **on a scan from the ground** (`fromStreet`), a cell standing
+  under 2.5 m above the ground model where the ground was **seen within 1.5 m on the same side of the walls** (a search
+  spread from the ground-seen cells through everything under 2.5 m: walls, columns and walkway ceilings stop it, so the
+  low things just inside a wall stay) is left out - as min_height 2.5 m does on any other scan. Report line "Vehicles:",
+  `"leave_out_vehicles": false` / a given min_height turn it off. TSS: 3 buildings 547 m² -> **1 building 456 m²**, no
+  cars, no notch. Not from the air: there the cars stand apart and went as small parts anyway, and taking them out
+  moved the metre grid the outline is squared on - BUILDING_ROOF_3D lost its two ~25 m² courtyards.
+- **Cut corners** (`BuildingOutlines::RestoreCorners`, two forms on one `restoreChamfers`): a short edge at ~45 deg
+  between two edges square to each other is a chamfer; it is put back to a corner when the evidence says so:
+  - by the **wall points** (in 6e right after `SnapToWalls`, street scans): the points within 0.3 m along the two sides
+    near the corner vs along the cut, per metre - squared when the sides have >= 20 points and twice the cut's density;
+  - by the **building's cells** (6g, scans from above only, `minCover` 0.5): the triangle cut off filled by its own cells
+    (an inner corner: empty of any building). Not on street scans: there the cells at a corner hold the clutter on the
+    pavement (Sample-Layout: a splayed corner was squared over it).
+  Measured: on Sample-Layout, Office_TSS and TSS **every remaining cut corner is a real splayed corner** - the wall points
+  follow the cut (e.g. 51,277 points along the cut against 562 along the sides) - so none is squared; from the air a
+  few sub-cell chamfers (Madison, kch_cbd_2). `RT_CORNERDBG=1` prints each decision.
+- **Steps in walls** (`BuildingOutlines::AddWallSteps`, in 6e after `SnapToWalls`): every half metre along each edge the
+  wall's outer face (as SnapToWalls takes it, over +-2.5 m), split by dynamic programming into flat runs (squared error +
+  a penalty a run); runs >= 2 m that stand >= `wall_steps` apart (**0.8 m** default) become their own pieces with a
+  square step (placed where the step's side was scanned, else where one run's points give way to the next); corners
+  slide along their other edge; a step that would cross the outline is dropped. `"wall_steps": false` / a size in m.
+  At 0.4 m it found 3 steps on Sample-Layout and 2 on Office_TSS - all facade ledges, sunshades or cladding, not
+  setbacks - so the default is 0.8 m, which adds none on the test scans. `RT_STEPDBG=1` prints each edge's runs.
+- **What "every corner" came to**: the corners these scans show are in the outlines already. Against the boss's 16
+  references on Sample-Layout the score stays IoU 0.877, 12/16 found, corners 5/20: the misses are the references
+  drawn at the roof edge (the outline is on the walls, ~0.5-1 m inside, the eaves), corners the reference squares
+  where the walls are splayed, the 4 small houses merged with trees, and refs 7 / 8 / 15 merged into one.
+  `score_reference.py` and `zoom_changes.py` (docs/dev/tools) measure and show it.
+- **Columns on windows** (commit 6005719d, between 87 and 88): `FindColumns` rejects a column that is a pier of a wall
+  between windows (wall in the low band 0-0.7 m and the high band 2.1 m+ on 2 or more of 4 sides, 5 of 10 bins each,
+  `ColumnStats::inWall`); overlapping posts are one. The real five-foot-way columns stay.
+- **Videos**: 4 the full outline with the columns no longer on the windows (TSS), 5 why some outlines are incomplete
+  (`coverage.py`: TSS block walls seen 75 / 23 / 2 %, roof 5 %; `reasons_slide.py`). All five re-made with
+  `"crop": [46, 42, 46, 10]` (subtitle_video.py) - the computer-use glow cut off; the slide's red bar moved under its
+  title (at the edge it looked like the glow).
+
+### Still to do after 88
+1. Steps under 0.8 m that are real (a 0.5 m setback) cannot be told from ledges by the upper-floor points alone; the
+   ground-floor band (behind the columns of a five-foot way) or the roof edge from above might tell them.
+2. The reference outlines on Sample-Layout are drawn at the roof edge: to score corners fairly, offset the outline by
+   the eaves (or score against the walls).
+3. Toronto's 90 x 10 m "Building 1", feet files read as metres, leaning towers unsquared (from 87).
+4. Courtyards of about 25 m² come and go with the metre grid's position (regularize's grid starts at the building's
+   own corner): anchoring the grid to whole metres of the world would steady them.
 
 ## Update 87: 3D outlines, outline fixes, videos
 
@@ -207,7 +264,7 @@ then: "for pole only the in front of the building, like the main pole for the bu
 3. Sizes come out ~0.1 m large when 3 faces are seen (the 3x3 neighbour test); trimming by half a cell each side
    would help.
 
-## "Outline every corner" (NOT done yet — the next job)
+## "Outline every corner" (done in update 88 as far as the scans show - see above; the notes before it)
 
 What drops small corners today (all in `BuildingOutlines::Extract`, `ccBuildingOutlines.cpp`, step "4. trace,
 simplify, square"):
@@ -235,9 +292,7 @@ Suggested approach:
 
 ## Other known open points (from the history)
 
-- TSS_Indoor_OutDoor outlines: the block comes out as 423 m2 + a 101 m2 strip along the north arcade that takes in the
-  parked cars, + a 23 m2 piece (update 56 had it as one 512 m2 building). Idea: use the "standing >= 1 m in the upper
-  storeys" cells (`findBuildingsByStoreys`) as the building mask on scans made inside.
+- TSS_Indoor_OutDoor outlines: fixed in 88 (one 456 m² building; the cars' strip and the 23 m² piece were cars).
 - Office_TSS (the chat's run of its 85 without Claude Code's gate): the long block merged with the car-park trees; with
   both 85s merged the office's outlines are Claude Code's (1,138 + 460 m2) - check the long block's west side.
 - Sample-Layout: buildings 87 and 92 still merged; small houses 112/117/127/140 missed; "Building 3" is a false

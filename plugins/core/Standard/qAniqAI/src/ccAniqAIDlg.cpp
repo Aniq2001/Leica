@@ -16464,6 +16464,62 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const std::vector<float> rough = BuildingOutlines::Roughness( topMetres, cols, rows, cellSize );
 		occupancy = BuildingOutlines::Classify( topZ, rough, green, maxRoughness, 0.1, roughCells, greenCells );
 	}
+	// a cloud with almost no ground counts everything 0.5 m up as building (the ground model under a cut-out building is
+	// a guess), so the cars, vans and motorbikes parked along a scanned street came into the outlines (TSS: a 101 m²
+	// "building" of the cars along two streets, the cars in the front of the block). Where the ground was scanned close by
+	// on the same side of the walls (within 1.5 m: the street round a parked car) the ground model is sound, and a cell
+	// standing under 2.5 m above it is a vehicle, a bin or a planter, not a building - as on any other scan (min_height 2.5 m).
+	// A scan from the ground only: from above the cars stand apart from the roofs and go as small parts anyway (and taking
+	// them out moved the metre grid the outline is squared on: BUILDING_ROOF_3D lost its two courtyards of about 25 m²)
+	size_t lowCellsOut = 0;
+	if ( groundless && fromStreet && haveDtm && !minHeightGiven && !footprints && !useClass && action.value( "leave_out_vehicles" ).toBool( true ) )
+	{
+		const int    reach      = std::max( 1, static_cast<int>( std::lround( 1.5 * scale / csLocal ) ) );
+		const double vehicleTop = 2.5 * scale;
+		// how high each cell's top stands above the ground model; 2.5 m or more (a wall, a column, a walkway's ceiling) stops
+		// the search for ground: the street's ground does not reach the low things just inside a building's wall
+		std::vector<unsigned char> low( cells, 0 ), tall( cells, 0 );
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t c = static_cast<size_t>( y ) * cols + x;
+				if ( std::isnan( topZ[c] ) ) continue;
+				const double g = groundAt( originX + ( x + 0.5 ) * csLocal, originY + ( y + 0.5 ) * csLocal );
+				if ( g == DTM_NODATA ) continue;
+				( topZ[c] - g >= vehicleTop ? tall : low )[c] = 1;
+			}
+		}
+		// the ground seen, spread up to 'reach' cells (side to side) round anything not tall
+		std::vector<unsigned char> groundNear( cells, 0 );
+		std::vector<size_t> frontier, next;
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( groundSeen[c] && !tall[c] ) { groundNear[c] = 1; frontier.push_back( c ); }
+		}
+		for ( int k = 0; k < reach && !frontier.empty(); ++k )
+		{
+			next.clear();
+			for ( size_t c : frontier )
+			{
+				const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+				const size_t nb[4] = { x > 0 ? c - 1 : c, x + 1 < cols ? c + 1 : c, y > 0 ? c - cols : c, y + 1 < rows ? c + cols : c };
+				for ( size_t d : nb )
+				{
+					if ( groundNear[d] || tall[d] ) continue;
+					groundNear[d] = 1;
+					next.push_back( d );
+				}
+			}
+			frontier.swap( next );
+		}
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( !occupancy[c] || !low[c] || !groundNear[c] ) continue;
+			occupancy[c] = 0;
+			++lowCellsOut;
+		}
+	}
 
 	// ---- 6. outlines ----
 	step( "Tracing the outlines..." );
@@ -17087,6 +17143,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// meet. Edges with too little wall seen along them stay where they were ----
 	std::vector<size_t> snappedEdgesOf; // by label: how many edges were moved onto the scanned walls
 	size_t snappedBuildings = 0, snappedEdges = 0, snappedWithRoof = 0, trueEdgesLeftOut = 0;
+	size_t wallSteps = 0, wallStepBuildings = 0; // steps in the walls put into the outlines (a wing set back, a bay)
+	// the smallest step (m): "wall_steps": false for none, or a size ("wall_steps": 0.4 for steps down to 40 cm)
+	const QJsonValue wallStepsValue = action.value( "wall_steps" );
+	const double wallStepSize = wallStepsValue.isBool() ? ( wallStepsValue.toBool() ? 0.8 : 0.0 ) : std::max( 0.0, wallStepsValue.toDouble( 0.8 ) );
+	size_t cornersRestored = 0, cornerBuildings = 0; // corners cut at 45 degrees put back (6g, and here by the walls)
 	double snappedMaxMove = 0.0;
 	// On a scan from the street every building's outline is fitted to its facades, roof seen or not: a roof seen
 	// from the street is caught only on its near slope and its far edge not at all, so an outline traced from the
@@ -17217,8 +17278,24 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const BuildingOutlines::Ring before = b.outer;
 				const bool   withRoof = !roofUnscanned( b.label );
 				const size_t moved = BuildingOutlines::SnapToWalls( b.outer, wallPoints[s], scale, withRoof ? 2.5 : 1.5, 1.5, 1.5, 8.0 );
+				// corners the grid cut at 45 degrees where the walls run on into the corner (a splayed street corner, the
+				// walls following the cut, stays)
+				const size_t squaredBack = action.value( "restore_corners" ).toBool( true ) ? BuildingOutlines::RestoreCorners( b.outer, wallPoints[s], scale, 3.0 * scale ) : 0;
+				if ( squaredBack )
+				{
+					cornersRestored += squaredBack;
+					++cornerBuildings;
+				}
+				// steps in the walls (80 cm or more along 2 m or more - a wing set back, a bay - not the ledges, sunshades
+				// and cladding of a facade, 30 to 60 cm) that the squared outline ran straight across
+				const size_t steps = wallStepSize > 0.0 ? BuildingOutlines::AddWallSteps( b.outer, wallPoints[s], scale, wallStepSize, 2.0, 2.5 ) : 0;
 				std::vector<BuildingOutlines::Point>().swap( wallPoints[s] );
-				if ( moved == 0 ) continue;
+				if ( steps )
+				{
+					wallSteps += steps;
+					++wallStepBuildings;
+				}
+				if ( moved == 0 && steps == 0 && squaredBack == 0 ) continue;
 				// how far it moved: the middle of each edge it had to the new outline
 				auto inRing = []( const BuildingOutlines::Ring& ring, double x, double y )
 				{
@@ -17395,6 +17472,27 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				edgeSides += moved;
 				++edgeBuildings;
 			}
+		}
+	}
+	// ---- 6g. corners cut off at 45 degrees ----
+	// the metre grid squares a building's outline but cuts a corner off where its corner cell is under half filled (a
+	// corner the scan rounded or saw thinly). Fitted to its walls, the walls told (above); otherwise, where the building's
+	// own cells fill the triangle cut off (or, inside a corner, leave it empty), the two sides run on to meet. (Not on a
+	// scan from the street: there the cells at a corner hold whatever stands on the pavement)
+	if ( action.value( "restore_corners" ).toBool( true ) && !fromStreet )
+	{
+		for ( BuildingOutlines::Building& b : buildings )
+		{
+			if ( !b.squared || b.label <= 0 || b.outer.size() < 5 ) continue;
+			const size_t k = BuildingOutlines::RestoreCorners( b.outer, labels, cols, rows, b.label, originX, originY, csLocal, 3.0 * scale, 0.5 );
+			if ( k == 0 ) continue;
+			cornersRestored += k;
+			++cornerBuildings;
+			b.area = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
+			for ( const BuildingOutlines::Ring& h : b.holes ) b.area -= std::fabs( BuildingOutlines::SignedArea( h ) );
+			b.perimeter = 0.0;
+			for ( size_t v = 0; v < b.outer.size(); ++v )
+				b.perimeter += std::hypot( b.outer[( v + 1 ) % b.outer.size()].x - b.outer[v].x, b.outer[( v + 1 ) % b.outer.size()].y - b.outer[v].y );
 		}
 	}
 	auto wallsSnapped = [&]( int label ) { return label > 0 && static_cast<size_t>( label ) < snappedEdgesOf.size() && snappedEdgesOf[static_cast<size_t>( label )] > 0; };
@@ -18971,6 +19069,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			              .arg( english.toString( static_cast<qulonglong>( roughCells ) ) )
 			              .arg( greenCells ? QStringLiteral( " and %1 green cells" ).arg( english.toString( static_cast<qulonglong>( greenCells ) ) )
 			                               : QString() );
+			if ( lowCellsOut )
+			{
+				report << QStringLiteral( "  Vehicles:        %1 m² standing under 2.5 m above the scanned street round them (parked cars, vans and "
+				                          "motorbikes, bins, planters) left out of the buildings. Ask with \"leave_out_vehicles\": false to keep "
+				                          "them, or give a min_height" )
+				              .arg( std::round( lowCellsOut * csLocal * csLocal / ( scale * scale ) ), 0, 'f', 0 );
+			}
 			if ( !vegetation.empty() )
 			{
 				report << QStringLiteral( "  Tree test:       %1 points are trees and bushes by the tree test (shape, whole crowns%2) and were left out of the buildings" )
@@ -19017,6 +19122,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                          "draws a segmented building (unscanned corners closed, awnings and steps left out)" )
 				              .arg( envelopeCount );
 			}
+			if ( wallSteps )
+			{
+				report << QStringLiteral( "  Wall steps:      %1 step%2 in the walls (%5 cm or more, along 2 m or more: a wing set back, a bay, a "
+				                          "recessed entrance) put into %3 outline%4, each part of the wall at its own distance. Ask with "
+				                          "\"wall_steps\": false for straight walls, or a size in metres (0.4 for smaller steps)" )
+				              .arg( wallSteps ).arg( wallSteps == 1 ? "" : "s" ).arg( wallStepBuildings ).arg( wallStepBuildings == 1 ? "" : "s" )
+				              .arg( std::round( 100.0 * wallStepSize ) );
+			}
 			if ( snappedBuildings )
 			{
 				report << QStringLiteral( "  Fitted to walls: %1 building%2 (%7): %3 edge%4 moved onto the outer face of the facade%5 "
@@ -19042,6 +19155,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                          "where they meet. Ask with \"fit_roof_edges\": false for the grid's outline" )
 				              .arg( edgeBuildings ).arg( edgeBuildings == 1 ? "" : "s" ).arg( csLocal / scale, 0, 'f', 2 )
 				              .arg( edgeSides ).arg( edgeSides == 1 ? "" : "s" ).arg( edgeSides ? edgeMoveSum / edgeSides : 0.0, 0, 'f', 2 );
+			}
+			if ( cornersRestored )
+			{
+				report << QStringLiteral( "  Corners:         %1 corner%2 the grid had cut off at 45 degrees made square again on %3 building%4 (the "
+				                          "building's cells fill the corner). Ask with \"restore_corners\": false to keep them cut" )
+				              .arg( cornersRestored ).arg( cornersRestored == 1 ? "" : "s" ).arg( cornerBuildings ).arg( cornerBuildings == 1 ? "" : "s" );
 			}
 			if ( wantWindows )
 			{

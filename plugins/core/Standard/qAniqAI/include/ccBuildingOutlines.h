@@ -415,6 +415,29 @@ namespace BuildingOutlines
 	double UnseenInsides( const std::vector<unsigned char>& seen, const std::vector<float>& top, const std::vector<float>& low,
 	                      int cols, int rows, double cell, double unit, double minArea, double tallHeight,
 	                      double* tallArea = nullptr, size_t* regions = nullptr );
+
+	//! Steps in a wall that the squared outline runs straight across (a wing set back, a bay standing out, a recessed
+	//! entrance): every half metre along each edge the wall's outer face among 'points' (x, y in grid units, cut to a
+	//! height band by the caller) within 'reach' metres either side, split into straight runs of at least 'minRun'
+	//! metres that stand at least 'minStep' metres apart; each run becomes a piece of the outline at its own distance,
+	//! with a square step between (where the side of the step was scanned, or else where one run's points give way to
+	//! the next). Corners move along their other edge. Edges whose wall was not seen along enough of it are left
+	//! alone, and so is a step that would make the outline cross itself. The ring may run either way round; returns
+	//! how many steps were put in.
+	size_t AddWallSteps( Ring& ring, const std::vector<Point>& points, double unit, double minStep = 0.4, double minRun = 1.5,
+	                     double reach = 2.0 );
+
+	//! Puts back the corners a squared outline cut off: a short edge ('maxLength' grid units at most) at about 45 degrees
+	//! between two edges square to each other is a chamfer; where the cells of 'label' in 'labels' (a grid of 'cols' x
+	//! 'rows' cells of 'cell' from originX / originY) fill at least 'minCover' of the triangle it cuts off (an outer corner) -
+	//! or leave at least that share of it empty (an inner corner) - the two edges are run on to meet. Returns how many.
+	size_t RestoreCorners( Ring& ring, const std::vector<int>& labels, int cols, int rows, int label, double originX, double originY,
+	                       double cell, double maxLength, double minCover = 0.5 );
+
+	//! The same, told by the walls as scanned ('points': x, y in grid units, cut to a height band by the caller): a cut
+	//! corner is squared where the wall's points run on along both sides into the corner (twice as densely as along
+	//! the cut, 20 points at least), and left cut where they follow the cut (a splayed street corner) or were not seen.
+	size_t RestoreCorners( Ring& ring, const std::vector<Point>& points, double unit, double maxLength );
 }
 
 #endif

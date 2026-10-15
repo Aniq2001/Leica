@@ -11,8 +11,10 @@ d = ImageDraw.Draw(im)
 title = ImageFont.truetype(r"C:\Windows\Fonts\seguisb.ttf", 34)
 body = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 23)
 bold = ImageFont.truetype(r"C:\Windows\Fonts\seguisb.ttf", 23)
-d.rectangle([0, 0, W, 6], fill=(200, 16, 46))
+# a short Leica-red line under the title (not a bar along the edge: in a video that looks like the red glow
+# round the screen while the computer is being controlled)
 d.text((48, 30), cfg["title"], font=title, fill=(255, 255, 255))
+d.rectangle([48, 82, 168, 85], fill=(200, 16, 46))
 y = 100
 for line in cfg["lines"]:
     head, _, rest = line.partition(":")

@@ -23,7 +23,11 @@ fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 w0, h0 = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 end = float(end) if end is not None else n / fps
-height = int(round(h0 * width / w0 / 2)) * 2
+# trim the edges of every frame: the red glow round the screen while the computer is being controlled
+# ("crop": [left, top, right, bottom] pixels to cut off; about 46, 42, 46, 10 for that glow)
+cl, ct, cr, cb = (int(v) for v in cfg.get("crop", [0, 0, 0, 0]))
+w0c, h0c = w0 - cl - cr, h0 - ct - cb
+height = int(round(h0c * width / w0c / 2)) * 2
 
 font_path = next((p for p in (r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf")
                   if os.path.exists(p)), None)
@@ -85,11 +89,15 @@ while f < end * fps:
         f += 1
         continue
     # a close-up: [t0, t1, x0, y0, x1, y1] in the input's pixels (same shape as the frame, or it is stretched)
+    zoomed = False
     for z in cfg.get("zoom", []):
         if z[0] <= t < z[1]:
             x0, y0, x1, y1 = (int(v) for v in z[2:6])
             frame = frame[y0:y1, x0:x1]
+            zoomed = True
             break
+    if not zoomed and (cl or ct or cr or cb):
+        frame = frame[ct:h0 - cb, cl:w0 - cr]
     frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA if frame.shape[1] >= width else cv2.INTER_CUBIC)
     for t0, t1, rgb, alpha in strips:
         if t0 <= t < t1:
