@@ -402,8 +402,11 @@ static const char* SYSTEM_PROMPT =
     "   See inside: the points between from (0.3) and to (2.5) metres above the ground are kept - the roofs and the "
     "ground cut off - coloured black and drawn from straight above on white as a picture (PNG, or save_as \"jpg\"; "
     "zoom 1 to 10, 5 by default, sets its size) with a world file, saved in Documents\\Leica Cloud Mapper\\Pictures "
-    "and opened; the cut is added to the tree and shown from the top. Use it for see inside, look through the "
-    "building, the interior from above, cut off the roof and the ground, render the inside to a picture.\n"
+    "and opened; the cut is added to the tree and shown from the top. level N (1 = the lowest floor) measures from "
+    "that floor of the building instead of the ground and stops below the next floor up, so each storey of a "
+    "building scanned inside gets its own picture (the ground floor is level 1, the first floor level 2). Use it "
+    "for see inside, look through the building, the interior from above, cut off the roof and the ground, render "
+    "the inside to a picture, see one floor of the building from above.\n"
     "{\"operation\": \"fly_around\"}\n"
     "   Fly-around video: the camera goes once round what is selected (or everything shown) through viewpoints "
     "(viewpoints, 4) added to the tree as Viewport #1..., seconds (12), fps (25), elevation (35 degrees); saved as an "
@@ -896,6 +899,8 @@ keep a 10 cm slice at 1.2 m => {"operation": "slice", "mode": "keep_slice", "hei
 see inside the building => {"operation": "see_inside"}
 cut off the roof and the ground and save a picture => {"operation": "see_inside"}
 see inside from 1 to 3 m zoom 8 => {"operation": "see_inside", "from": 1, "to": 3, "zoom": 8}
+see inside level 2 => {"operation": "see_inside", "level": 2}
+show me the inside of the ground floor => {"operation": "see_inside", "level": 1}
 make a fly-around video => {"operation": "fly_around"}
 make a 20 second video going round the scan => {"operation": "fly_around", "seconds": 20}
 floor plan => {"operation": "floor_plan", "levels": "all"}
@@ -2487,10 +2492,25 @@ static QJsonObject localSeeInsideAction( const QString& prompt )
 	const bool cutRoof = rx( "\\b(cut|remove|take (?:off|away)|crop|without|buang)\\b.*\\b(roofs?|bumbung|ceiling)\\b" ).hasMatch()
 	                     && rx( "\\b(ground|floor|tanah)\\b" ).hasMatch();
 	if ( !inside && !cutRoof ) return QJsonObject();
-	if ( rx( "\\b(outlines?|footprints?|levels?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b" ).hasMatch() ) return QJsonObject();
+	// one floor of the building: "level 2", "floor 3", "tingkat 2", "ground floor"; the "first floor" is the one above
+	// the ground floor, as in Malaysia and Britain
+	static const QStringList ordinals{ "first", "second", "third", "fourth", "fifth", "sixth" };
+	auto ordinal = []( const QString& word ) { return word.at( 0 ).isDigit() ? word.left( 1 ).toInt() : ordinals.indexOf( word.toLower() ) + 1; };
+	int level = 0;
+	QRegularExpressionMatch m = rx( "\\b(?:level|floor|storey|story|tingkat|aras)\\s*(?:no\\.?|number)?\\s*(\\d{1,2})\\b" );
+	if ( m.hasMatch() ) level = m.captured( 1 ).toInt();
+	else if ( rx( "\\b(ground|bottom|lowest) (?:floor|level|storey)\\b|\\btingkat bawah\\b" ).hasMatch() ) level = 1;
+	else if ( ( m = rx( "\\b(first|second|third|fourth|fifth|sixth|1st|2nd|3rd|4th|5th|6th) (?:floor|storey|story)\\b" ) ).hasMatch() )
+		level = ordinal( m.captured( 1 ) ) + 1;
+	else if ( ( m = rx( "\\b(first|second|third|fourth|fifth|sixth|1st|2nd|3rd|4th|5th|6th) level\\b" ) ).hasMatch() )
+		level = ordinal( m.captured( 1 ) );
+	// (with a level asked for, "level" is not the levels job's word)
+	if ( rx( level > 0 ? "\\b(outlines?|footprints?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b"
+	                   : "\\b(outlines?|footprints?|levels?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b" ).hasMatch() ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "see_inside";
-	QRegularExpressionMatch m = rx( "\\bfrom\\s*(\\d+(?:\\.\\d+)?)\\s*(?:m\\s*)?to\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b" );
+	if ( level > 0 ) action["level"] = level;
+	m = rx( "\\bfrom\\s*(\\d+(?:\\.\\d+)?)\\s*(?:m\\s*)?to\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b" );
 	if ( m.hasMatch() ) { action["from"] = m.captured( 1 ).toDouble(); action["to"] = m.captured( 2 ).toDouble(); }
 	m = rx( "\\bzoom\\s*(?:of|=|x)?\\s*(\\d+(?:\\.\\d+)?)" );
 	if ( m.hasMatch() ) action["zoom"] = m.captured( 1 ).toDouble();
@@ -32549,22 +32569,56 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 	double to   = action.value( "to" ).toDouble( 2.5 );
 	if ( to < from ) std::swap( from, to );
 	if ( to - from < 0.1 ) to = from + 0.1;
+	const int level = action.value( "level" ).toInt( 0 ); // 0: from the ground; 1, 2...: from that floor of the building
 	StepProgress progress( this, QStringLiteral( "See inside" ) );
 
-	// ---- the ground under every point (the file's ground class, otherwise the cloth) ----
-	progress.step( QStringLiteral( "Finding the ground..." ) );
+	// ---- what the heights are measured from: one floor of the building ("see inside level 2") ----
+	double floorZ = 0.0, ceilingZ = std::numeric_limits<double>::max(); // local Z
+	QString source;
 	DtmGrid dtm;
-	QString source, groundError;
-	double groundShare = 1.0;
-	const ccBBox box = cloud->getOwnBB();
-	const double extent = std::max( box.maxCorner().x - box.minCorner().x, box.maxCorner().y - box.minCorner().y ) / scale;
-	const double cell = extent > 2000.0 ? 2.0 : 1.0;
-	if ( !groundGridFor( cloud, GroundFrom::Auto, 1.0, 2, 0.5, cell, std::max( 2.0, 4.0 * cell ), true, true, m_app, dtm, source, groundShare, groundError ) )
+	if ( level > 0 )
 	{
-		progress.close();
-		error = groundError;
-		return false;
+		progress.step( QStringLiteral( "Finding the floors..." ) );
+		std::vector<unsigned> all( cloud->size() );
+		for ( unsigned i = 0; i < cloud->size(); ++i ) all[i] = i;
+		const LevelSplit split = findLevelFloors( cloud, all, scale, 3.3, 2.2 );
+		if ( split.floors.empty() || static_cast<size_t>( level ) > split.floors.size() )
+		{
+			progress.close();
+			error = split.floors.empty() ? QStringLiteral( "No floors were found in this scan - ask without a level (\"see inside the building\")." )
+			                             : QStringLiteral( "This building has %1 level%2 - ask for level 1 to %1." ).arg( split.floors.size() ).arg( split.floors.size() == 1 ? "" : "s" );
+			return false;
+		}
+		floorZ = split.floors[static_cast<size_t>( level ) - 1];
+		// not into the next floor up (its slab would cover the room seen from above)
+		if ( static_cast<size_t>( level ) < split.floors.size() ) ceilingZ = split.floors[static_cast<size_t>( level )] - 0.3 * scale;
+		else if ( split.roof ) ceilingZ = split.roofZ - 0.3 * scale;
+		source = QStringLiteral( "level %1 of %2, its floor at %3 m%4" )
+		             .arg( level ).arg( split.floors.size() ).arg( cloud->toGlobal3d( CCVector3d( 0, 0, floorZ ) ).z, 0, 'f', 2 )
+		             .arg( split.estimated ? QStringLiteral( " (estimated: no floors seen inside)" ) : QString() );
 	}
+	else
+	{
+		// ---- the ground under every point (the file's ground class, otherwise the cloth) ----
+		progress.step( QStringLiteral( "Finding the ground..." ) );
+		QString groundError;
+		double groundShare = 1.0;
+		const ccBBox box = cloud->getOwnBB();
+		const double extent = std::max( box.maxCorner().x - box.minCorner().x, box.maxCorner().y - box.minCorner().y ) / scale;
+		const double cell = extent > 2000.0 ? 2.0 : 1.0;
+		if ( !groundGridFor( cloud, GroundFrom::Auto, 1.0, 2, 0.5, cell, std::max( 2.0, 4.0 * cell ), true, true, m_app, dtm, source, groundShare, groundError ) )
+		{
+			progress.close();
+			error = groundError;
+			return false;
+		}
+	}
+	// a point's height above the floor or the ground (m), NaN where there is none
+	auto heightOf = [&]( const CCVector3* P ) -> double
+	{
+		if ( level > 0 ) return P->z > ceilingZ ? std::numeric_limits<double>::quiet_NaN() : ( P->z - floorZ ) / scale;
+		return aboveGround( dtm, P ) / scale;
+	};
 
 	// ---- the points between 'from' and 'to' above it ----
 	progress.step( QStringLiteral( "Cutting off the roofs and the ground..." ) );
@@ -32574,7 +32628,7 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 	for ( unsigned i = 0; i < cloud->size(); ++i )
 	{
 		const CCVector3* P = cloud->getPoint( i );
-		const double h = aboveGround( dtm, P ) / scale;
+		const double h = heightOf( P );
 		if ( !std::isfinite( h ) || h < from || h > to ) continue;
 		if ( !kept.addPointIndex( i ) ) { progress.close(); error = "Not enough memory."; return false; }
 		const CCVector3d G = cloud->toGlobal3d( *P );
@@ -32586,7 +32640,8 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 	if ( kept.size() < 100 )
 	{
 		progress.close();
-		error = QStringLiteral( "Almost nothing stands %1 to %2 m above the ground here - try other heights (\"from 0.5 to 3 m\")." ).arg( from ).arg( to );
+		error = QStringLiteral( "Almost nothing stands %1 to %2 m above %3 here - try other heights (\"from 0.5 to 3 m\")." )
+		            .arg( from ).arg( to ).arg( level > 0 ? QStringLiteral( "the floor of level %1" ).arg( level ) : QStringLiteral( "the ground" ) );
 		return false;
 	}
 
@@ -32615,7 +32670,8 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 		QDir().mkpath( folder );
 		QString name = cloud->getName();
 		name.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
-		const QString path = QStringLiteral( "%1/%2 - inside %3.%4" ).arg( folder, name, QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" ), jpg ? "jpg" : "png" );
+		const QString what = level > 0 ? QStringLiteral( "level %1" ).arg( level ) : QStringLiteral( "inside" );
+		const QString path = QStringLiteral( "%1/%2 - %3 %4.%5" ).arg( folder, name, what, QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" ), jpg ? "jpg" : "png" );
 		if ( picture.save( path, nullptr, jpg ? 92 : -1 ) )
 		{
 			saved = QDir::toNativeSeparators( path );
@@ -32634,7 +32690,8 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 	progress.close();
 	if ( insideCloud )
 	{
-		insideCloud->setName( QStringLiteral( "%1 - inside (%2 to %3 m above the ground)" ).arg( cloud->getName() ).arg( from ).arg( to ) );
+		insideCloud->setName( level > 0 ? QStringLiteral( "%1 - level %2 (%3 to %4 m above its floor)" ).arg( cloud->getName() ).arg( level ).arg( from ).arg( to )
+		                                : QStringLiteral( "%1 - inside (%2 to %3 m above the ground)" ).arg( cloud->getName() ).arg( from ).arg( to ) );
 		if ( insideCloud->resizeTheRGBTable( false ) )
 		{
 			for ( unsigned i = 0; i < insideCloud->size(); ++i ) insideCloud->setPointColor( i, ccColor::Rgb( 0, 0, 0 ) );
@@ -32672,17 +32729,23 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 	}
 
 	QStringList report;
-	report << QStringLiteral( "Inside view of \"%1\": the roofs and the ground cut off - %2 of %3 points kept, those %4 to %5 m above the ground "
-	                          "(ground from %6), coloured black." )
-	              .arg( cloud->getName(), english.toString( kept.size() ), english.toString( cloud->size() ) ).arg( from ).arg( to ).arg( source );
+	if ( level > 0 )
+		report << QStringLiteral( "Level %1 of \"%2\" seen from above: the floors above and below cut off - %3 of %4 points kept, those %5 to %6 m above "
+		                          "its floor (%7), coloured black." )
+		              .arg( level ).arg( cloud->getName(), english.toString( kept.size() ), english.toString( cloud->size() ) ).arg( from ).arg( to ).arg( source );
+	else
+		report << QStringLiteral( "Inside view of \"%1\": the roofs and the ground cut off - %2 of %3 points kept, those %4 to %5 m above the ground "
+		                          "(ground from %6), coloured black." )
+		              .arg( cloud->getName(), english.toString( kept.size() ), english.toString( cloud->size() ) ).arg( from ).arg( to ).arg( source );
 	if ( !saved.isEmpty() )
 		report << QStringLiteral( "Picture from above, black on white, %1 x %2 pixels at %3 cm a pixel (zoom %4): %5 - with a world file beside it, so CAD or "
 		                          "GIS puts it in place." )
 		              .arg( width ).arg( height ).arg( 100.0 * pixel, 0, 'f', 1 ).arg( zoom ).arg( saved );
 	else
 		report << QStringLiteral( "The picture could not be saved." );
-	report << QStringLiteral( "In the tree: \"%1 - inside ...\" (the original is hidden). Other heights: \"see inside from 1 to 3 m\"; a sharper picture: "
-	                          "\"see inside zoom 8\"." ).arg( cloud->getName() );
+	report << QStringLiteral( "In the tree: \"%1 - %2 ...\" (the original is hidden). Other heights: \"see inside from 1 to 3 m\"; a sharper picture: "
+	                          "\"see inside zoom 8\"; one floor at a time: \"see inside level 2\"." )
+	              .arg( cloud->getName(), level > 0 ? QStringLiteral( "level %1" ).arg( level ) : QStringLiteral( "inside" ) );
 	showReport( report.join( "\n" ) );
 	return true;
 }
