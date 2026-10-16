@@ -46,6 +46,23 @@ switch ($What) {
 		}
 		"panel closed: $found " + (Get-Date -Format "HH:mm:ss")
 	}
+	"ask" {
+		# types the request into the AI panel and presses Send, without the mouse or keyboard (the user may be using them)
+		$p = Get-Process LeicaCloudMapper; $panel = $null
+		foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)))) {
+			$cands = @($w) + @($w.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window))))
+			foreach ($d in $cands) { if ($d.Current.Name -eq 'Gemini AI Assistant') { $panel = $d } }
+			if (-not $panel) { $btn = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Gemini AI Assistant'))); if ($btn) { Invoke $btn; Start-Sleep -Seconds 2 } }
+		}
+		if (-not $panel) { foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)))) { $cands = @($w) + @($w.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)))); foreach ($d in $cands) { if ($d.Current.Name -eq 'Gemini AI Assistant') { $panel = $d } } } }
+		if (-not $panel) { "no AI panel"; exit 1 }
+		$edit = $panel.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
+		$edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($args[0])
+		Start-Sleep -Milliseconds 800
+		$send = $panel.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Send')))
+		Invoke $send
+		"asked: " + $args[0] + " " + (Get-Date -Format "HH:mm:ss")
+	}
 	"restore" {
 		Get-Process | Where-Object { $_.ProcessName -match '^claude$' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { [RecW]::ShowWindow($_.MainWindowHandle, 9) | Out-Null; "restored Claude" }
 	}

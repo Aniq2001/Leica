@@ -14,6 +14,7 @@ if( PLUGIN_STANDARD_QANIQAI )
 			${CMAKE_CURRENT_LIST_DIR}/include/ccModelTools.h
 			${CMAKE_CURRENT_LIST_DIR}/include/ccSurveyTools.h
 			${CMAKE_CURRENT_LIST_DIR}/include/ccRasterIO.h
+			${CMAKE_CURRENT_LIST_DIR}/include/ccMediaTools.h
 			${CMAKE_CURRENT_LIST_DIR}/src/qAniqAI.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccAniqAIDlg.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccBuildingOutlines.cpp
@@ -21,6 +22,7 @@ if( PLUGIN_STANDARD_QANIQAI )
 			${CMAKE_CURRENT_LIST_DIR}/src/ccModelTools.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccSurveyTools.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccRasterIO.cpp
+			${CMAKE_CURRENT_LIST_DIR}/src/ccMediaTools.cpp
 	)
 
 	target_include_directories( ${PROJECT_NAME}
@@ -65,4 +67,9 @@ if( PLUGIN_STANDARD_QANIQAI )
 	if( QANIQAI_HARNESS )
 		include( ${CMAKE_CURRENT_LIST_DIR}/docs/dev/harness/harness.cmake )
 	endif()
+endif()
+
+# pictures and videos of a scan (ccMediaTools): MP4 through Windows' Media Foundation
+if( WIN32 AND TARGET QANIQAI_PLUGIN )
+	target_link_libraries( QANIQAI_PLUGIN mfplat mfreadwrite mfuuid )
 endif()

@@ -27,12 +27,14 @@ if( PLUGIN_STANDARD_QDSMTODTM )
 			${AI_DIR}/include/ccModelTools.h
 			${AI_DIR}/include/ccSurveyTools.h
 			${AI_DIR}/include/ccRasterIO.h
+			${AI_DIR}/include/ccMediaTools.h
 			${AI_DIR}/src/ccAniqAIDlg.cpp
 			${AI_DIR}/src/ccBuildingOutlines.cpp
 			${AI_DIR}/src/ccTerrainTools.cpp
 			${AI_DIR}/src/ccModelTools.cpp
 			${AI_DIR}/src/ccSurveyTools.cpp
 			${AI_DIR}/src/ccRasterIO.cpp
+			${AI_DIR}/src/ccMediaTools.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE
@@ -61,4 +63,9 @@ endif()
 # it compiles the assistant's ccAniqAIDlg.cpp too, which needs /bigobj with MSVC (error C1128)
 if( MSVC AND TARGET QDSMTODTM_PLUGIN )
 	target_compile_options( QDSMTODTM_PLUGIN PRIVATE /bigobj )
+endif()
+
+# pictures and videos of a scan (ccMediaTools): MP4 through Windows' Media Foundation
+if( WIN32 AND TARGET QDSMTODTM_PLUGIN )
+	target_link_libraries( QDSMTODTM_PLUGIN mfplat mfreadwrite mfuuid )
 endif()

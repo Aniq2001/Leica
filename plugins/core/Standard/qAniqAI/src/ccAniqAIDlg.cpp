@@ -10,6 +10,7 @@
 #include "ccSurveyTools.h"
 #include "ccTerrainTools.h"
 #include "ccRasterIO.h"
+#include "ccMediaTools.h"
 
 //Qt
 #include <QColor>
@@ -78,6 +79,8 @@
 #include <QPainter>
 #include <QPdfWriter>
 #include <QUrl>
+#include <QDesktopServices>
+#include <cc2DViewportObject.h>
 #include <QUuid>
 #include <QThread>
 #include <QVBoxLayout>
@@ -395,6 +398,17 @@ static const char* SYSTEM_PROMPT =
     "the scans is taken out first), save_as \"csv\" (the list), \"dxf\" (the outlines, a layer per kind) or "
     "both. Use it for what changed, compare two scans, change detection, before and after, new buildings since "
     "the last survey, progress monitoring. For cut and fill volume only, use volume two_clouds.\n"
+    "{\"operation\": \"see_inside\"}\n"
+    "   See inside: the points between from (0.3) and to (2.5) metres above the ground are kept - the roofs and the "
+    "ground cut off - coloured black and drawn from straight above on white as a picture (PNG, or save_as \"jpg\"; "
+    "zoom 1 to 10, 5 by default, sets its size) with a world file, saved in Documents\\Leica Cloud Mapper\\Pictures "
+    "and opened; the cut is added to the tree and shown from the top. Use it for see inside, look through the "
+    "building, the interior from above, cut off the roof and the ground, render the inside to a picture.\n"
+    "{\"operation\": \"fly_around\"}\n"
+    "   Fly-around video: the camera goes once round what is selected (or everything shown) through viewpoints "
+    "(viewpoints, 4) added to the tree as Viewport #1..., seconds (12), fps (25), elevation (35 degrees); saved as an "
+    "MP4 in Documents\\Leica Cloud Mapper\\Videos and opened. Use it for a fly-around, an animation, a video going "
+    "round the scan, an orbit or turntable video.\n"
     "{\"operation\": \"floor_plan\", \"levels\": \"all\"}\n"
     "   Floor plan of an indoor scan (laser scanner or SLAM inside a building): finds each floor by its height, "
     "cuts a 20 cm slice 1.2 m above it and draws the walls as straight lines, with doors (gaps open to the floor) "
@@ -879,6 +893,11 @@ volume against base level 10 => {"operation": "volume", "mode": "plane", "base_l
 volume between the two clouds, reference Before => {"operation": "volume", "mode": "two_clouds", "reference": "Before", "cell_size": 0.5}
 remove everything above 2.5 m => {"operation": "slice", "mode": "remove_above", "height": 2.5, "relative": true}
 keep a 10 cm slice at 1.2 m => {"operation": "slice", "mode": "keep_slice", "height": 1.2, "relative": true, "thickness": 0.1}
+see inside the building => {"operation": "see_inside"}
+cut off the roof and the ground and save a picture => {"operation": "see_inside"}
+see inside from 1 to 3 m zoom 8 => {"operation": "see_inside", "from": 1, "to": 3, "zoom": 8}
+make a fly-around video => {"operation": "fly_around"}
+make a 20 second video going round the scan => {"operation": "fly_around", "seconds": 20}
 floor plan => {"operation": "floor_plan", "levels": "all"}
 make a floor plan of this scan => {"operation": "floor_plan", "levels": "all"}
 floor plan save as dxf => {"operation": "floor_plan", "levels": "all", "save_as": "dxf"}
@@ -2454,6 +2473,50 @@ static QJsonObject localGroundVegetationViewAction( const QString& prompt )
 	action["operation"] = "ground_vegetation_view";
 	action["show"] = show;
 	if ( rx( "\\b(zoom|fit)\\b" ).hasMatch() ) action["zoom"] = true;
+	return action;
+}
+
+//! Recognises "see inside the building", "show the inside from above", "cut off the roof and the ground", "lihat dalam
+//! bangunan": the inside picture (the CloudMapper "automation" tutorial: roof and ground cut, the points black, rendered)
+static QJsonObject localSeeInsideAction( const QString& prompt )
+{
+	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
+	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	const bool inside = rx( "\\b(see|look|view|show|picture|image|render|plan)\\b.*\\b(inside|interior|in ?side)\\b|\\b(inside|interior)\\b.*\\b(picture|image|view|render|plan|from above|top)\\b"
+	                        "|\\b(see|look) through\\b|\\blihat (?:dalam|ke dalam)\\b|\\bdalam bangunan\\b" ).hasMatch();
+	const bool cutRoof = rx( "\\b(cut|remove|take (?:off|away)|crop|without|buang)\\b.*\\b(roofs?|bumbung|ceiling)\\b" ).hasMatch()
+	                     && rx( "\\b(ground|floor|tanah)\\b" ).hasMatch();
+	if ( !inside && !cutRoof ) return QJsonObject();
+	if ( rx( "\\b(outlines?|footprints?|levels?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b" ).hasMatch() ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "see_inside";
+	QRegularExpressionMatch m = rx( "\\bfrom\\s*(\\d+(?:\\.\\d+)?)\\s*(?:m\\s*)?to\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b" );
+	if ( m.hasMatch() ) { action["from"] = m.captured( 1 ).toDouble(); action["to"] = m.captured( 2 ).toDouble(); }
+	m = rx( "\\bzoom\\s*(?:of|=|x)?\\s*(\\d+(?:\\.\\d+)?)" );
+	if ( m.hasMatch() ) action["zoom"] = m.captured( 1 ).toDouble();
+	if ( rx( "\\b(jpe?g)\\b" ).hasMatch() ) action["save_as"] = "jpg";
+	return action;
+}
+
+//! Recognises "make a fly-around video", "video going round the scan", "animate the scan", "orbit video", "buat video
+//! keliling": the camera going round the scan, saved as an MP4
+static QJsonObject localFlyAroundAction( const QString& prompt )
+{
+	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
+	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	const bool fly = rx( "\\bfly[- ]?(?:around|round|over|through|by)\\b|\\borbit(?:ing)?\\b|\\bturntable\\b|\\banimat(?:e|ion|ed)\\b"
+	                     "|\\b(video|movie|clip)\\b.*\\b(around|round|keliling|spin|rotat\\w*)\\b|\\b(around|round|spin|rotat\\w*)\\b.*\\b(video|movie|clip)\\b"
+	                     "|\\bvideo keliling\\b" ).hasMatch();
+	if ( !fly ) return QJsonObject();
+	if ( rx( "\\b(record|screen ?record|tutorial|youtube)\\b" ).hasMatch() ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "fly_around";
+	QRegularExpressionMatch m = rx( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:s|sec|secs|second|seconds|saat)\\b" );
+	if ( m.hasMatch() ) action["seconds"] = m.captured( 1 ).toDouble();
+	m = rx( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:min|mins|minute|minutes|minit)\\b" );
+	if ( m.hasMatch() ) action["seconds"] = 60.0 * m.captured( 1 ).toDouble();
+	m = rx( "\\b(\\d+)\\s*(?:view ?points?|viewports?|views|sides)\\b" );
+	if ( m.hasMatch() ) action["viewpoints"] = m.captured( 1 ).toInt();
 	return action;
 }
 
@@ -5496,7 +5559,7 @@ static const QStringList s_madeFromSelection = {
     "footprints", "filter_by_value", "ground_filter", "classify", "classification", "set_class", "reclassify", "clean_noise", "noise",
     "filter_trees", "remove_trees", "trees", "rasterize", "raster", "grid", "terrain", "terrain_analysis", "hillshade", "slope",
     "floor_plan", "floor_plans", "floorplan", "compare", "compare_scans", "change_detection", "changes", "footprint_lines",
-    "footprint_by_colour", "footprint_by_color", "colour_footprint", "wall_lines" };
+    "footprint_by_colour", "footprint_by_color", "colour_footprint", "wall_lines", "see_inside" };
 
 //! The scan a cloud comes from: "LCM.from" on a result or a group above it. A cloud that is not a result is a scan
 //! itself and gets a lasting token of its own ("LCM.scan", saved with the project: the ids CloudCompare gives
@@ -5978,7 +6041,9 @@ void ccAniqAIDlg::onAsk()
 	{
 		QJsonObject local;
 		// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
-		local = localSectionsAction( request ); // before the slice ("section at 20 m") and the batch ("every 20 m")
+		local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
+		if ( local.isEmpty() ) local = localFlyAroundAction( request );
+		if ( local.isEmpty() ) local = localSectionsAction( request ); // before the slice ("section at 20 m") and the batch ("every 20 m")
 		if ( local.isEmpty() ) local = localSplitLevelsAction( request ); // before the floor plan and the batch ("every level")
 		if ( local.isEmpty() ) local = localGroundVegetationAction( request );
 		if ( local.isEmpty() && m_app && newestGroundVegetation( m_app->dbRootObject() ) ) local = localGroundVegetationViewAction( request );
@@ -7549,7 +7614,7 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		                                      "terrain", "terrain_analysis", "hillshade", "slope", "filter_trees", "remove_trees", "trees",
 		                                      "rasterize", "raster", "grid", "floor_plan", "floor_plans", "floorplan", "split_tiles", "tiles",
 		                                      "tile", "set_class", "reclassify", "footprint_lines", "footprint_by_colour", "footprint_by_color",
-		                                      "colour_footprint", "wall_lines" };
+		                                      "colour_footprint", "wall_lines", "see_inside" };
 		if ( onPoints.contains( op ) && !firstSelectedCloud() )
 		{
 			for ( ccHObject* e : resolvedSelection() )
@@ -7813,6 +7878,17 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "polylines_to_polygons" || op == "polyline_to_polygon" || op == "polygons_from_polylines" || op == "close_polylines" )
 	{
 		return opPolylinesToPolygons( action, error );
+	}
+	if ( op == "see_inside" || op == "inside_view" || op == "see_through" )
+	{
+		ccPointCloud* cloud = firstSelectedCloud();
+		if ( !cloud ) { error = "Select the point cloud first."; return false; }
+		try { return opSeeInside( cloud, action, error ); }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory - subsample the cloud first (\"subsample to 10 million points\")."; return false; }
+	}
+	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
+	{
+		return opFlyAround( action, error );
 	}
 	if ( op == "floor_plan" || op == "floor_plans" || op == "floorplan" )
 	{
@@ -32453,5 +32529,308 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 	            .arg( showPoints ? QStringLiteral( ", each in its own colour" ) : QStringLiteral( ", hidden - tick a level to see its points in colour" ) );
 	if ( !failed.isEmpty() ) head << QStringLiteral( "Not done: %1" ).arg( failed.mid( 0, 5 ).join( "; " ) );
 	showReport( head.join( "\n" ) );
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// See inside: the roof and the ground cut off, the points black, a picture from above (the CloudMapper tutorial's
+// "automation": a cross section through a building, the points coloured black, View > Render to file with a zoom)
+// ---------------------------------------------------------------------------
+bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, QString& error )
+{
+	if ( !cloud || cloud->size() < 1000 )
+	{
+		error = "Select the point cloud (a building or a whole scan) first.";
+		return false;
+	}
+	const QLocale english( QLocale::English );
+	const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0; // local units per metre
+	double from = action.value( "from" ).toDouble( 0.3 );
+	double to   = action.value( "to" ).toDouble( 2.5 );
+	if ( to < from ) std::swap( from, to );
+	if ( to - from < 0.1 ) to = from + 0.1;
+	StepProgress progress( this, QStringLiteral( "See inside" ) );
+
+	// ---- the ground under every point (the file's ground class, otherwise the cloth) ----
+	progress.step( QStringLiteral( "Finding the ground..." ) );
+	DtmGrid dtm;
+	QString source, groundError;
+	double groundShare = 1.0;
+	const ccBBox box = cloud->getOwnBB();
+	const double extent = std::max( box.maxCorner().x - box.minCorner().x, box.maxCorner().y - box.minCorner().y ) / scale;
+	const double cell = extent > 2000.0 ? 2.0 : 1.0;
+	if ( !groundGridFor( cloud, GroundFrom::Auto, 1.0, 2, 0.5, cell, std::max( 2.0, 4.0 * cell ), true, true, m_app, dtm, source, groundShare, groundError ) )
+	{
+		progress.close();
+		error = groundError;
+		return false;
+	}
+
+	// ---- the points between 'from' and 'to' above it ----
+	progress.step( QStringLiteral( "Cutting off the roofs and the ground..." ) );
+	CCCoreLib::ReferenceCloud kept( cloud );
+	std::vector<double> xy;
+	double x0 = std::numeric_limits<double>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+	for ( unsigned i = 0; i < cloud->size(); ++i )
+	{
+		const CCVector3* P = cloud->getPoint( i );
+		const double h = aboveGround( dtm, P ) / scale;
+		if ( !std::isfinite( h ) || h < from || h > to ) continue;
+		if ( !kept.addPointIndex( i ) ) { progress.close(); error = "Not enough memory."; return false; }
+		const CCVector3d G = cloud->toGlobal3d( *P );
+		xy.push_back( G.x );
+		xy.push_back( G.y );
+		x0 = std::min( x0, G.x ); x1 = std::max( x1, G.x );
+		y0 = std::min( y0, G.y ); y1 = std::max( y1, G.y );
+	}
+	if ( kept.size() < 100 )
+	{
+		progress.close();
+		error = QStringLiteral( "Almost nothing stands %1 to %2 m above the ground here - try other heights (\"from 0.5 to 3 m\")." ).arg( from ).arg( to );
+		return false;
+	}
+
+	// ---- the picture: the long side 1,600 pixels times the zoom (5 = the tutorial's), at least 1 cm a pixel ----
+	progress.step( QStringLiteral( "Drawing the picture..." ) );
+	const double zoom  = std::max( 1.0, std::min( 10.0, action.value( "zoom" ).toDouble( 5.0 ) ) );
+	const double unitsPerMetre = 1.0; // global coordinates are in the file's own units (metres)
+	double pixel = std::max( 0.01 * unitsPerMetre, std::max( x1 - x0, y1 - y0 ) / ( 1600.0 * zoom ) );
+	int width  = static_cast<int>( std::ceil( ( x1 - x0 ) / pixel ) ) + 1;
+	int height = static_cast<int>( std::ceil( ( y1 - y0 ) / pixel ) ) + 1;
+	if ( std::max( width, height ) > 16000 )
+	{
+		pixel *= std::max( width, height ) / 16000.0;
+		width  = static_cast<int>( std::ceil( ( x1 - x0 ) / pixel ) ) + 1;
+		height = static_cast<int>( std::ceil( ( y1 - y0 ) / pixel ) ) + 1;
+	}
+	const QImage picture = MediaTools::PlanPicture( xy, x0, y0, pixel, width, height );
+	std::vector<double>().swap( xy );
+	QString saved;
+	if ( !picture.isNull() )
+	{
+		const bool jpg = action.value( "save_as" ).toString().toLower().startsWith( "jp" );
+		const QString folder = m_batchOutputFolder.isEmpty()
+		                           ? QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Pictures"
+		                           : m_batchOutputFolder;
+		QDir().mkpath( folder );
+		QString name = cloud->getName();
+		name.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
+		const QString path = QStringLiteral( "%1/%2 - inside %3.%4" ).arg( folder, name, QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" ), jpg ? "jpg" : "png" );
+		if ( picture.save( path, nullptr, jpg ? 92 : -1 ) )
+		{
+			saved = QDir::toNativeSeparators( path );
+			// a world file beside it, so a CAD or GIS program puts the picture in its place
+			QFile world( path.left( path.lastIndexOf( '.' ) ) + ( jpg ? ".jgw" : ".pgw" ) );
+			if ( world.open( QIODevice::WriteOnly | QIODevice::Text ) )
+			{
+				world.write( QStringLiteral( "%1\n0\n0\n%2\n%3\n%4\n" ).arg( pixel, 0, 'f', 6 ).arg( -pixel, 0, 'f', 6 )
+				                 .arg( x0 + 0.5 * pixel, 0, 'f', 4 ).arg( y0 + ( height - 0.5 ) * pixel, 0, 'f', 4 ).toUtf8() );
+			}
+		}
+	}
+
+	// ---- the cut in the tree, black, seen from above on white ----
+	ccPointCloud* insideCloud = cloneShown( cloud, &kept );
+	progress.close();
+	if ( insideCloud )
+	{
+		insideCloud->setName( QStringLiteral( "%1 - inside (%2 to %3 m above the ground)" ).arg( cloud->getName() ).arg( from ).arg( to ) );
+		if ( insideCloud->resizeTheRGBTable( false ) )
+		{
+			for ( unsigned i = 0; i < insideCloud->size(); ++i ) insideCloud->setPointColor( i, ccColor::Rgb( 0, 0, 0 ) );
+			insideCloud->showColors( true );
+			insideCloud->showSF( false );
+		}
+		insideCloud->setPointSize( 1 );
+		if ( m_app )
+		{
+			m_app->addToDB( insideCloud );
+			cloud->setEnabled( false );
+			if ( m_batchOutputFolder.isEmpty() )
+			{
+				QJsonObject view;
+				view["view"]       = "top";
+				view["projection"] = "orthographic";
+				view["zoom"]       = "fit";
+				view["background"] = QJsonArray{ 255, 255, 255 };
+				QString displayError;
+				opDisplay( view, displayError );
+				m_app->setSelectedInDB( insideCloud, true );
+				m_app->refreshAll();
+			}
+		}
+		else
+		{
+			delete insideCloud;
+		}
+	}
+	// the picture opens in the computer's picture viewer, as in the tutorial (not from the test harness or a batch)
+	const bool harness = QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive );
+	if ( !saved.isEmpty() && m_batchOutputFolder.isEmpty() && !harness && action.value( "open" ).toBool( true ) )
+	{
+		QDesktopServices::openUrl( QUrl::fromLocalFile( saved ) );
+	}
+
+	QStringList report;
+	report << QStringLiteral( "Inside view of \"%1\": the roofs and the ground cut off - %2 of %3 points kept, those %4 to %5 m above the ground "
+	                          "(ground from %6), coloured black." )
+	              .arg( cloud->getName(), english.toString( kept.size() ), english.toString( cloud->size() ) ).arg( from ).arg( to ).arg( source );
+	if ( !saved.isEmpty() )
+		report << QStringLiteral( "Picture from above, black on white, %1 x %2 pixels at %3 cm a pixel (zoom %4): %5 - with a world file beside it, so CAD or "
+		                          "GIS puts it in place." )
+		              .arg( width ).arg( height ).arg( 100.0 * pixel, 0, 'f', 1 ).arg( zoom ).arg( saved );
+	else
+		report << QStringLiteral( "The picture could not be saved." );
+	report << QStringLiteral( "In the tree: \"%1 - inside ...\" (the original is hidden). Other heights: \"see inside from 1 to 3 m\"; a sharper picture: "
+	                          "\"see inside zoom 8\"." ).arg( cloud->getName() );
+	showReport( report.join( "\n" ) );
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Fly-around video: viewpoints round the scan (as "Viewport #1"... in the tree, like the CloudMapper animation tutorial)
+// and the camera going round through them, rendered frame by frame into an MP4
+// ---------------------------------------------------------------------------
+bool ccAniqAIDlg::opFlyAround( const QJsonObject& action, QString& error )
+{
+	ccGLWindowInterface* win = m_app ? m_app->getActiveGLWindow() : nullptr;
+	if ( !win )
+	{
+		error = "The fly-around video needs the 3D view - open the scan in Leica Cloud Mapper first.";
+		return false;
+	}
+	// what to go round: the selection, else everything shown
+	ccBBox box;
+	QString what;
+	for ( ccHObject* e : resolvedSelection() )
+	{
+		const ccBBox b = e->getDisplayBB_recursive( false, win );
+		if ( b.isValid() ) { box += b; if ( what.isEmpty() ) what = e->getName(); }
+	}
+	if ( !box.isValid() && m_app->dbRootObject() )
+	{
+		box = m_app->dbRootObject()->getDisplayBB_recursive( false, win );
+		what = QStringLiteral( "the scan" );
+	}
+	if ( !box.isValid() )
+	{
+		error = "Nothing is shown to go round - open or tick a scan first.";
+		return false;
+	}
+	const double seconds   = std::max( 3.0, std::min( 120.0, action.value( "seconds" ).toDouble( 12.0 ) ) );
+	const int    fps       = std::max( 10, std::min( 60, action.value( "fps" ).toInt( 25 ) ) );
+	const int    points    = std::max( 2, std::min( 12, action.value( "viewpoints" ).toInt( 4 ) ) );
+	const double elevation = std::max( 5.0, std::min( 85.0, action.value( "elevation" ).toDouble( 35.0 ) ) ) * M_PI / 180.0;
+	const int    frames    = static_cast<int>( std::lround( seconds * fps ) );
+
+	const ccViewportParameters before = win->getViewportParameters();
+	const ccGLWindowInterface::PivotVisibility pivotBefore = win->getPivotVisibility();
+	const CCVector3d centre = CCVector3d::fromArray( box.getCenter().u );
+	const double radius = 0.5 * box.getDiagNorm();
+	const double fov = std::max( 10.0, std::min( 60.0, static_cast<double>( before.fov_deg ) ) ) * M_PI / 180.0;
+	// the whole scan in the frame from every side (the view is wider than high: the height decides)
+	const double distance = 1.5 * radius / std::tan( 0.5 * fov );
+	auto place = [&]( double azimuth )
+	{
+		const CCVector3d dir( std::cos( elevation ) * std::cos( azimuth ), std::cos( elevation ) * std::sin( azimuth ), std::sin( elevation ) );
+		const CCVector3d forward = -dir;
+		const CCVector3d up( -std::sin( elevation ) * std::cos( azimuth ), -std::sin( elevation ) * std::sin( azimuth ), std::cos( elevation ) );
+		win->setCustomView( forward, up, false );
+		win->setPivotPoint( centre, false, false );
+		// (in the object-centred view the camera centre is given after the rotation round the pivot: the camera stands
+		// 'distance' back along the view axis from the pivot, whatever the direction it looks)
+		win->setCameraPos( centre + CCVector3d( 0.0, 0.0, distance ) );
+	};
+	win->setPerspectiveState( true, true );
+	win->setPivotVisibility( ccGLWindowInterface::PIVOT_HIDE );
+	// no selection box in the video: the selected entities are unselected while it is made, then selected again
+	std::vector<ccHObject*> wasSelected;
+	for ( ccHObject* e : m_app->getSelectedEntities() ) { if ( e->isSelected() ) { wasSelected.push_back( e ); e->setSelected( false ); } }
+	auto reselect = [&]() { for ( ccHObject* e : wasSelected ) e->setSelected( true ); };
+	const double start = -0.75 * M_PI; // from the south-west, as the iso view
+
+	// ---- the viewpoints, in the tree ----
+	ccHObject* group = new ccHObject( QStringLiteral( "%1 - fly-around viewpoints" ).arg( what ) );
+	for ( int k = 0; k < points; ++k )
+	{
+		place( start + 2.0 * M_PI * k / points );
+		cc2DViewportObject* vp = new cc2DViewportObject( QStringLiteral( "Viewport #%1" ).arg( k + 1 ) );
+		vp->setParameters( win->getViewportParameters() );
+		group->addChild( vp );
+	}
+
+	// ---- the frames ----
+	const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Videos";
+	QDir().mkpath( folder );
+	QString name = what;
+	name.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
+	const QString path = QStringLiteral( "%1/%2 - fly-around %3.mp4" ).arg( folder, name, QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" ) );
+	place( start );
+	QImage first = win->renderToImage( 1.0f, false, false, true );
+	if ( first.isNull() )
+	{
+		win->setViewportParameters( before );
+		win->setPivotVisibility( pivotBefore );
+		reselect();
+		delete group;
+		error = "The 3D view could not be drawn into a picture.";
+		return false;
+	}
+	// the view's shape, 1,280 pixels wide at least (rendered larger when the view is small)
+	const float zoom = std::max( 1.0f, std::min( 3.0f, 1280.0f / std::max( 1, first.width() ) ) );
+	if ( zoom > 1.0f ) first = win->renderToImage( zoom, false, false, true );
+	const int outW = std::min( 1920, first.width() ) & ~1;
+	const int outH = static_cast<int>( std::lround( static_cast<double>( outW ) * first.height() / std::max( 1, first.width() ) ) ) & ~1;
+	MediaTools::VideoWriter writer;
+	if ( !writer.open( path, outW, outH, fps, 6000000, error ) )
+	{
+		win->setViewportParameters( before );
+		win->setPivotVisibility( pivotBefore );
+		reselect();
+		delete group;
+		return false;
+	}
+	QProgressDialog progress( QStringLiteral( "Making the fly-around video..." ), QStringLiteral( "Cancel" ), 0, frames, this );
+	progress.setWindowTitle( QStringLiteral( "Fly-around video" ) );
+	progress.setWindowModality( Qt::WindowModal );
+	progress.setMinimumDuration( 0 );
+	bool cancelled = false;
+	for ( int f = 0; f < frames; ++f )
+	{
+		// once round, easing in and out at the ends so the start and the end are calm
+		const double t = static_cast<double>( f ) / std::max( 1, frames - 1 );
+		const double eased = t - std::sin( 2.0 * M_PI * t ) / ( 2.0 * M_PI ) * 0.25;
+		place( start + 2.0 * M_PI * eased );
+		const QImage frame = win->renderToImage( zoom, false, false, true );
+		if ( frame.isNull() || !writer.add( frame, error ) ) break;
+		progress.setValue( f + 1 );
+		QCoreApplication::processEvents();
+		if ( progress.wasCanceled() ) { cancelled = true; break; }
+	}
+	progress.close();
+	QString closeError;
+	writer.close( closeError );
+	win->setViewportParameters( before );
+	win->setPivotVisibility( pivotBefore );
+	reselect();
+	win->redraw();
+	if ( !error.isEmpty() || writer.frames() == 0 )
+	{
+		delete group;
+		if ( error.isEmpty() ) error = closeError.isEmpty() ? QStringLiteral( "No frame could be drawn." ) : closeError;
+		return false;
+	}
+	m_app->addToDB( group, false, true, false, false );
+	m_app->refreshAll();
+	const bool harness = QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive );
+	if ( !cancelled && !harness && action.value( "open" ).toBool( true ) ) QDesktopServices::openUrl( QUrl::fromLocalFile( path ) );
+	showReport( QStringLiteral( "Fly-around video of %1: %2 frames (%3 s at %4 frames a second), %5 x %6, once round from %7 degrees up%8 - saved as "
+	                            "%9 (MP4, H.264, with a silent sound track so it plays as a video on Telegram).\n"
+	                            "In the tree: \"%10\" with %11 viewpoints (Viewport #1...) - click one to see the scan from there. A longer or "
+	                            "shorter video: \"make a 20 second fly-around video\"." )
+	                .arg( what ).arg( writer.frames() ).arg( writer.frames() / static_cast<double>( fps ), 0, 'f', 1 ).arg( fps ).arg( outW ).arg( outH )
+	                .arg( std::lround( elevation * 180.0 / M_PI ) )
+	                .arg( cancelled ? QStringLiteral( " (stopped early)" ) : QString() )
+	                .arg( QDir::toNativeSeparators( path ), group->getName() ).arg( points ) );
 	return true;
 }

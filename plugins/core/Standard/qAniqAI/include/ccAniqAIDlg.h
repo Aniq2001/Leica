@@ -170,6 +170,10 @@ protected:
 	//! Floor plans of an indoor scan: the floors found by height, the walls of each from a cut at
 	//! 1.2 m, doors and windows in them, as lines (and a DXF)
 	bool opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! "see inside the building": the roof and the ground cut off, the rest black, a plan picture from above (PNG)
+	bool opSeeInside( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! "make a fly-around video": viewpoints round the scan and an MP4 of the camera going round
+	bool opFlyAround( const QJsonObject& action, QString& error );
 	bool opFootprintLines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	bool opFootprintColour( const QJsonObject& action, QString& error );
 	bool opFootprintPolygons( const QJsonObject& action, QString& error );

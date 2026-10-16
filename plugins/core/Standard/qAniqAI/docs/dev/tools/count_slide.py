@@ -29,10 +29,11 @@ body = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 19)
 mono = ImageFont.truetype(r"C:\Windows\Fonts\consola.ttf", 18)
 g.text((40, 24), f"Prompts today - {d.strftime('%A %d %B %Y')}", font=title, fill=(255, 255, 255))
 g.rectangle([40, 72, 160, 75], fill=(200, 16, 46))
-boxes = [(str(len(app)), "typed into Leica's AI panel"), (str(len(test)), "Leica AI test runs (no window)"), (claude, "typed to Claude (the developer AI)")]
+# (only the Leica AI's own counts: the user does not want the Claude count in the videos)
+boxes = [(str(len(app)), "typed into Leica's AI panel"), (str(len(test)), "Leica AI test runs (no window)")]
 for i, (n, label) in enumerate(boxes):
-    x = 40 + i * 410
-    g.rounded_rectangle([x, 96, x + 390, 196], radius=12, fill=(34, 37, 42))
+    x = 40 + i * 460
+    g.rounded_rectangle([x, 96, x + 440, 196], radius=12, fill=(34, 37, 42))
     g.text((x + 20, 104), n, font=big, fill=(255, 220, 120))
     g.text((x + 20 + g.textlength(n, font=big) + 16, 132), label, font=body, fill=(220, 224, 230))
 g.text((40, 222), "The prompts typed into Leica's AI panel today (logged automatically in AI prompts.csv):", font=head, fill=(255, 220, 120))
