@@ -92,6 +92,17 @@ than TSS, and "i dont want any GIF so I can send it in telegram".
   in `onAsk`; `docs/dev/tools/prompt_count.py` (double-click `Documents\Leica Cloud Mapper\Count my prompts.cmd`)
   shows per day the prompts typed to Claude Code and to the Leica AI.
 
+- **"See inside" and "fly-around"** (16 Oct; the user's CloudMapper tutorials "24 Automation" and "26 Creating
+  Animation 2", told not to name prompts after the video titles): `opSeeInside` (`see_inside`: ground by
+  `groundGridFor`, points 0.3-2.5 m up kept, black, `MediaTools::PlanPicture` - each point takes 70 % of a pixel's
+  white - PNG + world file in `Documents\Leica Cloud Mapper\Pictures`, opened; zoom 5 = long side 8,000 px) and
+  `opFlyAround` (`fly_around`: 4 `cc2DViewportObject` viewpoints in the tree, camera once round at 35 degrees,
+  `renderToImage` per frame, `MediaTools::VideoWriter` = Media Foundation H.264 + silent AAC, in
+  `Documents\Leica Cloud Mapper\Videos`, opened; selection unselected while rendering). In CloudCompare's
+  object-centred view the camera centre is given AFTER the rotation round the pivot: pivot + (0, 0, distance), not
+  pivot + direction x distance (the first try rendered only the background). Tested in Leica on kch_cbd.1 / kch_cbd_1.
+  `docs/dev/tools/rec.ps1 ask "<prompt>"` types into the AI panel by UI Automation without the mouse.
+
 ### Still to do after 89 (from the DSM-to-DTM test)
 1. **Files in feet** (Madison, Autzen): every report says "m"; a 1 ft cloth is 16-25 M particles (CSF did not finish in
    10 minutes); "object size 100 m" is 30 m (the Autzen stadium stayed in the filter's DTM). Read the LAS units (WKT /

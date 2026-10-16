@@ -37,13 +37,14 @@ for i, (n, label) in enumerate(boxes):
     g.text((x + 20, 104), n, font=big, fill=(255, 220, 120))
     g.text((x + 20 + g.textlength(n, font=big) + 16, 132), label, font=body, fill=(220, 224, 230))
 g.text((40, 222), "The prompts typed into Leica's AI panel today (logged automatically in AI prompts.csv):", font=head, fill=(255, 220, 120))
-y = 256
+y = 252
+step = 30 if len(rows) <= 11 else max(18, int(370 / max(1, len(rows))))
 for r in rows:
     where = "" if r["Where"] == "app" else "  (test)"
     cloud = r["Cloud"] if len(r["Cloud"]) < 46 else r["Cloud"][:43] + "..."
     g.text((56, y), f'{r["Time"][:5]}  "{r["Prompt"]}"', font=mono, fill=(230, 232, 236))
     g.text((600, y), f"{cloud}{where}", font=body, fill=(150, 155, 160))
-    y += 30
+    y += step
 g.text((40, H - 46), "Every prompt is saved with its time and file; \"Count my prompts.cmd\" gives the number per day for the report.",
        font=body, fill=(150, 220, 150))
 im.save(out)
