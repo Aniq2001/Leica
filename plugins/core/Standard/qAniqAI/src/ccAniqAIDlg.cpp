@@ -5892,6 +5892,25 @@ void ccAniqAIDlg::runPending()
 	}
 }
 
+//! Every request typed into the panel, one line each, for the daily report of prompts (the user's boss asks for the
+//! number of prompts a day): Documents\Leica Cloud Mapper\AI prompts.csv - date, time, where it was typed ("app", or
+//! "test" from the test harness), the cloud selected, the request. UTF-8 with a BOM so Excel reads it as it is.
+static void logPrompt( const QString& prompt, const QString& cloudName )
+{
+	const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper";
+	if ( !QDir().mkpath( folder ) ) return;
+	QFile file( folder + "/AI prompts.csv" );
+	const bool fresh = !file.exists() || file.size() == 0;
+	if ( !file.open( QIODevice::WriteOnly | QIODevice::Append ) ) return;
+	auto csv = []( QString v ) { v.replace( '\n', ' ' ).replace( '\r', ' ' ); return QStringLiteral( "\"%1\"" ).arg( v.replace( '"', QStringLiteral( "\"\"" ) ) ); };
+	QByteArray out;
+	if ( fresh ) out += QByteArray( "\xEF\xBB\xBF" ) + "Date,Time,Where,Cloud,Prompt\r\n";
+	const QDateTime now = QDateTime::currentDateTime();
+	const QString where = QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive ) ? QStringLiteral( "test" ) : QStringLiteral( "app" );
+	out += QStringLiteral( "%1,%2,%3,%4,%5\r\n" ).arg( now.toString( "yyyy-MM-dd" ), now.toString( "HH:mm:ss" ), where, csv( cloudName ), csv( prompt ) ).toUtf8();
+	file.write( out );
+}
+
 void ccAniqAIDlg::onAsk()
 {
 	const QString prompt = m_promptEdit->toPlainText().trimmed();
@@ -5901,6 +5920,10 @@ void ccAniqAIDlg::onAsk()
 	}
 	m_promptEdit->clear();
 	appendBlock( "You", "#4da3ff", prompt );
+	{
+		const ccPointCloud* selected = firstSelectedCloud();
+		logPrompt( prompt, selected ? selected->getName() : QString() );
+	}
 	m_nudged = false; // a new request: Gemini may be sent back once for its operation
 
 	// "undo" / "undo that" puts back what the last action changed - no AI call, works offline

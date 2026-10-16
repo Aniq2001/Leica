@@ -87,6 +87,11 @@ than TSS, and "i dont want any GIF so I can send it in telegram".
   height on the blue ground - no black, for a city). `ccAniqAIDlg.cpp` now needs `/bigobj` (MSVC C1128), set in both
   CMakeLists. Videos 10 (forest) and 11 (kch_cbd_2 buildings) in `Videos\Leica videos for Telegram`.
 
+- **Prompt log** (the boss wants the number of prompts a day in the daily report): every request sent from the AI panel
+  is appended to `Documents\Leica Cloud Mapper\AI prompts.csv` (date, time, app / test, cloud, prompt) by `logPrompt`
+  in `onAsk`; `docs/dev/tools/prompt_count.py` (double-click `Documents\Leica Cloud Mapper\Count my prompts.cmd`)
+  shows per day the prompts typed to Claude Code and to the Leica AI.
+
 ### Still to do after 89 (from the DSM-to-DTM test)
 1. **Files in feet** (Madison, Autzen): every report says "m"; a 1 ft cloth is 16-25 M particles (CSF did not finish in
    10 minutes); "object size 100 m" is 30 m (the Autzen stadium stayed in the filter's DTM). Read the LAS units (WKT /

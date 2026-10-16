@@ -1,4 +1,4 @@
-"""How many prompts the user typed to Claude Code each day - for the boss's daily report.
+"""How many prompts the user typed each day - to Claude Code, and into Leica Cloud Mapper's AI panel - for the boss's daily report.
 
 py -I prompt_count.py              the count per day (all days), and today's prompts listed
 py -I prompt_count.py 2026-10-15   that day's prompts listed
@@ -73,12 +73,32 @@ for path in files:
 per_day = {}
 for day, hm, text in prompts.values():
     per_day.setdefault(day, []).append((hm, text))
-lines = ["Prompts typed to Claude Code, per day", ""]
-for day in sorted(per_day):
+
+# the prompts typed into Leica Cloud Mapper's AI panel (the plugin logs each one since 16 Oct 2026): "app" typed in the
+# application, "test" sent through the test harness
+leica = {}
+leica_log = os.path.join(home, "Documents", "Leica Cloud Mapper", "AI prompts.csv")
+if os.path.exists(leica_log):
+    import csv
+    with open(leica_log, encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            day, where = row.get("Date", ""), row.get("Where", "app")
+            if day:
+                leica.setdefault(day, {"app": 0, "test": 0})
+                leica[day][where if where in ("app", "test") else "app"] += 1
+
+lines = ["Prompts per day", ""]
+for day in sorted(set(per_day) | set(leica)):
     d = dt.date.fromisoformat(day)
-    lines.append(f"{d.strftime('%a %d %b %Y')}: {len(per_day[day])} prompts")
+    claude = len(per_day.get(day, []))
+    l = leica.get(day)
+    ai = f"  |  Leica AI: {l['app']} in the app" + (f" + {l['test']} test" if l["test"] else "") if l else ""
+    lines.append(f"{d.strftime('%a %d %b %Y')}: Claude {claude}{ai}")
 lines.append("")
-lines.append(f"Total: {sum(len(v) for v in per_day.values())} prompts on {len(per_day)} days")
+lines.append(f"Total to Claude: {sum(len(v) for v in per_day.values())} prompts on {len(per_day)} days")
+if leica:
+    lines.append(f"Total to Leica AI: {sum(v['app'] for v in leica.values())} in the app, {sum(v['test'] for v in leica.values())} test "
+                 f"(logged since 16 Oct 2026 in {leica_log})")
 table = "\n".join(lines)
 
 want = sys.argv[1] if len(sys.argv) > 1 else dt.date.today().isoformat()
