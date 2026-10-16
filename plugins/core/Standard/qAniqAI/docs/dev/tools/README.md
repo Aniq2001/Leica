@@ -57,3 +57,7 @@ flat runs for the wall steps (`RT_WALLDBG=<dir>` as before).
 | `to_h264.ps1 <in.mp4> <out.mp4>` | Re-encodes to H.264 only (MediaTranscoder). |
 | `dtm_sheet.py out.png <dsm dump dir> <dtm dump dir>:<label> ...` | DTMs of several runs side by side (shaded relief) and a height profile across the scan with the DSM - how the filter's cut hill top was seen. |
 | `zoom_ref.py` | Close-ups of Sample-Layout's reference outlines against the AI's. |
+
+## Daily prompt count (the boss asked for it in the daily report, 16 Oct 2026)
+
+`prompt_count.py [YYYY-MM-DD]` counts the prompts the user typed to Claude Code per day (also those sent while Claude was busy, stored as queued messages; not tool results, image placeholders, slash commands, sub-agents or compaction summaries) from `%USERPROFILE%\.claude\projects\*\*.jsonl`, lists one day's prompts, and writes `Documents\Leica Cloud Mapper\Prompt count.txt`. Double-click shortcut: `Documents\Leica Cloud Mapper\Count my prompts.cmd`. Claude chats on claude.ai / the phone are not in those files.

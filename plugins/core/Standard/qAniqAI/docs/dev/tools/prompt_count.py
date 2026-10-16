@@ -1,0 +1,99 @@
+"""How many prompts the user typed to Claude Code each day - for the boss's daily report.
+
+py -I prompt_count.py              the count per day (all days), and today's prompts listed
+py -I prompt_count.py 2026-10-15   that day's prompts listed
+Also writes the table to Documents\\Leica Cloud Mapper\\Prompt count.txt.
+
+Read from Claude Code's session files (%USERPROFILE%\\.claude\\projects\\*\\*.jsonl), on this computer only: the
+messages the user typed (also those sent while Claude was busy, which are stored as "queued" messages). Not counted:
+tool results, image placeholders, "[Request interrupted]", slash commands such as /model, sub-agent prompts, the
+summaries written when a long session is compacted. Claude chats on claude.ai or the phone are not in these files.
+Days are the computer's local days.
+"""
+import datetime as dt
+import glob
+import json
+import os
+import sys
+
+home = os.path.expanduser("~")
+files = glob.glob(os.path.join(home, ".claude", "projects", "*", "*.jsonl"))
+
+
+def local_day(stamp):
+    t = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone()
+    return t.date().isoformat(), t.strftime("%H:%M")
+
+
+def typed_text(o):
+    """The text the user typed in this line of a session file, or None."""
+    if o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"):
+        return None
+    if o.get("type") == "user":
+        c = o.get("message", {}).get("content")
+        if isinstance(c, str):
+            text = c
+        elif isinstance(c, list):
+            parts = [x.get("text", "") for x in c if x.get("type") == "text"]
+            if not parts or any(x.get("type") == "tool_result" for x in c):
+                return None
+            text = "\n".join(parts)
+        else:
+            return None
+    elif o.get("type") == "attachment":
+        a = o.get("attachment") or {}
+        if a.get("type") != "queued_command" or (a.get("origin") or {}).get("kind") != "human":
+            return None
+        text = a.get("prompt") or ""
+        if isinstance(text, list):  # a message with a picture: its text parts
+            text = "\n".join(x.get("text", "") for x in text if isinstance(x, dict) and x.get("type") == "text")
+    else:
+        return None
+    text = text.strip()
+    if not text or text.startswith(("[Request interrupted", "<local-command", "<command-name>", "<system-reminder>",
+                                     "[Image: source:", "This session is being continued")):
+        return None
+    return text
+
+
+prompts = {}  # (day, minute, text) -> prompt; the same message stored twice counts once
+for path in files:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            text = typed_text(o)
+            if text is None or not o.get("timestamp"):
+                continue
+            day, hm = local_day(o["timestamp"])
+            prompts[(day, hm, text)] = (day, hm, text)
+
+per_day = {}
+for day, hm, text in prompts.values():
+    per_day.setdefault(day, []).append((hm, text))
+lines = ["Prompts typed to Claude Code, per day", ""]
+for day in sorted(per_day):
+    d = dt.date.fromisoformat(day)
+    lines.append(f"{d.strftime('%a %d %b %Y')}: {len(per_day[day])} prompts")
+lines.append("")
+lines.append(f"Total: {sum(len(v) for v in per_day.values())} prompts on {len(per_day)} days")
+table = "\n".join(lines)
+
+want = sys.argv[1] if len(sys.argv) > 1 else dt.date.today().isoformat()
+detail = [f"", f"Prompts on {want}:"]
+for hm, text in sorted(per_day.get(want, [])):
+    one = " ".join(text.split())
+    detail.append(f"  {hm}  {one[:110]}{'...' if len(one) > 110 else ''}")
+if want not in per_day:
+    detail.append("  (none)")
+
+out = os.path.join(home, "Documents", "Leica Cloud Mapper", "Prompt count.txt")
+try:
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(table + "\n" + "\n".join(detail) + "\n")
+except OSError:
+    out = None
+sys.stdout.buffer.write((table + "\n" + "\n".join(detail) + "\n" + (f"\nSaved: {out}\n" if out else "")).encode("utf-8"))
