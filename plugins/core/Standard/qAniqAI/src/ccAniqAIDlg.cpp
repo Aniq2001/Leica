@@ -7187,6 +7187,17 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		           .arg( 100.0 * action.value( "slice_thickness" ).toDouble( 0.25 ), 0, 'f', 0 ).arg( action.value( "slice_height" ).toDouble( 3.5 ), 0, 'f', 1 )
 		           .arg( save.isEmpty() ? QString() : QStringLiteral( ", saved as %1" ).arg( save ) );
 	}
+	if ( op == "see_inside" || op == "inside_view" || op == "see_through" )
+	{
+		const int level = action.value( "level" ).toInt( 0 );
+		return QStringLiteral( "About to show the inside: the points %1 to %2 m above %3 kept, the roofs and the ground cut off, in black, "
+		                       "and a picture from above saved." )
+		    .arg( action.value( "from" ).toDouble( 0.3 ) ).arg( action.value( "to" ).toDouble( 2.5 ) )
+		    .arg( level > 0 ? QStringLiteral( "the floor of level %1" ).arg( level ) : QStringLiteral( "the ground" ) );
+	}
+	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
+		return QStringLiteral( "About to make a %1 second fly-around video: the camera goes once round the scan through %2 viewpoints, saved as an MP4." )
+		    .arg( action.value( "seconds" ).toDouble( 12.0 ) ).arg( action.value( "viewpoints" ).toInt( 4 ) );
 	if ( op == "floor_plan" || op == "floor_plans" || op == "floorplan" )
 	{
 		QString which = QStringLiteral( "every floor found" );
