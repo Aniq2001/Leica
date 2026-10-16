@@ -1,0 +1,261 @@
+# request<TAB>expected operation (GEMINI = no local job: a question or something to answer in words)
+# --- building outlines
+outline the buildings	building_outlines
+can you outline the buildings please	building_outlines
+get me the building outline	building_outlines
+building outline and export dxf	building_outlines
+building outlines as shapefile	building_outlines
+draw the outlines of the buildings	building_outlines
+trace the buildings	building_outlines
+buildings outline	building_outlines
+outline buildings save dxf	building_outlines
+make building footprints	building_outlines
+building footprint	building_outlines
+footprint of the buildings and save as dxf	building_outlines
+outline the building with windows	building_outlines
+show me the windows and doors	building_outlines
+facade outline	building_outlines
+elevation drawing of the building	building_outlines
+how many storeys does the building have	building_outlines
+count the floors of each building	building_outlines
+outline the roof	building_outlines
+roof outline	building_outlines
+buat outline bangunan	building_outlines
+lukis outline bangunan	building_outlines
+outlin the buildngs	building_outlines
+# --- trees
+remove trees	filter_trees
+delete the trees	filter_trees
+get rid of the vegetation	filter_trees
+take out the trees and bushes	filter_trees
+keep only the trees	filter_trees
+show me only the trees	filter_trees
+extract the trees	filter_trees
+remove vegetation and save as laz	filter_trees
+buang pokok	filter_trees
+buang semua pokok dan simpan laz	filter_trees
+remove tress	filter_trees
+# --- dsm to dtm / dtm / contours
+dsm to dtm	dsm_to_dtm
+convert the dsm to a dtm	dsm_to_dtm
+create a dtm	dsm_to_dtm
+generate dtm	dsm_to_dtm
+make a digital terrain model	dsm_to_dtm
+bare earth model	dsm_to_dtm
+make a dem	dsm_to_dtm
+dtm 0.5 m	dsm_to_dtm
+dtm and save as geotiff	dsm_to_dtm
+dtm and save as asc	dsm_to_dtm
+contours every 1 m	dsm_to_dtm
+make contour lines at 0.5 m interval	dsm_to_dtm
+contour lines 2m	dsm_to_dtm
+generate contours	dsm_to_dtm
+dsm to dtm for a forest	dsm_to_dtm
+dsm to dtm in the city	dsm_to_dtm
+dsm2dtm	dsm_to_dtm
+dsm ke dtm	dsm_to_dtm
+buat kontur 1 m	dsm_to_dtm
+normalized height	dsm_to_dtm
+heights above the ground	dsm_to_dtm
+# --- ground and vegetation (tutorial)
+separate the ground from the vegetation	ground_vegetation
+split ground and trees	ground_vegetation|filter_trees
+ground and vegetation	ground_vegetation
+# --- ground filter
+csf	ground_filter
+run the cloth simulation filter	ground_filter
+ground filter	ground_filter
+extract the ground	ground_filter|filter_by_value|ground_vegetation
+get the ground points	ground_filter|filter_by_value|ground_vegetation
+separate ground and non ground	ground_filter|ground_vegetation
+# --- classify
+classify	classify
+classify the point cloud	classify
+auto classify	classify
+automatic classification	classify
+classify ground buildings and trees	classify
+classify and export laz	classify
+classify the scan into ground vegetation building	classify
+klasifikasi	classify
+# --- set class / class filter
+change class 1 to class 2	set_class
+reclassify 5 to 6	set_class
+make class 3 into class 4	set_class
+show only class 6	filter_by_value
+only the buildings class	filter_by_value
+keep class 2	filter_by_value
+remove class 7 noise	filter_by_value
+delete class 18	filter_by_value
+# --- noise
+remove noise	clean_noise
+denoise the cloud	clean_noise
+clean up the point cloud	clean_noise
+remove outliers	clean_noise
+remove the flying points	clean_noise
+remove isolated points	clean_noise
+remove points below the ground	clean_noise
+remove the birds	clean_noise
+bersihkan noise	clean_noise
+# --- terrain maps
+hill shade	terrain
+make a hillshade	terrain
+hillshade with contours	terrain
+slope map	terrain
+slope in degrees	terrain
+show the slope	terrain
+aspect	terrain
+roughness	terrain
+shaded relief	terrain
+# --- rasterize / images
+make a raster	rasterize
+raster 1 m	rasterize
+rasterize at 0.25 m and save as tif	rasterize
+make a dsm	rasterize|dsm_to_dtm
+dsm geotiff	rasterize|dsm_to_dtm
+orthophoto	rasterize
+make an orthomosaic	rasterize
+export a top view image	rasterize|display
+density map	rasterize
+intensity map	rasterize
+chm	rasterize
+canopy height	rasterize
+# --- volume
+volume	volume
+calculate the volume	volume
+stockpile volume	volume
+cut fill	volume
+volume above 10 m	volume
+volume difference between before and after	volume|compare
+# --- slice
+remove everything above 3 m	slice|clean_noise
+keep the points below 2 m	slice
+cut a slice at 1 m	slice
+slice at 1.5 m 20 cm thick	slice
+# --- see inside / fly around
+see inside	see_inside
+look inside the building	see_inside
+show the interior from above	see_inside
+cut the roof off	see_inside
+remove the roof and the floor and show the walls from above	see_inside
+see inside the second floor	see_inside
+show level 3 from the inside	see_inside
+lihat dalam bangunan	see_inside
+make a video flying around the scan	fly_around
+fly around the building	fly_around
+orbit video	fly_around
+animate the scan	fly_around
+make an animation	fly_around
+360 video of the point cloud	fly_around
+turntable video 30 seconds	fly_around
+buat video keliling	fly_around
+# --- floor plan / levels
+make a floor plan	floor_plan
+floorplan	floor_plan
+2d floor plan as dxf	floor_plan
+floor plan of the second floor	floor_plan
+as-built drawing	floor_plan
+split into floors	split_levels
+separate each floor	split_levels
+split the building by level	split_levels
+divide into storeys and save each as las	split_levels
+asingkan setiap tingkat	split_levels
+# --- compare
+compare scans	compare
+compare these two point clouds	compare
+what is different between the scans	compare|GEMINI
+find the changes	compare
+detect changes between 2017 and 2018	compare
+# --- tiles / batch
+split into tiles	split_tiles
+tile it 50 m	split_tiles
+cut the cloud into 200 m tiles	split_tiles
+classify all the files in a folder	batch
+outline every las in the folder	batch
+remove trees from every file	batch
+do the dtm for every file in the folder	batch
+# --- save / convert
+save	save
+save it as laz	save
+export as e57	save
+save as ply	save
+export to obj	save
+save the cloud as las	save
+save all	save
+convert to las	convert
+convert these files to laz	convert
+convert the folder to e57	convert
+# --- sections
+cross sections	sections
+cross section every 10 m	sections
+long section	sections
+profile along the road	sections
+make sections every 5 m and export dxf	sections
+# --- display
+black background	display
+change background to white	display
+background default	display
+view from the top	display
+plan view	display
+side view	display
+front view	display
+zoom to fit	display
+colour by height	display|color_by_height
+color it by elevation	display|color_by_height
+show rgb	display
+show the intensity	display
+show classification	display
+bigger points	display
+point size 3	display
+# --- subsample
+subsample	subsample
+subsample 50%	subsample
+make it lighter	subsample
+thin the cloud to 5 million points	subsample
+downsample to 10 cm spacing	subsample
+reduce to 1 million points	subsample
+kurangkan point	subsample
+# --- footprint by colour index / polygons
+footprint by color index	footprint_lines
+footprint lines	footprint_lines
+wall lines	footprint_lines
+polyline to polygons	polylines_to_polygons
+make polygons from the polylines	polylines_to_polygons
+make the footprint polygons	footprint_polygons
+extrude the footprints to 3d	footprint_3d
+# --- open raster / dtm edits
+open a geotiff	open_raster
+load the tif	open_raster
+remove this tree from the dtm	edit_dtm
+flatten the lake	edit_dtm
+restore the hill	edit_dtm
+# --- 3d model
+make a 3d model	make_model
+make a mesh	make_model
+create a mesh and save as obj	make_model
+# --- undo / redo
+undo	undo
+undo that	undo
+go back	undo
+redo	redo
+# --- questions: answered in words, nothing run
+how do i make a dtm?	GEMINI
+what is a dtm	GEMINI
+how does csf work?	GEMINI
+what is the difference between dsm and dtm	GEMINI
+which is better for forest, csf or the filter?	GEMINI
+how many points are in this cloud	GEMINI
+what coordinate system is this file	GEMINI
+explain the classification codes	GEMINI
+hello	GEMINI
+thank you	GEMINI
+# --- polite words (added after the first round)
+please remove the trees for me	filter_trees
+can you make a dtm?	dsm_to_dtm
+tolong buang pokok	filter_trees
+keep only the ground points please	filter_by_value|ground_filter
+cut and fill volume please	volume
+outline the buildings ok	building_outlines
+buang pokok	filter_trees
+thank you	GEMINI
+please	GEMINI
+can you tell me what a dtm is?	GEMINI

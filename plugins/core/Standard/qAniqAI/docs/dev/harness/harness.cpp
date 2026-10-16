@@ -14,11 +14,14 @@
 //   --select <text>           select the first cloud (or entity) whose name contains <text>
 //   --run <json | @file>      run an action, e.g. --run "{\"operation\":\"building_outlines\",\"mode\":\"buildings\"}"
 //   --prompt <text>           type a request in the panel and press Send (local phrase recognisers; no Gemini key here)
+//   --route <text>            print where a request would go (its JSON action, or GEMINI), running nothing
+//   --routes <file>           the same for every line of a file (text after a tab is ignored: an expected answer)
 //   --tree [file]             print the DB tree (with polyline vertices, global coordinates, when written to a file)
 //   --clouds <dir> <text>     write each cloud whose name contains <text> as <dir>\<n>.f32 (x y z float, global
 //                             minus the first point's rounded coordinates) with names.txt
 //   --every <n>               (before --clouds) write only every n-th point
 //   --gui                     use the normal window system (default: offscreen)
+//   --with-key                recognise requests as the app does with a Gemini key (for --route; nothing is sent)
 
 #include <QApplication>
 #include <QDir>
@@ -32,6 +35,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPluginLoader>
+#include <QSettings>
 #include <QTextBrowser>
 #include <QTextStream>
 #include <QTimer>
@@ -223,6 +227,16 @@ int main( int argc, char** argv )
 	QApplication app( argc, argv );
 	QCoreApplication::setOrganizationName( "LCM harness" ); // its own settings: no Gemini key, nothing of the user's
 	QCoreApplication::setApplicationName( "qAniqAI harness" );
+	{
+		// --with-key: a stand-in key, so the requests are recognised as in the app with a key (routes only: nothing
+		// is sent with it); without it, as with no key
+		bool withKey = false;
+		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--with-key" ) withKey = true;
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		settings.setValue( "apiKey", withKey ? QStringLiteral( "harness-stand-in" ) : QString() );
+		settings.endGroup();
+	}
 	setvbuf( stdout, nullptr, _IOFBF, 1 << 16 );
 
 	ccColorScalesManager::GetUniqueInstance();
@@ -295,7 +309,7 @@ int main( int argc, char** argv )
 	{
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
-		if ( arg == "--gui" ) continue;
+		if ( arg == "--gui" || arg == "--with-key" ) continue;
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
 		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }
 		if ( arg == "--io" )
@@ -376,6 +390,27 @@ int main( int argc, char** argv )
 			for ( int k = 0; k < 20; ++k ) QCoreApplication::processEvents();
 			say( QStringLiteral( "CHAT:\n%1\nEND CHAT" ).arg( newChat() ) );
 			printReports( clock.elapsed(), QString() );
+			continue;
+		}
+		if ( arg == "--route" || arg == "--routes" )
+		{
+			// where requests would go, nothing run: one, or a file of them (one a line; text after a tab is ignored)
+			QStringList requests;
+			if ( arg == "--route" ) requests << next();
+			else
+			{
+				QFile f( next() );
+				if ( f.open( QIODevice::ReadOnly | QIODevice::Text ) )
+					for ( const QString& line : QString::fromUtf8( f.readAll() ).split( '\n' ) )
+						if ( !line.trimmed().isEmpty() && !line.startsWith( '#' ) ) requests << line.section( '\t', 0, 0 ).trimmed();
+			}
+			if ( !ensurePlugin() ) return 5;
+			for ( const QString& request : requests )
+			{
+				QString json;
+				QMetaObject::invokeMethod( dialog, "routeRequest", Qt::DirectConnection, Q_RETURN_ARG( QString, json ), Q_ARG( QString, request ) );
+				say( QStringLiteral( "ROUTE %1\t%2" ).arg( request, json.isEmpty() ? QStringLiteral( "GEMINI" ) : json ) );
+			}
 			continue;
 		}
 		if ( arg == "--tree" )

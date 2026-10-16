@@ -60,6 +60,11 @@ public:
 	//! panel. Returns the error, empty when it worked.
 	Q_INVOKABLE QString runFromMenu( const QJsonObject& action );
 
+	//! Where a typed request would go, without running anything (the test harness's --route): the JSON action of a
+	//! teaching example matched word for word ("_from": "example" / "teaching file"), of the local phrase recognisers,
+	//! "undo" / "redo" - or empty when it would go to Gemini.
+	Q_INVOKABLE QString routeRequest( const QString& prompt );
+
 	//! Makes this panel's Undo / Redo the application's: Ctrl+Z / Ctrl+Y anywhere in the main
 	//! window, and CloudCompare's Delete (toolbar, Del key, DB tree menu) made undoable. Called
 	//! once, for the main assistant only.
@@ -193,6 +198,9 @@ protected:
 
 	//! Proposes an action without calling Gemini (Run still has to be pressed)
 	void proposeLocally( const QJsonObject& action, const QString& prompt );
+
+	//! The local phrase recognisers, in order (the order matters): the action for a request, empty when none owns it
+	QJsonObject recogniseRequest( const QString& request );
 	//! Adds one turn to the remembered conversation
 	void remember( const QString& role, const QString& text );
 

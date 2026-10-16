@@ -1526,6 +1526,53 @@ static QJsonObject localDisplayAction( const QString& prompt )
 {
 	static const QRegularExpression background( "\\b(background|backround|backgound|bakground|backdrop|bg)\\b",
 	                                            QRegularExpression::CaseInsensitiveOption );
+	// a view, the zoom, the colours or the point size asked for by itself: "view from the top", "plan view", "side view",
+	// "zoom to fit", "show rgb", "show the intensity", "show classification", "bigger points"
+	if ( !background.match( prompt ).hasMatch() && !looksLikeQuestion( prompt ) && !hasNumbers( prompt ) )
+	{
+		static const QRegularExpression politeEnds( "^please\\s+|\\s+please$|[.!]+$", QRegularExpression::CaseInsensitiveOption );
+		const QString p = QString( prompt.trimmed() ).remove( politeEnds ).trimmed();
+		auto is = [&]( const QString& pattern ) { return QRegularExpression( "^(?:" + pattern + ")$", QRegularExpression::CaseInsensitiveOption ).match( p ).hasMatch(); };
+		const QString to = QStringLiteral( "(?:show (?:me )?|go to |switch to |change to |set |give me )?(?:the |a )?" );
+		QJsonObject action;
+		if ( is( to + "(?:view from (?:the )?(?:top|above)|top[- ]?view|plan view|view from above|bird'?s[- ]eye(?: view)?|look from (?:the )?top)" ) )
+			action["view"] = "top";
+		else if ( is( to + "(?:view from (?:the )?front|front[- ]?view|front elevation)" ) )                     action["view"] = "front";
+		else if ( is( to + "(?:view from (?:the )?(?:back|rear)|(?:back|rear)[- ]?view)" ) )                      action["view"] = "back";
+		else if ( is( to + "(?:view from (?:the )?(?:left|side)|(?:left|side)(?: side)?[- ]?view|side elevation)" ) ) action["view"] = "left";
+		else if ( is( to + "(?:view from (?:the )?right|right(?: side)?[- ]?view)" ) )                           action["view"] = "right";
+		else if ( is( to + "(?:view from (?:the )?(?:bottom|below)|bottom[- ]?view|view from below)" ) )          action["view"] = "bottom";
+		else if ( is( to + "(?:3d|3-d|iso(?:metric)?|perspective)[- ]?view" ) || is( "(?:show|view|see|display) (?:it |the cloud |the scan |everything )?in 3-?d" ) )
+			action["view"] = "iso";
+		if ( !action.isEmpty() )
+		{
+			action["zoom"] = "fit";
+		}
+		else if ( is( "(?:zoom (?:to )?(?:fit|all|extents?|everything)|fit (?:all|everything|(?:it )?to (?:the )?(?:screen|view|window))|"
+		              "zoom out (?:fully|all the way|to see everything)|show (?:me )?everything|see everything)" ) )
+			action["zoom"] = "fit";
+		else if ( is( "(?:show|display|use|turn on|back to|go back to) (?:the )?(?:rgb|real colou?rs?|true colou?rs?|original colou?rs?|scan colou?rs?|natural colou?rs?|colou?rs?)" ) )
+			action["show"] = "rgb";
+		else if ( is( "(?:show|display|colou?r(?: it| the cloud)? by|view) (?:the )?intensity" ) )
+		{
+			action["show"]  = "scalar_field";
+			action["field"] = "Intensity";
+		}
+		else if ( is( "(?:show|display|colou?r(?: it| the cloud)? by|view) (?:the )?(?:classification|classes|class colou?rs?)" ) )
+		{
+			action["show"]  = "scalar_field";
+			action["field"] = "Classification";
+		}
+		else if ( is( "(?:make (?:the )?points? )?(?:bigger|larger|thicker)(?: points?)?|(?:bigger|larger|thicker) points?" ) )
+			action["point_size"] = 3;
+		else if ( is( "(?:make (?:the )?points? )?(?:smaller|thinner)(?: points?)?|(?:smaller|thinner) points?" ) )
+			action["point_size"] = 1;
+		if ( !action.isEmpty() )
+		{
+			action["operation"] = "display";
+			return action;
+		}
+	}
 	if ( !background.match( prompt ).hasMatch() || hasNumbers( prompt ) || looksLikeQuestion( prompt ) )
 	{
 		return QJsonObject(); // RGB numbers or a question: Gemini reads those better
@@ -1589,9 +1636,9 @@ static QJsonObject localDisplayAction( const QString& prompt )
 static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 {
 	// (the columns and poles of a building too: "outline every corner including the pillars")
-	static const QRegularExpression building( "\\b(buildings?|buidings?|buldings?|buildngs?|builidngs?|bldgs?|houses?|roofs?|shophouses?|columns|pillars?|piers)\\b",
+	static const QRegularExpression building( "\\b(buildings?|buidings?|buldings?|buildngs?|builidngs?|bldgs?|houses?|roofs?|shophouses?|columns|pillars?|piers|bangunan|rumah)\\b",
 	                                          QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression outline( "\\b(outlines?|outine|footprints?|foot prints?|boundar(y|ies)|perimeters?|polygons?|edges?)\\b",
+	static const QRegularExpression outline( "\\b(outlines?|outine|outlin|outlins|otline|footprints?|foot prints?|boundar(y|ies)|perimeters?|polygons?|edges?|trace|traced|tracing)\\b",
 	                                         QRegularExpression::CaseInsensitiveOption );
 	// "dtm", "volume"... are other jobs; "classify / set the points inside the selected outlines" is set_class
 	static const QRegularExpression other( "\\b(dtm|dsm|terrain|bare earth|remove|delete|volume|(inside|within|outside)\\s+(of\\s+)?(the\\s+)?selected)\\b",
@@ -1604,14 +1651,23 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	                                             "footprints? (of |on |at |to )?the ground)\\b",
 	                                             QRegularExpression::CaseInsensitiveOption );
 	const bool atGround = groundLevel.match( prompt ).hasMatch();
+	// "show me the windows and doors", "facade outline": parts of a building, a building job by themselves; "count the
+	// floors of each building", "how many storeys does the building have": the outlines with their floors
+	static const QRegularExpression buildingParts( "\\bwindows?\\s+(?:and|&|n)\\s+doors?\\b|\\bdoors?\\s+(?:and|&|n)\\s+windows?\\b|\\bfa(?:c|\\x{e7})ades?\\b",
+	                                               QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression floorCount( "\\b(?:count|number of|how many)\\s+(?:the\\s+)?(?:floors|storeys|stories|levels|tingkat)\\b",
+	                                            QRegularExpression::CaseInsensitiveOption );
+	const bool partsAlone = buildingParts.match( prompt ).hasMatch();
+	const bool countFloors = floorCount.match( prompt ).hasMatch() && building.match( prompt ).hasMatch();
+	const bool outlineWord = outline.match( prompt ).hasMatch() || countFloors;
 	// "all sides", "top and bottom", "3d outline", "elevations": the top, the bottom and the four sides
 	static const QRegularExpression everySide( "\\b(all (the |its |their )?sides?|every side|each side|all (the )?surfaces?|surfaces? of (the |that |this )?building|"
 	                                           "top and bottom|bottom and top|top,? bottom|elevations?|3 ?-?d outlines?|wire ?frame|box of (the |that |this )?building|every surface|"
-	                                           "all (the )?faces|around the building|whole building outline)\\b",
+	                                           "all (the )?faces|around the building|whole building outline|fa(?:c|\\x{e7})ades?|semua sisi|setiap sisi|keliling bangunan)\\b",
 	                                           QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression openingWords( "\\b(windows?|doors?|openings?|window outlines?|windows? outlines?)\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression openingWords( "\\b(windows?|doors?|openings?|window outlines?|windows? outlines?|tingkap|pintu)\\b", QRegularExpression::CaseInsensitiveOption );
 	// "full building outline", "all the outlines", "everything": all sides and the windows too
-	static const QRegularExpression fullOutline( "\\b(full|complete|whole|entire|total|detailed|all (the |of the )?outlines?|every outline|"
+	static const QRegularExpression fullOutline( "\\b(full|complete|whole|entire|total|detailed|penuh|lengkap|all (the |of the )?outlines?|every outline|"
 	                                             "all (the )?details?|with everything|everything on|outline everything)\\b",
 	                                             QRegularExpression::CaseInsensitiveOption );
 	const bool fullWanted  = fullOutline.match( prompt ).hasMatch() && building.match( prompt ).hasMatch();
@@ -1629,18 +1685,18 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		return QJsonObject(); // terrain contour lines: the DTM operation
 	}
-	if ( ( !footprintAlone && !contourOutlines && !allSides && ( !building.match( prompt ).hasMatch() || !outline.match( prompt ).hasMatch() ) )
+	if ( ( !footprintAlone && !contourOutlines && !allSides && ( !building.match( prompt ).hasMatch() || !outlineWord ) )
 	     || other.match( prompt ).hasMatch() )
 	{
 		return QJsonObject();
 	}
-	if ( allSides && !building.match( prompt ).hasMatch() && !outline.match( prompt ).hasMatch() && !contourOutlines && !footprintAlone )
+	if ( allSides && !building.match( prompt ).hasMatch() && !outlineWord && !contourOutlines && !footprintAlone && !partsAlone )
 	{
 		return QJsonObject(); // "all sides" of something else
 	}
 	// with a key, longer or numeric requests go to Gemini, which reads the details
 	const int words = static_cast<int>( prompt.split( QRegularExpression( "\\s+" ), Qt::SkipEmptyParts ).size() );
-	if ( !noApiKey && ( looksLikeQuestion( prompt ) || hasNumbers( prompt ) || words > 16 ) )
+	if ( !noApiKey && ( ( looksLikeQuestion( prompt ) && !countFloors ) || hasNumbers( prompt ) || words > 16 ) )
 	{
 		return QJsonObject();
 	}
@@ -1653,7 +1709,7 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch();
 	};
-	if ( wants( "\\b(dxf|autocad|cad)\\b" ) )                  formats.append( "dxf" );
+	if ( wants( "\\b(dxf|autocad|cad|strata)\\b" ) )           formats.append( "dxf" ); // (a strata plan is drawn in CAD)
 	if ( wants( "\\b(shp|shapefiles?|gis|arcgis|qgis)\\b" ) )   formats.append( "shp" );
 	if ( wants( "\\bgeo ?json\\b" ) )                          formats.append( "geojson" );
 	if ( wants( "\\b(csv|excel|spreadsheet|table)\\b" ) )      formats.append( "csv" );
@@ -1707,7 +1763,7 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		action["floors"] = false;
 	}
-	else if ( buildingsOnly && wants( "\\b(floors|levels|storeys|stories|storey|tingkat|aras)\\b" ) )
+	else if ( buildingsOnly && ( countFloors || wants( "\\b(floors|levels|storeys|stories|storey|tingkat|aras)\\b" ) ) )
 	{
 		action["floors"] = true;
 	}
@@ -1798,7 +1854,7 @@ static QJsonObject localClassFilterAction( const QString& prompt )
 //! Recognises "run CSF", "separate the ground", "split ground and off-ground"
 static QJsonObject localGroundFilterAction( const QString& prompt )
 {
-	static const QRegularExpression ground( "\\b(csf|cloth simulation|ground filter(ing)?|separate the ground|split the ground|"
+	static const QRegularExpression ground( "\\b(csf|cloth simulation|ground filter(ing)?|separate the ground|split the ground|ground and non.?ground|non.?ground points?|"
 	                                        "ground and off.?ground|off.?ground points?)\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|terrain|contours?|outlines?|footprints?|volume|rasteri[sz]e|command)\\b",
@@ -2152,6 +2208,30 @@ static QJsonObject localEverydayAction( const QString& prompt, bool hasClasses )
 			}
 		}
 	}
+	// a height cut: "remove everything above 3 m", "keep the points below 2 m", "delete all points under 50 cm"
+	m = rx( "\\b(remove|delete|cut|take out|drop|clear|keep|leave)\\s+(?:only\\s+)?(?:all\\s+)?(?:of\\s+)?(?:the\\s+)?(?:everything|anything|points?|all|cloud|data)\\s+"
+	        "(above|over|higher than|below|under|lower than)\\s+(\\d+(?:\\.\\d+)?)\\s*(m|cm|metres?|meters?)\\b" );
+	if ( m.hasMatch() && !rx( "\\b(fill|volume|trees?|vegetation|class|intensity)\\b" ).hasMatch() )
+	{
+		const QString verb = m.captured( 1 ).toLower(), side = m.captured( 2 ).toLower();
+		const bool keep  = verb == "keep" || verb == "leave";
+		const bool above = side == "above" || side == "over" || side == "higher than";
+		const double h   = m.captured( 3 ).toDouble() / ( m.captured( 4 ).toLower() == "cm" ? 100.0 : 1.0 );
+		const bool removeAbove = keep ? !above : above;
+		// far up (birds, the sky): the noise above the ground, as "remove everything above 60 m"
+		if ( removeAbove && !keep && h > 20.0 )
+		{
+			action["operation"]  = "clean_noise";
+			action["method"]     = "high";
+			action["max_height"] = h;
+			return action;
+		}
+		action["operation"] = "slice";
+		action["mode"]      = removeAbove ? "remove_above" : "remove_below";
+		action["height"]    = h;
+		action["relative"]  = !rx( "\\b(absolute|z\\s*=|elevation|rl|msl)\\b" ).hasMatch();
+		return action;
+	}
 	m = rx( "\\b(?:slice|section|cut)\\s+(?:at|of)\\s+(\\d+(?:\\.\\d+)?)\\s*m\\b" );
 	if ( m.hasMatch() && !rx( "\\b(fill|volume)\\b" ).hasMatch() )
 	{
@@ -2172,13 +2252,23 @@ static QJsonObject localEverydayAction( const QString& prompt, bool hasClasses )
 		action["base_level"] = m.captured( 1 ).toDouble();
 		return action;
 	}
+	// a volume on its own: "volume", "calculate the volume", "stockpile volume", "cut fill" - above the ground round the
+	// pile (the plane mode); two scans or a base level are other requests
+	if ( rx( "^\\s*(?:please\\s+)?(?:calculate|compute|measure|get|find|work out|kira)?\\s*(?:me\\s+)?(?:the\\s+)?(?:stockpile\\s+|total\\s+|earthworks?\\s+|pile\\s+)?"
+	         "(?:volumes?|isipadu|cut\\s*(?:and|&|n|/)?\\s*fill)(?:\\s+volumes?)?(?:\\s+of\\s+(?:the\\s+|this\\s+)?(?:stockpile|pile|heap|mound|cloud|scan|selection))?\\s*\\.?\\s*$" ).hasMatch() )
+	{
+		action["operation"] = "volume";
+		action["mode"]      = "plane";
+		action["cell_size"] = 0.5;
+		return action;
+	}
 	return QJsonObject();
 }
 
 //! Recognises "classify the cloud", "auto classification", "classify ground, trees and buildings"
 static QJsonObject localClassifyAction( const QString& prompt )
 {
-	static const QRegularExpression classify( "\\bclassif(y|ied|ication)\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression classify( "\\b(classif(y|ied|ication)|klasifikasi|clasify|classfy)\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression manual( "\\b(manual(ly)?|re-?classify|set (the )?class|change (the )?class|to class|as class|into class|"
 	                                        "(inside|within|outside)\\s+(of\\s+)?(the\\s+)?selected)\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
@@ -2207,11 +2297,14 @@ static QJsonObject localClassifyAction( const QString& prompt )
 //! Recognises "clean the noise", "remove outliers", "clean the noise for the surface"
 static QJsonObject localNoiseAction( const QString& prompt )
 {
-	static const QRegularExpression noise( "\\b(noise|noisy|outliers?|stray points?|clean(ing)? (the )?(cloud|data|las|scan|points|surface))\\b",
+	static const QRegularExpression noise( "\\b(noise|noisy|de-?noise|denoising|outliers?|stray points?|clean(ing)? (the )?(cloud|data|las|scan|points|surface)|"
+	                                       "clean(ing)? up (the )?(point ?cloud|cloud|data|las|scan|points)|flying points?|floating points?|isolated points?|birds?|"
+	                                       "points? (below|under(neath)?) the ground|underground points?)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|contours?|outlines?|footprints?|volume|command|filter class|classif(y|ication))\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
-	if ( looksLikeQuestion( prompt ) || hasNumbers( prompt ) || !noise.match( prompt ).hasMatch() || other.match( prompt ).hasMatch() )
+	static const QRegularExpression noiseClass( "\\bclass(?:es)?\\s*(?:7|18)\\b", QRegularExpression::CaseInsensitiveOption );
+	if ( looksLikeQuestion( prompt ) || hasNumbers( QString( prompt ).remove( noiseClass ) ) || !noise.match( prompt ).hasMatch() || other.match( prompt ).hasMatch() )
 	{
 		return QJsonObject();
 	}
@@ -2225,7 +2318,11 @@ static QJsonObject localNoiseAction( const QString& prompt )
 	{
 		action["method"] = QJsonArray{ "isolated", "low", "sor" };
 	}
-	else if ( wants( "\\b(in the air|air|birds?|flying|floating)\\b" ) && !wants( "\\b(surface|below|under|ground)\\b" ) )
+	else if ( wants( "\\b(below|under(neath)?) the ground\\b|\\bunderground\\b" ) )
+	{
+		action["method"] = "low"; // under the ground: reflections, multipath
+	}
+	else if ( wants( "\\b(in the air|air|birds?|flying|floating|isolated)\\b" ) && !wants( "\\b(surface|below|under|ground)\\b" ) )
 	{
 		action["method"] = "isolated";
 	}
@@ -2245,8 +2342,8 @@ static QJsonObject localNoiseAction( const QString& prompt )
 //! Recognises "filter all the trees", "remove the trees", "trees only", "buang pokok"
 static QJsonObject localTreesAction( const QString& prompt )
 {
-	static const QRegularExpression trees( "\\b(trees?|vegetation|pokok|bushes|canopy)\\b", QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression verb( "\\b(filter|remove|delete|take out|buang|strip|clear|without|only|keep|extract|isolate|show me)\\b",
+	static const QRegularExpression trees( "\\b(trees?|tress|treees|vegetation|vegetations|pokok|bushes|canopy)\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression verb( "\\b(filter|remove|delete|take out|buang|strip|clear|without|only|keep|extract|isolate|show me|get rid of|cut down|clean out)\\b",
 	                                      QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|contours?|outlines?|footprints?|classif|noise|volume|command|hillshade|slope|class \\d)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
@@ -2276,8 +2373,10 @@ static QJsonObject localModelAction( const QString& prompt )
 	static const QRegularExpression source( "\\b(las|laz|scan|cloud|point cloud|points|this|it|building|file|e57)\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|terrain|ground|contours?|outlines?|footprints?|volume|sample|tower|bridge|box|cylinder|sphere|sample_points)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
-	if ( looksLikeQuestion( prompt ) || !model.match( prompt ).hasMatch() || !verb.match( prompt ).hasMatch() || !source.match( prompt ).hasMatch()
-	     || other.match( prompt ).hasMatch() )
+	// "make a 3d model", "create a mesh and save as obj" say what they are by themselves; "make a surface" needs "of the scan"
+	static const QRegularExpression plain( "\\b(3d model|mesh|meshes)\\b", QRegularExpression::CaseInsensitiveOption );
+	if ( looksLikeQuestion( prompt ) || !model.match( prompt ).hasMatch() || !verb.match( prompt ).hasMatch()
+	     || ( !source.match( prompt ).hasMatch() && !plain.match( prompt ).hasMatch() ) || other.match( prompt ).hasMatch() )
 	{
 		return QJsonObject();
 	}
@@ -2369,6 +2468,11 @@ static QJsonObject localScalarFilterAction( const QString& prompt )
 	}
 	QString name = m.captured( 1 ).trimmed();
 	const QString lower = name.toLower();
+	// "remove everything above 3 m", "keep the points below 2 m": a height cut (the slice, in localEverydayAction), not
+	// a field called "everything"
+	static const QRegularExpression notAField( "^(?:all|everything|anything|points?|all (?:the )?points?|all of it|it|them|cloud|data|stuff|things|objects)$",
+	                                           QRegularExpression::CaseInsensitiveOption );
+	if ( notAField.match( lower ).hasMatch() ) return QJsonObject();
 	if ( lower == "scalar field" || lower == "sf" || lower == "active" ) name = "active";
 	else if ( lower == "class" )                                          name = "Classification";
 	else if ( lower == "height" || lower == "z" || lower == "elevation" ) name = "Elevation";
@@ -2430,7 +2534,7 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 {
 	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
-	const bool split = rx( "\\b(split|divide|separate|seperate|cut|break|segment|slice)\\b.*\\b(levels?|floors?|storeys?|stories|storys?)\\b|"
+	const bool split = rx( "\\b(split|divide|separate|seperate|cut|break|segment|slice|asingkan|pisahkan|bahagikan)\\b.*\\b(levels?|floors?|storeys?|stories|storys?|tingkat|aras)\\b|"
 	                       "\\b(levels?|floors?|storeys?) (by|per) (levels?|floors?|storeys?)\\b|\\b(by|per|each|every) (levels?|floors?|storeys?)\\b|"
 	                       "\\b(outlines?|footprints?) (of|for|on) (each|every|all the) (levels?|floors?|storeys?)\\b|\\blevel 1,? level 2\\b" ).hasMatch();
 	if ( !split ) return QJsonObject();
@@ -2489,8 +2593,9 @@ static QJsonObject localSeeInsideAction( const QString& prompt )
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
 	const bool inside = rx( "\\b(see|look|view|show|picture|image|render|plan)\\b.*\\b(inside|interior|in ?side)\\b|\\b(inside|interior)\\b.*\\b(picture|image|view|render|plan|from above|top)\\b"
 	                        "|\\b(see|look) through\\b|\\blihat (?:dalam|ke dalam)\\b|\\bdalam bangunan\\b" ).hasMatch();
-	const bool cutRoof = rx( "\\b(cut|remove|take (?:off|away)|crop|without|buang)\\b.*\\b(roofs?|bumbung|ceiling)\\b" ).hasMatch()
-	                     && rx( "\\b(ground|floor|tanah)\\b" ).hasMatch();
+	const bool cutRoof = ( rx( "\\b(cut|remove|take (?:off|away)|crop|without|buang)\\b.*\\b(roofs?|bumbung|ceiling)\\b" ).hasMatch()
+	                       && rx( "\\b(ground|floor|tanah)\\b" ).hasMatch() )
+	                     || rx( "^\\s*(?:please\\s+)?(?:cut|take|remove)\\s+(?:off\\s+)?(?:the\\s+|all\\s+the\\s+)?roofs?(?:\\s+off)?\\s*\\.?\\s*$" ).hasMatch();
 	if ( !inside && !cutRoof ) return QJsonObject();
 	// one floor of the building: "level 2", "floor 3", "tingkat 2", "ground floor"; the "first floor" is the one above
 	// the ground floor, as in Malaysia and Britain
@@ -2526,7 +2631,7 @@ static QJsonObject localFlyAroundAction( const QString& prompt )
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
 	const bool fly = rx( "\\bfly[- ]?(?:around|round|over|through|by)\\b|\\borbit(?:ing)?\\b|\\bturntable\\b|\\banimat(?:e|ion|ed)\\b"
 	                     "|\\b(video|movie|clip)\\b.*\\b(around|round|keliling|spin|rotat\\w*)\\b|\\b(around|round|spin|rotat\\w*)\\b.*\\b(video|movie|clip)\\b"
-	                     "|\\bvideo keliling\\b" ).hasMatch();
+	                     "|\\bvideo keliling\\b|\\b360\\b.*\\b(?:video|movie|clip|animation)\\b|\\b(?:video|movie|clip)\\b.*\\b360\\b" ).hasMatch();
 	if ( !fly ) return QJsonObject();
 	if ( rx( "\\b(record|screen ?record|tutorial|youtube)\\b" ).hasMatch() ) return QJsonObject();
 	QJsonObject action;
@@ -2551,7 +2656,7 @@ static QJsonObject localEditDtmAction( const QString& prompt )
 	// (a pond or a platform to flatten is always the one inside a polygon the user drew: "flatten the pond")
 	const bool polygonWord = pondWord || rx( "\\b(polygons?|polylines?|the line|this line|outline i drew|area i drew|inside|here|this (?:building|tree|house|object|area|hill|pond|lake))\\b" ).hasMatch();
 	const bool touchUp     = rx( "\\btouch ?-?up\\b|\\bdem edit|\\bdtm edit|\\bedit (?:the )?(?:dtm|dem)\\b" ).hasMatch();
-	if ( !touchUp && !( dtmWord && polygonWord ) && !rx( "\\bput back the (?:hill|hilltop|hill top|mound|bank)\\b" ).hasMatch() ) return QJsonObject();
+	if ( !touchUp && !( dtmWord && polygonWord ) && !rx( "\\b(?:put back|restore|bring back) the (?:hill|hilltop|hill top|mound|bank)\\b" ).hasMatch() ) return QJsonObject();
 	if ( rx( "\\b(dsm ?(to|2) ?dtm|make|create|generate|build|buat)\\b" ).hasMatch() && !touchUp ) return QJsonObject(); // making one
 	QJsonObject action;
 	action["operation"] = "edit_dtm";
@@ -2644,13 +2749,14 @@ static QJsonObject localDsmFilterAction( const QString& prompt )
 static QJsonObject localDtmSceneAction( const QString& prompt )
 {
 	// (a DEM is asked for as a DTM: "make a dem", "digital elevation model"; and the buildings / trees taken off a DSM)
-	static const QRegularExpression dtm( "\\b(dsm ?(to|2) ?dtm|dtm|dem|digital (?:elevation|terrain) model|elevation model|bare earth|terrain model|ground model)\\b"
+	static const QRegularExpression dtm( "\\b(dsm ?(to|2) ?dtm|dtm|dem|digital (?:elevation|terrain) model|elevation model|bare earth|terrain model|ground model|"
+	                                     "contours?|contour lines|kontur|heights? above (?:the )?ground|normali[sz]ed (?:heights?|dsm|z))\\b"
 	                                     "|\\b(?:remove|take (?:off|out)|strip)\\b.*\\b(?:buildings?|trees|vegetation)\\b.*\\b(?:from|off|of) (?:the |this )?dsm\\b",
 	                                     QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression twoSizes( "\\b(\\d+(?:\\.\\d+)?)\\s*m\\s*(?:and|&|,|\\+)\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(outlines?|footprints?|volume|command|hillshade|hill shade|classif|noise|check|edit|segmented)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression contourAt( "\\b(?:contours?\\s*(?:every|at|of|interval)?\\s*(\\d+(?:\\.\\d+)?)\\s*m|(\\d+(?:\\.\\d+)?)\\s*m\\s*contours?)",
+	static const QRegularExpression contourAt( "\\b(?:(?:contours?|kontur)\\s*(?:lines?\\s*)?(?:every|at|of|interval|setiap)?\\s*(\\d+(?:\\.\\d+)?)\\s*m|(\\d+(?:\\.\\d+)?)\\s*m\\s*(?:contours?|kontur))",
 	                                           QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression cellAt( "\\b(\\d+(?:\\.\\d+)?)\\s*m\\s*(?:grid|cells?|dtm|resolution|spacing)\\b"
 	                                        "|\\b(?:dtm|grid|cells?|resolution)\\s*(?:at|of|with|=)?\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b",
@@ -2681,7 +2787,7 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 		action["contour_interval"] = ( cm.captured( 1 ).isEmpty() ? cm.captured( 2 ) : cm.captured( 1 ) ).toDouble();
 		rest.remove( cm.capturedStart(), cm.capturedLength() );
 	}
-	else if ( wants( "\\bcontours?\\b" ) )
+	else if ( wants( "\\b(contours?|kontur)\\b" ) )
 	{
 		action["contour_interval"] = 1.0;
 	}
@@ -2704,7 +2810,7 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	if ( wants( "\\b(save|export)\\b.*\\b(asc|ascii|grid)\\b" ) )      action["save_as"] = "asc";
 	else if ( wants( "\\b(save|export)\\b.*\\b(laz)\\b" ) )            action["save_as"] = "laz";
 	else if ( wants( "\\b(save|export)\\b.*\\b(las)\\b" ) )            action["save_as"] = "las";
-	if ( wants( "\\bheight above ground\\b" ) ) action["height_above_ground"] = true;
+	if ( wants( "\\bheights? above (?:the )?ground\\b|\\bnormali[sz]ed (?:heights?|dsm|z)\\b" ) ) action["height_above_ground"] = true;
 	return action;
 }
 
@@ -2714,7 +2820,16 @@ static QJsonObject localTerrainAction( const QString& prompt )
 	static const QRegularExpression terrain( "\\b(hill ?-?shad(e|ed|ing|es)|shaded relief|relief map|slope (analysis|map|classes?|classification)|"
 	                                         "aspect (analysis|map)|roughness( analysis| map)?|terrain analysis)\\b",
 	                                         QRegularExpression::CaseInsensitiveOption );
-	if ( looksLikeQuestion( prompt ) || hasNumbers( prompt ) || !terrain.match( prompt ).hasMatch() )
+	// the map's name on its own: "slope", "show the slope", "slope in degrees", "aspect", "make a roughness map"
+	static const QRegularExpression plainMap( "^\\s*(?:please\\s+)?(?:show|make|compute|calculate|create|get|display)?\\s*(?:me\\s+)?(?:the\\s+|a\\s+)?"
+	                                          "(slopes?|aspect|roughness)(?:\\s+(?:map|analysis|in\\s+(?:degrees?|percent|percentage)))?\\s*\\.?\\s*$",
+	                                          QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression interval( "(\\d+(?:\\.\\d+)?)\\s*m\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression contourWord( "\\b(contours?|kontur)\\b", QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch every = interval.match( prompt );
+	const bool contourEvery = every.hasMatch() && contourWord.match( prompt ).hasMatch();
+	const QString numbersLeft = contourEvery ? QString( prompt ).remove( every.capturedStart(), every.capturedLength() ) : prompt;
+	if ( looksLikeQuestion( prompt ) || hasNumbers( numbersLeft ) || ( !terrain.match( prompt ).hasMatch() && !plainMap.match( prompt ).hasMatch() ) )
 	{
 		return QJsonObject();
 	}
@@ -2733,7 +2848,11 @@ static QJsonObject localTerrainAction( const QString& prompt )
 	{
 		action["slope_unit"] = "percent";
 	}
-	if ( wants( "\\bcontours?\\b" ) )
+	if ( contourEvery )
+	{
+		action["contour_interval"] = every.captured( 1 ).toDouble();
+	}
+	else if ( wants( "\\b(contours?|kontur)\\b" ) )
 	{
 		action["contour_interval"] = 1.0;
 	}
@@ -2944,7 +3063,7 @@ static QJsonObject localFootprintLinesAction( const QString& prompt )
 //! Recognises "floor plan", "floor plan of level 2 save as dxf", "pelan lantai"
 static QJsonObject localFloorPlanAction( const QString& prompt )
 {
-	static const QRegularExpression plan( "\\b(floor ?-?plans?|floorplans?|pelan lantai|plan lantai|as-? ?built plans?|wall layout|"
+	static const QRegularExpression plan( "\\b(floor ?-?plans?|floorplans?|pelan lantai|plan lantai|as-? ?built (?:plans?|drawings?)|wall layout|"
 	                                      "plan of (the )?(level|floor|storey|tingkat|aras)s?\\b)", QRegularExpression::CaseInsensitiveOption );
 	if ( looksLikeQuestion( prompt ) || !plan.match( prompt ).hasMatch() )
 	{
@@ -2979,7 +3098,7 @@ static QJsonObject localSectionsAction( const QString& prompt )
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
 	const bool longWanted  = rx( "\\b(?:long(?:itudinal)?[- ]?(?:sections?|profiles?)|l[- ]section|keratan (?:memanjang|membujur)|profil memanjang|"
 	                             "(?:ground |level |elevation |height )?profiles? along|chainage)\\b" ).hasMatch();
-	const bool crossWanted = rx( "\\b(?:cross[- ]?sections?|x[- ]sections?|keratan rentas|keratan melintang|sections? across)\\b" ).hasMatch();
+	const bool crossWanted = rx( "\\b(?:cross[- ]?sections?|x[- ]sections?|keratan rentas|keratan melintang|sections? across|sections (?:every|at every|setiap))\\b" ).hasMatch();
 	if ( !longWanted && !crossWanted ) return QJsonObject();
 	// "cross section" alone may be the cross section tool (the clipping box): a section job names a spacing, a width,
 	// a line or the plural
@@ -3022,7 +3141,8 @@ static QJsonObject localSectionsAction( const QString& prompt )
 static QJsonObject localCompareAction( const QString& prompt )
 {
 	static const QRegularExpression compare( "\\b(what(?:'s| has| have| is)? changed|changes? (?:between|from|since)|change detection|detect (?:the )?changes?|"
-	                                         "compare (?:the |these |those |both )?(?:two |2 )?(?:scans?|clouds?|surveys?|epochs?|datasets?|las|files|dates)|"
+	                                         "find (?:the |all (?:the )?)?changes|differen(?:t|ces?) between (?:the |these |those |both )?(?:two |2 )?(?:scans?|clouds?|point ?clouds?|surveys?|dates|epochs?)|"
+	                                         "compare (?:the |these |those |both )?(?:two |2 )?(?:scans?|clouds?|point ?clouds?|surveys?|epochs?|datasets?|las|files|dates)|"
 	                                         "before (?:and|&|vs\\.?|versus) after|apa yang berubah|perubahan|bandingkan (?:dua|kedua)?)\\b",
 	                                         QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(volume|cut and fill|cut & fill|isipadu|c2c|cloud to cloud distance|how (do|to|can))\\b",
@@ -3160,7 +3280,7 @@ static bool isRunRequest( const QString& prompt )
 static bool isUndoRequest( const QString& prompt )
 {
 	static const QRegularExpression undoIt(
-	    "^\\s*(please\\s+)?undo(\\s+(that|it|this|everything|the\\s+last(\\s+(one|action|step|thing))?))?"
+	    "^\\s*(please\\s+)?(undo(\\s+(that|it|this|everything|the\\s+last(\\s+(one|action|step|thing))?))?|go back(\\s+(one|a)\\s+step)?|step back|take (that|it) back)"
 	    "(\\s+please)?\\s*[.!]*\\s*$",
 	    QRegularExpression::CaseInsensitiveOption );
 	return undoIt.match( prompt ).hasMatch();
@@ -5989,9 +6109,131 @@ static void logPrompt( const QString& prompt, const QString& cloudName )
 	QByteArray out;
 	if ( fresh ) out += QByteArray( "\xEF\xBB\xBF" ) + "Date,Time,Where,Cloud,Prompt\r\n";
 	const QDateTime now = QDateTime::currentDateTime();
-	const QString where = QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive ) ? QStringLiteral( "test" ) : QStringLiteral( "app" );
+	// app: typed in Leica; test: the test harness; LCM_PROMPT_SOURCE names other sources ("auto-test": a scripted run of
+	// hundreds of requests, counted apart in the daily report)
+	const QString source = qEnvironmentVariable( "LCM_PROMPT_SOURCE" ).trimmed();
+	const QString where  = !source.isEmpty() ? source
+	                     : QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive ) ? QStringLiteral( "test" ) : QStringLiteral( "app" );
 	out += QStringLiteral( "%1,%2,%3,%4,%5\r\n" ).arg( now.toString( "yyyy-MM-dd" ), now.toString( "HH:mm:ss" ), where, csv( cloudName ), csv( prompt ) ).toUtf8();
 	file.write( out );
+}
+
+// ---------------------------------------------------------------------------
+// The local phrase recognisers, in order: what a typed request is, without an AI call
+// ---------------------------------------------------------------------------
+QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
+{
+	// the polite words round a request are not part of it: "please remove the trees for me", "can you make a dtm?",
+	// "tolong buang pokok", "keep only the ground points please" (many matchers read the whole sentence)
+	static const QRegularExpression politeStart( "^\\s*(?:(?:please|pls|plz|kindly|tolong)\\s+|(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?)+",
+	                                             QRegularExpression::CaseInsensitiveOption );
+	// (whole words: "buang pokok" keeps its "ok")
+	static const QRegularExpression politeEnd( "(?:(?:^|[\\s,.!]+)(?:please|pls|plz|thanks|thank you|thx|for me|ya|ok|okay)\\b)+\\s*[.!?]*\\s*$",
+	                                           QRegularExpression::CaseInsensitiveOption );
+	QString request = typed;
+	const bool askedPolitely = politeStart.match( request ).hasMatch();
+	request.remove( politeStart );
+	request.remove( politeEnd );
+	if ( askedPolitely ) request.remove( QRegularExpression( "\\s*\\?+\\s*$" ) ); // "can you ...?" asks for the job
+	request = request.trimmed();
+	if ( request.isEmpty() ) request = typed;
+	// asking to be told something, not for a job: "tell me what a dtm is", "explain csf", "what is the difference between
+	// dsm and dtm" - Gemini answers (but "how many floors does each building have" is the outline job's floors)
+	static const QRegularExpression asksToBeTold(
+	    "^(?:tell me|show me how|teach me|explain|what(?:'s| is| are| does| do)|how (?:do|does|can|could|should|would|to|much)|why|is there|are there|do you know)\\b",
+	    QRegularExpression::CaseInsensitiveOption );
+	if ( asksToBeTold.match( request ).hasMatch() ) return QJsonObject();
+	// ("get the building outlines and save them as DXF" is an outline job; "save the outlines as DXF" saves what is selected)
+	static const QRegularExpression startsWithSave( "^\\s*(please\\s+|tolong\\s+)?(save|export|write|simpan)\\b", QRegularExpression::CaseInsensitiveOption );
+	const bool noKey = m_apiKey.isEmpty();
+	QJsonObject local;
+	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
+	local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
+	if ( local.isEmpty() ) local = localFlyAroundAction( request );
+	if ( local.isEmpty() ) local = localSectionsAction( request ); // before the slice ("section at 20 m") and the batch ("every 20 m")
+	if ( local.isEmpty() ) local = localSplitLevelsAction( request ); // before the floor plan and the batch ("every level")
+	if ( local.isEmpty() ) local = localGroundVegetationAction( request );
+	if ( local.isEmpty() && m_app && newestGroundVegetation( m_app->dbRootObject() ) ) local = localGroundVegetationViewAction( request );
+	if ( local.isEmpty() ) local = localEditDtmAction( request );
+	if ( local.isEmpty() ) local = localOpenRasterAction( request );
+	if ( local.isEmpty() ) local = localDsmFilterAction( request ); // before "save as tif" and the rasterize ("dsm geotiff")
+	if ( local.isEmpty() ) local = localBatchAction( request );
+	if ( local.isEmpty() ) local = localCompareAction( request );
+	if ( local.isEmpty() ) local = localFloorPlanAction( request );
+	if ( local.isEmpty() ) local = localFootprintColourAction( request ); // "make the slice green": the footprint already made
+	if ( local.isEmpty() ) local = localPolylinesToPolygonsAction( request ); // "polyline to polygon": before the footprint matchers
+	if ( local.isEmpty() ) local = localFootprintLinesAction( request ); // before the outlines: "footprint by colour index"
+	if ( local.isEmpty() ) local = localFootprint3dAction( request ); // "3d buildings", "make the polygons 3d"
+	if ( local.isEmpty() ) local = localFootprintPolygonsAction( request ); // "polygon", "save the footprint as a shapefile"
+	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localOutlineAction( request, noKey );
+	// "make a 3D model and save it as OBJ" is a model job (saved at the end), not a save
+	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
+	// "auto classify and save as laz", "export the dtm as asc", "remove the trees and save as laz": a job whose
+	// result is saved, not a save of what is selected (an .asc DTM is a grid, not a list of points) - the job
+	// matchers below take those, each with its own "save as". "save the classified cloud / the trees / the
+	// contours as ..." names no job (the result exists): a plain save, as before.
+	static const QRegularExpression namesJob(
+	    "\\b(?:auto[- ]?)?classify\\b|\\b(?:dtm|digital terrain|terrain model|ground model)\\b|\\bcontours?\\b.*\\d|\\d.*\\bcontours?\\b"
+	    "|\\bhillshade|\\bshaded relief|\\b(?:slope|aspect|roughness) map|\\brasteri[sz]e"
+	    "|\\b(?:remove|take out|cut|filter|without|keep(?: only)?)\\s+(?:the\\s+|all\\s+(?:the\\s+)?)?(?:trees|vegetation)\\b|\\btree removal\\b|\\bbuang pokok"
+	    "|\\b(?:clean|remove)\\s+(?:the\\s+)?noise|\\bdenoise|\\bnoise (?:cleaning|removal)|\\bcsf\\b|\\bground filter|\\bre-?classify\\b|\\bsubsample\\b|\\bthin (?:out|down|it|the)"
+	    "|\\bdown-?sample|\\bdecimate|\\b(?:reduce|keep|thin|kurangkan)\\b.*(?:%|\\bpercent\\b|\\bper\\s*cent\\b|\\bhalf\\b|\\btenth\\b|\\bquarter\\b)",
+	    QRegularExpression::CaseInsensitiveOption );
+	// ... unless it starts with save / export ("save the dtm as laz", "save the cloud without trees as laz": what
+	// is selected) and asks for a point cloud format - an .asc / .tif / .png of a DTM or a map is the job's grid
+	static const QRegularExpression gridFormat( "\\b(asc|ascii grid|tiff?|geotiff|png)\\b", QRegularExpression::CaseInsensitiveOption );
+	const bool saveOfAJob = namesJob.match( request ).hasMatch()
+	                        && ( !startsWithSave.match( request ).hasMatch() || gridFormat.match( request ).hasMatch() );
+	if ( local.isEmpty() ) local = localConvertAction( request, savableFormats() );
+	if ( local.isEmpty() && !saveOfAJob ) local = localSaveAction( request, savableFormats() );
+	if ( local.isEmpty() ) local = localDisplayAction( request );
+	if ( local.isEmpty() ) local = localOutlineAction( request, noKey );
+	if ( local.isEmpty() ) local = localSetClassAction( request );
+	if ( local.isEmpty() ) local = localClassFilterAction( request );
+	if ( local.isEmpty() ) local = localGroundFilterAction( request );
+	if ( local.isEmpty() ) local = localClassifyAction( request );
+	if ( local.isEmpty() ) local = localNoiseAction( request );
+	if ( local.isEmpty() ) local = localTerrainAction( request );
+	if ( local.isEmpty() ) local = localTreesAction( request );
+	if ( local.isEmpty() ) local = localScalarFilterAction( request );
+	if ( local.isEmpty() ) local = localRasterizeAction( request );
+	if ( local.isEmpty() ) local = localDtmSceneAction( request );
+	if ( local.isEmpty() )
+	{
+		const ccPointCloud* cloud = firstSelectedCloud();
+		local = localEverydayAction( request, cloud && scalarFieldIndex( cloud, "Classification" ) >= 0 );
+	}
+	if ( local.isEmpty() && saveOfAJob ) local = localSaveAction( request, savableFormats() ); // no job matched after all
+	// "... and save as laz" on a cloud job: the cloud it shows is saved (runPending)
+	static const QStringList cloudJobs = { "filter_trees", "clean_noise", "ground_filter", "slice", "subsample", "set_class", "reclassify",
+	                                       "filter_by_value", "color_by_height" };
+	if ( !local.isEmpty() && !local.contains( "save_as" ) && cloudJobs.contains( local.value( "operation" ).toString() ) )
+	{
+		const QString saveFormat = cloudSaveFormatIn( request );
+		if ( !saveFormat.isEmpty() ) local["save_as"] = saveFormat;
+	}
+	return local;
+}
+
+QString ccAniqAIDlg::routeRequest( const QString& prompt )
+{
+	QJsonObject action;
+	if ( isUndoRequest( prompt ) ) action["operation"] = "undo";
+	else if ( isRedoRequest( prompt ) ) action["operation"] = "redo";
+	else
+	{
+		// a teaching example word for word (the plugin's own first, then the user's file), as onAsk
+		const Teaching teaching = loadTeaching();
+		const QString  wanted   = normalisedRequest( prompt );
+		for ( int i = 0; i < teaching.examples.size() && action.isEmpty(); ++i )
+		{
+			if ( normalisedRequest( teaching.examples[i].first ) != wanted ) continue;
+			action          = teaching.examples[i].second;
+			action["_from"] = i >= teaching.builtinExamples ? QStringLiteral( "teaching file" ) : QStringLiteral( "example" );
+		}
+		if ( action.isEmpty() ) action = recogniseRequest( prompt );
+	}
+	return action.isEmpty() ? QString() : QString::fromUtf8( QJsonDocument( action ).toJson( QJsonDocument::Compact ) );
 }
 
 void ccAniqAIDlg::onAsk()
@@ -6033,10 +6275,7 @@ void ccAniqAIDlg::onAsk()
 		return;
 	}
 
-	// Common jobs are recognised directly: no AI call needed, and no "use the menu" answers.
-	// ("get the building outlines and save them as DXF" is an outline job; "save the outlines
-	//  as DXF" saves what is selected)
-	static const QRegularExpression startsWithSave( "^\\s*(please\\s+|tolong\\s+)?(save|export|write|simpan)\\b", QRegularExpression::CaseInsensitiveOption );
+	// Common jobs are recognised directly (recogniseRequest): no AI call needed, and no "use the menu" answers.
 	const bool noKey = m_apiKey.isEmpty();
 	// the user's own examples come first: a request that matches one word for word runs it
 	{
@@ -6056,77 +6295,8 @@ void ccAniqAIDlg::onAsk()
 			}
 		}
 	}
-	// the requests recognised here, without an AI call
-	auto recognise = [&]( const QString& request ) -> QJsonObject
-	{
-		QJsonObject local;
-		// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
-		local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
-		if ( local.isEmpty() ) local = localFlyAroundAction( request );
-		if ( local.isEmpty() ) local = localSectionsAction( request ); // before the slice ("section at 20 m") and the batch ("every 20 m")
-		if ( local.isEmpty() ) local = localSplitLevelsAction( request ); // before the floor plan and the batch ("every level")
-		if ( local.isEmpty() ) local = localGroundVegetationAction( request );
-		if ( local.isEmpty() && m_app && newestGroundVegetation( m_app->dbRootObject() ) ) local = localGroundVegetationViewAction( request );
-		if ( local.isEmpty() ) local = localEditDtmAction( request );
-		if ( local.isEmpty() ) local = localOpenRasterAction( request );
-		if ( local.isEmpty() ) local = localDsmFilterAction( request ); // before "save as tif" and the rasterize ("dsm geotiff")
-		if ( local.isEmpty() ) local = localBatchAction( request );
-		if ( local.isEmpty() ) local = localCompareAction( request );
-		if ( local.isEmpty() ) local = localFloorPlanAction( request );
-		if ( local.isEmpty() ) local = localFootprintColourAction( request ); // "make the slice green": the footprint already made
-		if ( local.isEmpty() ) local = localPolylinesToPolygonsAction( request ); // "polyline to polygon": before the footprint matchers
-		if ( local.isEmpty() ) local = localFootprintLinesAction( request ); // before the outlines: "footprint by colour index"
-		if ( local.isEmpty() ) local = localFootprint3dAction( request ); // "3d buildings", "make the polygons 3d"
-		if ( local.isEmpty() ) local = localFootprintPolygonsAction( request ); // "polygon", "save the footprint as a shapefile"
-		if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localOutlineAction( request, noKey );
-		// "make a 3D model and save it as OBJ" is a model job (saved at the end), not a save
-		if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
-		// "auto classify and save as laz", "export the dtm as asc", "remove the trees and save as laz": a job whose
-		// result is saved, not a save of what is selected (an .asc DTM is a grid, not a list of points) - the job
-		// matchers below take those, each with its own "save as". "save the classified cloud / the trees / the
-		// contours as ..." names no job (the result exists): a plain save, as before.
-		static const QRegularExpression namesJob(
-		    "\\b(?:auto[- ]?)?classify\\b|\\b(?:dtm|digital terrain|terrain model|ground model)\\b|\\bcontours?\\b.*\\d|\\d.*\\bcontours?\\b"
-		    "|\\bhillshade|\\bshaded relief|\\b(?:slope|aspect|roughness) map|\\brasteri[sz]e"
-		    "|\\b(?:remove|take out|cut|filter|without|keep(?: only)?)\\s+(?:the\\s+|all\\s+(?:the\\s+)?)?(?:trees|vegetation)\\b|\\btree removal\\b|\\bbuang pokok"
-		    "|\\b(?:clean|remove)\\s+(?:the\\s+)?noise|\\bdenoise|\\bnoise (?:cleaning|removal)|\\bcsf\\b|\\bground filter|\\bre-?classify\\b|\\bsubsample\\b|\\bthin (?:out|down|it|the)"
-		    "|\\bdown-?sample|\\bdecimate|\\b(?:reduce|keep|thin|kurangkan)\\b.*(?:%|\\bpercent\\b|\\bper\\s*cent\\b|\\bhalf\\b|\\btenth\\b|\\bquarter\\b)",
-		    QRegularExpression::CaseInsensitiveOption );
-		// ... unless it starts with save / export ("save the dtm as laz", "save the cloud without trees as laz": what
-		// is selected) and asks for a point cloud format - an .asc / .tif / .png of a DTM or a map is the job's grid
-		static const QRegularExpression gridFormat( "\\b(asc|ascii grid|tiff?|geotiff|png)\\b", QRegularExpression::CaseInsensitiveOption );
-		const bool saveOfAJob = namesJob.match( request ).hasMatch()
-		                        && ( !startsWithSave.match( request ).hasMatch() || gridFormat.match( request ).hasMatch() );
-		if ( local.isEmpty() ) local = localConvertAction( request, savableFormats() );
-		if ( local.isEmpty() && !saveOfAJob ) local = localSaveAction( request, savableFormats() );
-		if ( local.isEmpty() ) local = localDisplayAction( request );
-		if ( local.isEmpty() ) local = localOutlineAction( request, noKey );
-		if ( local.isEmpty() ) local = localSetClassAction( request );
-		if ( local.isEmpty() ) local = localClassFilterAction( request );
-		if ( local.isEmpty() ) local = localGroundFilterAction( request );
-		if ( local.isEmpty() ) local = localClassifyAction( request );
-		if ( local.isEmpty() ) local = localNoiseAction( request );
-		if ( local.isEmpty() ) local = localTerrainAction( request );
-		if ( local.isEmpty() ) local = localTreesAction( request );
-		if ( local.isEmpty() ) local = localScalarFilterAction( request );
-		if ( local.isEmpty() ) local = localRasterizeAction( request );
-		if ( local.isEmpty() ) local = localDtmSceneAction( request );
-		if ( local.isEmpty() )
-		{
-			const ccPointCloud* cloud = firstSelectedCloud();
-			local = localEverydayAction( request, cloud && scalarFieldIndex( cloud, "Classification" ) >= 0 );
-		}
-		if ( local.isEmpty() && saveOfAJob ) local = localSaveAction( request, savableFormats() ); // no job matched after all
-		// "... and save as laz" on a cloud job: the cloud it shows is saved (runPending)
-		static const QStringList cloudJobs = { "filter_trees", "clean_noise", "ground_filter", "slice", "subsample", "set_class", "reclassify",
-		                                       "filter_by_value", "color_by_height" };
-		if ( !local.isEmpty() && !local.contains( "save_as" ) && cloudJobs.contains( local.value( "operation" ).toString() ) )
-		{
-			const QString saveFormat = cloudSaveFormatIn( request );
-			if ( !saveFormat.isEmpty() ) local["save_as"] = saveFormat;
-		}
-		return local;
-	};
+	// the requests recognised here, without an AI call (recogniseRequest)
+	auto recognise = [this]( const QString& request ) { return recogniseRequest( request ); };
 	QJsonObject local = recognise( prompt );
 	// "do it for me" after an answer in words ("use Edit > Subsample..."): the request before it, if it is one
 	// that is recognised here, runs now

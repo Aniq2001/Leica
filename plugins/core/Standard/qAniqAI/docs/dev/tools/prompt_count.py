@@ -75,7 +75,7 @@ for day, hm, text in prompts.values():
     per_day.setdefault(day, []).append((hm, text))
 
 # the prompts typed into Leica Cloud Mapper's AI panel (the plugin logs each one since 16 Oct 2026): "app" typed in the
-# application, "test" sent through the test harness
+# application, "test" sent through the test harness one by one, "auto-test" a scripted run of hundreds of requests
 leica = {}
 leica_log = os.path.join(home, "Documents", "Leica Cloud Mapper", "AI prompts.csv")
 if os.path.exists(leica_log):
@@ -84,20 +84,22 @@ if os.path.exists(leica_log):
         for row in csv.DictReader(f):
             day, where = row.get("Date", ""), row.get("Where", "app")
             if day:
-                leica.setdefault(day, {"app": 0, "test": 0})
-                leica[day][where if where in ("app", "test") else "app"] += 1
+                leica.setdefault(day, {"app": 0, "test": 0, "auto-test": 0})
+                leica[day][where if where in ("app", "test", "auto-test") else "app"] += 1
 
 lines = ["Prompts per day", ""]
 for day in sorted(set(per_day) | set(leica)):
     d = dt.date.fromisoformat(day)
     claude = len(per_day.get(day, []))
     l = leica.get(day)
-    ai = f"  |  Leica AI: {l['app']} in the app" + (f" + {l['test']} test" if l["test"] else "") if l else ""
+    ai = (f"  |  Leica AI: {l['app']} in the app" + (f" + {l['test']} test" if l["test"] else "")
+          + (f" + {l['auto-test']} in automatic test runs" if l["auto-test"] else "")) if l else ""
     lines.append(f"{d.strftime('%a %d %b %Y')}: Claude {claude}{ai}")
 lines.append("")
 lines.append(f"Total to Claude: {sum(len(v) for v in per_day.values())} prompts on {len(per_day)} days")
 if leica:
-    lines.append(f"Total to Leica AI: {sum(v['app'] for v in leica.values())} in the app, {sum(v['test'] for v in leica.values())} test "
+    lines.append(f"Total to Leica AI: {sum(v['app'] for v in leica.values())} in the app, {sum(v['test'] for v in leica.values())} test, "
+                 f"{sum(v['auto-test'] for v in leica.values())} in automatic test runs "
                  f"(logged since 16 Oct 2026 in {leica_log})")
 table = "\n".join(lines)
 
