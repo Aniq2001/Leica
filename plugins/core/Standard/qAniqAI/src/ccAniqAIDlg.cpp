@@ -7582,6 +7582,141 @@ ccPointCloud* ccAniqAIDlg::firstSelectedCloud() const
 }
 
 // ---------------------------------------------------------------------------
+// The file's units. A LAS in feet (the public Madison and Autzen files: US survey feet) holds feet, and every size the
+// AI takes in metres - a 1 m cloth, a 100 m object, 2 m above the ground, a 0.5 m cell - is 3.28 times as many of
+// its units. unitsPerMetre() is what every metre is multiplied by; the file's own coordinates (writing a DXF, an ASC,
+// a GeoTIFF) still go through the global scale and shift.
+// ---------------------------------------------------------------------------
+//! Metres per unit of a coordinate system's text (WKT, as a LAS 1.4 file or PDAL writes it): the projected system's
+//! linear UNIT; 0 when it says none
+static double metresPerUnitInWkt( const QString& wkt )
+{
+	int at = wkt.indexOf( QStringLiteral( "PROJCS[" ) );
+	if ( at < 0 ) at = wkt.indexOf( QStringLiteral( "PROJCRS[" ) );
+	if ( at < 0 ) return 0.0;
+	int end = wkt.indexOf( QStringLiteral( "VERT_CS[" ), at );
+	if ( end < 0 ) end = wkt.indexOf( QStringLiteral( "VERTCRS[" ), at );
+	if ( end < 0 ) end = static_cast<int>( wkt.size() );
+	static const QRegularExpression unit( "(?:UNIT|LENGTHUNIT)\\[\"([^\"]+)\"\\s*,\\s*([0-9.eE+-]+)" );
+	double metres = 0.0;
+	QRegularExpressionMatchIterator it = unit.globalMatch( wkt.mid( at, end - at ) );
+	while ( it.hasNext() )
+	{
+		const QRegularExpressionMatch m = it.next();
+		const QString name = m.captured( 1 ).toLower();
+		if ( name.contains( QStringLiteral( "degree" ) ) || name.contains( QStringLiteral( "radian" ) ) || name.contains( QStringLiteral( "grad" ) ) ) continue;
+		metres = m.captured( 2 ).toDouble(); // the projected system's own (the last linear one, after its GEOGCS)
+	}
+	return ( metres > 0.0 && metres < 10.0 ) ? metres : 0.0;
+}
+
+//! Metres per unit of a LAS / LAZ file's coordinates, from its GeoTIFF keys (ProjLinearUnitsGeoKey) or its WKT record;
+//! 0 when it says nothing or cannot be read
+static double metresPerUnitInLasFile( const QString& path )
+{
+	QFile f( path );
+	if ( !f.open( QIODevice::ReadOnly ) ) return 0.0;
+	const QByteArray head = f.read( 375 );
+	if ( head.size() < 227 || !head.startsWith( "LASF" ) ) return 0.0;
+	auto u16 = []( const QByteArray& b, int at ) { return static_cast<int>( static_cast<uchar>( b[at] ) | ( static_cast<uchar>( b[at + 1] ) << 8 ) ); };
+	auto u32 = [&]( const QByteArray& b, int at ) { return static_cast<quint32>( u16( b, at ) ) | ( static_cast<quint32>( u16( b, at + 2 ) ) << 16 ); };
+	const int     headerSize = u16( head, 94 );
+	const quint32 records    = u32( head, 100 );
+	if ( !f.seek( headerSize ) ) return 0.0;
+	for ( quint32 r = 0; r < records && r < 1000; ++r )
+	{
+		const QByteArray record = f.read( 54 );
+		if ( record.size() < 54 ) break;
+		const int        id   = u16( record, 18 );
+		const QByteArray data = f.read( u16( record, 20 ) );
+		if ( !record.mid( 2, 16 ).startsWith( "LASF_Projection" ) ) continue;
+		if ( id == 34735 && data.size() >= 8 ) // the GeoTIFF keys: 4 shorts of header, then 4 shorts a key
+		{
+			const int keys = u16( data, 6 );
+			for ( int k = 0; k < keys && 16 + 8 * k <= data.size(); ++k )
+			{
+				const int at = 8 + 8 * k;
+				if ( u16( data, at ) != 3076 || u16( data, at + 2 ) != 0 ) continue; // ProjLinearUnitsGeoKey, its value in place
+				switch ( u16( data, at + 6 ) )
+				{
+					case 9001: return 1.0;             // metre
+					case 9002: return 0.3048;          // international foot
+					case 9003: return 1200.0 / 3937.0; // US survey foot
+					default: break;
+				}
+			}
+		}
+		else if ( id == 2112 )
+		{
+			const double metres = metresPerUnitInWkt( QString::fromLatin1( data ) );
+			if ( metres > 0.0 ) return metres;
+		}
+	}
+	return 0.0;
+}
+
+//! Local units per metre: the cloud's global scale times its file's units per metre (3.2808 for a LAS in US survey
+//! feet, 1 for metres and for anything that does not say). Worked out once and kept in the cloud's metadata
+//! ("LCM.fileUnitsPerMetre"), which the clouds made from it inherit.
+static double unitsPerMetre( const ccGenericPointCloud* cloud )
+{
+	if ( !cloud ) return 1.0;
+	const double global = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+	bool known = false;
+	const double kept = cloud->getMetaData( QStringLiteral( "LCM.fileUnitsPerMetre" ) ).toDouble( &known );
+	if ( known && kept > 0.0 ) return global * kept;
+	double metresPerUnit = 0.0;
+	bool   decided       = false;
+	if ( cloud->hasMetaData( QStringLiteral( "LAS.projection" ) ) )
+	{
+		metresPerUnit = metresPerUnitInWkt( cloud->getMetaData( QStringLiteral( "LAS.projection" ) ).toString() );
+		decided       = metresPerUnit > 0.0;
+	}
+	// the file it came from: CloudCompare names a file's group "<name> (<folder>)"
+	static const QRegularExpression fileGroup( "^(.+\\.([A-Za-z0-9]+))\\s+\\((.+)\\)$" );
+	for ( const ccHObject* o = cloud; !decided && o; o = o->getParent() )
+	{
+		const QRegularExpressionMatch m = fileGroup.match( o->getName() );
+		if ( !m.hasMatch() ) continue;
+		const QString extension = m.captured( 2 ).toLower();
+		if ( extension == QLatin1String( "las" ) || extension == QLatin1String( "laz" ) )
+			metresPerUnit = metresPerUnitInLasFile( QDir( m.captured( 3 ) ).filePath( m.captured( 1 ) ) );
+		decided = true; // (a file that says nothing is in metres)
+	}
+	const double perMetre = metresPerUnit > 0.0 ? 1.0 / metresPerUnit : 1.0;
+	if ( decided ) const_cast<ccGenericPointCloud*>( cloud )->setMetaData( QStringLiteral( "LCM.fileUnitsPerMetre" ), perMetre );
+	return global * perMetre;
+}
+
+//! True when the cloud's file is not in metres (its sizes are then converted, its elevations are the file's own)
+static bool inFeet( const ccGenericPointCloud* cloud )
+{
+	if ( !cloud ) return false;
+	const double global = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+	return std::fabs( unitsPerMetre( cloud ) / global - 1.0 ) > 0.01;
+}
+
+//! A cloud from a file in feet, put in metres for the jobs (many of their steps - the cloth, its grids, the bands round
+//! the ground - take the points to be in metres): its points scaled by the metres per unit and its global scale with
+//! them, so its real coordinates (toGlobal3d: what is saved to LAS, DXF, GeoTIFF) do not change. True when it was done.
+static bool workInMetres( ccPointCloud* cloud, ccMainAppInterface* app )
+{
+	if ( !cloud || cloud->size() == 0 || !inFeet( cloud ) ) return false;
+	const double perMetre = unitsPerMetre( cloud ); // local units per metre
+	if ( std::fabs( perMetre - 1.0 ) < 0.01 ) return false; // already
+	const double f = 1.0 / perMetre;
+	cloud->scale( static_cast<PointCoordinateType>( f ), static_cast<PointCoordinateType>( f ), static_cast<PointCoordinateType>( f ), CCVector3( 0, 0, 0 ) );
+	cloud->setGlobalScale( cloud->getGlobalScale() * f );
+	if ( app )
+	{
+		app->dispToConsole( QStringLiteral( "[Gemini AI] \"%1\" is in feet: it is worked on in metres from now on (its coordinates stay the same)." )
+		                        .arg( cloud->getName() ),
+		                    ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
 // Running
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -7599,7 +7734,7 @@ static size_t FindStrayPoints( const ccPointCloud* cloud, std::vector<unsigned c
 	{
 		return 0; // too few points to call any of them stray
 	}
-	const double scale    = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+	const double scale    = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0;
 	const size_t maxStray = std::min<size_t>( 100000, n / 1000 ); // in all
 	// per axis: beside the scan (X, Y) a stray is under 0.1% of the points past a 250 m gap (or the width of
 	// the rest); above or below it (Z) under 0.01% past 250 m (or twice the height range) - a tower roof seen
@@ -7807,6 +7942,12 @@ static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud
 bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 {
 	const QString op = action.value( "operation" ).toString();
+
+	// a file in feet: worked on in metres (its coordinates do not change), so every size the jobs take in metres is metres
+	for ( ccHObject* e : resolvedSelection() )
+	{
+		if ( e->isA( CC_TYPES::POINT_CLOUD ) ) workInMetres( static_cast<ccPointCloud*>( e ), m_app );
+	}
 
 	// a mesh selected for a job on points: say so (outlines and models take meshes themselves)
 	{
@@ -8502,7 +8643,8 @@ bool ccAniqAIDlg::opSubsample( ccPointCloud* cloud, int count, QString& error )
 	}
 	if ( static_cast<unsigned>( count ) >= cloud->size() )
 	{
-		error = QStringLiteral( "The cloud already has %1 points." ).arg( cloud->size() );
+		error = QStringLiteral( "The cloud has only %1 points - ask for fewer (or a share: \"subsample to 50%\")." )
+		            .arg( QLocale( QLocale::English ).toString( cloud->size() ) );
 		return false;
 	}
 
@@ -10337,7 +10479,7 @@ static size_t deepNoiseMask( ccPointCloud* cloud, std::vector<unsigned char>& de
 	size_t n = 0;
 	try
 	{
-		TerrainTools::DeepPoints finder( cloud->getGlobalScale(), box.minCorner().x, box.minCorner().y, box.maxCorner().x, box.maxCorner().y );
+		TerrainTools::DeepPoints finder( unitsPerMetre( cloud ), box.minCorner().x, box.minCorner().y, box.maxCorner().x, box.maxCorner().y );
 		for ( unsigned i = 0; i < cloud->size(); ++i )
 		{
 			const CCVector3* P = cloud->getPoint( i );
@@ -10982,7 +11124,7 @@ static bool buildDtmGrid( const ccPointCloud* groundCloud, ccPointCloud* ref, co
 		// s_dtmBlobArea m2 that stand more than s_dtmBlobDepth m clear of the ground round them. For a dense scan
 		// (terrestrial or mobile, photogrammetry: 30 ground points per m2 and more), where those things are; airborne
 		// lidar has none of them and its hills and hollows must stay (checked: the filter flattened real relief there)
-		const double unit0        = ( ref && ref->getGlobalScale() > 0.0 ) ? ref->getGlobalScale() : 1.0;
+		const double unit0        = ( ref && unitsPerMetre( ref ) > 0.0 ) ? unitsPerMetre( ref ) : 1.0;
 		const double groundPerM2  = out.measured > 0 ? static_cast<double>( groundCloud->size() ) / ( out.measured * cellSize * cellSize / ( unit0 * unit0 ) ) : 0.0;
 		out.denseScan             = groundPerM2 >= 30.0;
 		if ( s_dtmBlobDepth > 0.0 && ( out.denseScan || s_dtmBlobForced ) )
@@ -11669,7 +11811,7 @@ static void cellHeights( ccPointCloud* cloud, const std::vector<unsigned char>& 
 	high.assign( n, DTM_NODATA );
 	std::vector<double> sum( n, 0.0 );
 	std::vector<unsigned> cnt( n, 0 );
-	const double band = 0.2 * ( cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0 );
+	const double band = 0.2 * ( unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0 );
 	auto cellOf = [&]( const CCVector3* P ) -> long long
 	{
 		const long long cx = static_cast<long long>( std::floor( ( P->x - originX ) / cellSize ) ), cy = static_cast<long long>( std::floor( ( P->y - originY ) / cellSize ) );
@@ -11747,7 +11889,7 @@ static bool filterDtmGrid( ccPointCloud* cloud, const std::vector<unsigned char>
 		error = QStringLiteral( "Too few cells with points for a %1 m grid." ).arg( cellSize );
 		return false;
 	}
-	const double unit = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+	const double unit = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0;
 	// a photogrammetry scan: "ground" matched through a glass roof, well under the open ground round it, goes before the
 	// filter fills from the ground round it (as the CSF path does: kch_cbd_2's 5 m "basement" came back with the filter)
 	size_t hollows = 0;
@@ -11881,7 +12023,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		if ( !ok ) { error = writeError; return false; }
 		showReport( QStringLiteral( "\"%1\" saved as %2 (%3 x %4 cells of %5 m%6):\n  %7" )
 		                .arg( cloud->getName(), format == "tif" ? QStringLiteral( "GeoTIFF" ) : QStringLiteral( "an Arc ASCII grid" ) ).arg( cols ).arg( rows )
-		                .arg( cell / ( cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0 ) )
+		                .arg( cell / ( unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0 ) )
 		                .arg( epsg > 0 ? QStringLiteral( ", EPSG:%1" ).arg( epsg ) : QString() ).arg( QDir::toNativeSeparators( path ) ) );
 		return true;
 	}
@@ -11908,7 +12050,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	// a DSM raster opened from a GeoTIFF / ASC (open_raster): its own cells, and the filter of the photogrammetry
 	// suites (PCI DSM2DTM) - a DSM from photos has no ground under the trees and roofs for CSF to find
 	const bool   rasterInput    = cloud->hasMetaData( "LCM.rasterCell" );
-	const double unitScale      = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+	const double unitScale      = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0;
 	const double rasterCell     = rasterInput ? cloud->getMetaData( "LCM.rasterCell" ).toDouble() : 0.0;
 	double       sceneCell      = ( scene == "mobile" ) ? 0.5 : 1.0;
 	if ( rasterInput && rasterCell > 0.0 )
@@ -12662,6 +12804,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 							// heights above ground, not levels: written as they are (no shift)
 							const QString ndPath = stem.contains( "_DTM_" ) ? QString( QString( stem ).replace( "_DTM_", "_nDSM_" ) + ".tif" ) : QString( stem + "_nDSM.tif" );
 							const CCVector3d corner = cloud->toGlobal3d( CCVector3d( result.originX, result.originY + result.rows * result.cellSize, 0.0 ) );
+							// in the file's own units, as its coordinates (feet for a file in feet)
+							const double fileScale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
 							auto rowOf = [&]( int r, QByteArray& line )
 							{
 								line.resize( result.cols * 4 );
@@ -12669,11 +12813,11 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 								for ( int x = 0; x < result.cols; ++x )
 								{
 									const double v = nd[static_cast<size_t>( y ) * result.cols + x];
-									const float f = v == DTM_NODATA ? static_cast<float>( DTM_NODATA ) : static_cast<float>( v / unitScale );
+									const float f = v == DTM_NODATA ? static_cast<float>( DTM_NODATA ) : static_cast<float>( v / fileScale );
 									std::memcpy( line.data() + 4 * x, &f, 4 );
 								}
 							};
-							if ( writeGeoTiff( ndPath, result.cols, result.rows, false, rowOf, corner.x, corner.y, result.cellSize / unitScale, epsg, DTM_NODATA, writeError ) )
+							if ( writeGeoTiff( ndPath, result.cols, result.rows, false, rowOf, corner.x, corner.y, result.cellSize / fileScale, epsg, DTM_NODATA, writeError ) )
 								savedFiles << QDir::toNativeSeparators( ndPath );
 						}
 						const QString pngPath = stem + "_before_after.png";
@@ -12816,8 +12960,16 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 // ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
-void ccAniqAIDlg::showReport( const QString& report )
+void ccAniqAIDlg::showReport( const QString& text )
 {
+	QString report = text;
+	// a file in feet: the sizes were converted, the elevations are the file's own
+	const ccPointCloud* cloud = firstSelectedCloud();
+	if ( cloud && inFeet( cloud ) && !report.contains( QStringLiteral( "in feet" ) ) )
+	{
+		report += QStringLiteral( "\nThis file is in feet (its coordinate system says so): sizes, areas and heights above the ground above are in "
+		                          "metres, converted; elevations and coordinates are the file's own, in feet." );
+	}
 	m_lastReport = report; // shown as the Action block once the operation returns
 	if ( m_app )
 	{
@@ -13390,7 +13542,7 @@ bool ccAniqAIDlg::opSlice( ccPointCloud* cloud, const QJsonObject& action, QStri
 	}
 
 	// ---- the cut height in the cloud's local coordinates ----
-	const double scale = cloud->getGlobalScale();
+	const double scale = unitsPerMetre( cloud );
 	const ccBBox box   = cloud->getOwnBB();
 	const double zCut  = relative ? box.minCorner().z + height * scale
 	                              : ( height + cloud->getGlobalShift().z ) * scale;
@@ -14358,6 +14510,7 @@ namespace
 		double perimeter = 0.0;
 		double baseZ     = 0.0;
 		double roofZ     = 0.0;
+		double metresPerZ = 1.0; // metres per unit of baseZ / roofZ (the file's own units: 0.3048 in a file in feet)
 		double lineZ     = 0.0; // the height the outline is drawn at
 		double centreX   = 0.0;
 		double centreY   = 0.0;
@@ -15021,7 +15174,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		put( 0, "TEXT" ); put( 8, mainLayer + "_LABELS" );
 		put( 10, num( record.centreX ) ); put( 20, num( record.centreY ) ); put( 30, num( record.lineZ ) );
 		put( 40, num( textHeight ) );
-		put( 1, QStringLiteral( "%1 (%2 m%3)" ).arg( record.label ).arg( record.roofZ - record.baseZ, 0, 'f', 1 )
+		put( 1, QStringLiteral( "%1 (%2 m%3)" ).arg( record.label ).arg( ( record.roofZ - record.baseZ ) * record.metresPerZ, 0, 'f', 1 )
 		            .arg( record.storeys > 0 ? QStringLiteral( ", %1 storey%2" ).arg( record.storeys ).arg( record.storeys == 1 ? "" : "s" ) : QString() ) );
 	}
 	put( 0, "ENDSEC" );
@@ -15206,7 +15359,7 @@ static bool writeOutlinesShp( const QString& path, const std::vector<OutlineReco
 	{
 		std::vector<double> values{ static_cast<double>( record.id ) };
 		if ( anyUnit ) { values.push_back( record.block ); values.push_back( record.unit ); }
-		for ( double v : { record.area, record.perimeter, record.baseZ, record.roofZ, record.roofZ - record.baseZ } ) values.push_back( v );
+		for ( double v : { record.area, record.perimeter, record.baseZ, record.roofZ, ( record.roofZ - record.baseZ ) * record.metresPerZ } ) values.push_back( v );
 		if ( anyStoreys )
 			for ( double v : { static_cast<double>( record.storeys ), record.floorsSeen ? 1.0 : 0.0, record.floorArea } ) values.push_back( v );
 		dbf.append( ' ' );
@@ -15259,7 +15412,7 @@ static bool writeOutlinesGeoJson( const QString& path, const std::vector<Outline
 		properties["perimeter_m"] = std::round( record.perimeter * 100.0 ) / 100.0;
 		if ( std::isfinite( record.baseZ ) ) properties["base_z"] = mm( record.baseZ );
 		if ( std::isfinite( record.roofZ ) ) properties["roof_z"] = mm( record.roofZ );
-		if ( std::isfinite( record.baseZ ) && std::isfinite( record.roofZ ) ) properties["height_m"] = std::round( ( record.roofZ - record.baseZ ) * 100.0 ) / 100.0;
+		if ( std::isfinite( record.baseZ ) && std::isfinite( record.roofZ ) ) properties["height_m"] = std::round( ( record.roofZ - record.baseZ ) * record.metresPerZ * 100.0 ) / 100.0;
 		if ( record.storeys > 0 )
 		{
 			properties["storeys"]       = record.storeys;
@@ -15341,7 +15494,7 @@ static bool writeOutlinesCsv( const QString& path, const std::vector<OutlineReco
 		            .arg( record.perimeter, 0, 'f', 2 )
 		            .arg( record.baseZ, 0, 'f', 3 )
 		            .arg( record.roofZ, 0, 'f', 3 )
-		            .arg( record.roofZ - record.baseZ, 0, 'f', 2 )
+		            .arg( ( record.roofZ - record.baseZ ) * record.metresPerZ, 0, 'f', 2 )
 		            .arg( record.centreX, 0, 'f', 3 )
 		            .arg( record.centreY, 0, 'f', 3 )
 		            .arg( record.rings.empty() ? 0 : static_cast<int>( record.rings.front().size() ) )
@@ -16366,7 +16519,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 
 	const ccBBox   box    = cloud->getOwnBB();
-	const double   scale  = cloud->getGlobalScale();
+	const double   scale  = unitsPerMetre( cloud );
+	// a height between two real elevations (the records' roofZ, baseZ: the file's own units, feet in a file in feet) in metres
+	const double   metresPerFileUnit = ( cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0 ) / scale;
 	const double   width  = ( box.maxCorner().x - box.minCorner().x ) / scale;
 	const double   depth  = ( box.maxCorner().y - box.minCorner().y ) / scale;
 	const unsigned count  = cloud->size();
@@ -18240,6 +18395,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		record.perimeter = b.perimeter / scale;
 		record.baseZ     = cloud->toGlobal3d( CCVector3d( 0, 0, baseLocal ) ).z;
 		record.roofZ     = cloud->toGlobal3d( CCVector3d( 0, 0, roofLocal ) ).z;
+		record.metresPerZ = metresPerFileUnit;
 		record.lineZ     = cloud->toGlobal3d( CCVector3d( 0, 0, lineLocal ) ).z;
 		auto toGlobal = [&]( const BuildingOutlines::Ring& ring )
 		{
@@ -18277,7 +18433,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		record.finalCorners      = b.outer.size();
 		record.squared           = b.squared;
 		record.areaChange        = ( b.rawArea > 0.0 ) ? 100.0 * std::fabs( std::fabs( BuildingOutlines::SignedArea( b.outer ) ) - b.rawArea ) / b.rawArea : 0.0;
-		const double height = record.roofZ - record.baseZ;
+		const double height = ( record.roofZ - record.baseZ ) * metresPerFileUnit;
 		ccPolyline* line = outlinePolyline( b.outer, lineLocal, cloud,
 		                                    footprints ? QStringLiteral( "footprint %1" ).arg( record.id )
 		                                               : QStringLiteral( "Building %1 (%2 m%3, %4 m high)" )
@@ -19466,7 +19622,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	int    tallestId = 0;
 	for ( size_t i = 0; i < records.size(); ++i )
 	{
-		const double h = records[i].roofZ - records[i].baseZ;
+		const double h = ( records[i].roofZ - records[i].baseZ ) * metresPerFileUnit;
 		if ( i == 0 || h < lowest )  lowest = h;
 		if ( i == 0 || h > tallest ) { tallest = h; tallestId = records[i].id; }
 	}
@@ -19508,7 +19664,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			const OutlineRecord& r = records[order[k]];
 			report << QStringLiteral( "    footprint %1: %2 m%3, top %4 m above the ground" )
 			              .arg( r.id ).arg( english.toString( r.area, 'f', 0 ) ).arg( QChar( 0x00B2 ) )
-			              .arg( r.roofZ - r.baseZ, 0, 'f', 1 );
+			              .arg( ( r.roofZ - r.baseZ ) * metresPerFileUnit, 0, 'f', 1 );
 		}
 		report << QString();
 		report << QStringLiteral( "In the tree: \"%1\" with footprint 1 to %2, drawn in white over the cloud%3%4. "
@@ -19765,7 +19921,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			const OutlineRecord& r = records[order[k]];
 			report << QStringLiteral( "    Building %1: %2 m%3, %4 m high - %5 -> %6 -> %7 corners%8, area within %9%" )
 			              .arg( r.id ).arg( english.toString( r.area, 'f', 0 ) ).arg( QChar( 0x00B2 ) )
-			              .arg( r.roofZ - r.baseZ, 0, 'f', 1 )
+			              .arg( ( r.roofZ - r.baseZ ) * metresPerFileUnit, 0, 'f', 1 )
 			              .arg( r.rawCorners ).arg( r.simplifiedCorners ).arg( r.finalCorners )
 			              .arg( r.squared ? QStringLiteral( ", squared" ) : QString() )
 			              .arg( r.areaChange, 0, 'f', 1 );
@@ -20863,7 +21019,7 @@ static int writeClassField( ccPointCloud* cloud, const std::vector<unsigned char
 static double pointDensity( ccPointCloud* cloud )
 {
 	const ccBBox   box   = cloud->getOwnBB();
-	const double   scale = cloud->getGlobalScale();
+	const double   scale = unitsPerMetre( cloud );
 	const double   width = ( box.maxCorner().x - box.minCorner().x ) / scale;
 	const double   depth = ( box.maxCorner().y - box.minCorner().y ) / scale;
 	const unsigned count = cloud->size();
@@ -20886,7 +21042,7 @@ static double pointDensity( ccPointCloud* cloud )
 static double densityCellSize( ccPointCloud* cloud )
 {
 	const ccBBox   box   = cloud->getOwnBB();
-	const double   scale = cloud->getGlobalScale();
+	const double   scale = unitsPerMetre( cloud );
 	const double   width = ( box.maxCorner().x - box.minCorner().x ) / scale;
 	const double   depth = ( box.maxCorner().y - box.minCorner().y ) / scale;
 	const double density = pointDensity( cloud );
@@ -20908,7 +21064,7 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
                            double cellMetres, double spikeMetres, bool useLowest, bool fillAll, ccMainAppInterface* app,
                            DtmGrid& dtm, QString& source, double& groundShare, QString& error, bool clothGiven = false )
 {
-	const double   scale = cloud->getGlobalScale();
+	const double   scale = unitsPerMetre( cloud );
 	const unsigned count = cloud->size();
 	const ccBBox   box   = cloud->getOwnBB();
 	const QLocale  english( QLocale::English );
@@ -21206,7 +21362,7 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	}
 
 	const ccBBox   box   = cloud->getOwnBB();
-	const double   scale = cloud->getGlobalScale();
+	const double   scale = unitsPerMetre( cloud );
 	const unsigned count = cloud->size();
 	const double   width = ( box.maxCorner().x - box.minCorner().x ) / scale;
 	const double   depth = ( box.maxCorner().y - box.minCorner().y ) / scale;
@@ -21804,6 +21960,7 @@ bool ccAniqAIDlg::opSetClass( const QJsonObject& action, QString& error )
 	{
 		const unsigned count = cloud->size();
 		const double   scale = cloud->getGlobalScale();
+		const double   metre = unitsPerMetre( cloud ); // (scale: the file's own coordinates)
 		const CCVector3d shift = cloud->getGlobalShift();
 		int fieldIndex = -1;
 		if ( !field.isEmpty() )
@@ -21822,7 +21979,7 @@ bool ccAniqAIDlg::opSetClass( const QJsonObject& action, QString& error )
 			double share = 1.0;
 			QString groundError;
 			const ccBBox b = cloud->getOwnBB();
-			const double area = ( b.maxCorner().x - b.minCorner().x ) * ( b.maxCorner().y - b.minCorner().y ) / ( scale * scale );
+			const double area = ( b.maxCorner().x - b.minCorner().x ) * ( b.maxCorner().y - b.minCorner().y ) / ( metre * metre );
 			const double cell = std::max( 1.0, std::ceil( std::sqrt( area / 4.0e6 ) ) );
 			if ( !groundGridFor( cloud, GroundFrom::Auto, 1.0, 2, 0.5, cell, std::max( 2.0, 4.0 * cell ), true, true, m_app,
 			                     dtm, groundSource, share, groundError ) )
@@ -21869,7 +22026,7 @@ bool ccAniqAIDlg::opSetClass( const QJsonObject& action, QString& error )
 			}
 			if ( hasMinH || hasMaxH )
 			{
-				const double h = aboveGround( dtm, P ) / scale;
+				const double h = aboveGround( dtm, P ) / metre;
 				if ( std::isnan( h ) ) continue;
 				if ( hasMinH && h < minH ) continue;
 				if ( hasMaxH && h > maxH ) continue;
@@ -22012,7 +22169,7 @@ bool ccAniqAIDlg::opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, 
 	}
 
 	const unsigned count = cloud->size();
-	const double   scale = cloud->getGlobalScale();
+	const double   scale = unitsPerMetre( cloud );
 	const ccBBox   box   = cloud->getOwnBB();
 	StepProgress progress( this, "Noise cleaning" );
 
@@ -22448,7 +22605,7 @@ bool ccAniqAIDlg::opTerrain( ccPointCloud* cloud, const QJsonObject& action, QSt
 		return false;
 	}
 
-	const double scale = cloud->getGlobalScale();
+	const double scale = unitsPerMetre( cloud );
 	{
 		const ccBBox box = cloud->getOwnBB();
 		const long long c = static_cast<long long>( ( box.maxCorner().x - box.minCorner().x ) / ( cellSize * scale ) ) + 1;
@@ -23221,7 +23378,10 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 	QElapsedTimer timer;
 	timer.start();
 	const bool    batch = !m_batchOutputFolder.isEmpty();
-	const double  scale = cloud->getGlobalScale();
+	// the grid lies in the file's own coordinates (feet for a file in feet); a size asked for in metres is converted
+	const double  scale     = unitsPerMetre( cloud );                                         // local units per metre
+	const double  fileScale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0; // local units per file unit
+	const double  fileUnits = scale / fileScale;                                              // file units per metre (1, or 3.28 in feet)
 	const QLocale english( QLocale::English );
 
 	// ---- what to grid ----
@@ -23333,7 +23493,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 			return false;
 		}
 	}
-	double cellSize   = action.value( "cell_size" ).toDouble( 0.0 );
+	double cellSize   = action.value( "cell_size" ).toDouble( 0.0 ) * fileUnits; // (in the file's units, as the grid; reported in metres)
 	QString cellNote;
 	if ( cellSize <= 0.0 )
 	{
@@ -23356,7 +23516,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 		const double density = static_cast<double>( used ) * stride / std::max( 1.0, covered * coarse * coarse );
 		const double spacing = 1.0 / std::sqrt( std::max( 1.0e-6, density ) );
 		cellSize = niceCellSize( std::max( 0.02, std::min( 5.0, spacing * ( wantColours ? 1.2 : 1.6 ) ) ) );
-		cellNote = QStringLiteral( " (chosen from the point spacing, about %1 cm)" ).arg( spacing * 100.0, 0, 'f', 0 );
+		cellNote = QStringLiteral( " (chosen from the point spacing, about %1 cm)" ).arg( spacing / fileUnits * 100.0, 0, 'f', 0 );
 	}
 	// only to be seen in the 3D view (no file asked for) with the cell size chosen here: as fine as the view takes
 	const bool viewOnly = !batch && ( saveFormats.isEmpty() || ( saveFormats.size() == 1 && ( saveFormats.front() == "las" || saveFormats.front() == "laz" || saveFormats.front() == "ply" ) ) );
@@ -23372,7 +23532,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 		if ( cellSize > finest )
 		{
 			cellNote += QStringLiteral( " - the point spacing allows %1 m, but that is too many cells for the 3D view: ask for a file (\"save as tif\") "
-			                            "to get the %1 m raster" ).arg( finest );
+			                            "to get the %1 m raster" ).arg( finest / fileUnits );
 		}
 	}
 	const double ox = std::floor( gx0 / cellSize ) * cellSize, oy = std::floor( gy0 / cellSize ) * cellSize;
@@ -23381,7 +23541,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 	colsL = std::max( 1LL, colsL ); rowsL = std::max( 1LL, rowsL );
 	if ( colsL < 2 || rowsL < 2 )
 	{
-		error = QStringLiteral( "The cloud is too small in X or Y for a %1 m grid." ).arg( cellSize );
+		error = QStringLiteral( "The cloud is too small in X or Y for a %1 m grid." ).arg( cellSize / fileUnits );
 		return false;
 	}
 	const double cellsD = static_cast<double>( colsL ) * rowsL;
@@ -23393,20 +23553,20 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 	{
 		error = QStringLiteral( "A %1 m grid of this cloud would be %2 x %3 cells (%4 million), more than fits in the free memory. Ask for a larger "
 		                        "cell size (about %5 m)." )
-		            .arg( cellSize ).arg( colsL ).arg( rowsL ).arg( cellsD / 1.0e6, 0, 'f', 0 )
-		            .arg( niceCellSize( cellSize * std::sqrt( cellsD / fileLimit ) ) );
+		            .arg( cellSize / fileUnits ).arg( colsL ).arg( rowsL ).arg( cellsD / 1.0e6, 0, 'f', 0 )
+		            .arg( niceCellSize( cellSize * std::sqrt( cellsD / fileLimit ) ) / fileUnits );
 		return false;
 	}
 	if ( !inTree && viewOnly )
 	{
 		error = QStringLiteral( "A %1 m grid of this cloud is %2 x %3 cells (%4 million): too many to show in the 3D view. Ask to save it as tif "
 		                        "(GeoTIFF), png or asc - it is then written straight to a file - or use a larger cell size." )
-		            .arg( cellSize ).arg( colsL ).arg( rowsL ).arg( cellsD / 1.0e6, 0, 'f', 1 );
+		            .arg( cellSize / fileUnits ).arg( colsL ).arg( rowsL ).arg( cellsD / 1.0e6, 0, 'f', 1 );
 		return false;
 	}
 	const int    cols  = static_cast<int>( colsL ), rows = static_cast<int>( rowsL );
 	const size_t cells = static_cast<size_t>( cols ) * rows;
-	const double cs    = cellSize * scale; // in the cloud's own units
+	const double cs    = cellSize * fileScale; // in the cloud's own units
 	const CCVector3d localOrigin = cloud->toLocal3d( CCVector3d( ox, oy, 0.0 ) );
 	const double lox = localOrigin.x, loy = localOrigin.y;
 	const unsigned count = cloud->size();
@@ -23432,7 +23592,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 	if ( batch ) folder = m_batchOutputFolder;
 
 	StepProgress progress( this, "Rasterize" );
-	progress.step( QStringLiteral( "Gridding %1 points at %2 m (%3 x %4 cells)..." ).arg( english.toString( count ) ).arg( cellSize ).arg( cols ).arg( rows ) );
+	progress.step( QStringLiteral( "Gridding %1 points at %2 m (%3 x %4 cells)..." ).arg( english.toString( count ) ).arg( cellSize / fileUnits ).arg( cols ).arg( rows ) );
 
 	// ---- pass 1: highest, lowest, count and sum per cell (and the field of the highest / lowest point) ----
 	const float NODATA = -9999.0f;
@@ -23493,7 +23653,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 
 	// ---- pass 2: the colour (and field) of the surface the cell shows: the points near its top (or bottom) ----
 	// (the mean of every point in the cell would mix a roof edge with the ground under it, or a wall's colours)
-	const double band = std::max( 0.15, std::min( 1.0, 0.5 * cellSize + 0.1 ) ) * scale;
+	const double band = std::max( 0.15, std::min( 1.0, 0.5 * cellSize / fileUnits + 0.1 ) ) * scale;
 	std::vector<uint32_t> rgbSum, bandN;
 	std::vector<float>    fieldSum;
 	const bool needBand = wantColours || ( fieldIndex >= 0 && !classField );
@@ -23538,7 +23698,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 		DtmGrid ground;
 		QString source, groundError;
 		double  groundShare = 1.0;
-		const double groundCell = std::max( 1.0, cellSize );
+		const double groundCell = std::max( 1.0, cellSize / fileUnits ); // m
 		if ( !groundGridFor( cloud, GroundFrom::Auto, 1.0, 2, 0.5, groundCell, std::max( 2.0, 4.0 * groundCell ), false, true, m_app, ground, source,
 		                     groundShare, groundError ) )
 		{
@@ -23560,7 +23720,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 	}
 	else
 	{
-		const double cellArea = cellSize * cellSize;
+		const double cellArea = ( cellSize / fileUnits ) * ( cellSize / fileUnits ); // m2
 		for ( size_t k = 0; k < cells; ++k )
 		{
 			if ( !n[k] ) continue;
@@ -23638,8 +23798,8 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 		// holes inside the data (data around them in at least six of eight directions, within max_gap): each gets
 		// the inverse-distance mean of the nearest data in those directions; the outside of the data stays empty
 		progress.step( "Interpolating the holes..." );
-		const double maxGap = std::max( cellSize, action.value( "max_gap" ).toDouble( action.value( "max_edge" ).toDouble( 10.0 ) ) );
-		const int    reach  = std::max( 1, std::min( 1000, static_cast<int>( std::ceil( maxGap / cellSize ) ) ) );
+		const double maxGap = std::max( cellSize / fileUnits, action.value( "max_gap" ).toDouble( action.value( "max_edge" ).toDouble( 10.0 ) ) ); // m
+		const int    reach  = std::max( 1, std::min( 1000, static_cast<int>( std::ceil( maxGap * fileUnits / cellSize ) ) ) );
 		if ( cells > 30000000u )
 		{
 			fillNote = QStringLiteral( "too many cells to interpolate (%1 million): only pinholes were filled" ).arg( cells / 1.0e6, 0, 'f', 0 );
@@ -23794,7 +23954,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 			if ( !hasData[k] ) continue;
 			grid.heights[k] = heights ? value[k] : ( statistic == "min" ? zmin[k] : zmax[k] ); // drawn at the surface
 		}
-		const QString name = QStringLiteral( "Raster %1 m (%2)" ).arg( cellSize ).arg( what );
+		const QString name = QStringLiteral( "Raster %1 m (%2)" ).arg( cellSize / fileUnits ).arg( what );
 		QString gridError;
 		if ( !gridEntities( grid, cs, cloud, action.value( "surface" ).toBool( true ), name, gridError ) )
 		{
@@ -23848,7 +24008,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 			grid.surface->showColors( wantColours && valueName.isEmpty() );
 			grid.surface->showSF( !valueName.isEmpty() );
 		}
-		group = new ccHObject( cloud->getName() + QStringLiteral( " - rasterized %1 m" ).arg( cellSize ) );
+		group = new ccHObject( cloud->getName() + QStringLiteral( " - rasterized %1 m" ).arg( cellSize / fileUnits ) );
 		if ( grid.surface ) group->addChild( grid.surface );
 		group->addChild( grid.points );
 		if ( grid.surface ) grid.points->setEnabled( false );
@@ -23856,7 +24016,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 
 	// ---- files ----
 	QStringList saved, problems;
-	const QString cellText = QString::number( cellSize ).replace( '.', '_' );
+	const QString cellText = QString::number( cellSize / fileUnits ).replace( '.', '_' );
 	const QString kind     = !field.isEmpty() ? QString( field ).replace( QRegularExpression( "[^A-Za-z0-9]+" ), "_" ).toLower()
 	                       : statistic == "max" ? QStringLiteral( "dsm" ) : statistic == "height" ? QStringLiteral( "chm" ) : statistic;
 	const double ulx = ox, uly = oy + rows * cellSize;
@@ -24017,7 +24177,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 	// ---- report ----
 	QStringList report;
 	report << QStringLiteral( "Raster of \"%1\": %2 m cells%3, %4 per cell (%5 s)" )
-	              .arg( cloud->getName() ).arg( cellSize ).arg( cellNote ).arg( what ).arg( timer.elapsed() / 1000.0, 0, 'f', 1 );
+	              .arg( cloud->getName() ).arg( cellSize / fileUnits ).arg( cellNote ).arg( what ).arg( timer.elapsed() / 1000.0, 0, 'f', 1 );
 	report << QStringLiteral( "  %1 x %2 cells, %3 with points (%4%)%5" )
 	              .arg( cols ).arg( rows ).arg( english.toString( static_cast<qulonglong>( measured ) ) )
 	              .arg( 100.0 * measured / cells, 0, 'f', 0 )
@@ -24098,7 +24258,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	else if ( detail == "high" || detail == "fine" || detail == "max" || detail == "full" || detail == "best" ) options.detail = 2;
 	const QString detailName = options.detail == 0 ? QStringLiteral( "low" ) : options.detail == 2 ? QStringLiteral( "high" ) : QStringLiteral( "medium" );
 	options.smooth  = action.value( "smooth" ).toBool( false );
-	options.metre   = cloud->getGlobalScale(); // local units per metre
+	options.metre   = unitsPerMetre( cloud ); // local units per metre
 	options.threads = std::max( 1u, std::thread::hardware_concurrency() );
 	const double   scale = options.metre;
 	const unsigned total = cloud->size();
@@ -24683,6 +24843,7 @@ static void collectFootprintPolygons( ccHObject* root, std::vector<OutlineRecord
 		for ( size_t i = 0; i < ring.size(); ++i ) record.perimeter += std::hypot( ring[( i + 1 ) % ring.size()].x - ring[i].x, ring[( i + 1 ) % ring.size()].y - ring[i].y );
 		record.baseZ = poly->hasMetaData( "fp_base_z" ) ? poly->getMetaData( "fp_base_z" ).toDouble() : std::numeric_limits<double>::quiet_NaN();
 		record.roofZ = poly->hasMetaData( "fp_roof_z" ) ? poly->getMetaData( "fp_roof_z" ).toDouble() : std::numeric_limits<double>::quiet_NaN();
+		if ( poly->hasMetaData( "fp_metres_per_z" ) ) record.metresPerZ = poly->getMetaData( "fp_metres_per_z" ).toDouble();
 		record.lineZ = z;
 		for ( const BuildingOutlines::Point& q : ring ) { record.centreX += q.x / ring.size(); record.centreY += q.y / ring.size(); }
 		record.label = isUnit ? QStringLiteral( "U%1.%2" ).arg( block ).arg( record.unit ) : QStringLiteral( "B%1" ).arg( block );
@@ -24885,7 +25046,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	}
 	QElapsedTimer timer;
 	timer.start();
-	const double   scale = cloud->getGlobalScale(); // units per metre
+	const double   scale = unitsPerMetre( cloud ); // units per metre
 	const double   cut   = std::max( 0.3, std::min( 3.0, action.value( "cut_height" ).toDouble( 1.2 ) ) );
 	const double   band  = std::max( 0.04, std::min( 0.6, action.value( "cut_thickness" ).toDouble( 0.2 ) ) );
 	const bool     openings = action.value( "openings" ).toBool( true );
@@ -25252,10 +25413,11 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	if ( totalWalls == 0 )
 	{
 		delete group;
-		error = QStringLiteral( "No walls were found %1 m above the floor(s) at %2. Check that it is an indoor scan with Z up, or try another "
-		                        "cut_height (for example 1.0 or 1.5)." )
+		error = QStringLiteral( "No walls were found %1 m above the floors (%2). A floor plan needs a scan made inside the building (a "
+		                        "terrestrial or handheld scanner): from the air or a drone the walls inside are not seen. With an indoor scan, "
+		                        "check that Z is up, or try another cut_height (for example 1.0 or 1.5)." )
 		            .arg( cut )
-		            .arg( levelList().isEmpty() ? QStringLiteral( "the height given" ) : levelList() );
+		            .arg( levelList().isEmpty() ? QStringLiteral( "at the height given" ) : QStringLiteral( "found: level %1" ).arg( levelList().replace( ", ", ", level " ) ) );
 		return false;
 	}
 
@@ -25678,7 +25840,7 @@ bool ccAniqAIDlg::opFootprintPolygons( const QJsonObject& action, QString& error
 						if ( hole.size() >= 3 ) holes.push_back( hole );
 					}
 			}
-			const double scale = ref->getGlobalScale();
+			const double scale = unitsPerMetre( ref );
 			if ( ccMesh* fill = filledPolygon( ring, holes, z - ( building ? 0.3 : 0.25 ) * scale, ref, poly->getName().section( '(', 0, 0 ).trimmed() + QStringLiteral( " polygon" ),
 			                                   fillColourFor( poly->getColor() ) ) )
 			{
@@ -25973,7 +26135,7 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 		}
 		ring = BuildingOutlines::CleanRing( ring, true );
 		if ( ring.size() < 3 ) { ++skipped; continue; }
-		const double scale  = ref->getGlobalScale();
+		const double scale  = unitsPerMetre( ref );
 		const double areaM2 = std::fabs( BuildingOutlines::SignedArea( ring ) ) / ( scale * scale );
 		if ( areaM2 < 0.01 ) { ++skipped; continue; }
 		Item item;
@@ -25996,7 +26158,7 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 				hole.push_back( { L.x, L.y } );
 			}
 			b.holes.push_back( hole );
-			b.areaM2 -= std::fabs( BuildingOutlines::SignedArea( hole ) ) / ( b.ref->getGlobalScale() * b.ref->getGlobalScale() );
+			b.areaM2 -= std::fabs( BuildingOutlines::SignedArea( hole ) ) / ( unitsPerMetre( b.ref ) * unitsPerMetre( b.ref ) );
 		}
 		else
 		{
@@ -26005,7 +26167,7 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 			item.poly = c.poly; item.ref = c.ref; item.z = c.z;
 			item.ring = BuildingOutlines::CleanRing( c.ring, true );
 			if ( item.ring.size() < 3 ) continue;
-			item.areaM2 = std::fabs( BuildingOutlines::SignedArea( item.ring ) ) / ( item.ref->getGlobalScale() * item.ref->getGlobalScale() );
+			item.areaM2 = std::fabs( BuildingOutlines::SignedArea( item.ring ) ) / ( unitsPerMetre( item.ref ) * unitsPerMetre( item.ref ) );
 			items.push_back( item );
 		}
 	}
@@ -26057,7 +26219,7 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 			}
 			X0 = std::min( X0, b.x0 ); X1 = std::max( X1, b.x1 ); Y0 = std::min( Y0, b.y0 ); Y1 = std::max( Y1, b.y1 );
 		}
-		const double cell = 10.0 * scan->getGlobalScale();
+		const double cell = 10.0 * unitsPerMetre( scan );
 		const int    cols = std::max( 1, static_cast<int>( ( X1 - X0 ) / cell ) + 1 ), rows = std::max( 1, static_cast<int>( ( Y1 - Y0 ) / cell ) + 1 );
 		std::vector<std::vector<uint32_t>> inCell( static_cast<size_t>( cols ) * rows );
 		for ( size_t i = 0; i < boxes.size(); ++i )
@@ -26108,7 +26270,7 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 		if ( item.wasOpen ) ++closedNow;
 		if ( item.longGap ) ++longGaps;
 		holesUsed += static_cast<int>( item.holes.size() );
-		const double  scale = item.ref->getGlobalScale();
+		const double  scale = unitsPerMetre( item.ref );
 		const QString stem  = item.poly->getName().section( '(', 0, 0 ).trimmed();
 		if ( ccMesh* fill = filledPolygon( item.ring, item.holes, item.z, item.ref, QStringLiteral( "%1 polygon (%2 m2)" ).arg( stem ).arg( item.areaM2, 0, 'f', item.areaM2 < 10.0 ? 1 : 0 ), fillColourFor( item.poly->getColor() ) ) )
 		{
@@ -26169,9 +26331,11 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 					box->setMetaData( "fp_base_z", item.ref->toGlobal3d( CCVector3d( 0.0, 0.0, base ) ).z );
 					box->setMetaData( "fp_roof_z", item.ref->toGlobal3d( CCVector3d( 0.0, 0.0, roof ) ).z );
 					box->setMetaData( "fp_height_m", hM );
+					box->setMetaData( "fp_metres_per_z", ( item.ref->getGlobalScale() > 0.0 ? item.ref->getGlobalScale() : 1.0 ) / unitsPerMetre( item.ref ) );
 					lodGrp->addChild( box );
 					record.baseZ = item.ref->toGlobal3d( CCVector3d( 0.0, 0.0, base ) ).z;
 					record.roofZ = item.ref->toGlobal3d( CCVector3d( 0.0, 0.0, roof ) ).z;
+					record.metresPerZ = ( item.ref->getGlobalScale() > 0.0 ? item.ref->getGlobalScale() : 1.0 ) / unitsPerMetre( item.ref );
 					low = std::min( low, hM ); high = std::max( high, hM );
 				}
 			}
@@ -26288,7 +26452,7 @@ bool ccAniqAIDlg::opFootprintLines( ccPointCloud* cloud, const QJsonObject& acti
 	}
 	QElapsedTimer timer;
 	timer.start();
-	const double   scale = cloud->getGlobalScale(); // units per metre
+	const double   scale = unitsPerMetre( cloud ); // units per metre
 	const unsigned n     = cloud->size();
 	const QLocale  english( QLocale::English );
 	auto metres = [&]( double v, int decimals ) { return english.toString( v, 'f', decimals ); };
@@ -29283,7 +29447,7 @@ namespace
 	double autoTileSize( ccPointCloud* cloud, double target )
 	{
 		const ccBBox    box = cloud->getOwnBB();
-		const CCVector3d d  = ( box.maxCorner() - box.minCorner() ).toDouble() / cloud->getGlobalScale();
+		const CCVector3d d  = ( box.maxCorner() - box.minCorner() ).toDouble() / unitsPerMetre( cloud );
 		const double area = std::max( 1.0, d.x * d.y );
 		const double side = std::sqrt( area * target / std::max<double>( 1.0, cloud->size() ) );
 		return std::max( 25.0, std::round( side / 25.0 ) * 25.0 );
@@ -30693,7 +30857,7 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 	}
 
 	// ---- settings ----
-	const double scale    = cloud->getGlobalScale();
+	const double scale    = unitsPerMetre( cloud );
 	const double interval = std::max( 0.1, action.value( "interval" ).toDouble( 20.0 ) );
 	double width          = action.value( "width" ).toDouble( 0.0 );
 	if ( width <= 0.0 ) width = 2.0 * action.value( "half_width" ).toDouble( action.value( "each_side" ).toDouble( 15.0 ) );
@@ -31816,7 +31980,7 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 		for ( ccPolyline* pl : polygons ) pl->setEnabled( true );
 		m_app->refreshAll();
 	}
-	const double unit = dtm->getGlobalScale() > 0.0 ? dtm->getGlobalScale() : 1.0;
+	const double unit = unitsPerMetre( dtm ) > 0.0 ? unitsPerMetre( dtm ) : 1.0;
 	QStringList report;
 	report << QStringLiteral( "DTM touched up inside %1 polygon%2: %3 cells (%4 m²) %5; heights changed by up to +%6 / -%7 m%8." )
 	              .arg( polygons.size() ).arg( polygons.size() == 1 ? "" : "s" ).arg( count )
@@ -32138,7 +32302,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 	// (DTM_1m) when asked: on sloping ground the trees then all read the same whatever the slope
 	const QString colourBy = action.value( "colour_by" ).toString( action.value( "color_by" ).toString( "elevation" ) ).toLower();
 	const bool byHeight = !finestDtm.heights.empty() && ( colourBy.contains( "above" ) || colourBy.contains( "agl" ) || colourBy == "height" || colourBy.contains( "tree" ) );
-	const double globalScale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+	const double globalScale = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0;
 	const bool colourBar = action.value( "colour_bar" ).toBool( action.value( "color_bar" ).toBool( false ) );
 	if ( addHeightColours( veg, byHeight ? QStringLiteral( "Height above ground" ) : QStringLiteral( "Coord. Z" ), [&]( const CCVector3* P ) -> double
 	     {
@@ -32189,7 +32353,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 			const CCVector3* P = veg->getPoint( i );
 			const double g = TerrainTools::HeightAt( finestDtm.heights, finestDtm.cols, finestDtm.rows, finestDtm.originX, finestDtm.originY, finestDtm.cellSize, DTM_NODATA, P->x, P->y );
 			if ( g == DTM_NODATA ) continue;
-			const double h = ( P->z - g ) / ( cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0 );
+			const double h = ( P->z - g ) / ( unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0 );
 			heightsSeen.push_back( h );
 			sumH += h;
 			++counted;
@@ -32333,7 +32497,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) find( o->getChild( c ) );
 		};
 		const bool perBuilding = action.value( "per_building" ).toBool( true );
-		const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+		const double scale = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0;
 		// seen from inside (floors under their ceilings) or from outside only (from the air, from the street)
 		const double inside = insideShare( cloud, scale );
 		const bool outsideOnly = action.contains( "inside" ) ? !action.value( "inside" ).toBool( true ) : inside < 0.045;
@@ -32521,7 +32685,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 	{
 		progress.step( QStringLiteral( "Finding the floors of %1..." ).arg( piece.name ) );
 		ccPointCloud* cloud = piece.cloud;
-		const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+		const double scale = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0;
 		const LevelSplit split = findLevelFloors( cloud, piece.indices, scale, storey, minStorey, piece.outside );
 		const size_t n = split.floors.size();
 		if ( n == 0 || piece.indices.empty() ) continue;
@@ -32745,7 +32909,7 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 		return false;
 	}
 	const QLocale english( QLocale::English );
-	const double scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0; // local units per metre
+	const double scale = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0; // local units per metre
 	double from = action.value( "from" ).toDouble( 0.3 );
 	double to   = action.value( "to" ).toDouble( 2.5 );
 	if ( to < from ) std::swap( from, to );

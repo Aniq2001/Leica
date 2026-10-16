@@ -1,4 +1,4 @@
-# Handover — where the work stands (15 Oct 2026, after update 89)
+# Handover — where the work stands (16 Oct 2026, after update 90)
 
 The plugin was developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -34,8 +34,37 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   found on public scans; the first progress **videos** for the user's boss; columns no longer on window piers.
 - **88** **Vehicles left out** of the outlines on ground scans; cut corners checked against the wall points
   ("outline every corner"); steps in walls; videos without the remote-control glow.
-- **89** (this one) TSS's **white line** gone (outline on the facades); **DSM to DTM tested** and nine faults fixed;
+- **89** TSS's **white line** gone (outline on the facades); **DSM to DTM tested** and nine faults fixed;
   test videos 6-9; every video H.264 with a silent sound track for Telegram.
+- **90** (16 Oct, "improve everything") **See inside / fly-around** (the tutorials "Automation" and "Creating
+  Animation 2"), "see inside level 2"; **many more ways of asking** understood; **files in feet** handled. See below.
+
+## Update 90: see inside, fly-around, ways of asking, files in feet (16 Oct 2026)
+
+- **Route tests** (`docs/dev/tests`): the harness's `--route` / `--routes` print where a request would go (its JSON, or
+  GEMINI) without running it; `--with-key` as with a Gemini key. `check_routes.py` scores `routes.txt` (244 everyday
+  wordings with the job expected): 159 of 224 right before, 221 of 234 now. `agree.py` checks the matchers against the
+  built-in examples (each sent as "<example> please"); `diff_routes.py` compares two builds; `sweep.py` runs a list (or
+  the 174 examples) for real, each in its own harness process with "undo" after it (on Zurich: no crash, no error; the
+  43 not undone are jobs that need a line, two scans, a folder or colours, each with a clear message).
+  **Run check_routes.py and diff_routes.py after any matcher change.**
+- `recogniseRequest()` is the recogniser chain taken out of `onAsk` (same order). Polite words round a request are
+  stripped first ("please ... for me", "can you ...?", "tolong"); "tell me / explain / what is ..." goes to Gemini.
+- Wrong jobs fixed: "remove everything above 3 m" was a filter on a field called "everything" (now a slice; above
+  20 m the high noise); "create a mesh and save as obj" saved the cloud (now the 3D model).
+- **Files in feet** (was "still to do after 89", 1): `unitsPerMetre(cloud)` = global scale x the file's units per
+  metre, from the LAS WKT ("LAS.projection") or its GeoTIFF keys (ProjLinearUnitsGeoKey 3076, read from the file named
+  by its group "<name> (<folder>)"), kept in the metadata "LCM.fileUnitsPerMetre" (copies inherit it). 33 metre
+  conversions use it; the coordinate conversions (writers) keep the global scale. `workInMetres()` (start of
+  `runAction`): a cloud in feet is scaled to metres in place with its global scale, so its real coordinates do not
+  change and every hard-coded metre in the jobs is a metre. Rasterize keeps its grid in the file's units (a cell asked
+  in metres converted, reported in metres); outline heights (roofZ - baseZ, file units) go through
+  `OutlineRecord::metresPerZ` in the report and the DXF / SHP / GeoJSON / CSV. Autzen: a true 1 m DTM (1045 x 1419,
+  was 3426 x 4656 "1 m" = 1 ft cells), 63 buildings, 48,939 m2, stadium 24.3 m (was 178 pieces, "507,874 m2", 79.8 "m").
+  Zurich (metres): all 174 example answers identical before and after. Madison's keys say feet for Z too, but its
+  heights are metres (ground 315 in Madison, WI): a mislabelled file - followed as labelled.
+- Still to do: reports print absolute elevations with "m" (a note says they are the file's own, in feet); an E57
+  plugin is not in the install (no "save as e57"); subsample by spacing; LOD 3 (the user asked about it, 16 Oct).
 
 
 ## Update 89: the white line on TSS, DSM to DTM tested and fixed, videos for Telegram
@@ -104,7 +133,7 @@ than TSS, and "i dont want any GIF so I can send it in telegram".
   `docs/dev/tools/rec.ps1 ask "<prompt>"` types into the AI panel by UI Automation without the mouse.
 
 ### Still to do after 89 (from the DSM-to-DTM test)
-1. **Files in feet** (Madison, Autzen): every report says "m"; a 1 ft cloth is 16-25 M particles (CSF did not finish in
+1. (Done in 90.) **Files in feet** (Madison, Autzen): every report says "m"; a 1 ft cloth is 16-25 M particles (CSF did not finish in
    10 minutes); "object size 100 m" is 30 m (the Autzen stadium stayed in the filter's DTM). Read the LAS units (WKT /
    GeoTIFF keys) and convert the sizes.
 2. Filter misjudgements on hillside towns: a 3.5 m low roof kept as ground (Zurich DSM), a 3 m plateau that is ground
