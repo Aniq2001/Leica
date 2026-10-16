@@ -28,6 +28,7 @@ if( PLUGIN_STANDARD_QDSMTODTM )
 			${AI_DIR}/include/ccSurveyTools.h
 			${AI_DIR}/include/ccRasterIO.h
 			${AI_DIR}/include/ccMediaTools.h
+			${AI_DIR}/include/ccStepReport.h
 			${AI_DIR}/src/ccAniqAIDlg.cpp
 			${AI_DIR}/src/ccBuildingOutlines.cpp
 			${AI_DIR}/src/ccTerrainTools.cpp
@@ -35,6 +36,7 @@ if( PLUGIN_STANDARD_QDSMTODTM )
 			${AI_DIR}/src/ccSurveyTools.cpp
 			${AI_DIR}/src/ccRasterIO.cpp
 			${AI_DIR}/src/ccMediaTools.cpp
+			${AI_DIR}/src/ccStepReport.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE

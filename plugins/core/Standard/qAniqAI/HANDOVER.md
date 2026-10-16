@@ -65,6 +65,28 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   heights are metres (ground 315 in Madison, WI): a mislabelled file - followed as labelled.
 - Still to do: reports print absolute elevations with "m" (a note says they are the file's own, in feet); an E57
   plugin is not in the install (no "save as e57"); subsample by spacing; LOD 3 (the user asked about it, 16 Oct).
+- **The AI button** (16 Oct): the user wants the AI easier to find. Six options were drawn on a picture of their Leica
+  (red "AI Assistant" button first in the top toolbar, a big button, a floating button, a red tab on the 3D view's
+  edge, the menu bar, the panel docked); nothing chosen yet. A draft that put a button in the menu bar's right corner
+  was set aside: a maximised 3D view puts its own minimise / close buttons there (MDI) and would cover it. The
+  shortcut Ctrl+Shift+A is free in Leica.
+- **Step report style (stage 1, 16 Oct)** - `ccStepReport.h/.cpp` (`StepReport::View`), chosen by the user from ten
+  drawn chat styles. Each job is a card: what was asked, the settings (the action's keys), the result (the report's
+  "Key: value" lines as a table, the first picture it saved as a thumbnail - a black-on-white drawing shrunk with the
+  darkest pixel of each patch, else its points fade to white), the files (links), Show in 3D (selects what the step
+  added, zooms), Undo (on the latest step, when it is the top of the Undo list), Copy text, the full report. A failed
+  step says why, "nothing was changed", and what to try instead (Run buttons) plus Try again; a running step lists
+  its stages (StepProgress::step through `s_stageListener`, and any visible QProgressDialog's text read every 300 ms
+  while a job runs); a question answered in words is an Answer card (Gemini's words before a job go into the job's
+  card). Grouped by scan; a summary row (steps done, not done, working time, prompts typed today from the prompt log).
+  Kept in `Documents\Leica Cloud Mapper\AI runs\steps <date>.json` (reloaded after a restart; no Undo / Show in 3D
+  for steps of an earlier session); **Report (PDF)** writes `Documents\Leica Cloud Mapper\Reports\AI report <date>.pdf`
+  (totals, the day's prompt count, the steps table, up to two pictures, the files) and opens it. Harness runs write
+  "(test)" files. **Settings > Chat style**: Step report (default) or Classic; the text chat is always written too, so
+  switching loses nothing. Harness: `--grab-panel <png> [steps|classic]`, `--steps-pdf`, `--steps-png <png>` (offscreen
+  needs `QT_QPA_FONTDIR=C:\Windows\Fonts` and `QT_QPA_PLATFORM=offscreen:fontengine=freetype`, or every letter is a box).
+  Stages 2 and 3 still to do: the history of the days with "Copy for Telegram"; change and re-run; run again on another
+  scan; saved workflows (pictures of all of them in the session of 16 Oct).
 
 
 ## Update 89: the white line on TSS, DSM to DTM tested and fixed, videos for Telegram

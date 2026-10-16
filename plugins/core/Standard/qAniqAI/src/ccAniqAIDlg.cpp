@@ -11,6 +11,7 @@
 #include "ccTerrainTools.h"
 #include "ccRasterIO.h"
 #include "ccMediaTools.h"
+#include "ccStepReport.h"
 
 //Qt
 #include <QColor>
@@ -56,6 +57,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QStackedWidget>
 #include <QComboBox>
 #include <QAbstractSpinBox>
 #include <QAbstractSlider>
@@ -199,6 +201,9 @@ static QString hiddenMapsNote( const QStringList& hidden )
 	                        : QStringLiteral( "Hidden so this one can be seen: %1 (tick it in the DB tree to show it again)." ).arg( hidden.join( ", " ) );
 }
 
+
+//! Told each stage of a running job (the step report's running card); set by runPending, called by StepProgress::step
+static std::function<void( const QString& )> s_stageListener;
 
 static const char* SYSTEM_PROMPT =
     "You are Gemini, an assistant embedded in Leica Cloud Mapper, a point cloud application built "
@@ -1184,7 +1189,29 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_chat = new QTextBrowser( this );
 	m_chat->setOpenExternalLinks( true );
 	m_chat->setReadOnly( true );
-	layout->addWidget( m_chat, 1 );
+	// the step report beside it (each job a card, the day's PDF report); the text chat is always written too, so the two
+	// can be switched at any time (Settings > Chat style)
+	m_steps = new StepReport::View( this );
+	m_views = new QStackedWidget( this );
+	m_views->addWidget( m_chat );
+	m_views->addWidget( m_steps );
+	layout->addWidget( m_views, 1 );
+	connect( m_steps, &StepReport::View::undoRequested, this, &ccAniqAIDlg::onUndo );
+	connect( m_steps, &StepReport::View::runWaitingRequested, this, &ccAniqAIDlg::onRun );
+	connect( m_steps, &StepReport::View::showRequested, this, &ccAniqAIDlg::showStepResults );
+	connect( m_steps, &StepReport::View::runRequested, this, [this]( const QString& request )
+	{
+		m_promptEdit->setPlainText( request );
+		onAsk();
+	} );
+	connect( m_steps, &StepReport::View::reportMade, this, [this]( const QString& path )
+	{
+		const QString shown = QDir::toNativeSeparators( path );
+		appendBlock( "Action", "#f0a030", QStringLiteral( "The day's report: %1" ).arg( shown ) );
+		if ( m_app ) m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] AI report: %1" ).arg( shown ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+		updateStatus( QStringLiteral( "Report saved: %1" ).arg( QFileInfo( path ).fileName() ) );
+		if ( !QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive ) ) QDesktopServices::openUrl( QUrl::fromLocalFile( path ) );
+	} );
 
 	m_runButton = new QPushButton( "Run", this );
 	m_runButton->setToolTip( "Run the action described above" );
@@ -1264,6 +1291,12 @@ void ccAniqAIDlg::focusPrompt()
 bool ccAniqAIDlg::runNow( const QJsonObject& action, QString& error )
 {
 	appendBlock( "You", "#4da3ff", QStringLiteral( "Extensions > %1" ).arg( describeAction( action ).section( '\n', 0, 0 ) ) );
+	if ( m_steps )
+	{
+		const ccPointCloud* selected = firstSelectedCloud();
+		m_steps->asked( QStringLiteral( "Extensions > %1" ).arg( StepReport::View::titleFor( action, QString() ) ), selected ? selected->getName() : QString(),
+		                selected ? static_cast<qint64>( selected->size() ) : 0 );
+	}
 	remember( "user", "[Run from the Extensions menu] " + describeAction( action ).section( '\n', 0, 0 ) );
 	remember( "model", "```json\n" + QString::fromUtf8( QJsonDocument( action ).toJson( QJsonDocument::Compact ) ) + "\n```" );
 	m_pendingAction = action;
@@ -1281,7 +1314,10 @@ void ccAniqAIDlg::loadSettings()
 	m_model     = settings.value( "model", "gemini-3.6-flash" ).toString();
 	m_runAtOnce = settings.value( "runAtOnce", true ).toBool();
 	m_includeScene->setChecked( settings.value( "includeScene", true ).toBool() );
+	m_chatStyle  = settings.value( "chatStyle", "steps" ).toString();
+	m_reportName = settings.value( "reportName", QString() ).toString();
 	settings.endGroup();
+	applyChatStyle();
 	updateStatus();
 }
 
@@ -1293,6 +1329,8 @@ void ccAniqAIDlg::saveSettings()
 	settings.setValue( "model", m_model );
 	settings.setValue( "runAtOnce", m_runAtOnce );
 	settings.setValue( "includeScene", m_includeScene->isChecked() );
+	settings.setValue( "chatStyle", m_chatStyle );
+	settings.setValue( "reportName", m_reportName );
 	settings.endGroup();
 }
 
@@ -1349,6 +1387,63 @@ void ccAniqAIDlg::appendBlock( const QString& who, const QString& colour, const 
 		cursor.insertText( text.trimmed(), QTextCharFormat() );
 	}
 	m_chat->verticalScrollBar()->setValue( m_chat->verticalScrollBar()->maximum() );
+	if ( m_steps && m_inRequest && who == QLatin1String( "Assistant" ) ) m_steps->assistant( text );
+}
+
+void ccAniqAIDlg::applyChatStyle()
+{
+	if ( !m_views ) return;
+	m_views->setCurrentIndex( m_chatStyle == QLatin1String( "classic" ) ? 0 : 1 );
+	if ( m_steps ) m_steps->setReportName( m_reportName );
+}
+
+void ccAniqAIDlg::showStepResults( const QList<unsigned>& ids )
+{
+	if ( !m_app || !m_app->dbRootObject() ) return;
+	ccHObject* root = m_app->dbRootObject();
+	std::vector<ccHObject*> found;
+	for ( unsigned id : ids )
+		if ( ccHObject* o = root->find( id ) ) found.push_back( o );
+	if ( found.empty() )
+	{
+		updateStatus( QStringLiteral( "What that step made is no longer in the tree." ) );
+		return;
+	}
+	for ( ccHObject* e : m_app->getSelectedEntities() ) m_app->setSelectedInDB( e, false );
+	for ( ccHObject* o : found )
+	{
+		o->setEnabled( true );
+		m_app->setSelectedInDB( o, true );
+	}
+	QJsonObject view;
+	view["zoom"] = "selection";
+	QString error;
+	opDisplay( view, error );
+	m_app->refreshAll();
+}
+
+QString ccAniqAIDlg::exportStepReport()
+{
+	if ( !m_steps ) return QString();
+	QString error;
+	const QString path = m_steps->exportPdf( error );
+	return path.isEmpty() ? QStringLiteral( "ERROR: " ) + error : path;
+}
+
+QString ccAniqAIDlg::exportStepReportPng( const QString& path )
+{
+	return m_steps ? m_steps->exportPng( path ) : QString();
+}
+
+bool ccAniqAIDlg::grabPanel( const QString& path, const QString& style )
+{
+	const QString was = m_chatStyle;
+	if ( !style.isEmpty() ) { m_chatStyle = style; applyChatStyle(); }
+	if ( !isVisible() ) { resize( 480, 860 ); show(); }
+	for ( int k = 0; k < 10; ++k ) QCoreApplication::processEvents();
+	const bool ok = grab().save( path );
+	if ( !style.isEmpty() ) { m_chatStyle = was; applyChatStyle(); }
+	return ok;
 }
 
 void ccAniqAIDlg::onSettings()
@@ -1365,6 +1460,14 @@ void ccAniqAIDlg::onSettings()
 	QCheckBox* runAtOnce = new QCheckBox( "Run actions straight away (no Run button)", &dialog );
 	runAtOnce->setChecked( m_runAtOnce );
 	form->addRow( runAtOnce );
+	QComboBox* style = new QComboBox( &dialog );
+	style->addItem( QStringLiteral( "Step report - each job a card, the day's PDF report" ), QStringLiteral( "steps" ) );
+	style->addItem( QStringLiteral( "Classic - the conversation as text" ), QStringLiteral( "classic" ) );
+	style->setCurrentIndex( m_chatStyle == QLatin1String( "classic" ) ? 1 : 0 );
+	form->addRow( "Chat style", style );
+	QLineEdit* name = new QLineEdit( m_reportName, &dialog );
+	name->setPlaceholderText( "on the PDF report (optional)" );
+	form->addRow( "Your name", name );
 	QDialogButtonBox* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog );
 	form->addRow( buttons );
 	connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
@@ -1373,8 +1476,11 @@ void ccAniqAIDlg::onSettings()
 	{
 		m_apiKey    = key->text().trimmed();
 		m_model     = model->text().trimmed().isEmpty() ? QStringLiteral( "gemini-3.6-flash" ) : model->text().trimmed();
-		m_runAtOnce = runAtOnce->isChecked();
+		m_runAtOnce  = runAtOnce->isChecked();
+		m_chatStyle  = style->currentData().toString();
+		m_reportName = name->text().trimmed();
 		saveSettings();
+		applyChatStyle();
 		updateStatus();
 	}
 }
@@ -5351,6 +5457,7 @@ void ccAniqAIDlg::proposeLocally( const QJsonObject& action, const QString& prom
 
 void ccAniqAIDlg::onClear()
 {
+	m_inRequest     = false; // (the welcome is no step)
 	m_history       = QJsonArray();
 	m_pendingAction = QJsonObject();
 	m_answeredInWords.clear();
@@ -5404,6 +5511,12 @@ void ccAniqAIDlg::handleAction( const QJsonObject& requested, bool runNow )
 		return;
 	}
 	appendBlock( "Action", "#f0a030", describeAction( action ) + "\n\nPress Run, or type \"run it\", to go ahead." );
+	if ( m_steps )
+	{
+		const ccPointCloud* selected = firstSelectedCloud();
+		m_steps->waiting( action, StepReport::View::titleFor( action, QString() ), describeAction( action ), selected ? selected->getName() : QString(),
+		                  selected ? static_cast<qint64>( selected->size() ) : 0 );
+	}
 	m_runButton->show();
 	updateStatus( "Waiting for Run" );
 }
@@ -5424,6 +5537,7 @@ void ccAniqAIDlg::refreshUndoButtons()
 	m_redoButton->setEnabled( !m_redoStack.empty() );
 	m_redoButton->setToolTip( m_redoStack.empty() ? QStringLiteral( "Nothing to redo" )
 	                                              : QStringLiteral( "Redo: %1  (Ctrl+Y)" ).arg( m_redoStack.back()->label ) );
+	if ( m_steps ) m_steps->setUndoTop( m_undoStack.empty() ? QString() : m_undoStack.back()->label );
 }
 
 void ccAniqAIDlg::pushUndo( const std::shared_ptr<UndoRecord>& step, bool clearRedo )
@@ -5655,6 +5769,7 @@ void ccAniqAIDlg::onUndo()
 	}
 	refreshUndoButtons();
 	appendBlock( "Action", "#f0a030", QStringLiteral( "Undone: %1" ).arg( step->label ) );
+	if ( m_steps ) m_steps->undone( step->label );
 	if ( m_app ) m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] Undone: %1" ).arg( step->label ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	remember( "user", "[The user undid an action: " + step->label + "]" );
 	updateStatus();
@@ -5682,6 +5797,7 @@ void ccAniqAIDlg::onRedo()
 	}
 	refreshUndoButtons();
 	appendBlock( "Action", "#f0a030", QStringLiteral( "Redone: %1" ).arg( step->label ) );
+	if ( m_steps ) m_steps->redone( step->label );
 	if ( m_app ) m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] Redone: %1" ).arg( step->label ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	remember( "user", "[The user redid an action: " + step->label + "]" );
 	updateStatus();
@@ -5730,6 +5846,28 @@ void ccAniqAIDlg::runPending()
 	closeNativeStep( true ); // a change of the application's own still being watched is filed before this step
 	NativeSuspend quiet( m_suspendNative );
 	setBusy( true, QStringLiteral( "Running: %1" ).arg( describeAction( action ).section( '\n', 0, 0 ).left( 90 ) ) );
+	if ( m_steps )
+	{
+		const ccPointCloud* selected = firstSelectedCloud();
+		m_steps->started( action, StepReport::View::titleFor( action, QString() ), selected ? selected->getName() : QString(),
+		                  selected ? static_cast<qint64>( selected->size() ) : 0 );
+		s_stageListener = [this]( const QString& text ) { if ( m_steps ) m_steps->stage( text ); };
+	}
+	// the jobs with a progress window of their own: what it says, read while the job runs (it lets the application
+	// draw itself between its steps)
+	QTimer stagePoll;
+	stagePoll.setInterval( 300 );
+	connect( &stagePoll, &QTimer::timeout, this, [this]()
+	{
+		if ( !m_steps ) return;
+		for ( QWidget* w : QApplication::topLevelWidgets() )
+		{
+			QProgressDialog* progress = qobject_cast<QProgressDialog*>( w );
+			if ( progress && progress->isVisible() && !progress->labelText().trimmed().isEmpty() )
+				m_steps->stage( progress->labelText().section( '\n', 0, 0 ) );
+		}
+	} );
+	if ( m_steps ) stagePoll.start();
 
 	// ---- undo: keep enough of what this action is about to touch to put it back ----
 	const QString opName = action.value( "operation" ).toString();
@@ -5772,6 +5910,8 @@ void ccAniqAIDlg::runPending()
 	s_saveCancelled = false;
 	QString error;
 	const bool ok = runAction( action, error );
+	s_stageListener = nullptr;
+	stagePoll.stop();
 	m_lastError = ok ? QString() : error;
 	setBusy( false );
 	// (Undo puts moved points back first, in their places, so the snapshots taken before still fit)
@@ -6006,6 +6146,8 @@ void ccAniqAIDlg::runPending()
 		if ( !hidden.isEmpty() ) m_lastReport = m_lastReport.isEmpty() ? hiddenMapsNote( hidden ) : m_lastReport + "\n" + hiddenMapsNote( hidden );
 	}
 
+	QList<unsigned> stepResults; // what this step added (the step report's Show in 3D)
+	QString         stepUndo;    // its line on the Undo list
 	if ( ok && trackUndo )
 	{
 		// the clouds the action left exactly as they were need no copy in the Undo history (the step itself stays:
@@ -6021,6 +6163,7 @@ void ccAniqAIDlg::runPending()
 			const unsigned id = root->getChild( i )->getUniqueID();
 			if ( std::find( beforeTop.begin(), beforeTop.end(), id ) == beforeTop.end() ) newTop.push_back( id );
 		}
+		for ( unsigned id : newTop ) stepResults << id;
 		// only the entities whose shown/hidden state this action changed (typically the original
 		// cloud it hid): Undo puts those back and leaves anything else alone
 		std::vector<VisSnapshot> changedVis;
@@ -6041,6 +6184,7 @@ void ccAniqAIDlg::runPending()
 			step->beforeVis    = std::move( changedVis );
 			step->beforeClouds = std::move( beforeClouds );
 			step->splits       = std::move( splits );
+			stepUndo           = step->label;
 			pushUndo( step );
 		}
 	}
@@ -6053,6 +6197,7 @@ void ccAniqAIDlg::runPending()
 
 	if ( !ok )
 	{
+		if ( m_steps ) m_steps->failed( error == "Save cancelled." ? QStringLiteral( "The save dialog was cancelled." ) : error, error == "Save cancelled." );
 		if ( error == "Save cancelled." )
 		{
 			appendBlock( "Action", "#f0a030", "Cancelled." );
@@ -6079,6 +6224,7 @@ void ccAniqAIDlg::runPending()
 	done.remove( QRegularExpression( "[.:]\\s*$" ) );
 	const QString report = m_lastReport.isEmpty() ? QStringLiteral( "Done: " ) + done + "." : m_lastReport;
 	appendBlock( "Action", "#f0a030", report );
+	if ( m_steps ) m_steps->finished( report, stepResults, stepUndo );
 
 	// a short summary with next steps, for results with something to say
 	if ( !m_apiKey.isEmpty() && report.count( '\n' ) >= 2 )
@@ -6248,6 +6394,8 @@ void ccAniqAIDlg::onAsk()
 	{
 		const ccPointCloud* selected = firstSelectedCloud();
 		logPrompt( prompt, selected ? selected->getName() : QString() );
+		m_inRequest = true;
+		if ( m_steps ) m_steps->asked( prompt, selected ? selected->getName() : QString(), selected ? static_cast<qint64>( selected->size() ) : 0 );
 	}
 	m_nudged = false; // a new request: Gemini may be sent back once for its operation
 
@@ -21244,6 +21392,7 @@ namespace
 			m_last = text;
 #endif
 			m_dialog.setLabelText( text );
+			if ( s_stageListener ) s_stageListener( text );
 			QCoreApplication::processEvents();
 		}
 		void close() { m_dialog.close(); }

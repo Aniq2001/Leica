@@ -10,6 +10,7 @@
 #include <QDialog>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QList>
 #include <QString>
 
 #include <functional>
@@ -32,9 +33,15 @@ class QNetworkAccessManager;
 class QNetworkReply;
 class QPlainTextEdit;
 class QPushButton;
+class QStackedWidget;
 class QTextBrowser;
 class QTimer;
 class QWheelEvent;
+
+namespace StepReport
+{
+	class View;
+}
 
 //! Assistant panel: a conversation that stays open beside the 3D view. Answers questions,
 //! and runs operations straight away (Action), then sums up the result (Assistant).
@@ -64,6 +71,13 @@ public:
 	//! teaching example matched word for word ("_from": "example" / "teaching file"), of the local phrase recognisers,
 	//! "undo" / "redo" - or empty when it would go to Gemini.
 	Q_INVOKABLE QString routeRequest( const QString& prompt );
+
+	//! The day's step report as a PDF (Report (PDF)); its path, or empty (the test harness's --steps-pdf)
+	Q_INVOKABLE QString exportStepReport();
+	//! Its first page as a picture (the test harness's --steps-png)
+	Q_INVOKABLE QString exportStepReportPng( const QString& path );
+	//! A picture of the panel as it is (the test harness's --grab-panel), 'style' "steps" or "classic" (empty: as set)
+	Q_INVOKABLE bool grabPanel( const QString& path, const QString& style );
 
 	//! Makes this panel's Undo / Redo the application's: Ctrl+Z / Ctrl+Y anywhere in the main
 	//! window, and CloudCompare's Delete (toolbar, Del key, DB tree menu) made undoable. Called
@@ -231,10 +245,15 @@ protected:
 	QPushButton*    m_settingsButton;
 	QCheckBox*      m_includeScene;
 	QLabel*         m_statusLabel;
+	QStackedWidget*   m_views = nullptr; //!< the classic text chat, or the step report
+	StepReport::View* m_steps = nullptr; //!< the step report (each job a card; the day's PDF report)
 
 	QString m_apiKey;
 	QString m_model;
 	bool    m_runAtOnce = true; //!< run actions straight away (no Run button)
+	QString m_chatStyle;          //!< "steps" (the step report) or "classic" (the text chat)
+	QString m_reportName;         //!< the name on the PDF report
+	bool    m_inRequest = false;  //!< a typed request is being answered (the AI's words go to its step)
 
 	QNetworkAccessManager*   m_network;
 	std::function<QString()> m_contextProvider;
@@ -270,6 +289,11 @@ private:
 
 	//! Enables the Undo / Redo buttons and names the step each would take in its tooltip
 	void refreshUndoButtons();
+
+	//! Shows the classic text chat or the step report (Settings > Chat style)
+	void applyChatStyle();
+	//! Selects what a step made and shows it in the 3D view (a step's Show in 3D)
+	void showStepResults( const QList<unsigned>& ids );
 
 	//! Adds a finished step to the Undo list (and clears Redo, as a new edit does in Word - a move of the 3D view does not)
 	void pushUndo( const std::shared_ptr<UndoRecord>& step, bool clearRedo = true );

@@ -22,6 +22,8 @@
 //   --every <n>               (before --clouds) write only every n-th point
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with a Gemini key (for --route; nothing is sent)
+//   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
+//   --steps-pdf               the step report's PDF of the day ("(test)" in its name, in Documents\Leica Cloud Mapper\Reports)
 
 #include <QApplication>
 #include <QDir>
@@ -411,6 +413,36 @@ int main( int argc, char** argv )
 				QMetaObject::invokeMethod( dialog, "routeRequest", Qt::DirectConnection, Q_RETURN_ARG( QString, json ), Q_ARG( QString, request ) );
 				say( QStringLiteral( "ROUTE %1\t%2" ).arg( request, json.isEmpty() ? QStringLiteral( "GEMINI" ) : json ) );
 			}
+			continue;
+		}
+		if ( arg == "--steps-pdf" )
+		{
+			// the step report's PDF of the day (written in Documents\Leica Cloud Mapper\Reports, "(test)" in its name)
+			if ( !ensurePlugin() ) return 5;
+			QString path;
+			QMetaObject::invokeMethod( dialog, "exportStepReport", Qt::DirectConnection, Q_RETURN_ARG( QString, path ) );
+			say( QStringLiteral( "STEPS PDF %1" ).arg( path ) );
+			continue;
+		}
+		if ( arg == "--steps-png" )
+		{
+			// the step report's first page as a picture
+			const QString file = next();
+			if ( !ensurePlugin() ) return 5;
+			QString path;
+			QMetaObject::invokeMethod( dialog, "exportStepReportPng", Qt::DirectConnection, Q_RETURN_ARG( QString, path ), Q_ARG( QString, file ) );
+			say( QStringLiteral( "STEPS PNG %1" ).arg( path.isEmpty() ? QStringLiteral( "NOT SAVED" ) : path ) );
+			continue;
+		}
+		if ( arg == "--grab-panel" )
+		{
+			// a picture of the assistant panel: --grab-panel <png> [steps | classic]
+			const QString file = next();
+			const QString style = ( i + 1 < argc && !QString( argv[i + 1] ).startsWith( "--" ) ) ? next() : QString();
+			if ( !ensurePlugin() ) return 5;
+			bool ok = false;
+			QMetaObject::invokeMethod( dialog, "grabPanel", Qt::DirectConnection, Q_RETURN_ARG( bool, ok ), Q_ARG( QString, file ), Q_ARG( QString, style ) );
+			say( QStringLiteral( "PANEL %1 %2" ).arg( ok ? "SAVED" : "NOT SAVED", file ) );
 			continue;
 		}
 		if ( arg == "--tree" )

@@ -15,6 +15,7 @@ if( PLUGIN_STANDARD_QANIQAI )
 			${CMAKE_CURRENT_LIST_DIR}/include/ccSurveyTools.h
 			${CMAKE_CURRENT_LIST_DIR}/include/ccRasterIO.h
 			${CMAKE_CURRENT_LIST_DIR}/include/ccMediaTools.h
+			${CMAKE_CURRENT_LIST_DIR}/include/ccStepReport.h
 			${CMAKE_CURRENT_LIST_DIR}/src/qAniqAI.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccAniqAIDlg.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccBuildingOutlines.cpp
@@ -23,6 +24,7 @@ if( PLUGIN_STANDARD_QANIQAI )
 			${CMAKE_CURRENT_LIST_DIR}/src/ccSurveyTools.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccRasterIO.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccMediaTools.cpp
+			${CMAKE_CURRENT_LIST_DIR}/src/ccStepReport.cpp
 	)
 
 	target_include_directories( ${PROJECT_NAME}
