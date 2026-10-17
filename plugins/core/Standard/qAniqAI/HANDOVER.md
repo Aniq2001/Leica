@@ -49,6 +49,12 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   no real building drew the building outlines, then stopped ("Nothing to split") - the outlines stayed and Undo had
   nothing to undo (a failed job has no Undo step). New root entities, changed visibility and changed clouds are put
   back with an `UndoRecord` at once. Not after "Save cancelled." (results made before the save dialog stay).
+- **"Divide the building by floor" no longer cuts a scan with no building into storeys** (`opSplitLevels`): on a scan
+  from outside only, when the building outlines found nothing (`rings` empty), the whole scan was taken as one building
+  and cut every 3.3 m - the two forests, the rock glacier, Sample_tile and SAMPLE_DATA_DSM_DTM "succeeded" that way in
+  the 20-scan test, and 18_Hilly_terrain after "colour by height" (its outlines then found no building at all; without
+  it they found one of 13 points). Now: "No building was found ..."; "split the whole scan into levels" / "as one
+  building" sets `per_building: false` for the old whole-scan split on purpose. Scans with buildings: same levels.
 - **"Separate ground and trees" no longer depends on the job before it**: classify and the building outlines set
   `s_densifyGround = false` and left it; `opGroundVegetation` used whatever was left (France tile: 58,949 ground points
   alone, 58,767 after "building outlines"). It now sets its own (`resetBankSettings`, "banks" as in DSM to DTM).

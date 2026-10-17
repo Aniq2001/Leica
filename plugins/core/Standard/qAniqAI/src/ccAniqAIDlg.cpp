@@ -2674,6 +2674,9 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 	// the outlines are shown; the points of each level in colour only when asked
 	if ( rx( "\\b(show|with|see|keep) (the |all the )?(coloured |colored )?points\\b|\\bin colou?rs?\\b|\\bcolou?red (points|levels|clouds)\\b" ).hasMatch() )
 		action["show_points"] = true;
+	// "split the whole scan into levels", "all of it as one building": no search for the buildings first
+	if ( rx( "\\b(whole|entire|all of the|all the) (scan|cloud|point ?cloud|thing)\\b|\\ball of it\\b|\\bas one building\\b|\\bone building\\b" ).hasMatch() )
+		action["per_building"] = false;
 	return action;
 }
 
@@ -32692,6 +32695,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 	std::vector<Piece> pieces;
 	std::vector<std::pair<ccPointCloud*, std::vector<unsigned>>> arounds; // the points outside the buildings found
 	QStringList notes;
+	QStringList noBuilding; // scans from outside only on which the building outlines found no building
 	for ( ccPointCloud* cloud : clouds )
 	{
 		// the building outlines made on this cloud: split building by building
@@ -32799,6 +32803,13 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 				}
 			}
 		}
+		if ( rings.empty() && outsideOnly && perBuilding )
+		{
+			// from outside only, and the building outlines found no building (a forest, a hillside, open ground): nothing
+			// to split - the whole scan cut into "storeys" of 3.3 m is no building's floors
+			noBuilding << cloud->getName();
+			continue;
+		}
 		if ( rings.empty() )
 		{
 			if ( !onlyBuildings.empty() )
@@ -32876,12 +32887,21 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 	}
 	if ( pieces.empty() )
 	{
+		if ( !noBuilding.isEmpty() && onlyBuildings.empty() )
+		{
+			error = QStringLiteral( "No building was found in \"%1\" (the building outlines found none - a forest, a hillside or open ground?), so "
+			                        "there are no floors to split. If the whole scan is one building, ask \"split the whole scan into levels\"." )
+			            .arg( noBuilding.join( "\", \"" ) );
+			return false;
+		}
 		error = onlyBuildings.empty() ? QStringLiteral( "Nothing to split into floors: no building in this scan has enough points (from the air a "
 		                                                "building needs a few hundred). The scan may have no buildings - \"building outlines\" shows "
 		                                                "what is found." )
 		                              : QStringLiteral( "No building with that number in the outlines." );
 		return false;
 	}
+	if ( !noBuilding.isEmpty() )
+		notes << QStringLiteral( "no building found in \"%1\" by the building outlines, so it is not split" ).arg( noBuilding.join( "\", \"" ) );
 
 	StepProgress progress( this, QStringLiteral( "Levels" ) );
 	const QLocale english( QLocale::English );
