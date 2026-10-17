@@ -208,7 +208,8 @@ ab = wb.create_sheet("About")
 ab.column_dimensions["A"].width = 28
 ab.column_dimensions["B"].width = 100
 info = [("Tested", f"{date.today():%d %B %Y}"),
-        ("AI", "Leica Cloud Mapper AI panel, the version installed on 16 Oct 2026 (step report, stage 1)"),
+        ("AI", "The test ran on the AI installed on 16 Oct 2026 (step report, stage 1). The fixes for what it found are in "
+               f"the version installed on {date.today():%d %b %Y} - see \"Problems and fixes\"."),
         ("How", "Each job ran in the test program (the same AI as in Leica, without the window), one job per run, "
                 "followed by \"undo\". Nothing was sent to Gemini: these jobs are recognised in Leica itself."),
         ("Jobs asked", "; ".join(jobs)),
