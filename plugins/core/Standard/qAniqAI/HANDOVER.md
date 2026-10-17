@@ -38,6 +38,29 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   test videos 6-9; every video H.264 with a silent sound track for Telegram.
 - **90** (16 Oct, "improve everything") **See inside / fly-around** (the tutorials "Automation" and "Creating
   Animation 2"), "see inside level 2"; **many more ways of asking** understood; **files in feet** handled. See below.
+- **91** (17 Oct) **20-scan test** (12 everyday jobs on 13 public scans + 7 of the user's, each job + undo in its own
+  harness process; Excel in `Documents\Leica Cloud Mapper\Test results`) and its fixes. See below.
+
+## Update 91: the 20-scan test and its fixes (17 Oct 2026)
+
+- The runner is `docs/dev/tests/debug20.py` (scans and jobs listed at its top; results.jsonl, one line a run; the tree
+  after "undo" is compared with the tree of the scan just opened). The workbook is made by `make_excel.py`.
+- **A job that fails takes back what it made on the way** (`runPending`): "divide the building by floor" on a scan with
+  no real building drew the building outlines, then stopped ("Nothing to split") - the outlines stayed and Undo had
+  nothing to undo (a failed job has no Undo step). New root entities, changed visibility and changed clouds are put
+  back with an `UndoRecord` at once. Not after "Save cancelled." (results made before the save dialog stay).
+- **"Separate ground and trees" no longer depends on the job before it**: classify and the building outlines set
+  `s_densifyGround = false` and left it; `opGroundVegetation` used whatever was left (France tile: 58,949 ground points
+  alone, 58,767 after "building outlines"). It now sets its own (`resetBankSettings`, "banks" as in DSM to DTM).
+- **Messages without program words**: the floor plan's `{"operation": "floor_plan", "floor_z": 12.3}` and
+  `cut_height`, the outlines' `min_area` / `max_roughness` / `cell_size` - each now gives words that work: "floor plan
+  with the floor at 12.3 m" and "floor height 4 m" (new: `floor_z`), "floor plan cut at 1.5 m", "building outlines of
+  10 m2 or more", "at least 50 m2", "small buildings too" (8 m2), "the roofs are uneven" / "solar panels"
+  (`max_roughness` 0.5), "footprints of 2 m2 or more". check_routes.py: 222 of 234 before and after, no other change.
+- **Left for later - slow on steep ground**: SAMPLE_DATA_DSM_DTM (4.3 M points, 19% slope) - the cloth runs again at
+  0.5 m; "separate ground and trees" 706 s (it calls `csfGround` on every point, not `cachedCsfGround` on a thinned
+  copy as classify does), hillshade 537 s, classify 328 s, outlines 298 s. Using the cache there needs the off-ground
+  cloud from the cached ground, and a check that its DTM stays as good.
 
 ## Update 90: see inside, fly-around, ways of asking, files in feet (16 Oct 2026)
 

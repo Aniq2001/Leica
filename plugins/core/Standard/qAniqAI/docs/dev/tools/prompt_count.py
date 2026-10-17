@@ -50,8 +50,9 @@ def typed_text(o):
     else:
         return None
     text = text.strip()
+    # (not typed: notes the app adds when a background task or watch reports back)
     if not text or text.startswith(("[Request interrupted", "<local-command", "<command-name>", "<system-reminder>",
-                                     "[Image: source:", "This session is being continued")):
+                                     "<task-notification>", "[Image: source:", "This session is being continued")):
         return None
     return text
 

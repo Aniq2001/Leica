@@ -1912,6 +1912,21 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 		action["join_gaps"] = 4;
 		action["min_area"]  = 8;
 	}
+	// "building outlines of 10 m2 or more", "small buildings too", "include the sheds": the smallest one kept
+	// (20 m2 for buildings, 5 m2 for footprints)
+	static const QRegularExpression areaFrom( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:m2|m\\x{b2}|sq(?:uare)?\\.?\\s*m(?:etres?|eters?)?)\\s*"
+	                                          "(?:or\\s+(?:more|bigger|larger|above)|and\\s+(?:up|above|over|bigger|larger))\\b"
+	                                          "|\\b(?:min(?:imum)?\\s*(?:area|size)|at\\s+least|bigger\\s+than|larger\\s+than)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:m2|m\\x{b2}|sq)",
+	                                          QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch area = areaFrom.match( prompt );
+	if ( area.hasMatch() )
+		action["min_area"] = ( area.captured( 1 ).isEmpty() ? area.captured( 2 ) : area.captured( 1 ) ).toDouble();
+	else if ( buildingsOnly && wants( "\\b(small(er)?|tiny|little)\\s+(ones|buildings?|houses?|sheds?|huts?|structures?)\\b|\\bsheds?\\b" ) )
+		action["min_area"] = 8;
+	// "the roofs are uneven", "rough roofs", "roofs with solar panels": rougher roofs still count as roofs
+	if ( wants( "\\b(uneven|rough|bumpy|cluttered|messy)\\s+roofs?\\b|\\broofs?\\s+(?:are|is)\\s+(?:very\\s+)?(?:uneven|rough|bumpy|cluttered|messy)\\b|"
+	            "\\bsolar\\s+panels?\\b" ) )
+		action["max_roughness"] = 0.5;
 	return action;
 }
 
@@ -3188,6 +3203,11 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	static const QRegularExpression cutAt( "\\b(?:cut|slice|section)\\s*(?:at|height)?\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b", QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch cm = cutAt.match( prompt );
 	if ( cm.hasMatch() ) action["cut_height"] = cm.captured( 1 ).toDouble();
+	// "with the floor at 12.3 m", "floor height 12.3 m" (when the floor is not found by itself)
+	static const QRegularExpression floorAt( "\\bfloor\\s+(?:is\\s+)?(?:at|height(?:\\s+of)?|level\\s+at)\\s*(-?\\d+(?:\\.\\d+)?)\\s*m\\b",
+	                                         QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch fz = floorAt.match( prompt );
+	if ( fz.hasMatch() ) action["floor_z"] = fz.captured( 1 ).toDouble();
 	if ( wants( "\\b(walls? only|only (the )?walls|no (doors|windows|openings))\\b" ) ) action["openings"] = false;
 	QJsonArray formats;
 	if ( wants( "\\b(dxf|autocad|cad|dwg)\\b" ) )             formats.append( "dxf" );
@@ -5933,6 +5953,37 @@ void ccAniqAIDlg::runPending()
 			                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
 		}
 		s_strayNote.clear();
+	}
+	if ( !ok && trackUndo && error != "Save cancelled." && m_app && m_app->dbRootObject() )
+	{
+		// the job failed: what it made on the way goes too (the building outlines "divide the building by floor" draws
+		// before it finds too few points), and what it hid or changed is as it was - nothing is left changed, and
+		// nothing is left that Undo cannot take back (a failed job has no Undo step)
+		ccHObject* root = m_app->dbRootObject();
+		UndoRecord revert; // what it takes out of the tree is deleted with it
+		revert.app = m_app;
+		for ( unsigned i = 0; i < root->getChildrenNumber(); ++i )
+		{
+			const unsigned id = root->getChild( i )->getUniqueID();
+			if ( std::find( beforeTop.begin(), beforeTop.end(), id ) == beforeTop.end() ) revert.newTop.push_back( id );
+		}
+		for ( const VisSnapshot& before : beforeVis )
+		{
+			const ccHObject* obj = root->find( before.id );
+			if ( obj && ( obj->isEnabled() != before.enabled || obj->isVisible() != before.visible ) ) revert.beforeVis.push_back( before );
+		}
+		for ( CloudSnapshot& snap : beforeClouds )
+		{
+			if ( !snapshotUnchanged( m_app, snap ) ) revert.beforeClouds.push_back( std::move( snap ) );
+		}
+		beforeClouds.clear();
+		if ( ( !revert.newTop.empty() || !revert.beforeVis.empty() || !revert.beforeClouds.empty() )
+		     && revert.undo() == UndoRecord::UndoResult::Undone )
+		{
+			m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] The job did not finish, so what it had made or changed on the way was "
+			                                      "taken back." ),
+			                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
+		}
 	}
 	if ( !s_strayNote.isEmpty() )
 	{
@@ -17391,11 +17442,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	if ( buildings.empty() )
 	{
 		progress.close();
-		error = footprints ? QStringLiteral( "No footprint of %1 m%2 or more was found (%3 occupied cells). Try a smaller "
-		                                     "min_area or cell_size." )
+		error = footprints ? QStringLiteral( "No footprint of %1 m%2 or more was found (%3 occupied cells). Ask for smaller ones, "
+		                                     "for example \"footprints of 2 m2 or more\"." )
 		                         .arg( minArea ).arg( QChar( 0x00B2 ) ).arg( stats.occupied )
 		                   : QStringLiteral( "No building of %1 m%2 or more was found (%3 roof cells, %4 rough cells, %5 green cells). "
-		                        "Try a smaller min_area, or a larger max_roughness if the roofs are uneven." )
+		                        "If there are smaller buildings, ask for them, for example \"building outlines of 10 m2 or more\"; "
+		                        "if the roofs are uneven, say so: \"building outlines, the roofs are uneven\"." )
 		            .arg( minArea ).arg( QChar( 0x00B2 ) ).arg( stats.occupied ).arg( roughCells ).arg( greenCells );
 		return false;
 	}
@@ -25326,7 +25378,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		if ( found.empty() )
 		{
 			error = "No floor found: the scan has no large level surface (30 m2 or more) to stand on. Floor plans need an indoor "
-			        "scan with Z up. If the floor is there, give its height: {\"operation\": \"floor_plan\", \"floor_z\": 12.3}.";
+			        "scan with Z up. If the floor is there, give its height, for example \"floor plan with the floor at 12.3 m\".";
 			return false;
 		}
 		const QJsonValue sel = action.contains( "levels" ) ? action.value( "levels" ) : action.value( "level" );
@@ -25564,7 +25616,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		delete group;
 		error = QStringLiteral( "No walls were found %1 m above the floors (%2). A floor plan needs a scan made inside the building (a "
 		                        "terrestrial or handheld scanner): from the air or a drone the walls inside are not seen. With an indoor scan, "
-		                        "check that Z is up, or try another cut_height (for example 1.0 or 1.5)." )
+		                        "check that Z is up, or cut the walls at another height, for example \"floor plan cut at 1.5 m\"." )
 		            .arg( cut )
 		            .arg( levelList().isEmpty() ? QStringLiteral( "at the height given" ) : QStringLiteral( "found: level %1" ).arg( levelList().replace( ", ", ", level " ) ) );
 		return false;
@@ -32337,6 +32389,10 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 	if ( !ground )
 	{
 		size_t raisedPoints = 0, raisedParts = 0, deepPoints = 0;
+		// its own ground settings, not the ones the last job left (classify and the building outlines turn the bank step
+		// off): the same request gives the same ground whatever ran before it
+		resetBankSettings();
+		s_densifyGround = action.value( "banks" ).toBool( true );
 		if ( !csfGround( cloud, params, ground, offGround, m_app, raisedPoints, raisedParts, deepPoints, action.contains( "cloth_resolution" ) ) || !ground )
 		{
 			delete ground;
@@ -32820,7 +32876,10 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 	}
 	if ( pieces.empty() )
 	{
-		error = onlyBuildings.empty() ? QStringLiteral( "Nothing to split (too few points)." ) : QStringLiteral( "No building with that number in the outlines." );
+		error = onlyBuildings.empty() ? QStringLiteral( "Nothing to split into floors: no building in this scan has enough points (from the air a "
+		                                                "building needs a few hundred). The scan may have no buildings - \"building outlines\" shows "
+		                                                "what is found." )
+		                              : QStringLiteral( "No building with that number in the outlines." );
 		return false;
 	}
 
