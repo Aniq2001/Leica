@@ -55,6 +55,12 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   the 20-scan test, and 18_Hilly_terrain after "colour by height" (its outlines then found no building at all; without
   it they found one of 13 points). Now: "No building was found ..."; "split the whole scan into levels" / "as one
   building" sets `per_building: false` for the old whole-scan split on purpose. Scans with buildings: same levels.
+- **"Colour by height" no longer changes what the tree tests find** (`hasScanColours`): it paints the cloud's RGB blue >
+  red, and the outlines' green test, their side views and columns, the windows' lightness and classify / remove trees
+  took those colours for the scan's own (France tile: 4 buildings alone, 6 smaller after "colour by height"; the hilly
+  tile lost its building - which then sent "divide by floor" to cut the hill into storeys). opColorByHeight leaves
+  `LCM.heightColours` = "axis lo hi"; hasScanColours treats colours as painted when 9 in 10 of ~400 sample points match
+  the ramp, so after Undo the scan's own colours count again. kch_cbd_1 (real colours): same 23 buildings.
 - **"Separate ground and trees" no longer depends on the job before it**: classify and the building outlines set
   `s_densifyGround = false` and left it; `opGroundVegetation` used whatever was left (France tile: 58,949 ground points
   alone, 58,767 after "building outlines"). It now sets its own (`resetBankSettings`, "banks" as in DSM to DTM).

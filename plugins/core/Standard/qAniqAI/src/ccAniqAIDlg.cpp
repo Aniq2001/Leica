@@ -8882,6 +8882,49 @@ bool ccAniqAIDlg::opSubsample( ccPointCloud* cloud, int count, QString& error )
 	return true;
 }
 
+//! "colour by height": blue > cyan > yellow > red from the lowest to the highest (painted over the cloud's own colours)
+static ccColor::Rgb heightRampColour( double t )
+{
+	double r = 0.0, g = 0.0, b = 0.0;
+	if ( t < 0.5 )
+	{
+		const double k = t / 0.5;
+		r = 0.0;  g = k;  b = 1.0 - k * 0.5;
+	}
+	else
+	{
+		const double k = ( t - 0.5 ) / 0.5;
+		r = k;  g = 1.0 - k * 0.5;  b = 0.5 - k * 0.5;
+	}
+	return ccColor::Rgb( static_cast<ColorCompType>( r * 255 ), static_cast<ColorCompType>( g * 255 ), static_cast<ColorCompType>( b * 255 ) );
+}
+
+//! The cloud has colours of its own (a camera's, a photogrammetry scan's) - not the ones "colour by height" painted over
+//! them. The tests that tell trees by their green, and walls by how light they are, take only the cloud's own: after
+//! "colour by height" the middle heights are green, and the building outlines lost buildings to it (the France tile: 4
+//! buildings, 6 smaller ones after it; the hilly tile: its one building gone). The painted colours are told by the ramp
+//! itself on a sample of points, so after Undo (the cloud's own colours back) they count again.
+static bool hasScanColours( const ccPointCloud* cloud )
+{
+	if ( !cloud || !cloud->hasColors() ) return false;
+	const QStringList ramp = cloud->getMetaData( "LCM.heightColours" ).toString().split( ' ' );
+	if ( ramp.size() != 3 ) return true;
+	const int    dim = ramp[0].toInt();
+	const double lo  = ramp[1].toDouble(), hi = ramp[2].toDouble();
+	if ( dim < 0 || dim > 2 || hi <= lo ) return true;
+	const unsigned n = cloud->size(), step = std::max( 1u, n / 400u );
+	unsigned seen = 0, painted = 0;
+	for ( unsigned i = 0; i < n; i += step, ++seen )
+	{
+		const double t = std::clamp( ( static_cast<double>( cloud->getPoint( i )->u[dim] ) - lo ) / ( hi - lo ), 0.0, 1.0 );
+		const ccColor::Rgb want = heightRampColour( t );
+		const auto&        have = cloud->getPointColor( i );
+		if ( std::abs( int( have.r ) - int( want.r ) ) <= 2 && std::abs( int( have.g ) - int( want.g ) ) <= 2 && std::abs( int( have.b ) - int( want.b ) ) <= 2 )
+			++painted;
+	}
+	return seen == 0 || painted * 10 < seen * 9; // nine in ten as painted: the height colours
+}
+
 bool ccAniqAIDlg::opColorByHeight( ccPointCloud* cloud, const QString& axis, QString& error )
 {
 	int dim = 2;
@@ -8912,24 +8955,11 @@ bool ccAniqAIDlg::opColorByHeight( ccPointCloud* cloud, const QString& axis, QSt
 	{
 		const CCVector3* P = cloud->getPoint( i );
 		const double t = static_cast<double>( P->u[dim] - lo ) / span;
-
-		// blue -> cyan -> yellow -> red
-		double r = 0.0, g = 0.0, b = 0.0;
-		if ( t < 0.5 )
-		{
-			const double k = t / 0.5;
-			r = 0.0;  g = k;  b = 1.0 - k * 0.5;
-		}
-		else
-		{
-			const double k = ( t - 0.5 ) / 0.5;
-			r = k;  g = 1.0 - k * 0.5;  b = 0.5 - k * 0.5;
-		}
-
-		cloud->setPointColor( i, ccColor::Rgb( static_cast<ColorCompType>( r * 255 ),
-		                                       static_cast<ColorCompType>( g * 255 ),
-		                                       static_cast<ColorCompType>( b * 255 ) ) );
+		cloud->setPointColor( i, heightRampColour( t ) );
 	}
+	// (the tests that tell trees by their colour leave these out: hasScanColours)
+	cloud->setMetaData( "LCM.heightColours", QStringLiteral( "%1 %2 %3" ).arg( dim ).arg( static_cast<double>( lo ), 0, 'g', 17 )
+	                                             .arg( static_cast<double>( hi ), 0, 'g', 17 ) );
 
 	cloud->showColors( true );
 	cloud->showSF( false );
@@ -17253,7 +17283,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	else
 	{
 		step( "Telling roofs from trees..." );
-		if ( excludeGreen && cloud->hasColors() )
+		if ( excludeGreen && hasScanColours( cloud ) )
 		{
 			std::vector<float> sums( cells * 3, 0.0f );
 			std::vector<int>   n( cells, 0 );
@@ -18761,7 +18791,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		// one pass over the points in and around a building's cells, from its base up. The side views take
 		// the building's points only: nothing at ground level (grass, paving, a slope), no ground or
 		// vegetation classes, and nothing green (a bush or a tree against the wall)
-		const bool sideColours = cloud->hasColors();
+		const bool sideColours = hasScanColours( cloud );
 		// a building fitted to its walls (6e) also takes every point from 1 to 2.8 m up, for its ground-floor walls
 		// (its candidate points start 2.5 m above the ground model)
 		std::vector<std::vector<unsigned>> lowPointsOf( n );
@@ -19141,7 +19171,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			pointsOf[static_cast<size_t>( labelToId[l] - 1 )].push_back( i );
 		}
 		// how light each point is: its colour, or its intensity
-		const bool useColour = cloud->hasColors();
+		const bool useColour = hasScanColours( cloud );
 		const int  intensityIndex = useColour ? -1 : scalarFieldIndex( cloud, "Intensity" );
 		const CCCoreLib::ScalarField* intensity = ( intensityIndex >= 0 ) ? cloud->getScalarField( intensityIndex ) : nullptr;
 		float intensityLow = 0.0f, intensityHigh = 1.0f;
@@ -19339,7 +19369,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 		std::vector<std::vector<BuildingOutlines::ColumnPoint>> columnPointsOf( n );
-		const bool columnColours = cloud->hasColors();
+		const bool columnColours = hasScanColours( cloud );
 		const double topReach = ( cp.high + cp.aboveReach ) * scale;
 		for ( unsigned i = 0; i < count; ++i )
 		{
@@ -21522,7 +21552,7 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	prm.minBuildingArea     = action.value( "min_building_area" ).toDouble( action.value( "min_area" ).toDouble( 20.0 ) );
 	prm.maxRoughness        = action.value( "max_roughness" ).toDouble( 0.3 );
 	prm.fillInsides         = std::max( 0.0, action.value( "fill_insides" ).toDouble( 4000.0 ) );
-	prm.useColour           = action.value( "use_colour" ).toBool( true ) && cloud->hasColors();
+	prm.useColour           = action.value( "use_colour" ).toBool( true ) && hasScanColours( cloud );
 	const QString others    = action.value( "others" ).toString( "unclassified" ).toLower();
 	prm.othersUnclassified  = ( others != "vegetation" );
 	const QString saveAs    = action.value( "save_as" ).toString().toLower();
@@ -23315,7 +23345,7 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 	              .arg( bushesToo ? QString() : QStringLiteral( ", only vegetation above %1 m" ).arg( minHeight ) );
 	report << QStringLiteral( "  Everything else:  %1 points (ground, buildings, walls, cars...)" ).arg( english.toString( static_cast<qulonglong>( restCount ) ) );
 	report << QStringLiteral( "  Ground model: %1" ).arg( run.groundSource );
-	report << ( cloud->hasColors() ? QStringLiteral( "  Tree test:    a crown is scattered (not a surface) AND green - the colours decide where the shape alone would take a rough "
+	report << ( hasScanColours( cloud ) ? QStringLiteral( "  Tree test:    a crown is scattered (not a surface) AND green - the colours decide where the shape alone would take a rough "
 	                                                 "roof, a tall building's noisy top, cars or balconies for a crown; then the whole tree goes, column by column: the "
 	                                                 "smooth top of the crown, its hollow middle, the branches and the trunk under it (and whatever stands under the tree, "
 	                                                 "outside buildings)" )
