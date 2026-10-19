@@ -13,6 +13,7 @@
 #include "ccMediaTools.h"
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
+#include "ccAiTheme.h"
 
 //Qt
 #include <QColor>
@@ -57,6 +58,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
 #include <QComboBox>
@@ -1164,11 +1166,17 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	setModal( false );
 	resize( 460, 640 );
 
+	setObjectName( "LeicaAIPanel" ); // (the theme's style sheet is written for it: Settings > Style)
 	QVBoxLayout* layout = new QVBoxLayout( this );
 
-	QHBoxLayout* header = new QHBoxLayout;
-	QLabel* title = new QLabel( "Gemini AI Assistant", this );
-	title->setStyleSheet( "font-size: 13pt; font-weight: bold;" );
+	// the header on a widget of its own: some themes put it on a band of their main colour
+	QWidget* headerBox = new QWidget( this );
+	headerBox->setObjectName( "aiHeader" );
+	headerBox->setAttribute( Qt::WA_StyledBackground, true );
+	QHBoxLayout* header = new QHBoxLayout( headerBox );
+	header->setContentsMargins( 10, 6, 6, 6 );
+	QLabel* title = new QLabel( "Gemini AI Assistant", headerBox );
+	title->setObjectName( "aiTitle" );
 	header->addWidget( title );
 	header->addStretch( 1 );
 	// Undo / Redo, one action at a time, like a word processor (arrows as in Word's toolbar)
@@ -1191,7 +1199,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	// rules always apply, plus anything already saved in Documents\Leica Cloud Mapper\AI
 	// teaching.txt) - it is just not something this panel invites a customer to open.
 	ensureTeachingFile();
-	layout->addLayout( header );
+	layout->addWidget( headerBox );
 
 	m_chat = new QTextBrowser( this );
 	m_chat->setOpenExternalLinks( true );
@@ -1230,7 +1238,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	layout->addWidget( m_includeScene );
 
 	m_statusLabel = new QLabel( this );
-	m_statusLabel->setStyleSheet( "color: gray;" );
+	m_statusLabel->setObjectName( "aiStatus" );
 	layout->addWidget( m_statusLabel );
 
 	QHBoxLayout* input = new QHBoxLayout;
@@ -1240,6 +1248,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_promptEdit->installEventFilter( this ); // Ctrl+Z / Ctrl+Y reach Undo / Redo when the box has nothing to undo
 	input->addWidget( m_promptEdit, 1 );
 	m_askButton = new QPushButton( "Send", this );
+	m_askButton->setObjectName( "aiSend" );
 	m_askButton->setAutoDefault( false );
 	input->addWidget( m_askButton );
 	layout->addLayout( input );
@@ -1249,7 +1258,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	                                                 "command line, display, save, undo / redo  |  built %1 %2" )
 	                                     .arg( QString::fromLatin1( __DATE__ ), QString::fromLatin1( __TIME__ ) ),
 	                                 this );
-	buildLabel->setStyleSheet( "color: gray; font-size: 7pt;" );
+	buildLabel->setObjectName( "aiBuild" );
 	buildLabel->setWordWrap( true );
 	layout->addWidget( buildLabel );
 
@@ -1325,6 +1334,7 @@ void ccAniqAIDlg::loadSettings()
 	m_reportName = settings.value( "reportName", QString() ).toString();
 	settings.endGroup();
 	applyChatStyle();
+	applyTheme();
 	updateStatus();
 }
 
@@ -1397,6 +1407,12 @@ void ccAniqAIDlg::appendBlock( const QString& who, const QString& colour, const 
 	if ( m_steps && m_inRequest && who == QLatin1String( "Assistant" ) ) m_steps->assistant( text );
 }
 
+void ccAniqAIDlg::applyTheme()
+{
+	setStyleSheet( AiTheme::PanelStyleSheet() );
+	if ( m_steps ) m_steps->applyTheme();
+}
+
 void ccAniqAIDlg::applyChatStyle()
 {
 	if ( !m_views ) return;
@@ -1448,6 +1464,10 @@ bool ccAniqAIDlg::grabPanel( const QString& path, const QString& style )
 	if ( !style.isEmpty() ) { m_chatStyle = style; applyChatStyle(); }
 	if ( !isVisible() ) { resize( 480, 860 ); show(); }
 	for ( int k = 0; k < 10; ++k ) QCoreApplication::processEvents();
+	// from the top of the step list (the newest step is scrolled to as it is added)
+	if ( m_steps )
+		for ( QScrollArea* area : m_steps->findChildren<QScrollArea*>() ) area->verticalScrollBar()->setValue( 0 );
+	for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
 	const bool ok = grab().save( path );
 	if ( !style.isEmpty() ) { m_chatStyle = was; applyChatStyle(); }
 	return ok;
@@ -1472,6 +1492,10 @@ void ccAniqAIDlg::onSettings()
 	style->addItem( QStringLiteral( "Classic - the conversation as text" ), QStringLiteral( "classic" ) );
 	style->setCurrentIndex( m_chatStyle == QLatin1String( "classic" ) ? 1 : 0 );
 	form->addRow( "Chat style", style );
+	QComboBox* theme = new QComboBox( &dialog );
+	for ( const AiTheme::Theme& t : AiTheme::All() ) theme->addItem( t.name, t.key );
+	theme->setCurrentIndex( std::max( 0, theme->findData( AiTheme::Current().key ) ) );
+	form->addRow( "Style", theme );
 	QLineEdit* name = new QLineEdit( m_reportName, &dialog );
 	name->setPlaceholderText( "on the PDF report (optional)" );
 	form->addRow( "Your name", name );
@@ -1488,6 +1512,11 @@ void ccAniqAIDlg::onSettings()
 		m_reportName = name->text().trimmed();
 		saveSettings();
 		applyChatStyle();
+		if ( theme->currentData().toString() != AiTheme::Current().key )
+		{
+			AiTheme::SetCurrent( theme->currentData().toString() );
+			applyTheme();
+		}
 		updateStatus();
 	}
 }

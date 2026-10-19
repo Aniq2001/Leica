@@ -81,6 +81,8 @@ namespace StepReport
 		void redone( const QString& label );
 		void setUndoTop( const QString& label );
 		void setReportName( const QString& name ) { m_reportName = name; }
+		//! Takes the colours of the theme in use again (Settings > Style) and redraws the cards
+		void applyTheme();
 
 		//! The day's report as a PDF (Documents\Leica Cloud Mapper\Reports); its path, or empty with 'error'
 		QString exportPdf( QString& error );

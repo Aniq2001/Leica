@@ -3,6 +3,7 @@
 //##########################################################################
 
 #include "ccStepReport.h"
+#include "ccAiTheme.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -38,15 +39,19 @@
 
 namespace StepReport
 {
-	// ---- the look: Leica's dark panel, Leica red ----
-	static const char* kRed    = "#c8102e";
-	static const char* kCard   = "#28282d";
-	static const char* kLine   = "#3e3e46";
-	static const char* kText   = "#e8e8ec";
-	static const char* kDim    = "#9696a0";
-	static const char* kAmber  = "#f0aa3c";
-	static const char* kBlue   = "#6eaaff";
-	static const QColor kGreenC( 90, 200, 120 ), kAmberC( 240, 170, 60 ), kBlueC( 110, 170, 255 ), kGreyC( 120, 120, 128 );
+	// ---- the look: the theme chosen in Settings > Style (Leica Dark, Leica's red on a dark panel, by default) ----
+	static const AiTheme::Theme& T() { return AiTheme::Current(); }
+#define kRed    T().accent
+#define kCard   T().card
+#define kLine   T().line
+#define kText   T().text
+#define kDim    T().dim
+#define kAmber  T().warn
+#define kBlue   T().info
+#define kGreenC QColor( T().good )
+#define kAmberC QColor( T().warn )
+#define kBlueC  QColor( T().info )
+#define kGreyC  QColor( T().dim )
 
 	static bool inHarness()
 	{
@@ -253,17 +258,8 @@ namespace StepReport
 	    , m_day( QDate::currentDate() )
 	{
 		setObjectName( "StepReportView" );
-		setAttribute( Qt::WA_StyledBackground, true ); // its own dark background, whatever the window's
+		setAttribute( Qt::WA_StyledBackground, true ); // its own background, whatever the window's
 		setContentsMargins( 8, 8, 8, 8 );
-		setStyleSheet( QStringLiteral( "#StepReportView { background: #1e1e21; }"
-		                               "QLabel { color: %1; }"
-		                               "QPushButton#stepButton { background: #2e2e34; color: %1; border: 1px solid %2; border-radius: 5px; padding: 4px 10px; }"
-		                               "QPushButton#stepButton:hover { border-color: %3; }"
-		                               "QPushButton#stepPrimary { background: %3; color: white; border: 1px solid %3; border-radius: 5px; padding: 4px 12px; font-weight: bold; }"
-		                               "QPushButton#stepPrimary:hover { background: #e3263f; }"
-		                               "QPushButton#stepTitle { background: transparent; color: %1; border: none; font-weight: bold; text-align: left; padding: 0; }"
-		                               "QToolButton#stepChevron { background: transparent; border: none; color: %4; }" )
-		                   .arg( kText, kLine, kRed, kDim ) );
 		QVBoxLayout* layout = new QVBoxLayout( this );
 		layout->setContentsMargins( 0, 0, 0, 0 );
 		layout->setSpacing( 6 );
@@ -274,7 +270,6 @@ namespace StepReport
 		title->setStyleSheet( "font-size: 12pt; font-weight: bold;" );
 		titles->addWidget( title );
 		m_sub = new QLabel( this );
-		m_sub->setStyleSheet( QStringLiteral( "color: %1; font-size: 8pt;" ).arg( kDim ) );
 		titles->addWidget( m_sub );
 		head->addLayout( titles, 1 );
 		QPushButton* report = new QPushButton( QStringLiteral( "Report (PDF)" ), this );
@@ -294,7 +289,6 @@ namespace StepReport
 
 		m_summary = new QLabel( this );
 		m_summary->setTextFormat( Qt::RichText );
-		m_summary->setStyleSheet( QStringLiteral( "background: %1; border: 1px solid %2; border-radius: 7px; padding: 6px 10px;" ).arg( kCard, kLine ) );
 		layout->addWidget( m_summary );
 
 		m_scroll = new QScrollArea( this );
@@ -304,10 +298,7 @@ namespace StepReport
 		m_cards = new QWidget( m_scroll );
 		m_cards->setObjectName( "StepReportCards" );
 		m_cards->setAttribute( Qt::WA_StyledBackground, true );
-		m_cards->setStyleSheet( "#StepReportCards { background: #1e1e21; }" );
-		m_scroll->setStyleSheet( "QScrollArea { background: #1e1e21; border: none; }" );
 		m_scroll->viewport()->setObjectName( "StepReportViewport" ); // (by name: a plain rule would reach every label inside)
-		m_scroll->viewport()->setStyleSheet( "#StepReportViewport { background: #1e1e21; }" );
 		m_list = new QVBoxLayout( m_cards );
 		m_list->setContentsMargins( 0, 0, 4, 0 );
 		m_list->setSpacing( 8 );
@@ -315,6 +306,27 @@ namespace StepReport
 		layout->addWidget( m_scroll, 1 );
 
 		load();
+		applyTheme(); // (the colours, then the cards)
+	}
+
+	void View::applyTheme()
+	{
+		const AiTheme::Theme& t = T();
+		const int r = t.radius, small = std::max( 2, t.radius - 2 );
+		setStyleSheet( QStringLiteral( "#StepReportView { background: %5; }"
+		                               "QLabel { color: %1; }"
+		                               "QPushButton#stepButton { background: %6; color: %1; border: 1px solid %2; border-radius: %9px; padding: 4px 10px; }"
+		                               "QPushButton#stepButton:hover { border-color: %3; }"
+		                               "QPushButton#stepPrimary { background: %3; color: %7; border: 1px solid %3; border-radius: %9px; padding: 4px 12px; font-weight: bold; }"
+		                               "QPushButton#stepPrimary:hover { background: %8; border-color: %8; }"
+		                               "QPushButton#stepTitle { background: transparent; color: %1; border: none; font-weight: bold; text-align: left; padding: 0; }"
+		                               "QToolButton#stepChevron { background: transparent; border: none; color: %4; }" )
+		                   .arg( kText, kLine, kRed, kDim, t.panel, t.cardAlt, t.onAccent, t.accentHover ).arg( small ) );
+		m_sub->setStyleSheet( QStringLiteral( "color: %1; font-size: 8pt;" ).arg( kDim ) );
+		m_summary->setStyleSheet( QStringLiteral( "background: %1; border: 1px solid %2; border-radius: %3px; padding: 6px 10px;" ).arg( kCard, kLine ).arg( r ) );
+		m_cards->setStyleSheet( QStringLiteral( "#StepReportCards { background: %1; }" ).arg( t.panel ) );
+		m_scroll->setStyleSheet( QStringLiteral( "QScrollArea { background: %1; border: none; }" ).arg( t.panel ) );
+		m_scroll->viewport()->setStyleSheet( QStringLiteral( "#StepReportViewport { background: %1; }" ).arg( t.panel ) );
 		rebuild();
 	}
 
@@ -544,13 +556,13 @@ namespace StepReport
 	}
 
 	// ---- the cards ----
-	static QLabel* label( const QString& text, QWidget* parent, const char* colour = nullptr, bool wrap = true, int pt = 0, bool bold = false )
+	static QLabel* label( const QString& text, QWidget* parent, const QString& colour = QString(), bool wrap = true, int pt = 0, bool bold = false )
 	{
 		QLabel* l = new QLabel( text, parent );
 		l->setWordWrap( wrap );
 		l->setTextInteractionFlags( Qt::TextSelectableByMouse );
 		QString css;
-		if ( colour ) css += QStringLiteral( "color: %1;" ).arg( colour );
+		if ( !colour.isEmpty() ) css += QStringLiteral( "color: %1;" ).arg( colour );
 		if ( pt ) css += QStringLiteral( "font-size: %1pt;" ).arg( pt );
 		if ( bold ) css += QStringLiteral( "font-weight: bold;" );
 		if ( !css.isEmpty() ) l->setStyleSheet( css );
@@ -727,7 +739,7 @@ namespace StepReport
 		for ( const Idea& idea : ideas )
 		{
 			QFrame* f = new QFrame( body );
-			f->setStyleSheet( QStringLiteral( "QFrame { background: #2e2e34; border: 1px solid %1; border-radius: 6px; }" ).arg( kLine ) );
+			f->setStyleSheet( QStringLiteral( "QFrame { background: %2; border: 1px solid %1; border-radius: %3px; }" ).arg( kLine, T().cardAlt ).arg( std::max( 2, T().radius - 1 ) ) );
 			QHBoxLayout* h = new QHBoxLayout( f );
 			h->setContentsMargins( 10, 4, 6, 4 );
 			QVBoxLayout* t = new QVBoxLayout;
@@ -815,7 +827,7 @@ namespace StepReport
 				QString html = QStringLiteral( "<table cellspacing='0' cellpadding='3'>" );
 				for ( int i = 0; i < rows.size(); ++i )
 					html += QStringLiteral( "<tr style='background:%1'><td style='color:%2'>%3</td><td style='font-family:Consolas'>%4</td></tr>" )
-					            .arg( i % 2 ? "transparent" : "#2e2e34", kDim, rows[i].first.toHtmlEscaped(), rows[i].second.toHtmlEscaped() );
+					            .arg( i % 2 ? QStringLiteral( "transparent" ) : T().cardAlt, kDim, rows[i].first.toHtmlEscaped(), rows[i].second.toHtmlEscaped() );
 				QLabel* table = label( html + "</table>", result );
 				table->setTextFormat( Qt::RichText );
 				h->addWidget( table, 1 );
@@ -832,7 +844,7 @@ namespace StepReport
 				{
 					const QFileInfo fi( f );
 					const double mb = fi.size() / 1048576.0;
-					links << QStringLiteral( "<a style='color:#ff8090' href='%1'>%2</a> <span style='color:%3'>%4</span>" )
+					links << QStringLiteral( "<a style='color:" ) + T().link + QStringLiteral( "' href='%1'>%2</a> <span style='color:%3'>%4</span>" )
 					             .arg( QUrl::fromLocalFile( f ).toString(), fi.fileName().toHtmlEscaped(), kDim,
 					                   mb >= 0.1 ? QStringLiteral( "%1 MB" ).arg( mb, 0, 'f', 1 ) : QStringLiteral( "%1 KB" ).arg( std::max<qint64>( 1, fi.size() / 1024 ) ) );
 				}
@@ -898,7 +910,7 @@ namespace StepReport
 		const Step& s = m_steps[static_cast<size_t>( index )];
 		QFrame* f = new QFrame;
 		f->setObjectName( "stepCard" );
-		const char* border = s.state == Step::Running || s.state == Step::Waiting ? kBlue
+		const QString border = s.state == Step::Running || s.state == Step::Waiting ? kBlue
 		                   : s.state == Step::Failed                              ? kAmber
 		                   : s.expanded                                           ? kRed
 		                                                                          : kLine;
@@ -912,8 +924,8 @@ namespace StepReport
 		QLabel* number = new QLabel( QString::number( index + 1 ), f );
 		number->setAlignment( Qt::AlignCenter );
 		number->setFixedSize( 24, 24 );
-		number->setStyleSheet( QStringLiteral( "background: %1; color: white; border-radius: 12px; font-weight: bold;" )
-		                           .arg( s.state == Step::Undone ? "#5a5a62" : kRed ) );
+		number->setStyleSheet( QStringLiteral( "background: %1; color: %2; border-radius: 12px; font-weight: bold;" )
+		                           .arg( s.state == Step::Undone ? T().dim : kRed, s.state == Step::Undone ? T().panel : T().onAccent ) );
 		head->addWidget( number );
 		QPushButton* title = new QPushButton( s.title + ( s.state == Step::Undone ? QStringLiteral( "  (undone)" ) : QString() ), f );
 		title->setObjectName( "stepTitle" );
@@ -978,13 +990,13 @@ namespace StepReport
 		                    .arg( QLocale( QLocale::English ).toString( m_day, "dddd d MMM yyyy" ) )
 		                    .arg( scans ).arg( scans == 1 ? "" : "s" ).arg( m_steps.size() ).arg( m_steps.size() == 1 ? "" : "s" )
 		                    .arg( files ).arg( files == 1 ? "" : "s" ) );
-		auto cell = [&]( const QString& big, const QString& small, const char* colour )
+		auto cell = [&]( const QString& big, const QString& small, const QString& colour )
 		{
 			return QStringLiteral( "<td style='padding-right:18px'><span style='font-size:13pt; font-weight:bold; color:%1'>%2</span><br>"
 			                       "<span style='color:%3; font-size:8pt'>%4</span></td>" ).arg( colour, big, kDim, small );
 		};
 		m_summary->setText( QStringLiteral( "<table><tr>%1%2%3%4</tr></table>" )
-		                        .arg( cell( QString::number( done ), QStringLiteral( "steps done" ), "#5ac878" ) )
+		                        .arg( cell( QString::number( done ), QStringLiteral( "steps done" ), T().good ) )
 		                        .arg( cell( QString::number( failedCount ), QStringLiteral( "not done" ), failedCount ? kAmber : kText ) )
 		                        .arg( cell( working > 0 ? duration( working ) : QStringLiteral( "-" ), QStringLiteral( "working time" ), kText ) )
 		                        .arg( cell( QString::number( prompts.app ), QStringLiteral( "AI prompts typed" ), kText ) ) );

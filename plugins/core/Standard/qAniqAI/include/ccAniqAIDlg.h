@@ -298,6 +298,8 @@ private:
 
 	//! Shows the classic text chat or the step report (Settings > Chat style)
 	void applyChatStyle();
+	//! The look of the theme in use (Settings > Style) on the panel and its step report
+	void applyTheme();
 	//! Selects what a step made and shows it in the 3D view (a step's Show in 3D)
 	void showStepResults( const QList<unsigned>& ids );
 
