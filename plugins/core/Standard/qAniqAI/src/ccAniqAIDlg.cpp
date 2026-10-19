@@ -137,6 +137,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <climits>
 #include <limits>
 #include <map>
 #include <set>
@@ -145,6 +146,7 @@
 #include <queue>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -21866,7 +21868,296 @@ struct ClassifyRun
 	bool    usedReturns  = false; // the lidar's return numbers told foliage
 	size_t  returnCubes  = 0;     // metre cubes of mostly not-last returns
 	size_t  byReturns    = 0;     // points made vegetation by them alone
+	size_t  remnantPoints = 0;    // bits of trees the crowns left behind (floating leaves and branches, trunks), made vegetation
+	size_t  remnantPieces = 0;
+	size_t  remnantTrunks = 0;
 };
+
+//! Bits of trees the crown test leaves behind: leaves and branches floating where a crown was, the trunk under it, a
+//! bush under the trees (left as "other" points), and the dark, shaded inside of a big crown (taken for a building: it
+//! is smooth and not green). The other points and the building points are put in cubes of about half a metre, each
+//! kind joined to its 26 neighbours into pieces. An other piece becomes vegetation (by its height) when it
+//!  - stands off the ground (its lowest point 1 m up or more), at most 12 m across, and touches the trees or floats
+//!    small (3 m across at most) within 3 m of them,
+//!  - is a thin upright piece (1.6 m across at most, 1 m tall or more) on the ground with the trees at its top: a trunk,
+//!  - or is mostly green (a colour scan) and touches the trees: a bush under them.
+//! A building piece does when most of it (60% of its cubes) touches the trees and it has no roof of its own: a crown's
+//! inside is a thick tangle, a building's roof one layer with walls under its edges.
+//! A piece by a building stays (balconies, awnings, signs), so do big ones (a canopy, a footbridge, wires) and those on
+//! the ground away from the trees (cars, walls, fences). 'classes' and 'counts' are updated.
+static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const PointClasses::Params& prm, std::vector<unsigned char>& classes,
+                              std::vector<size_t>& counts, ClassifyRun& run )
+{
+	const unsigned count = cloud ? cloud->size() : 0;
+	if ( count == 0 || classes.size() != count || dtm.heights.empty() ) return;
+	const double scale = prm.unit > 0.0 ? prm.unit : 1.0;
+	const double side  = std::min( 1.0, std::max( 0.4, 2.0 * prm.cellSize / scale ) ); // m
+	const double cube  = side * scale;
+	const ccBBox box   = cloud->getOwnBB();
+	const double ox = box.minCorner().x, oy = box.minCorner().y, oz = box.minCorner().z;
+	const bool   debug = qEnvironmentVariableIsSet( "LCM_TIDY_DEBUG" );
+	auto keyOf = []( long ix, long iy, long iz ) -> uint64_t
+	{
+		return ( static_cast<uint64_t>( ix & 0x1FFFFF ) << 42 ) | ( static_cast<uint64_t>( iy & 0x1FFFFF ) << 21 ) | static_cast<uint64_t>( iz & 0x1FFFFF );
+	};
+	auto isTree = []( unsigned char c )
+	{
+		return c == PointClasses::LowVegetation || c == PointClasses::MediumVegetation || c == PointClasses::HighVegetation;
+	};
+	// kind 0: other (unclassified) points, kind 1: building points
+	struct Cube
+	{
+		int      ix = 0, iy = 0, iz = 0;
+		unsigned tree = 0;
+		unsigned n[2]     = { 0, 0 };
+		unsigned green[2] = { 0, 0 }; // other: green; building: at least a little green (G over R and B)
+		float    lowest[2] = { std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity() }; // m above the ground
+	};
+	std::unordered_map<uint64_t, unsigned> index;
+	std::vector<Cube> cubes;
+	try
+	{
+		index.reserve( count / 20 + 1024 );
+	}
+	catch ( const std::bad_alloc& )
+	{
+		return; // a tidy-up, not worth failing the job for
+	}
+	for ( unsigned i = 0; i < count; ++i )
+	{
+		const unsigned char c = classes[i];
+		const int kind = ( c == PointClasses::Unclassified ) ? 0 : ( c == PointClasses::Building ) ? 1 : -1;
+		if ( kind < 0 && !isTree( c ) ) continue;
+		const CCVector3* P = cloud->getPoint( i );
+		const long ix = static_cast<long>( ( P->x - ox ) / cube ), iy = static_cast<long>( ( P->y - oy ) / cube ), iz = static_cast<long>( ( P->z - oz ) / cube );
+		const auto found = index.try_emplace( keyOf( ix, iy, iz ), static_cast<unsigned>( cubes.size() ) );
+		if ( found.second )
+		{
+			cubes.emplace_back();
+			cubes.back().ix = static_cast<int>( ix );
+			cubes.back().iy = static_cast<int>( iy );
+			cubes.back().iz = static_cast<int>( iz );
+		}
+		Cube& q = cubes[found.first->second];
+		if ( kind < 0 )
+		{
+			++q.tree;
+			continue;
+		}
+		++q.n[kind];
+		const double above = aboveGround( dtm, P ) / scale;
+		if ( std::isfinite( above ) ) q.lowest[kind] = std::min( q.lowest[kind], static_cast<float>( above ) );
+		if ( prm.useColour )
+		{
+			const unsigned char* rgb = cloud->getPointColor( i ).rgba;
+			if ( kind == 0 ? ( PointClasses::ExcessGreen( rgb ) > prm.greenLimit && rgb[1] > rgb[0] ) : ( rgb[1] > rgb[0] && rgb[1] > rgb[2] ) ) ++q.green[kind];
+		}
+	}
+
+	// the columns with trees in them, for the small floating bits near a crown but not touching it
+	std::unordered_set<uint64_t> treeColumns;
+	for ( const Cube& q : cubes ) if ( q.tree ) treeColumns.insert( keyOf( q.ix, q.iy, 0 ) );
+	if ( treeColumns.empty() ) return; // no trees: nothing of them left either
+	const int reach = static_cast<int>( std::ceil( 3.0 / side ) );
+
+	struct Piece
+	{
+		int      minX = INT_MAX, maxX = INT_MIN, minY = INT_MAX, maxY = INT_MIN, minZ = INT_MAX, maxZ = INT_MIN;
+		int      treeTop = INT_MIN; // the highest of its cubes by the trees
+		size_t   cubes = 0, byTree = 0, byBuilding = 0, points = 0, green = 0, columns = 0, thick = 0;
+		float    lowest = std::numeric_limits<float>::infinity();
+		unsigned char verdict = 0; // 1 floating bits, 2 a trunk, 3 a bush under the trees, 4 the inside of a crown
+	};
+	std::vector<unsigned> parent( cubes.size() );
+	std::vector<unsigned char> verdictOf[2];
+	for ( int kind = 0; kind < 2; ++kind )
+	{
+		for ( unsigned k = 0; k < parent.size(); ++k ) parent[k] = k;
+		auto root = [&]( unsigned k )
+		{
+			while ( parent[k] != k ) k = parent[k] = parent[parent[k]];
+			return k;
+		};
+		std::vector<unsigned char> byTree( cubes.size(), 0 ), byBuilding( cubes.size(), 0 );
+		for ( unsigned k = 0; k < cubes.size(); ++k )
+		{
+			const Cube& q = cubes[k];
+			if ( q.n[kind] == 0 ) continue;
+			byTree[k]     = q.tree > 0;
+			byBuilding[k] = kind == 0 && q.n[1] > 0;
+			for ( int dx = -1; dx <= 1; ++dx )
+				for ( int dy = -1; dy <= 1; ++dy )
+					for ( int dz = -1; dz <= 1; ++dz )
+					{
+						if ( !dx && !dy && !dz ) continue;
+						const auto it = index.find( keyOf( q.ix + dx, q.iy + dy, q.iz + dz ) );
+						if ( it == index.end() ) continue;
+						const Cube& n = cubes[it->second];
+						if ( n.tree ) byTree[k] = 1;
+						if ( kind == 0 && n.n[1] ) byBuilding[k] = 1;
+						if ( n.n[kind] )
+						{
+							const unsigned a = root( k ), b = root( it->second );
+							if ( a != b ) parent[std::max( a, b )] = std::min( a, b );
+						}
+					}
+		}
+		std::unordered_map<unsigned, Piece> pieces;
+		struct Column { unsigned piece = 0, cubes = 0; };
+		std::unordered_map<uint64_t, Column> stack; // building pieces: cubes in each of their columns
+		for ( unsigned k = 0; k < cubes.size(); ++k )
+		{
+			const Cube& q = cubes[k];
+			if ( q.n[kind] == 0 ) continue;
+			const unsigned r = root( k );
+			Piece& p = pieces[r];
+			p.minX = std::min( p.minX, q.ix ); p.maxX = std::max( p.maxX, q.ix );
+			p.minY = std::min( p.minY, q.iy ); p.maxY = std::max( p.maxY, q.iy );
+			p.minZ = std::min( p.minZ, q.iz ); p.maxZ = std::max( p.maxZ, q.iz );
+			++p.cubes;
+			p.points += q.n[kind];
+			p.green  += q.green[kind];
+			p.lowest = std::min( p.lowest, q.lowest[kind] );
+			if ( byTree[k] ) { ++p.byTree; p.treeTop = std::max( p.treeTop, q.iz ); }
+			if ( byBuilding[k] ) ++p.byBuilding;
+			if ( kind == 1 )
+			{
+				Column& column = stack[( keyOf( q.ix, q.iy, 0 ) >> 21 ) | ( static_cast<uint64_t>( r & 0x3FFFFF ) << 42 )];
+				column.piece = r;
+				++column.cubes;
+			}
+		}
+		for ( const auto& column : stack )
+		{
+			Piece& p = pieces[column.second.piece];
+			++p.columns;
+			if ( column.second.cubes >= 3 ) ++p.thick;
+		}
+		auto nearTrees = [&]( const Piece& p ) -> bool
+		{
+			for ( long x = p.minX - reach; x <= p.maxX + reach; ++x )
+				for ( long y = p.minY - reach; y <= p.maxY + reach; ++y )
+					if ( treeColumns.count( keyOf( x, y, 0 ) ) ) return true;
+			return false;
+		};
+		verdictOf[kind].assign( cubes.size(), 0 );
+		for ( auto& entry : pieces )
+		{
+			Piece& p = entry.second;
+			const double across   = side * std::max( p.maxX - p.minX + 1, p.maxY - p.minY + 1 );
+			const double tall     = side * ( p.maxZ - p.minZ + 1 );
+			const bool   floating = std::isfinite( p.lowest ) && p.lowest >= 1.0;
+			if ( kind == 0 )
+			{
+				if ( p.byBuilding > 0.2 * p.cubes ) continue; // a balcony, an awning, a sign on a wall
+				if ( floating && across <= 12.0 && ( p.byTree > 0.2 * p.cubes || ( across <= 3.0 && ( p.byTree > 0 || nearTrees( p ) ) ) ) )
+					p.verdict = 1;
+				else if ( !floating && across <= 1.6 && tall >= 1.0 && p.byTree > 0 && p.treeTop >= p.maxZ - 1 )
+					p.verdict = 2;
+				else if ( !floating && prm.useColour && across <= 10.0 && p.byTree > 0.3 * p.cubes && p.green > 0.5 * p.points )
+					p.verdict = 3;
+			}
+			else
+			{
+				const double treeShare = static_cast<double>( p.byTree ) / p.cubes, thickShare = p.columns ? static_cast<double>( p.thick ) / p.columns : 0.0;
+				if ( debug && p.byTree > 0.2 * p.cubes && p.cubes >= 20 )
+				{
+					fprintf( stderr, "TIDY building piece at %.0f, %.0f m: %zu cubes, %zu points, %.0f m across, %.0f m tall, lowest %.1f m, by trees %.0f%%, "
+					                 "thick columns %.0f%%, greenish %.0f%%\n",
+					         side * 0.5 * ( p.minX + p.maxX + 1 ), side * 0.5 * ( p.minY + p.maxY + 1 ), p.cubes, p.points, across, tall, p.lowest,
+					         100.0 * treeShare, 100.0 * thickShare, p.points ? 100.0 * p.green / p.points : 0.0 );
+				}
+				if ( treeShare >= 0.6 && thickShare >= 0.3 && across <= 40.0 )
+					p.verdict = 4;
+			}
+			if ( p.verdict )
+			{
+				++run.remnantPieces;
+				if ( p.verdict == 2 ) ++run.remnantTrunks;
+			}
+		}
+		for ( unsigned k = 0; k < cubes.size(); ++k )
+		{
+			if ( cubes[k].n[kind] == 0 ) continue;
+			const auto it = pieces.find( root( k ) );
+			if ( it != pieces.end() ) verdictOf[kind][k] = it->second.verdict;
+		}
+	}
+
+	// a crown that leans on a building is part of that building's piece: the dark, shaded patches of its leaves (not green,
+	// smooth enough for a roof) are taken cube by cube - a building cube whose surroundings (2.5 m across, 1.5 m high) are
+	// mostly crown is crown. A roof edge under a crown, or by a hedge, has its own roof and wall around it and stays.
+	// A "roof" with leaves under it is a crown too (a crown seen from above is two or three layers of leaves, and the
+	// inner one can be smooth and dark): nothing grows inside a building, so a roof never has a tree under it - a building
+	// cube goes when most building cubes around it (outside the eaves over a hedge) have tree cubes under them, within 4 m.
+	// Twice, so a patch is taken from its edges in.
+	{
+		size_t taken = 0;
+		const int below = static_cast<int>( std::ceil( 4.0 / side ) );
+		std::vector<unsigned char> treeUnder( cubes.size(), 0 );
+		for ( unsigned k = 0; k < cubes.size(); ++k )
+		{
+			const Cube& q = cubes[k];
+			if ( q.n[1] == 0 || verdictOf[1][k] ) continue;
+			// the first thing under it: leaves (a crown's inner layer) - not more building (a wall going down to a hedge)
+			for ( int dz = 1; dz <= below; ++dz )
+			{
+				const auto it = index.find( keyOf( q.ix, q.iy, q.iz - dz ) );
+				if ( it == index.end() ) continue;
+				const Cube& n = cubes[it->second];
+				if ( n.tree && n.tree >= n.n[1] ) treeUnder[k] = 1;
+				if ( n.tree || n.n[0] || n.n[1] ) break;
+			}
+		}
+		for ( int pass = 0; pass < 2; ++pass )
+		{
+			std::vector<unsigned> turn;
+			for ( unsigned k = 0; k < cubes.size(); ++k )
+			{
+				const Cube& q = cubes[k];
+				if ( q.n[1] == 0 || verdictOf[1][k] ) continue;
+				int trees = 0, buildings = 0, overTrees = 0;
+				for ( int dx = -2; dx <= 2; ++dx )
+					for ( int dy = -2; dy <= 2; ++dy )
+						for ( int dz = -1; dz <= 1; ++dz )
+						{
+							const auto it = index.find( keyOf( q.ix + dx, q.iy + dy, q.iz + dz ) );
+							if ( it == index.end() ) continue;
+							const Cube& n = cubes[it->second];
+							if ( n.tree || ( n.n[1] && verdictOf[1][it->second] ) ) ++trees;
+							else if ( n.n[1] )
+							{
+								++buildings;
+								overTrees += treeUnder[it->second];
+							}
+						}
+				if ( ( trees >= 8 && trees >= 3 * buildings ) || ( treeUnder[k] && buildings >= 6 && overTrees * 5 >= buildings * 3 ) ) turn.push_back( k );
+			}
+			for ( unsigned k : turn ) verdictOf[1][k] = 5;
+			taken += turn.size();
+			if ( turn.empty() ) break;
+		}
+		if ( debug ) fprintf( stderr, "TIDY building cubes amid the crowns: %zu\n", taken );
+	}
+	for ( unsigned i = 0; i < count; ++i )
+	{
+		// (each point's cube found again: a list of them would take 4 bytes a point)
+		const int kind = ( classes[i] == PointClasses::Unclassified ) ? 0 : ( classes[i] == PointClasses::Building ) ? 1 : -1;
+		if ( kind < 0 ) continue;
+		const CCVector3* P = cloud->getPoint( i );
+		const auto it = index.find( keyOf( static_cast<long>( ( P->x - ox ) / cube ), static_cast<long>( ( P->y - oy ) / cube ), static_cast<long>( ( P->z - oz ) / cube ) ) );
+		if ( it == index.end() || !verdictOf[kind][it->second] ) continue;
+		const double  above = aboveGround( dtm, P ) / scale;
+		const unsigned char c = ( std::isfinite( above ) && above <= prm.lowVegetationTop ) ? PointClasses::LowVegetation
+		                      : ( std::isfinite( above ) && above <= prm.mediumVegetationTop ) ? PointClasses::MediumVegetation
+		                                                                                       : PointClasses::HighVegetation;
+		--counts[classes[i]];
+		++counts[c];
+		classes[i] = c;
+		++run.remnantPoints;
+	}
+	if ( debug ) fprintf( stderr, "TIDY %zu pieces, %zu points, %zu trunks (cubes of %.2f m)\n", run.remnantPieces, run.remnantPoints, run.remnantTrunks, side );
+}
 
 //! Classifies every point of the cloud (ground, vegetation, buildings, other, low points) from the
 //! action's settings. Fills 'classes' (one LAS class per point) and 'run'; nothing is written to the
@@ -22094,6 +22385,11 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 		else whySf->release();
 	}
 #endif
+	if ( prm.othersUnclassified && action.value( "tidy_trees" ).toBool( true ) )
+	{
+		progress.step( "Picking up what is left of the trees..." );
+		tidyTreeRemnants( cloud, dtm, prm, classes, counts, run );
+	}
 	run.prm          = prm;
 	run.groundSource = groundSource;
 	run.groundShare  = groundShare;
@@ -23551,12 +23847,29 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 	}
 	progress.step( "Separating the trees..." );
 	const unsigned count = cloud->size();
+	// the file's own classes (its maker's, or an earlier classification): what it calls vegetation goes too - the trunks'
+	// feet, within half a metre of the ground, are ground by height alone. Not what the shape test calls a building: not
+	// every file keeps to the LAS classes (Madison's tile has its houses in class 4, "medium vegetation")
+	const int fileClassIndex = scalarFieldIndex( cloud, "Classification" );
+	const CCCoreLib::ScalarField* fileClasses = ( fileClassIndex >= 0 && action.value( "file_classes" ).toBool( true ) ) ? cloud->getScalarField( fileClassIndex ) : nullptr;
+	size_t byFile = 0;
 	// which points are trees (the class array is reused for it: 1 = tree)
 	size_t treeCount = 0;
 	for ( unsigned i = 0; i < count; ++i )
 	{
 		const unsigned char c = classes[i];
 		bool tree = ( c == PointClasses::LowVegetation || c == PointClasses::MediumVegetation || c == PointClasses::HighVegetation );
+		if ( !tree && fileClasses && c != PointClasses::Building )
+		{
+			const ScalarType v = fileClasses->getValue( i );
+			const long fc = std::isfinite( v ) ? std::lround( v ) : 0;
+			if ( fc == PointClasses::HighVegetation || ( bushesToo && ( fc == PointClasses::LowVegetation || fc == PointClasses::MediumVegetation ) ) )
+			{
+				tree = true;
+				++byFile;
+				classes[i] = static_cast<unsigned char>( fc );
+			}
+		}
 		if ( tree && !bushesToo )
 		{
 			// only what stands min_height or more above the ground: its class says how high it is
@@ -23703,6 +24016,17 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 	                                                 "smooth top of the crown, its hollow middle, the branches and the trunk under it (and whatever stands under the tree, "
 	                                                 "outside buildings)" )
 	                               : QStringLiteral( "  Tree test:    a tree is scattered (not a surface) in a round cluster; the scan has no colours to check the leaves by" ) );
+	if ( run.remnantPoints > 0 )
+	{
+		report << QStringLiteral( "  Left-overs:   %1 more points of trees taken too - loose leaves and branches, trunks, and the dark inside of crowns "
+		                          "leaning on buildings" )
+		              .arg( english.toString( static_cast<qulonglong>( run.remnantPoints ) ) );
+	}
+	if ( byFile > 0 )
+	{
+		report << QStringLiteral( "  From the file: %1 points the file itself calls vegetation taken too (the foot of the trunks, near the ground)" )
+		              .arg( english.toString( static_cast<qulonglong>( byFile ) ) );
+	}
 	report << QString();
 	const QString restName = originalName + QStringLiteral( " without trees" );
 	if ( inPlace )

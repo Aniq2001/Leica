@@ -27,6 +27,7 @@
 //   --steps-pdf               the step report's PDF of the day ("(test)" in its name, in Documents\Leica Cloud Mapper\Reports)
 
 #include <QApplication>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -38,6 +39,8 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPluginLoader>
+#include <QProgressDialog>
+#include <QPushButton>
 #include <QSettings>
 #include <QTextBrowser>
 #include <QTextStream>
@@ -265,6 +268,29 @@ int main( int argc, char** argv )
 	QString saveDir;
 	for ( int i = 1; i + 1 < argc; ++i ) if ( QString( argv[i] ) == "--save-dir" ) saveDir = QDir::fromNativeSeparators( QString::fromLocal8Bit( argv[i + 1] ) );
 	if ( !saveDir.isEmpty() ) QDir().mkpath( saveDir );
+	// --progress: every step a progress window shows, with the time since the start (where a job spends its time)
+	bool showProgress = false;
+	for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--progress" ) showProgress = true;
+	QElapsedTimer sinceStart;
+	sinceStart.start();
+	QString lastStep;
+	QTimer stepWatch;
+	stepWatch.setInterval( 100 );
+	QObject::connect( &stepWatch, &QTimer::timeout, [&]()
+	{
+		for ( QWidget* w : QApplication::topLevelWidgets() )
+		{
+			QProgressDialog* steps = qobject_cast<QProgressDialog*>( w );
+			if ( !steps || !steps->isVisible() ) continue;
+			const QString step = steps->windowTitle() + QStringLiteral( " | " ) + steps->labelText();
+			if ( step != lastStep )
+			{
+				lastStep = step;
+				say( QStringLiteral( "PROGRESS %1 s  %2" ).arg( sinceStart.elapsed() / 1000.0, 0, 'f', 1 ).arg( step ) );
+			}
+		}
+	} );
+	if ( showProgress ) stepWatch.start();
 	QTimer watchdog;
 	watchdog.setInterval( 250 );
 	QObject::connect( &watchdog, &QTimer::timeout, [&]()
@@ -298,6 +324,19 @@ int main( int argc, char** argv )
 		{
 			say( QStringLiteral( "DIALOG (cancelled): %1" ).arg( modal->windowTitle() ) );
 			static_cast<QDialog*>( modal )->reject();
+		}
+		else if ( QDialog* options = qobject_cast<QDialog*>( modal ); options && !saveDir.isEmpty() && !qobject_cast<QProgressDialog*>( modal ) )
+		{
+			// --save-dir: a format's own options (the LAS version and fields...) are taken as they are, as OK would
+			for ( QDialogButtonBox* buttons : options->findChildren<QDialogButtonBox*>() )
+			{
+				if ( QPushButton* ok = buttons->button( QDialogButtonBox::Ok ) )
+				{
+					say( QStringLiteral( "DIALOG (OK pressed): %1" ).arg( modal->windowTitle() ) );
+					ok->click();
+					return;
+				}
+			}
 		}
 	} );
 	watchdog.start();
@@ -348,7 +387,7 @@ int main( int argc, char** argv )
 	{
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
-		if ( arg == "--gui" || arg == "--with-key" ) continue;
+		if ( arg == "--gui" || arg == "--with-key" || arg == "--progress" ) continue;
 		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
 		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }

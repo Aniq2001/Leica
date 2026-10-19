@@ -1,4 +1,4 @@
-# Handover — where the work stands (16 Oct 2026, after update 90)
+# Handover — where the work stands (19 Oct 2026, after update 92)
 
 The plugin was developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -40,6 +40,51 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   Animation 2"), "see inside level 2"; **many more ways of asking** understood; **files in feet** handled. See below.
 - **91** (17 Oct) **20-scan test** (12 everyday jobs on 13 public scans + 7 of the user's, each job + undo in its own
   harness process; Excel in `Documents\Leica Cloud Mapper\Test results`) and its fixes. See below.
+- **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
+  key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
+
+## Update 92: E57, File Geodatabase, light models, trees removed completely (19 Oct 2026)
+
+- **E57**: `PLUGIN_IO_QE57=ON` with Xerces (static, `C:/cc-git/deps/xerces`). Saves, opens again, every job runs on it.
+- **File Geodatabase** (`ccGdbWriter`): the user's friends' city builder and ArcGIS Pro take buildings as .gdb, which
+  CloudCompare cannot write. GDAL 3.13 (conda-forge, `C:/cc-git/deps/gdal-env`, `LCM_GDAL_ROOT`) is delay-loaded from
+  `<app>\gdal\gdal.dll` (60 DLLs + `proj\proj.db`, listed in `C:\cc-git\deps\gdal-dlls.txt`, installed by CMake).
+  Layers `Buildings` (2D footprints at the ground) and `Buildings_3D` (multipatch blocks); EPSG from the request or the
+  scan's WKT. "building outlines and save as gdb", "... as a file geodatabase for arcgis, epsg 3375".
+- **Empty "Error" box after a good outline save** fixed (an empty error string was shown after every save).
+- **Scans without classes**: "keep only the ground" finds the ground by shape; class-only jobs say "Classify it first".
+- **Light 3D models**: `Simplify` takes a target triangle count; `BakeTexture` paints the scan's colours into a texture
+  atlas (two triangles of similar area per power-of-two square, texel size searched to fit 4096). "make a light 3d model
+  for the web and save as glb" (kch_cbd_1: 754k > 150k triangles, 4096 texture, GLB 22 MB, sharper than the heavy
+  vertex-coloured model); "make the model lighter" / "reduce the model to 100000 triangles" lightens a model already
+  open (painted from its scan when open, else from its own texture: a 5.6 M-triangle OBJ > 150k in 2 min). The model is
+  a textured ccMesh (`meshFromModel`), so its texture is kept on save and reopen. The GLB writer un-mirrors CloudCompare's
+  stored texture (it was upside down). A GLB of points says city builders need a mesh ("no mesh geometry to export" in
+  the friends' app came from a GLB of the scan's points); a heavy model suggests "make the model lighter".
+- **Trees removed completely** (`tidyTreeRemnants`, run at the end of `classifyCloud`, so classify and the outlines get
+  it too; `"tidy_trees": false` turns it off). The crown test left bits of trees: the dark, shaded inside of a big crown
+  was smooth and not green - a "building" - and stayed floating when the trees were removed (the user's screenshot);
+  loose leaves and branches, trunks and bushes under trees stayed as "other". Now the other and the building points are
+  put in cubes (0.4-1 m) and joined into pieces: an other piece off the ground by the trees, a thin trunk under a crown,
+  a green bush touching the trees become vegetation; a building piece mostly (60%) by the trees with thick columns is a
+  crown; and cube by cube, a building cube amid crown cubes (3 to 1 around it) or over leaves (the first thing under it,
+  for most of the building cubes around it) is crown. A wall going down to a hedge has more wall under it and stays.
+  `opFilterTrees` also takes what the file itself classes as vegetation (3, 4, 5; the trunks' feet within 0.5 m of the
+  ground are ground by height) - but never a point the shape test calls a building (Madison's tile has its houses in
+  class 4). Tested on 7 scans with classes from their makers, "remove the trees" with the old and the new build: tree
+  points left with the file's classes used: fractal 0.2% > 0, IGN 0.7% > 0, Zurich 8.3% > 0, steep house 5.2% > 0,
+  Autzen 10.6% > 0; with the classes wiped (a raw scan, the AI's own eyes): fractal 0.4% > 0.4%, IGN 0.7% > 0.2%,
+  Zurich 8.0% > 5.4% (hedges against walls, taken for the wall), steep house 5.2% > 1.3%, Autzen 10.9% > 9.4%.
+  Buildings taken with the trees: 0.0-0.6% more at most; ground: the same. kch_cbd_1: the big tree's floating inside
+  gone (picture in `Documents\Leica Cloud Mapper\Test results`). **The building outlines on kch_cbd_1 now find 20
+  buildings, not 23**: the three gone were trees (the big tree at the top, 19 m; the row of trees in the middle; part of
+  the north-east tree), and the building by the north-east tree lost the crown it had (715 > 648 m²).
+  Scripts in the session scratchpad (not kept): strip.py (wipes a LAS's classes), treescore2.py (scores a result against
+  the classes it had, matching points by position), confusion.py. Tried and dropped: a "tangle" test (the spread of the building points round each cube) -
+  on photogrammetry the roof edges are as rounded as a crown and went with the trees. `LCM_TIDY_DEBUG` prints the pieces.
+  Left as it is: a thin smooth sheet under a crown joined to a wall (kch_cbd_1 at the north-east tree) may be a porch
+  roof - no rule takes it without taking real roofs under trees.
+- **Harness**: `--save-dir` also presses OK on a format's own options (the LAS save dialog blocked it).
 
 ## Update 91: the 20-scan test and its fixes (17 Oct 2026)
 
