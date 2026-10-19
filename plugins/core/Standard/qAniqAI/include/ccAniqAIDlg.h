@@ -143,6 +143,7 @@ protected:
 	bool opCreateCylinder( double radius, double height, double x, double y, double z, QString& error );
 	bool opSamplePoints( ccHObject* entity, int count, QString& error );
 	bool opSubsample( ccPointCloud* cloud, int count, QString& error );
+	bool opSubsampleSpacing( ccPointCloud* cloud, double spacing, QString& error );
 	bool opColorByHeight( ccPointCloud* cloud, const QString& axis, QString& error );
 	bool opMoveToOrigin( ccHObject* entity, QString& error );
 	bool opComputeOctree( ccPointCloud* cloud, QString& error );

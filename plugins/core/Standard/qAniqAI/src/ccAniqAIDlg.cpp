@@ -1498,6 +1498,15 @@ static QString cloudSaveFormatIn( const QString& prompt )
 	return m.hasMatch() ? m.captured( 1 ).toLower() : QString();
 }
 
+//! The point cloud, mesh and drawing formats people ask for by name - also those this installation may not write
+//! (E57 needs its plug-in): asked for, the save or convert job says which formats work instead of nothing happening
+static const QStringList& knownFileFormats()
+{
+	static const QStringList known = { "e57", "las", "laz", "ply", "pts", "ptx", "xyz", "txt", "asc", "bin", "obj", "stl", "dxf", "shp",
+	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs" };
+	return known;
+}
+
 //! Recognises "convert these files to glb", "turn every las in the folder into glb", "export all the files in a folder as
 //! gltf": files on the disk converted without loading them (a file that is open is saved with "save as")
 static QJsonObject localConvertAction( const QString& prompt, const QStringList& formats )
@@ -1510,16 +1519,15 @@ static QJsonObject localConvertAction( const QString& prompt, const QStringList&
 	const bool files  = rx( "\\bfiles\\b|\\b(?:every|each|all|any)\\s+(?:\\w+\\s+)?file\\b|\\bfiles? (?:on|from) (?:the |my )?(?:disk|computer|pc)\\b" ).hasMatch();
 	if ( !folder && !files ) return QJsonObject();
 	if ( rx( "\\b(outlines?|footprints?|classify|dtm|trees?|contours?|rasteri[sz]e|noise|tiles?)\\b" ).hasMatch() ) return QJsonObject(); // a job per file: batch
-	const QRegularExpressionMatch to = rx( "\\b(?:to|into|as|in|ke|sebagai)\\s+(?:an?\\s+)?\\.?([A-Za-z0-9]+)\\b" );
 	QString format;
 	QRegularExpressionMatchIterator it = QRegularExpression( "\\b(?:to|into|as|in|ke|sebagai)\\s+(?:an?\\s+)?\\.?([A-Za-z0-9]+)\\b", QRegularExpression::CaseInsensitiveOption ).globalMatch( prompt );
 	while ( it.hasNext() && format.isEmpty() )
 	{
 		QString word = it.next().captured( 1 ).toLower();
 		if ( word == "gltf" ) word = "glb";
-		if ( formats.contains( word ) || word == "glb" ) format = word;
+		// a format this installation cannot write (E57 without its plug-in) too: the job says which ones work
+		if ( formats.contains( word ) || word == "glb" || knownFileFormats().contains( word ) ) format = word;
 	}
-	( void )to;
 	if ( format.isEmpty() ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "convert";
@@ -1532,14 +1540,38 @@ static QJsonObject localConvertAction( const QString& prompt, const QStringList&
 //! Recognises "save / export ... as <format>" directly, so saving never depends on the model
 static QJsonObject localSaveAction( const QString& prompt, const QStringList& formats )
 {
-	static const QRegularExpression verb( "\\b(save|export|write|simpan)\\b", QRegularExpression::CaseInsensitiveOption ); // simpan: Malay
+	// "convert to las" with a scan open saves it as LAS (files on the disk are localConvertAction's); simpan, tukar: Malay
+	static const QRegularExpression verb( "\\b(save|export|write|simpan|convert|tukar)\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression target( "\\b(?:as|to|in|into|sebagai|ke|dalam)\\s+(?:an?\\s+)?\\.?([A-Za-z0-9]+)",
 	                                        QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression onDisk( "\\b(folder|directory|files)\\b", QRegularExpression::CaseInsensitiveOption );
 
 	const QRegularExpressionMatch verbMatch = verb.match( prompt );
-	if ( !verbMatch.hasMatch() )
+	if ( !verbMatch.hasMatch() || onDisk.match( prompt ).hasMatch() )
 	{
 		return QJsonObject();
+	}
+	// "save", "save it", "save the scan": what is selected, in the format that suits it (opSave: "auto"); "save all",
+	// "save everything", "save the project": a project file of everything
+	static const QRegularExpression bare( "^\\s*(?:please\\s+)?(?:save|export|simpan)(?:\\s+(?:it|this|that|them|now|my work|the\\s+(?:cloud|scan|result|"
+	                                      "selection|selected|file|point\\s*cloud|work)))?(?:\\s+(?:now|please))?\\s*[.!]?\\s*$",
+	                                      QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression all( "^\\s*(?:please\\s+)?(?:save|export|simpan)\\s+(?:all|everything|the\\s+(?:whole\\s+)?project|semua)(?:\\s+(?:now|please))?\\s*[.!]?\\s*$",
+	                                     QRegularExpression::CaseInsensitiveOption );
+	if ( all.match( prompt ).hasMatch() )
+	{
+		QJsonObject action;
+		action["operation"] = "save";
+		action["format"]    = "bin";
+		action["target"]    = "all";
+		return action;
+	}
+	if ( bare.match( prompt ).hasMatch() )
+	{
+		QJsonObject action;
+		action["operation"] = "save";
+		action["format"]    = "auto";
+		return action;
 	}
 
 	// first "as / to / in <word>" after the verb whose word is a real format
@@ -1553,7 +1585,8 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		else if ( word == "text" )                              word = "txt";
 		else if ( word == "project" || word == "cloudcompare" ) word = "bin";
 		else if ( word == "gltf" )                              word = "glb";
-		if ( formats.contains( word ) )
+		// (a format this installation cannot write, such as E57 without its plug-in: the save says which ones work)
+		if ( formats.contains( word ) || knownFileFormats().contains( word ) )
 		{
 			format = word;
 		}
@@ -2243,8 +2276,9 @@ static QJsonObject localEverydayAction( const QString& prompt, bool hasClasses )
 
 	// keep or remove a class by its name
 	{
-		const QRegularExpressionMatch keep   = rx( "^\\s*(?:please\\s+)?(?:(?:keep|show|extract|isolate|select|get)\\s+)?(?:only\\s+)?(?:the\\s+)?(buildings?|ground|water|bridges?|noise)(?:\\s+points?)?(?:\\s+only)?\\s*\\.?\\s*$" );
-		const QRegularExpressionMatch remove = rx( "^\\s*(?:please\\s+)?(?:remove|delete|drop|hide|take out|exclude|without)\\s+(?:all\\s+)?(?:the\\s+)?(buildings?|ground|water|bridges?|noise)(?:\\s+points?)?\\s*\\.?\\s*$" );
+		// ("only the buildings class", "keep the ground class points")
+		const QRegularExpressionMatch keep   = rx( "^\\s*(?:please\\s+)?(?:(?:keep|show|extract|isolate|select|get)\\s+)?(?:only\\s+)?(?:the\\s+)?(buildings?|ground|water|bridges?|noise)(?:\\s+class(?:es)?)?(?:\\s+points?)?(?:\\s+only)?\\s*\\.?\\s*$" );
+		const QRegularExpressionMatch remove = rx( "^\\s*(?:please\\s+)?(?:remove|delete|drop|hide|take out|exclude|without)\\s+(?:all\\s+)?(?:the\\s+)?(buildings?|ground|water|bridges?|noise)(?:\\s+class(?:es)?)?(?:\\s+points?)?\\s*\\.?\\s*$" );
 		const bool keepOnly = keep.hasMatch() && ( rx( "\\bonly\\b" ).hasMatch() || rx( "^\\s*(?:please\\s+)?(?:keep|show|extract|isolate|select|get)\\b" ).hasMatch() );
 		const QRegularExpressionMatch& m = keepOnly ? keep : remove;
 		if ( keepOnly || remove.hasMatch() )
@@ -2276,6 +2310,27 @@ static QJsonObject localEverydayAction( const QString& prompt, bool hasClasses )
 		action["point_size"] = std::max( 1, std::min( 16, m.captured( 1 ).toInt() ) );
 		return action;
 	}
+	// a spacing: "downsample to 10 cm spacing", "subsample at 5 cm", "one point every 2 cm", "points 10 cm apart" - no two
+	// points kept closer than that (in metres)
+	{
+		const QRegularExpressionMatch sp = rx( "\\b(\\d+(?:\\.\\d+)?)\\s*(mm|cm|m|metres?|meters?)\\b(?!\\s*(?:points?|pts|high|tall|above|below|wide|thick))" );
+		const bool thinWord = rx( "\\b(?:sub-?sampl\\w*|down-?sampl\\w*|thin(?:\\s+(?:out|down))?|decimat\\w*|reduc\\w*|kurang(?:kan)?)\\b|"
+		                          "\\b(?:one|a|1) point (?:every|per|each)\\b|\\bpoints? (?:every\\s+)?\\d+(?:\\.\\d+)?\\s*(?:mm|cm|m)\\s+apart\\b" ).hasMatch();
+		const bool spacingWord = rx( "\\b(spacing|spaced|apart|every|min(?:imum)? (?:distance|spacing)|resolution)\\b|\\b(?:to|at)\\s+\\d+(?:\\.\\d+)?\\s*(?:mm|cm|m)\\b" ).hasMatch();
+		const bool otherJob = rx( "\\b(slice|contours?|dtm|dsm|raster\\w*|tiles?|sections?|cells?|grid|hillshade|volume|noise|outlines?|mesh|triangles?)\\b|%" ).hasMatch();
+		if ( sp.hasMatch() && thinWord && spacingWord && !otherJob )
+		{
+			const QString unit   = sp.captured( 2 ).toLower();
+			const double  value  = sp.captured( 1 ).toDouble();
+			const double  metres = unit == "mm" ? value / 1000.0 : unit == "cm" ? value / 100.0 : value;
+			if ( metres > 0.0 && metres <= 10.0 )
+			{
+				action["operation"] = "subsample";
+				action["spacing"]   = metres;
+				return action;
+			}
+		}
+	}
 	// a share of the points: "reduce the point cloud to 10% only", "keep a tenth", "reduce by 90%"
 	const double share = subsampleShareIn( prompt );
 	if ( share > 0.0 )
@@ -2300,6 +2355,17 @@ static QJsonObject localEverydayAction( const QString& prompt, bool hasClasses )
 			action["count"]     = static_cast<qint64>( count );
 			return action;
 		}
+	}
+	// no amount: "subsample", "make it lighter", "reduce the points", "kurangkan point" - half of them (Undo brings the
+	// rest back; "subsample to 10%" or "to 5 cm spacing" for another amount)
+	if ( !rx( "\\d" ).hasMatch()
+	     && rx( "^\\s*(?:please\\s+)?(?:(?:sub-?sample|down-?sample|thin(?:\\s+(?:out|down))?|decimate|lighten|reduce|kurangkan|kecilkan)(?:\\s+(?:it|this|the\\s+(?:cloud|scan|points?|point\\s*cloud|file)|points?|the\\s+number\\s+of\\s+points))?"
+	            "|make\\s+(?:it|the\\s+(?:cloud|scan|file|point\\s*cloud))\\s+(?:lighter|smaller))\\s*(?:please)?\\s*\\.?\\s*$" ).hasMatch() )
+	{
+		action["operation"] = "subsample";
+		action["percent"]   = 50.0;
+		action["no_amount"] = true;
+		return action;
 	}
 	m = rx( "\\bcolou?r(?:ed|s)?\\s+(?:it\\s+|the cloud\\s+|the points\\s+)?(?:by|with|from|on)\\s+(?:the\\s+)?(height|elevation|altitude|z|x|y)\\b" );
 	if ( m.hasMatch() )
@@ -2517,7 +2583,8 @@ static QJsonObject localModelAction( const QString& prompt )
 //! Recognises "rasterize", "rasterize at 0.5 m", "make a dsm", "ortho image"
 static QJsonObject localRasterizeAction( const QString& prompt )
 {
-	static const QRegularExpression raster( "\\b(rasteri[sz]e|rasteri[sz]ation|raster|make (a |the )?dsm|dsm of|ortho ?(image|photo|mosaic)?|true ortho|height ?map|grid the cloud|geo ?tiff?)\\b",
+	static const QRegularExpression raster( "\\b(rasteri[sz]e|rasteri[sz]ation|raster|make (a |the )?dsm|dsm of|ortho ?(image|photo|mosaic)?|true ortho|height ?map|grid the cloud|geo ?tiff?|"
+	                                        "(top|plan|bird'?s?[- ]eye) ?view (image|picture|photo|png)|(image|picture|photo) (from|of) (the )?(top|above))\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
 	// rasters of something other than the top heights
 	static const QRegularExpression special( "\\b(chm|canopy height( model)?|n ?dsm|height above (the )?ground (map|raster|image)|tree heights? (map|raster)|"
@@ -3276,7 +3343,12 @@ static QJsonObject localCompareAction( const QString& prompt )
 	                                         QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(volume|cut and fill|cut & fill|isipadu|c2c|cloud to cloud distance|how (do|to|can))\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
-	if ( !compare.match( prompt ).hasMatch() || other.match( prompt ).hasMatch() )
+	// "the volume difference between before and after": the comparison of two scans gives the volumes gained and lost
+	static const QRegularExpression twoScans( "\\bbefore (?:and|&|vs\\.?|versus) after\\b|\\b(?:between|of) (?:the |these |those |both )?(?:two |2 )?(?:scans|surveys|dates|epochs)\\b",
+	                                          QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression notVolume( "\\b(cut and fill|cut & fill|c2c|cloud to cloud distance|how (do|to|can))\\b", QRegularExpression::CaseInsensitiveOption );
+	const bool volumeOfTwo = twoScans.match( prompt ).hasMatch() && !notVolume.match( prompt ).hasMatch();
+	if ( !compare.match( prompt ).hasMatch() || ( other.match( prompt ).hasMatch() && !volumeOfTwo ) )
 	{
 		return QJsonObject();
 	}
@@ -6232,7 +6304,13 @@ void ccAniqAIDlg::runPending()
 		if ( !newTop.empty() || !changedVis.empty() || hadClouds || !splits.empty() )
 		{
 			auto step          = std::make_shared<UndoRecord>();
-			step->label        = describeAction( action ).section( '\n', 0, 0 ).left( 90 );
+			// its line on the Undo list: "Subsample the selected cloud to 50%...", not "About to subsample..." (which read
+			// "Undone: About to ..." after Undo)
+			QString label = describeAction( action ).section( '\n', 0, 0 );
+			label.remove( QRegularExpression( "^About to\\s+" ) );
+			label.remove( QRegularExpression( "[.:]\\s*$" ) );
+			if ( !label.isEmpty() ) label[0] = label[0].toUpper();
+			step->label        = label.left( 90 );
 			step->app          = m_app;
 			step->newTop       = std::move( newTop );
 			step->beforeVis    = std::move( changedVis );
@@ -7008,6 +7086,12 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	}
 	if ( op == "subsample" )
 	{
+		if ( action.contains( "spacing" ) )
+		{
+			const double m = action.value( "spacing" ).toDouble();
+			return QStringLiteral( "About to subsample the selected cloud to one point every %1 (no two points closer than that)." )
+			    .arg( m < 1.0 ? QStringLiteral( "%1 cm" ).arg( QLocale::c().toString( m * 100.0, 'g', 4 ) ) : QStringLiteral( "%1 m" ).arg( QLocale::c().toString( m, 'g', 4 ) ) );
+		}
 		const double percent = subsamplePercent( action );
 		if ( percent > 0.0 )
 		{
@@ -7125,6 +7209,9 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 			return QStringLiteral( "About to save everything that is loaded as one %1 %2. "
 			                       "You will choose where." ).arg( format ).arg( format == "GLB" ? QStringLiteral( "file" ) : QStringLiteral( "project file" ) );
 		}
+		if ( format == "AUTO" )
+			return QStringLiteral( "About to save the selection (a scan as LAS, a mesh as PLY, lines as DXF). You will choose the folder, "
+			                       "the file name and, if you like, another format." );
 		return QStringLiteral( "About to save the selection as %1. You will choose the folder and file name." )
 		           .arg( format );
 	}
@@ -8268,9 +8355,14 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	{
 		ccPointCloud* cloud = firstSelectedCloud();
 		if ( !cloud ) { error = "Select a point cloud first."; return false; }
+		if ( action.contains( "spacing" ) ) return opSubsampleSpacing( cloud, action.value( "spacing" ).toDouble(), error ); // metres
 		const qint64 count = subsampleCount( action, cloud->size(), 100000, error ); // "percent" (10 = a tenth) or a count
 		if ( count < 0 && !error.isEmpty() ) return false; // a share that cannot be kept (a negative count: opSubsample says so)
-		return opSubsample( cloud, static_cast<int>( std::min<qint64>( count, std::numeric_limits<int>::max() ) ), error );
+		const bool ok = opSubsample( cloud, static_cast<int>( std::min<qint64>( count, std::numeric_limits<int>::max() ) ), error );
+		if ( ok && action.value( "no_amount" ).toBool( false ) )
+			m_lastReport += QStringLiteral( "\nNo amount was given, so half the points were kept. For another amount ask, for example, "
+			                                "\"subsample to 10%\" or \"subsample to 5 cm spacing\"." );
+		return ok;
 	}
 	if ( op == "color_by_height" )
 	{
@@ -8878,6 +8970,58 @@ bool ccAniqAIDlg::opSubsample( ccPointCloud* cloud, int count, QString& error )
 	showReport( QStringLiteral( "Subsampled \"%1\": %2 of %3 points kept (%4%), picked at random. New cloud: \"%5\". "
 	                            "The original is hidden, not deleted; Undo brings it back." )
 	                .arg( cloud->getName(), groupedNumber( result->size() ), groupedNumber( cloud->size() ),
+	                      QLocale::c().toString( kept, 'g', kept < 1.0 ? 2 : 3 ), result->getName() ) );
+	return true;
+}
+
+//! "subsample to 10 cm spacing", "one point every 5 cm": no two points kept closer than the spacing (CloudCompare's
+//! Subsample > Space), given in metres - a file in feet is worked on in metres already (runAction)
+bool ccAniqAIDlg::opSubsampleSpacing( ccPointCloud* cloud, double spacing, QString& error )
+{
+	if ( !( spacing > 0.0 ) || spacing > 10.0 )
+	{
+		error = "Give the space to keep between the points, for example \"subsample to 10 cm spacing\" (up to 10 m).";
+		return false;
+	}
+	const QString spacingText = spacing < 1.0 ? QStringLiteral( "%1 cm" ).arg( QLocale::c().toString( spacing * 100.0, 'g', 4 ) )
+	                                          : QStringLiteral( "%1 m" ).arg( QLocale::c().toString( spacing, 'g', 4 ) );
+	const double scale = unitsPerMetre( cloud ) > 0.0 ? unitsPerMetre( cloud ) : 1.0;
+	CCCoreLib::CloudSamplingTools::SFModulationParams modParams; // the same spacing everywhere
+	CCCoreLib::ReferenceCloud* ref = nullptr;
+	try
+	{
+		ref = CCCoreLib::CloudSamplingTools::resampleCloudSpatially( cloud, static_cast<PointCoordinateType>( spacing * scale ), modParams );
+	}
+	catch ( const std::bad_alloc& )
+	{
+		ref = nullptr;
+	}
+	if ( !ref )
+	{
+		error = "Subsampling failed (not enough memory?).";
+		return false;
+	}
+	if ( ref->size() == 0 || ref->size() >= cloud->size() )
+	{
+		delete ref;
+		error = QStringLiteral( "The points are already at least %1 apart - nothing to take out. Ask for a larger spacing, or a share "
+		                        "(\"subsample to 50%\")." ).arg( spacingText );
+		return false;
+	}
+	ccPointCloud* result = cloneShown( cloud, ref );
+	delete ref;
+	if ( !result )
+	{
+		error = "Could not create the subsampled cloud (not enough memory?).";
+		return false;
+	}
+	result->setName( cloud->getName() + QStringLiteral( ".subsampled" ) );
+	cloud->setEnabled( false );
+	if ( m_app ) m_app->addToDB( result );
+	const double kept = cloud->size() ? 100.0 * result->size() / cloud->size() : 0.0;
+	showReport( QStringLiteral( "Subsampled \"%1\" to one point every %2: %3 of %4 points kept (%5%), no two closer than %2. New cloud: "
+	                            "\"%6\". The original is hidden, not deleted; Undo brings it back." )
+	                .arg( cloud->getName(), spacingText, groupedNumber( result->size() ), groupedNumber( cloud->size() ),
 	                      QLocale::c().toString( kept, 'g', kept < 1.0 ? 2 : 3 ), result->getName() ) );
 	return true;
 }
@@ -14358,6 +14502,21 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 
 	QString format = action.value( "format" ).toString().trimmed().toLower();
 	format.remove( '.' );
+	if ( format == "auto" )
+	{
+		// "save": the format that suits what is selected - a scan as LAS, a mesh as PLY, lines as DXF, anything else
+		// (or a group) as a project file; the save window still offers the others
+		const ccHObject::Container picked = resolvedSelection();
+		const ccHObject*          first  = picked.empty() ? nullptr : picked.front();
+		const QStringList         can    = savableFormats();
+		format = QStringLiteral( "bin" );
+		if ( first && picked.size() == 1 )
+		{
+			if ( first->isA( CC_TYPES::POINT_CLOUD ) && can.contains( "las" ) )   format = QStringLiteral( "las" );
+			else if ( first->isKindOf( CC_TYPES::MESH ) && can.contains( "ply" ) ) format = QStringLiteral( "ply" );
+			else if ( first->isA( CC_TYPES::POLY_LINE ) && can.contains( "dxf" ) ) format = QStringLiteral( "dxf" );
+		}
+	}
 	if ( format.isEmpty() )
 	{
 		error = "Which format? For example: " + savableFormats().join( ", " );

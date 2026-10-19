@@ -181,7 +181,7 @@ save as ply	save
 export to obj	save
 save the cloud as las	save
 save all	save
-convert to las	convert
+convert to las	save|convert
 convert these files to laz	convert
 convert the folder to e57	convert
 # --- sections
