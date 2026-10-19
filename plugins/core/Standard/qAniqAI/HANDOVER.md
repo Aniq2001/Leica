@@ -84,7 +84,28 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   on photogrammetry the roof edges are as rounded as a crown and went with the trees. `LCM_TIDY_DEBUG` prints the pieces.
   Left as it is: a thin smooth sheet under a crown joined to a wall (kch_cbd_1 at the north-east tree) may be a porch
   roof - no rule takes it without taking real roofs under trees.
-- **Harness**: `--save-dir` also presses OK on a format's own options (the LAS save dialog blocked it).
+- **Harness**: `--save-dir` also presses OK on a format's own options (the LAS save dialog blocked it); `--progress`
+  prints each progress step with the time since the start.
+- **Long jobs were held up by the step report** (the "slow on steep ground" left from update 91): while a job runs, the
+  panel reads its progress window every 300 ms and adds the text to the step's stages (`StepReport::View::stage`), each
+  time redrawing the panel. With two progress windows open - the job's and the ground filter's (CSF) inside it - the
+  text went back and forth between them, the list grew by thousands and each redraw took longer, up to a second, which
+  the job waited for (measured inside CSF: a cloth step 1.5 ms, the events after it up to 1,058 ms). Each stage is now
+  added once (60 at most). SAMPLE_DATA_DSM_DTM (4.3 M points, 19% slope): separate ground and trees 706 s > 26 s,
+  hillshade 537 > 30, classify 328 > 37, building outlines 298 > 42 (no building there, as before); kch_cbd_1: remove
+  the trees 58 > 27 s, outlines 88 > 35 s, same results. Every job with CSF inside was hit (classify, outlines, trees,
+  DTM, hillshade...), on any scan.
+- **CSF threads** (`qCSF/src/CSF.cpp`, compiled into this plugin): about one per 50,000 cloth particles (at most the
+  usual all-but-two). A small cloth on all the cores waits for the slowest at every step, which crawls when other
+  programs (a game, Roblox) keep cores busy. The qCSF plugin's own DLL is not rebuilt by this (it keeps the old file).
+- **Messages in plain words**: about 110 messages named settings as the program knows them (`"drop_thin": false`,
+  `"storey": 3.5`, `min_height`, `class_threshold`, `"align": false`, a batch's JSON...). Each now says it in words, and
+  where it says what to ask, the words work without a key: new wordings in the matchers - outlines: "keep the walls and
+  fences", "keep the vehicles" (both vehicle tests), "straight walls", "the grid's outline", "keep the corners cut",
+  "without roof lines", "without the 3d frame", "both lines", "check for trees", "at the top of the roof", "1.5 m or more
+  high"; compare: "keep the offset", "\"site b\" is the before scan"; raster: "fill every cell". The hints with no such
+  words left were dropped (the DTM's terrain_slope / blob_depth / source / cloth_resolution / steep, use_returns).
+  `routes.txt` has the 35 wordings the messages give: 276 of 276. The Gemini prompt (its JSON keys) is unchanged.
 
 ## Update 91: the 20-scan test and its fixes (17 Oct 2026)
 

@@ -119,7 +119,11 @@ bool CSF::Apply(const wl::PointCloud& csfPointCloud,
 #if defined(_OPENMP)
 		//save the current max number of threads before changing it
 		int maxThreadCount = omp_get_max_threads();
-		omp_set_num_threads(ccQtHelpers::GetMaxThreadCount(maxThreadCount));
+		//Leica Cloud Mapper: about one thread per 50,000 cloth particles. Every step of the cloth waits for the slowest
+		//thread several times, so when other programs keep some cores busy (a game, a video call) a small cloth on all
+		//the cores crawled: 138 x 141 particles took 1.7 s a step on 10 threads, instead of milliseconds on one
+		const long long particleCount = static_cast<long long>(cloth.num_particles_width) * cloth.num_particles_height;
+		omp_set_num_threads(static_cast<int>(std::max(1LL, std::min<long long>(ccQtHelpers::GetMaxThreadCount(maxThreadCount), particleCount / 50000))));
 #endif
 
 		//do the filtering

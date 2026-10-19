@@ -267,3 +267,39 @@ buang pokok	filter_trees
 thank you	GEMINI
 please	GEMINI
 can you tell me what a dtm is?	GEMINI
+# --- the wordings the messages tell the user to ask with (they must keep working without a key)
+floor plan of level 1	floor_plan
+what changed between the two scans, 1 m grid	compare
+rasterize at 1 m	rasterize
+remove the trees tile by tile, 50 m tiles	batch
+make a dtm, the ground is steep	dsm_to_dtm
+volume above base level 12.5 m	volume
+subsample to 20%	subsample
+building outlines, keep the walls and fences	building_outlines
+building outlines, keep the vehicles	building_outlines
+building outlines with straight walls	building_outlines
+building outlines including the balconies	building_outlines
+building outlines, the grid's outline	building_outlines
+building outlines, keep the corners cut	building_outlines
+building outlines without roof lines	building_outlines
+building outlines without columns	building_outlines
+building outlines without floors	building_outlines
+building outlines without the 3d frame	building_outlines
+building outlines, both lines	building_outlines
+building outlines, check for trees	building_outlines
+building outlines at the top of the roof	building_outlines
+building outlines 1.5 m or more high	building_outlines
+building outlines of 30 m2 or more	building_outlines
+building outlines 4 m or more high	building_outlines
+change class 3 to class 1	set_class
+remove everything above 60 m	clean_noise
+mark the noise	clean_noise
+rasterize the intensity	rasterize
+rasterize at 1 m, fill every cell	rasterize
+floor plan with the floor at 12.3 m	floor_plan
+split the building into levels, 3.5 m storeys	split_levels
+what changed between the two scans, keep the offset	compare
+what changed between the two scans, "site b.las" is the before scan	compare
+flatten the pond to 12.5 m	edit_dtm
+separate the ground, the ground is steep	ground_filter
+building outlines for every las file in a folder	batch

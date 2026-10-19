@@ -371,7 +371,10 @@ namespace StepReport
 		Step* s = current();
 		if ( !s || s->state != Step::Running ) return;
 		const QString t = text.trimmed();
-		if ( t.isEmpty() || ( !s->stages.isEmpty() && s->stages.back() == t ) ) return;
+		// each stage once: with two progress windows open (a job's and the ground filter's inside it) the text read every
+		// 300 ms went back and forth between them, the list grew by thousands and every redraw of the panel took longer -
+		// up to a second each, on a job held up by them (separate ground and trees on a steep scan: over 25 minutes)
+		if ( t.isEmpty() || s->stages.contains( t ) || s->stages.size() >= 60 ) return;
 		s->stages << t;
 		rebuild();
 	}

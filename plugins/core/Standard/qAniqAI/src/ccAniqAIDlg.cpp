@@ -1894,7 +1894,39 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	}
 	if ( wants( "\\b(keep|include|show|with) (the )?(vehicles?|cars?|bus(es)?|lorr(y|ies)|trucks?|containers?)" ) && buildingsOnly )
 	{
-		action["drop_vehicles"] = false;
+		action["drop_vehicles"]      = false;
+		action["leave_out_vehicles"] = false; // (the parked cars of a street scan too)
+	}
+	// the options the outline report names, each in words that work without a key (the report says to ask with them):
+	// "keep the walls and fences" (set aside as not buildings), "straight walls" (no steps put into the walls), "the
+	// grid's outline" (not fitted to the roof's edge), "keep the corners cut", "without roof lines", "without the 3d
+	// frame", "both lines", "check for trees" (the tree test on a scan from the street), "at the top of the roof"
+	if ( buildingsOnly && wants( "\\b(keep|include|show|list|with) (the )?(walls? and fences?|fences? and walls?|fences?|garden walls?|boundary walls?)\\b" ) )
+		action["drop_thin"] = false;
+	if ( buildingsOnly && wants( "\\bstraight (walls?|sides?|outlines?|lines?)\\b|\\b(no|without)( the)? (wall )?steps\\b" ) )
+		action["wall_steps"] = false;
+	if ( buildingsOnly && wants( "\\b(the )?grid'?s outlines?\\b|\\boutlines? (on|from) the grid\\b|\\b(don'?t|do not|without) fit(ting)? (to )?the roofs?'? edges?\\b" ) )
+		action["fit_roof_edges"] = false;
+	if ( buildingsOnly && wants( "\\b(keep|leave) the (cut )?corners? (cut|as they are)\\b" ) )
+		action["restore_corners"] = false;
+	if ( buildingsOnly && wants( "\\b(without|no|leave out|skip)( the)? roof ?lines\\b" ) )
+		action["roof_lines"] = false;
+	if ( buildingsOnly && wants( "\\b(without|no|leave out|skip)( the)? (3 ?d )?(frames?|wire ?frames?)\\b|\\bflat outlines? only\\b" ) )
+		action["frame"] = false;
+	if ( buildingsOnly && wants( "\\bboth lines\\b|\\bwith the true edges?\\b" ) )
+		action["both_lines"] = true;
+	if ( buildingsOnly && wants( "\\b(check|test|look) for trees\\b|\\bwith the tree test\\b" ) )
+		action["tree_test"] = true;
+	if ( buildingsOnly && !atGround && wants( "\\b(at|on) the top of the roofs?\\b|\\bat the roof'?s? tops?\\b|\\bat the ridges?\\b" ) )
+		action["z"] = "top";
+	// "buildings 1.5 m or more high", "at least 4 m tall": how high a roof stands above the ground
+	{
+		static const QRegularExpression highFrom( "\\b(\\d+(?:\\.\\d+)?)\\s*m(?:etres?|eters?)?\\s+(?:or\\s+more\\s+|and\\s+(?:up|above|over)\\s+)?(?:high|tall)\\b|"
+		                                          "\\b(?:at\\s+least|over|above|taller\\s+than|higher\\s+than)\\s+(\\d+(?:\\.\\d+)?)\\s*m(?:etres?|eters?)?\\s+(?:high|tall)\\b",
+		                                          QRegularExpression::CaseInsensitiveOption );
+		const QRegularExpressionMatch high = highFrom.match( prompt );
+		if ( high.hasMatch() )
+			action["min_height"] = ( high.captured( 1 ).isEmpty() ? high.captured( 2 ) : high.captured( 1 ) ).toDouble();
 	}
 	if ( buildingsOnly && wants( "\\b(envelope|outermost|round everything|around everything|(including|include|with|round|around) (the )?balcon(y|ies)|"
 	                             "don'?t fit|do not fit|without fitting)\\b" ) )
@@ -2680,6 +2712,7 @@ static QJsonObject localRasterizeAction( const QString& prompt )
 	else if ( wants( "\\b(lowest|minimum|min)\\b" ) )                                          action["statistic"] = "min";
 	else if ( wants( "\\b(mean|average|avg)\\b" ) )                                            action["statistic"] = "mean";
 	if ( wants( "\\b(no fill|don'?t fill|leave (the )?holes|raw)\\b" ) )                       action["fill"] = "none";
+	else if ( wants( "\\bfill (every|each|all the) cells?\\b|\\bfill (it|everything) all\\b|\\bfill the outside\\b" ) ) action["fill"] = "nearest";
 	else if ( wants( "\\b(fill|interpolat|no holes|without holes|solid)" ) )                    action["fill"] = "interpolate";
 	QJsonArray formats;
 	if ( wants( "\\b(tif|tiff|geo ?tiff?|gis|qgis|arcgis|global mapper)\\b" ) ) formats.append( "tif" );
@@ -3422,6 +3455,15 @@ static QJsonObject localCompareAction( const QString& prompt )
 	static const QRegularExpression thresholdAt( "\\b(?:more than|over|above|bigger than|at least)\\s*(\\d+(?:\\.\\d+)?)\\s*(m|cm)\\b", QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch tm = thresholdAt.match( prompt );
 	if ( tm.hasMatch() ) action["threshold"] = tm.captured( 1 ).toDouble() / ( tm.captured( 2 ).toLower() == "cm" ? 100.0 : 1.0 );
+	// "keep the offset", "don't line them up": the overall height difference between the scans is a real change, kept
+	if ( wants( "\\b(keep|leave) the (height )?offset\\b|\\b(don'?t|do not|without) (align(ing)?|lin(e|ing) (them |the scans )?up)\\b" ) )
+		action["align"] = false;
+	// "\"Site B\" is the before scan", "site b is the earlier one": which scan is the earlier one
+	static const QRegularExpression beforeName( "\"([^\"]+)\"\\s+is\\s+the\\s+(?:before|earlier|older|first|old)\\b|"
+	                                            "\\b([\\w.\\- ]+?)\\s+is\\s+the\\s+(?:before|earlier|older|first|old)\\s+(?:scan|survey|one|cloud)\\b",
+	                                            QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch bm = beforeName.match( prompt );
+	if ( bm.hasMatch() ) action["before"] = ( bm.captured( 1 ).isEmpty() ? bm.captured( 2 ) : bm.captured( 1 ) ).trimmed();
 	QJsonArray formats;
 	if ( wants( "\\b(csv|excel|spreadsheet|table|list)\\b" ) ) formats.append( "csv" );
 	if ( wants( "\\b(dxf|autocad|cad)\\b" ) )                  formats.append( "dxf" );
@@ -7835,7 +7877,7 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		    .arg( tiles ? QStringLiteral( "Each tile is done with some of its neighbours around it and cut back afterwards, so nothing is lost at the edges." )
 		                : QStringLiteral( "One file is open at a time, so any number of files fits in memory." ) );
 	}
-	return QStringLiteral( "Unknown operation: %1" ).arg( op );
+	return QStringLiteral( "\"%1\" is not something I can do yet." ).arg( op );
 }
 
 // ---------------------------------------------------------------------------
@@ -8632,12 +8674,12 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		ccPointCloud* cloud = firstSelectedCloud();
 		if ( !cloud ) { error = "Select the indoor scan first."; return false; }
 		try { return opFloorPlan( cloud, action, error ); }
-		catch ( const std::bad_alloc& ) { error = "Not enough memory for the floor plan. Ask for one level at a time (\"levels\": 1)."; return false; }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory for the floor plan. Ask for one level at a time (\"floor plan of level 1\")."; return false; }
 	}
 	if ( op == "compare" || op == "compare_scans" || op == "change_detection" || op == "changes" )
 	{
 		try { return opCompareScans( action, error ); }
-		catch ( const std::bad_alloc& ) { error = "Not enough memory to compare the scans. Use a larger cell_size (e.g. 1 m)."; return false; }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory to compare the scans. Ask with bigger cells (\"what changed between the two scans, 1 m grid\")."; return false; }
 	}
 	if ( op == "split_tiles" || op == "tiles" || op == "tile" )
 	{
@@ -8670,7 +8712,7 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "open_raster" || op == "load_raster" || op == "open_dsm" || op == "import_raster" || op == "open_geotiff" || op == "load_dsm" )
 	{
 		try { return opOpenRaster( action, error ); }
-		catch ( const std::bad_alloc& ) { error = "Not enough memory for the raster. Export it at a coarser cell size, or give a smaller max_points."; return false; }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory for the raster. Ask for bigger cells (\"rasterize at 1 m\")."; return false; }
 	}
 	if ( op == "sections" || op == "cross_sections" || op == "cross_section" || op == "long_section" || op == "profile" || op == "profiles" )
 	{
@@ -8683,15 +8725,15 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "convert" || op == "convert_files" )
 	{
 		try { return opConvert( action, error ); }
-		catch ( const std::bad_alloc& ) { error = "Not enough memory to open one of the files (convert it on its own, or with a smaller max_points)."; return false; }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory to open one of the files: convert it on its own."; return false; }
 	}
 	if ( op == "batch" )
 	{
 		try { return opBatch( action, error ); }
-		catch ( const std::bad_alloc& ) { error = "Not enough memory for the batch. Use smaller tiles (tile_size)."; return false; }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory for the batch. Ask for smaller tiles (\"... tile by tile, 50 m tiles\")."; return false; }
 	}
 
-	error = QStringLiteral( "Unknown operation: %1" ).arg( op );
+	error = QStringLiteral( "\"%1\" is not something I can do yet." ).arg( op );
 	return false;
 }
 
@@ -8818,7 +8860,7 @@ bool ccAniqAIDlg::opCreateSphere( double radius, double x, double y, double z, Q
 {
 	if ( radius <= 0.0 )
 	{
-		error = "Radius must be positive.";
+		error = "The radius must be more than 0.";
 		return false;
 	}
 
@@ -8847,7 +8889,7 @@ bool ccAniqAIDlg::opCreateBox( double w, double d, double h,
 {
 	if ( w <= 0.0 || d <= 0.0 || h <= 0.0 )
 	{
-		error = "Box dimensions must be positive.";
+		error = "The box's width, depth and height must be more than 0.";
 		return false;
 	}
 
@@ -8879,7 +8921,7 @@ bool ccAniqAIDlg::opCreateCylinder( double radius, double height,
 {
 	if ( radius <= 0.0 || height <= 0.0 )
 	{
-		error = "Radius and height must be positive.";
+		error = "The radius and the height must be more than 0.";
 		return false;
 	}
 
@@ -8913,7 +8955,7 @@ bool ccAniqAIDlg::opSamplePoints( ccHObject* entity, int count, QString& error )
 	}
 	if ( count <= 0 )
 	{
-		error = "Point count must be positive.";
+		error = "The number of points must be more than 0.";
 		return false;
 	}
 
@@ -9033,7 +9075,7 @@ bool ccAniqAIDlg::opSubsample( ccPointCloud* cloud, int count, QString& error )
 {
 	if ( count <= 0 )
 	{
-		error = "Point count must be positive.";
+		error = "The number of points must be more than 0.";
 		return false;
 	}
 	if ( static_cast<unsigned>( count ) >= cloud->size() )
@@ -9177,7 +9219,7 @@ bool ccAniqAIDlg::opColorByHeight( ccPointCloud* cloud, const QString& axis, QSt
 	if ( a == "x" ) dim = 0;
 	else if ( a == "y" ) dim = 1;
 	else if ( a == "z" ) dim = 2;
-	else { error = "Axis must be x, y or z."; return false; }
+	else { error = "Colour along x, y or z (the height)."; return false; }
 
 	if ( !cloud->resizeTheRGBTable( false ) )
 	{
@@ -12515,7 +12557,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	else if ( scene == "relief" || scene.isEmpty() )                                                                                                                          scene = "relief";
 	else
 	{
-		error = "scene must be forest, building, mobile or relief.";
+		error = "Say what kind of place it is: a forest or steep ground, buildings or flat ground, a street scan, or hills.";
 		return false;
 	}
 	const int    sceneRigidness = ( scene == "forest" ) ? 1 : ( scene == "relief" ? 2 : 3 );
@@ -12621,35 +12663,35 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	{
 		if ( size <= 0.0 )
 		{
-			error = "cell_size must be positive.";
+			error = "The cell size must be more than 0 m.";
 			return false;
 		}
 	}
 	if ( threshold <= 0.0 || clothRes < 0.0 )
 	{
-		error = "class_threshold and cloth_resolution must be positive.";
+		error = "The ground settings (the cloth size and how close to it counts as ground) must be more than 0.";
 		return false;
 	}
 	if ( rigidness < 1 || rigidness > 3 )
 	{
-		error = "rigidness must be 1, 2 or 3.";
+		error = "Say whether the ground is steep, hilly or flat.";
 		return false;
 	}
 	if ( statistic != "mean" && statistic != "lowest" && statistic != "robust" )
 	{
-		error = "statistic must be robust, mean or lowest.";
+		error = "Each cell's height can be the middle of its ground points (the default), their mean or the lowest.";
 		return false;
 	}
 	if ( contourStep < 0.0 )
 	{
-		error = "contour_interval cannot be negative.";
+		error = "The contour spacing cannot be below 0 m.";
 		return false;
 	}
 	if ( saveAs == "geotiff" || saveAs == "tiff" || saveAs == "geotif" ) saveAs = "tif";
 	if ( !saveAs.isEmpty() && saveAs != "asc" && saveAs != "las" && saveAs != "laz" && saveAs != "tif"
 	     && saveAs != "e57" && saveAs != "both" && saveAs != "none" )
 	{
-		error = "save_as must be tif (GeoTIFF), asc, las, laz, e57 or both.";
+		error = "A DTM can be saved as GeoTIFF (tif), ASCII grid (asc), LAS, LAZ or E57.";
 		return false;
 	}
 
@@ -12787,7 +12829,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	{
 		delete groundCloud;
 		delete offGroundCloud;
-		error = "CSF found no ground points. Try a larger class_threshold, or rigidness 1 for steep ground.";
+		error = "No ground was found. If the ground is steep, ask \"make a dtm, the ground is steep\".";
 		return false;
 	}
 
@@ -12850,9 +12892,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				                   .arg( stats.windows.empty() ? 0.0 : stats.windows.back() * size, 0, 'f', 0 );
 				if ( stats.measuredSlope > 0.0 && stats.slopeUsed > ( filterSettings.terrainSlope > 0.0 ? filterSettings.terrainSlope : 0.0 ) + 1e-9 )
 					filterLines << QStringLiteral( "  Steep ground:    the ground slopes %1% (median), so the filter let the terrain rise up to %2% before "
-					                               "taking anything out (hill tops kept; \"terrain_slope\": %3 gives the preset)" )
-					                   .arg( 100.0 * stats.measuredSlope, 0, 'f', 0 ).arg( 100.0 * stats.slopeUsed, 0, 'f', 0 )
-					                   .arg( filterSettings.terrainSlope, 0, 'f', 2 );
+					                               "taking anything out (hill tops kept)" )
+					                   .arg( 100.0 * stats.measuredSlope, 0, 'f', 0 ).arg( 100.0 * stats.slopeUsed, 0, 'f', 0 );
 				filterDsms.push_back( std::move( dsmGrid ) );
 				filterRemoved.push_back( std::move( stats.removed ) );
 			}
@@ -12937,7 +12978,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			}
 			else if ( !result.denseScan && s_dtmBlobDepth > 0.0 && !s_dtmBlobForced )
 			{
-				cleaning += QStringLiteral( " (pits and bumps left alone: a sparse scan, its relief is real - \"blob_depth\": 0.3 runs that step)" );
+				cleaning += QStringLiteral( " (pits and bumps left alone: a sparse scan, its relief is real)" );
 			}
 		}
 		if ( cleanEdges && !useFilter )
@@ -13359,12 +13400,12 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		              .arg( extra.isEmpty() ? QString() : QStringLiteral( "; " ) + extra.join( ", " ) )
 		              .arg( rasterInput ? QStringLiteral( "; from the DSM raster's own %1 m cells" ).arg( rasterCell ) : QString() );
 		report << filterLines;
-		report << QStringLiteral( "  Ground points:   the points within %1 m of the DTM (\"Ground points\" in the tree); CSF is not used (\"method\": \"csf\" runs it)" )
+		report << QStringLiteral( "  Ground points:   the points within %1 m of the DTM (\"Ground points\" in the tree); CSF is not used" )
 		              .arg( filterSettings.elevationThreshold );
 	}
 	else if ( classGround > 0 )
 	{
-		report << QStringLiteral( "  Ground from:     the ground class (2) in the file - CSF not needed (ask with \"source\": \"csf\" to run it anyway)" );
+		report << QStringLiteral( "  Ground from:     the ground class (2) in the file - CSF not needed" );
 	}
 	else
 	{
@@ -13376,7 +13417,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	if ( s_refinedCloth > 0.0 )
 	{
 		report << QStringLiteral( "  Steep ground:    the ground slopes %1% (median), so the cloth was run again at %2 m (a coarse cloth "
-		                          "is held up on hillsides; \"cloth_resolution\" fixes the cloth, \"steep\": false skips this)" )
+		                          "is held up on hillsides)" )
 		              .arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refinedCloth );
 	}
 	if ( deepPoints > 0 )
@@ -13792,7 +13833,7 @@ bool ccAniqAIDlg::opVolume( const QJsonObject& action, QString& error )
 	const double  cell = action.value( "cell_size" ).toDouble( 0.5 );
 	if ( cell <= 0.0 )
 	{
-		error = "cell_size must be positive.";
+		error = "The cell size must be more than 0 m.";
 		return false;
 	}
 
@@ -13820,7 +13861,7 @@ bool ccAniqAIDlg::opVolume( const QJsonObject& action, QString& error )
 	}
 	else
 	{
-		error = QStringLiteral( "Unknown volume mode: %1 (use plane or two_clouds)." ).arg( mode );
+		error = QStringLiteral( "Unknown kind of volume: %1. Ask for the volume above a level (\"volume above base level 12.5 m\") or between two scans (before and after)." ).arg( mode );
 		return false;
 	}
 
@@ -13896,7 +13937,7 @@ bool ccAniqAIDlg::opVolume( const QJsonObject& action, QString& error )
 					below += pit[i] ? 1 : 0;
 				}
 				const bool strays = below > 0 || base - minG.z > std::max( 0.5, cell );
-				baseNote = QStringLiteral( "\n  Base level: the lowest part of the surface%1; give base_level to set your own." )
+				baseNote = QStringLiteral( "\n  Base level: the lowest part of the surface%1; ask \"volume above base level 12.5 m\" for your own." )
 				               .arg( strays ? QStringLiteral( " - the points further down (the lowest at Z = %1, %2 lower) were taken as stray "
 				                                              "points under the ground%3" )
 				                                  .arg( number( minG.z ) )
@@ -14009,12 +14050,12 @@ bool ccAniqAIDlg::opSlice( ccPointCloud* cloud, const QJsonObject& action, QStri
 
 	if ( mode != "keep_slice" && mode != "remove_slice" && mode != "remove_above" && mode != "remove_below" )
 	{
-		error = QStringLiteral( "Unknown slice mode: %1" ).arg( mode );
+		error = QStringLiteral( "Unknown kind of slice: %1. Ask to keep a slice, remove a slice, or remove everything above or below a height." ).arg( mode );
 		return false;
 	}
 	if ( ( mode == "keep_slice" || mode == "remove_slice" ) && thickness <= 0.0 )
 	{
-		error = "thickness must be positive.";
+		error = "The slice must be more than 0 m thick.";
 		return false;
 	}
 
@@ -14470,7 +14511,7 @@ static bool writeGlb( const ccHObject::Container& roots, const QString& path, si
 	const quint64 total = 12ull + 8ull + static_cast<quint64>( json.size() ) + 8ull + static_cast<quint64>( w.bin.size() );
 	if ( total >= 0xFFFFFFFFull )
 	{
-		error = "The GLB would be over 4 GB: ask with a smaller max_points (the clouds are thinned to it) or save fewer things at once.";
+		error = "The GLB would be over 4 GB: save fewer things at once, or thin the clouds first (\"subsample to 20%\").";
 		return false;
 	}
 	QSaveFile out( path );
@@ -14495,9 +14536,9 @@ static bool writeGlb( const ccHObject::Container& roots, const QString& path, si
 	                                      .arg( w.texturesWritten ? QStringLiteral( ", %1 texture%2" ).arg( w.texturesWritten ).arg( w.texturesWritten == 1 ? "" : "s" ) : QString() );
 	if ( !cloudList.empty() ) parts << QStringLiteral( "%1 point cloud%2 (%3 points%4)" ).arg( cloudList.size() ).arg( cloudList.size() == 1 ? "" : "s" )
 	                                       .arg( english.toString( static_cast<qulonglong>( w.pointsWritten ) ) )
-	                                       .arg( w.pointsDropped ? QStringLiteral( ", every %1th point of %2 - max_points sets the limit" ).arg( stride ).arg( english.toString( static_cast<qulonglong>( totalPoints ) ) ) : QString() );
+	                                       .arg( w.pointsDropped ? QStringLiteral( ", every %1th point of %2" ).arg( stride ).arg( english.toString( static_cast<qulonglong>( totalPoints ) ) ) : QString() );
 	if ( w.linesWritten ) parts << QStringLiteral( "%1 polyline%2" ).arg( w.linesWritten ).arg( w.linesWritten == 1 ? "" : "s" );
-	note = QStringLiteral( "  GLB (binary glTF 2.0): %1. Y up, in metres, centred on %2, %3, %4 (the offset is in the file as asset.extras.offset_xyz) - "
+	note = QStringLiteral( "  GLB (binary glTF 2.0): %1. Y up, in metres, centred on %2, %3, %4 (the offset is kept in the file) - "
 	                       "it opens in Blender, Windows 3D Viewer, three.js / web viewers, Sketchfab, Unity and Unreal." )
 	           .arg( parts.join( ", " ) ).arg( w.offset.x, 0, 'f', 0 ).arg( w.offset.y, 0, 'f', 0 ).arg( w.offset.z, 0, 'f', 0 );
 	if ( meshList.empty() && !cloudList.empty() )
@@ -15001,8 +15042,8 @@ bool ccAniqAIDlg::opConvert( const QJsonObject& action, QString& error )
 	report << done;
 	if ( !failed.isEmpty() ) { report << QStringLiteral( "Not converted:" ); report << failed; }
 	if ( format == "glb" )
-		report << QStringLiteral( "GLB: Y up, in metres, each file centred on its own middle (the offset is in each file as asset.extras.offset_xyz); "
-		                          "clouds over %1 million points are thinned evenly to it (max_points)." )
+		report << QStringLiteral( "GLB: Y up, in metres, each file centred on its own middle (the offset is kept in each file); "
+		                          "clouds over %1 million points are thinned evenly to it." )
 		              .arg( action.value( "max_points" ).toDouble( 20.0e6 ) / 1.0e6, 0, 'f', 0 );
 	showReport( report.join( "\n" ) );
 	return true;
@@ -16943,7 +16984,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	if ( mode == "building" || mode == "buildings_only" || mode == "roofs" ) mode = "buildings";
 	if ( mode != "footprints" && mode != "buildings" )
 	{
-		error = "mode must be footprints or buildings.";
+		error = "Ask for the building outlines, or for the footprints (the outline of everything that stands up).";
 		return false;
 	}
 	const bool    footprints    = ( mode == "footprints" );
@@ -16967,7 +17008,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	if ( edgeStyle == "steps" || edgeStyle == "blocky" || edgeStyle == "raw" || edgeStyle == "cells" ) edgeStyle = "grid";
 	if ( edgeStyle != "straight" && edgeStyle != "smooth" && edgeStyle != "grid" )
 	{
-		error = "edges must be straight, smooth or grid.";
+		error = "The lines can be straight, smooth or as the grid traced them.";
 		return false;
 	}
 	// how strongly ragged edges (sparse points along a roof, wall or tree) are ironed out
@@ -16992,7 +17033,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	{
 		if ( !colourFromJson( action.contains( "colour" ) ? action.value( "colour" ) : action.value( "color" ), lineColour ) )
 		{
-			error = "Unknown line colour.";
+			error = "That line colour is not known: give a colour such as yellow, white, red, green or blue.";
 			return false;
 		}
 	}
@@ -17000,7 +17041,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	{
 		if ( !colourFromJson( action.contains( "edge_colour" ) ? action.value( "edge_colour" ) : action.value( "edge_color" ), edgeColour ) )
 		{
-			error = "Unknown edge line colour.";
+			error = "The second line's colour is not known: give a colour such as yellow, white, red, green or blue.";
 			return false;
 		}
 	}
@@ -17054,27 +17095,27 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 
 	if ( source != "auto" && source != "class" && source != "csf" && source != "height" )
 	{
-		error = "source must be auto, class or csf.";
+		error = "Leave out where the ground comes from: the file's ground class is used when it has one, otherwise the ground is found by its shape.";
 		return false;
 	}
 	if ( minHeight <= 0.0 || minArea < 0.0 || courtyardArea < 0.0 || heightStep <= 0.0 || maxRoughness <= 0.0 || cellSize < 0.0 )
 	{
-		error = "min_height, height_step and max_roughness must be positive; cell_size, min_area and courtyard_area cannot be negative.";
+		error = "The building height, the height step and the roof roughness must be more than 0; the cell size, the smallest building and the courtyard size cannot be below 0.";
 		return false;
 	}
 	if ( zMode != "roof" && zMode != "base" && zMode != "zero" && zMode != "top" && zMode != "both" )
 	{
-		error = "z must be roof, base, both or zero.";
+		error = "The outlines can be drawn at the roof, at the top of the roof, on the ground, or both at the roof and on the ground.";
 		return false;
 	}
 	if ( groundMode != "auto" && groundMode != "remove" && groundMode != "keep" )
 	{
-		error = "ground must be auto, remove or keep.";
+		error = "The ground points can be left out of the footprints or kept in them.";
 		return false;
 	}
 	if ( rigidness < 1 || rigidness > 3 )
 	{
-		error = "rigidness must be 1, 2 or 3.";
+		error = "Say whether the ground is steep, hilly or flat.";
 		return false;
 	}
 
@@ -17481,7 +17522,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const QString scanFrom = action.value( "scan_from" ).toString().toLower();
 		if ( scanFrom == "street" || scanFrom == "ground" || scanFrom == "inside" || scanFrom == "tls" )
 		{
-			if ( !fromStreet ) groundWhy = QStringLiteral( "as asked (\"scan_from\")" );
+			if ( !fromStreet ) groundWhy = QStringLiteral( "as asked" );
 			fromStreet = true;
 		}
 		else if ( scanFrom == "air" || scanFrom == "above" || scanFrom == "drone" || scanFrom == "airborne" )
@@ -17532,7 +17573,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			                             .arg( insideCount ).arg( insideCount == 1 ? "" : "s" ).arg( insideArea, 0, 'f', 0 )
 			                       : !groundWhy.isEmpty() ? QStringLiteral( "a scan from the ground (%1)" ).arg( groundWhy )
 			                       : QStringLiteral( "a scan from the street (%1% of the scanned area is unseen holes - the insides of buildings)" ).arg( holeShare, 0, 'f', 0 ) )
-			                 + QStringLiteral( " - \"tree_test\": true runs it anyway" );
+			                 + QStringLiteral( " - ask \"building outlines, check for trees\" to run it anyway" );
 		}
 	}
 	size_t candidates = 0;
@@ -17590,7 +17631,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	{
 		progress.close();
 		error = ( useClass || !needDtm ) ? QStringLiteral( "Too few points to trace anything." )
-		                                 : QStringLiteral( "Nothing stands %1 m or more above the ground. Try a lower min_height." ).arg( minHeight );
+		                                 : QStringLiteral( "Nothing stands %1 m or more above the ground. Try lower buildings, e.g. \"building outlines 1.5 m or more high\"." ).arg( minHeight );
 		return false;
 	}
 
@@ -19439,9 +19480,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		                        "or the scan does not show the roofs). Try \"get the footprints\" instead, or ask with "
 		                        "\"keep irregular shapes\"." ).arg( irregularCount ).arg( irregularCount == 1 ? "" : "s" )
 		      : vehicleCount
-		      ? QStringLiteral( "Found %1 shape%2, all the size and shape of a vehicle (long, narrow, under 4.5 m high). Ask with "
-		                        "\"keep vehicles\" to list them as buildings." ).arg( vehicleCount ).arg( vehicleCount == 1 ? "" : "s" )
-		      : QStringLiteral( "Found %1 shape%2, all walls or fences (under 3 m wide). Ask with \"drop_thin\": false to list them." )
+		      ? QStringLiteral( "Found %1 shape%2, all the size and shape of a vehicle (long, narrow, under 4.5 m high). Ask "
+		                        "\"building outlines, keep the vehicles\" to list them as buildings." ).arg( vehicleCount ).arg( vehicleCount == 1 ? "" : "s" )
+		      : QStringLiteral( "Found %1 shape%2, all walls or fences (under 3 m wide). Ask \"building outlines, keep the walls and fences\" to list them." )
 		            .arg( thinCount ).arg( thinCount == 1 ? "" : "s" );
 		return false;
 	}
@@ -20276,8 +20317,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( lowCellsOut )
 			{
 				report << QStringLiteral( "  Vehicles:        %1 m² standing under 2.5 m above the scanned street round them (parked cars, vans and "
-				                          "motorbikes, bins, planters) left out of the buildings. Ask with \"leave_out_vehicles\": false to keep "
-				                          "them, or give a min_height" )
+				                          "motorbikes, bins, planters) left out of the buildings. Ask \"building outlines, keep the vehicles\" to keep "
+				                          "them" )
 				              .arg( std::round( lowCellsOut * csLocal * csLocal / ( scale * scale ) ), 0, 'f', 0 );
 			}
 			if ( !vegetation.empty() )
@@ -20329,8 +20370,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( wallSteps )
 			{
 				report << QStringLiteral( "  Wall steps:      %1 step%2 in the walls (%5 cm or more, along 2 m or more: a wing set back, a bay, a "
-				                          "recessed entrance) put into %3 outline%4, each part of the wall at its own distance. Ask with "
-				                          "\"wall_steps\": false for straight walls, or a size in metres (0.4 for smaller steps)" )
+				                          "recessed entrance) put into %3 outline%4, each part of the wall at its own distance. Ask \"building outlines "
+				                          "with straight walls\" to leave them out" )
 				              .arg( wallSteps ).arg( wallSteps == 1 ? "" : "s" ).arg( wallStepBuildings ).arg( wallStepBuildings == 1 ? "" : "s" )
 				              .arg( std::round( 100.0 * wallStepSize ) );
 			}
@@ -20340,8 +20381,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                          "as scanned (the upper floors, half a metre at a time along each wall; moved up to %6 m), the corners "
 				                          "where the walls meet (cut corners included). The bottom is on the ground-floor walls (set back under "
 				                          "the floors above or behind the columns of a five-foot way where they are), the side views and windows "
-				                          "on the facades, and the height from the ground at the foot of the walls. Ask with \"fit_walls\": false "
-				                          "for the outline traced from the roof and the envelope round everything instead" )
+				                          "on the facades, and the height from the ground at the foot of the walls. Ask \"building outlines including "
+				                          "the balconies\" for the outline traced from the roof, round everything, instead" )
 				              .arg( snappedBuildings ).arg( snappedBuildings == 1 ? "" : "s" )
 				              .arg( snappedEdges ).arg( snappedEdges == 1 ? "" : "s" ).arg( snappedEdges == 1 ? "" : "s" )
 				              .arg( snappedMaxMove, 0, 'f', 1 )
@@ -20356,14 +20397,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			{
 				report << QStringLiteral( "  Roof edges:      %1 building%2 fitted to the roof's edge at full detail (the points themselves, up to a million a "
 				                          "building, not the %3 m grid): %4 side%5 moved by %6 m on average onto the outermost roof points, the corners "
-				                          "where they meet. Ask with \"fit_roof_edges\": false for the grid's outline" )
+				                          "where they meet. Ask \"building outlines, the grid's outline\" for the outline as the grid traced it" )
 				              .arg( edgeBuildings ).arg( edgeBuildings == 1 ? "" : "s" ).arg( csLocal / scale, 0, 'f', 2 )
 				              .arg( edgeSides ).arg( edgeSides == 1 ? "" : "s" ).arg( edgeSides ? edgeMoveSum / edgeSides : 0.0, 0, 'f', 2 );
 			}
 			if ( cornersRestored )
 			{
 				report << QStringLiteral( "  Corners:         %1 corner%2 the grid had cut off at 45 degrees made square again on %3 building%4 (the "
-				                          "building's cells fill the corner). Ask with \"restore_corners\": false to keep them cut" )
+				                          "building's cells fill the corner). Ask \"building outlines, keep the corners cut\" to keep them cut" )
 				              .arg( cornersRestored ).arg( cornersRestored == 1 ? "" : "s" ).arg( cornerBuildings ).arg( cornerBuildings == 1 ? "" : "s" );
 			}
 			if ( wantWindows )
@@ -20393,7 +20434,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					                ? QStringLiteral( "  Roof lines:      %1 building%2 with the lines of their roofs, from all their roof points (%3 points, up to a "
 					                                  "million a building): %4 ridge%5 and %6 hip%7 (magenta), %8 valley%9 (violet), %10 step%11 where one part "
 					                                  "stands higher (white) - the roof planes are grown from the points and each line is where two of them meet. "
-					                                  "In a DXF they go on the BUILDINGS_ROOF_LINES layer. \"roof_lines\": false leaves them out" )
+					                                  "In a DXF they go on the BUILDINGS_ROOF_LINES layer. \"Without roof lines\" leaves them out" )
 					                      .arg( roofLineBuildings ).arg( roofLineBuildings == 1 ? "" : "s" ).arg( english.toString( static_cast<qulonglong>( roofPointsUsed ) ) )
 					                      .arg( roofRidges ).arg( roofRidges == 1 ? "" : "s" ).arg( roofHips ).arg( roofHips == 1 ? "" : "s" )
 					                      .arg( roofValleys ).arg( roofValleys == 1 ? "" : "s" ).arg( roofSteps ).arg( roofSteps == 1 ? "" : "s" )
@@ -20406,8 +20447,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                ? QStringLiteral( "  Columns:         %1 column%2 and post%3 in front of %4 building%5 (orange, in 3D from the ground up to what "
 				                                  "each holds - the beam or the walkway's ceiling: the piers of a five-foot way or an arcade, porch and carport "
 				                                  "posts, each a stack of points standing straight on its own; the inside of the building is left out)%6%7. "
-				                                  "In a DXF they go on the BUILDINGS_COLUMNS layer (3D), in a shapefile in <name>_columns.shp. \"columns\": "
-				                                  "false leaves them out" )
+				                                  "In a DXF they go on the BUILDINGS_COLUMNS layer (3D), in a shapefile in <name>_columns.shp. \"Without "
+				                                  "columns\" leaves them out" )
 				                      .arg( columnsFound ).arg( columnsFound == 1 ? "" : "s" ).arg( columnsFound == 1 ? "" : "s" )
 				                      .arg( columnBuildings ).arg( columnBuildings == 1 ? "" : "s" )
 				                      .arg( columnsRound ? QStringLiteral( "; %1 round (poles)" ).arg( columnsRound ) : QString() )
@@ -20471,14 +20512,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( vehicleCount )
 			{
 				report << QStringLiteral( "  Vehicles:        %1 shape%2 the size and shape of a bus, lorry or container (long, narrow, under 4.5 m "
-				                          "high) left out, in the hidden group \"Vehicles (not buildings)\"; ask with \"keep vehicles\" "
-				                          "(drop_vehicles: false) to list them as buildings" )
+				                          "high) left out, in the hidden group \"Vehicles (not buildings)\"; ask \"building outlines, keep the vehicles\" "
+				                          "to list them as buildings" )
 				              .arg( vehicleCount ).arg( vehicleCount == 1 ? "" : "s" );
 			}
 			if ( thinCount )
 			{
 				report << QStringLiteral( "  Walls, fences:   %1 shape%2 under 3 m wide, at least six times as long and up to 6 m high (a wall, a fence) left "
-				                          "out, in the hidden group \"Walls and fences (not buildings)\"; \"drop_thin\": false lists them" )
+				                          "out, in the hidden group \"Walls and fences (not buildings)\"; \"keep the walls and fences\" lists them" )
 				              .arg( thinCount ).arg( thinCount == 1 ? "" : "s" );
 			}
 			if ( irregularCount )
@@ -20513,7 +20554,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		              .arg( group->getName() )
 		              .arg( lineColour == QColor( 0, 255, 0 ) ? QStringLiteral( "green" ) : lineColour.name() )
 		              .arg( zMode == "roof" ? ( drawnAtEaves ? QStringLiteral( "roof-edge (the eaves - %1 with a pitched or pointed roof are drawn there, "
-		                                                                     "not at their top; \"z\": \"top\" puts them at the top)" ).arg( drawnAtEaves )
+		                                                                     "not at their top; \"at the top of the roof\" puts them there)" ).arg( drawnAtEaves )
 		                                                 : QStringLiteral( "roof" ) )
 		                    : zMode == "top" ? QStringLiteral( "roof-top" )
 		                    : ( zMode == "base" ? QStringLiteral( "ground" ) : ( zMode == "both" ? QStringLiteral( "roof-edge and again at ground" ) : QStringLiteral( "zero" ) ) ) )
@@ -20522,23 +20563,23 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		                              .arg( trueEdgesLeftOut ? QStringLiteral( " (not the %1 fitted to their facades: the outline is the facade as scanned there)" ).arg( trueEdgesLeftOut ) : QString() )
 		                        : bothLines && trueEdgesLeftOut
 		                              ? QStringLiteral( ", fitted to the facades as scanned - so no white \"true edge\" under it (the grid's traced edge "
-		                                                "wandered round trees, lamp posts and clutter at the walls; \"both_lines\": true draws it anyway)" )
+		                                                "wandered round trees, lamp posts and clutter at the walls; \"both lines\" draws it anyway)" )
 		                              : QString() );
 		if ( sourceHidden )
 		{
 			report << QStringLiteral( "The scan \"%1\" is hidden under the level clouds (the same points, each storey in its own colour): tick it to see "
-			                          "it again. \"floors\": false leaves the floors out." ).arg( cloud->getName() );
+			                          "it again. \"Without floors\" leaves the floors out." ).arg( cloud->getName() );
 		}
 		if ( frameCount )
 		{
 			report << QStringLiteral( "In 3D: each building's outline stands from the ground up to its main roof with an edge up each corner "
-			                          "(\"Building N in 3D\", DXF layer BUILDINGS_3D)%1 - turn the view to see it (\"3d view\"). \"frame\": false leaves it out." )
+			                          "(\"Building N in 3D\", DXF layer BUILDINGS_3D)%1 - turn the view to see it (\"3d view\"). \"Without the 3d frame\" leaves it out." )
 			              .arg( floorsSeenCount || columnsFound ? QStringLiteral( ", with the floors' outlines and the columns" ) : QString() );
 		}
 		if ( !useClass )
 		{
 			report << "Trees with flat, even tops and parked buses or lorries can show up as small buildings: "
-			          "check the smallest outlines, or raise min_area or min_height.";
+			          "check the smallest outlines, or ask for bigger or higher ones (\"building outlines of 30 m2 or more\", \"4 m or more high\").";
 		}
 	}
 	if ( !savedFiles.isEmpty() )
@@ -20693,7 +20734,7 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 		{
 			if ( !colourFromJson( gradientValue, bottom ) )
 			{
-				error = "Unknown gradient colour.";
+				error = "That background colour is not known: give a colour such as white, black, grey or blue.";
 				return false;
 			}
 			gradient = true;
@@ -20769,7 +20810,7 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 		}
 		else
 		{
-			error = "projection must be orthographic or perspective.";
+			error = "The view can be flat (orthographic) or with perspective.";
 			return false;
 		}
 	}
@@ -20825,7 +20866,7 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 			}
 			else
 			{
-				error = "show must be rgb, scalar_field or plain.";
+				error = "The cloud can be shown in its colours, by a field (intensity, classification...) or plain.";
 				return false;
 			}
 			cloud->prepareDisplayForRefresh();
@@ -20875,7 +20916,7 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 		}
 		if ( !found )
 		{
-			error = "view must be top, bottom, front, back, left, right, iso1 or iso2.";
+			error = "The view can be top, bottom, front, back, left, right or 3d.";
 			return false;
 		}
 		done << QStringLiteral( "%1 view" ).arg( wanted );
@@ -20900,7 +20941,7 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 
 	if ( done.isEmpty() )
 	{
-		error = "Nothing to change: give background, gradient, point_size, view, zoom, projection or show.";
+		error = "Nothing to change: say what to change - the background, the point size, the view (top, front, 3d), the zoom or the colours.";
 		return false;
 	}
 
@@ -21161,7 +21202,7 @@ bool ccAniqAIDlg::opGroundFilter( ccPointCloud* cloud, const QJsonObject& action
 	params.iterations       = action.value( "iterations" ).toInt( 500 );
 	if ( params.cloth_resolution <= 0.0 || params.class_threshold <= 0.0 || rigidness < 1 || rigidness > 3 || params.iterations < 1 )
 	{
-		error = "cloth_resolution and class_threshold must be positive, rigidness 1 to 3.";
+		error = "The ground settings must be more than 0; say whether the ground is steep, hilly or flat.";
 		return false;
 	}
 
@@ -21778,7 +21819,7 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
 	if ( !groundCloud || groundCloud->size() < 10 )
 	{
 		if ( ownGround ) delete groundCloud;
-		error = "No ground was found. Try rigidness 1 (steep ground), or a larger class_threshold.";
+		error = "No ground was found. If the ground is steep, say so (\"... the ground is steep\").";
 		return false;
 	}
 
@@ -22214,12 +22255,12 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 
 	if ( source != "auto" && source != "csf" && source != "class" )
 	{
-		error = "source must be auto or csf.";
+		error = "Leave out where the ground comes from: the file's ground class is used when it has one, otherwise the ground is found by its shape.";
 		return false;
 	}
 	if ( clothRes <= 0.0 || threshold <= 0.0 || prm.groundThreshold <= 0.0 || rigidness < 1 || rigidness > 3 )
 	{
-		error = "cloth_resolution, class_threshold and ground_threshold must be positive, rigidness 1 to 3.";
+		error = "The ground settings must be more than 0; say whether the ground is steep, hilly or flat.";
 		return false;
 	}
 	if ( prm.lowVegetationTop <= prm.groundThreshold || prm.mediumVegetationTop <= prm.lowVegetationTop )
@@ -22230,12 +22271,12 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	}
 	if ( prm.buildingMinHeight <= 0.0 || prm.minBuildingArea < 0.0 || prm.maxRoughness <= 0.0 || prm.lowPointDepth <= 0.0 )
 	{
-		error = "building_min_height, max_roughness and low_point_depth must be positive.";
+		error = "The building height, the roof roughness and the depth of low points must be more than 0.";
 		return false;
 	}
 	if ( !saveAs.isEmpty() && saveAs != "none" && saveAs != "las" && saveAs != "laz" )
 	{
-		error = "save_as must be las or laz.";
+		error = "The classified cloud can be saved as LAS or LAZ.";
 		return false;
 	}
 
@@ -22563,8 +22604,7 @@ bool ccAniqAIDlg::opClassify( ccPointCloud* cloud, const QJsonObject& action, QS
 	if ( run.usedReturns )
 	{
 		report << QStringLiteral( "  Lidar returns:   the file's return numbers were used - %1 metre cubes are mostly not-last returns (the laser went "
-		                          "on through them: foliage); %2 points there were taken for vegetation by that alone (\"use_returns\": false leaves "
-		                          "them out)" )
+		                          "on through them: foliage); %2 points there were taken for vegetation by that alone" )
 		              .arg( english.toString( static_cast<qulonglong>( run.returnCubes ) ) ).arg( english.toString( static_cast<qulonglong>( run.byReturns ) ) );
 	}
 	if ( counts[7] )
@@ -22641,7 +22681,7 @@ bool ccAniqAIDlg::opSetClass( const QJsonObject& action, QString& error )
 	const int to = toValue.toInt( -1 );
 	if ( to < 0 || to > 255 )
 	{
-		error = "Say which class the points become, 0 to 255 (\"to\": 6).";
+		error = "Say which class the points become, e.g. \"change class 3 to class 1\" (classes 0 to 255; 6 is building).";
 		return false;
 	}
 
@@ -22765,8 +22805,8 @@ bool ccAniqAIDlg::opSetClass( const QJsonObject& action, QString& error )
 	                     || ( !field.isEmpty() && ( hasFieldMin || hasFieldMax ) );
 	if ( !anyRule && !action.value( "all" ).toBool( false ) )
 	{
-		error = "Say which points change: from (classes), min_height / max_height, min_z / max_z, box, inside (a polyline), "
-		        "or field with min / max. \"all\": true changes every point.";
+		error = "Say which points change: a class (\"change class 3 to class 1\"), a height (\"the points above 2 m\"), the ones inside "
+		        "the selected outline, or all of them.";
 		return false;
 	}
 
@@ -23021,7 +23061,7 @@ bool ccAniqAIDlg::opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, 
 		else if ( m == "high" || m == "above" || m == "above_ground" || m == "birds" )      useHigh = true;
 		else
 		{
-			error = QStringLiteral( "Unknown noise test \"%1\": use auto, isolated, sor, low or high." ).arg( m );
+			error = QStringLiteral( "Unknown kind of noise \"%1\": ask for points in the air, points under the ground, stray points, or the noise high above the ground." ).arg( m );
 			return false;
 		}
 	}
@@ -23037,17 +23077,17 @@ bool ccAniqAIDlg::opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, 
 	const QString mode = action.value( "mode" ).toString( "remove" ).toLower();
 	if ( useHigh && !hasMaxHeight )
 	{
-		error = "The high-noise test needs max_height: how many metres above the ground nothing real stands (e.g. 60).";
+		error = "The high-noise test needs a height: how many metres above the ground nothing real stands, e.g. \"remove everything above 60 m\".";
 		return false;
 	}
 	if ( radius <= 0.0 || minNeighbours < 1 || knn < 2 || sigma <= 0.0 || lowDepth <= 0.0 || maxGroup < 1 || ( hasMaxHeight && maxHeight <= 0.0 ) )
 	{
-		error = "radius, min_neighbours, sor_neighbours, sigma, low_depth, max_group and max_height must be positive.";
+		error = "The noise settings (search radius, neighbours, spread, depth, group size, height) must be more than 0.";
 		return false;
 	}
 	if ( mode != "remove" && mode != "classify" )
 	{
-		error = "mode must be remove or classify.";
+		error = "The noise can be removed, or kept and marked as noise (\"mark the noise\").";
 		return false;
 	}
 
@@ -23423,7 +23463,7 @@ bool ccAniqAIDlg::opTerrain( ccPointCloud* cloud, const QJsonObject& action, QSt
 	if ( show == "height" || show == "heights" || show == "dtm" || show == "elevations" )                          show = "elevation";
 	if ( show != "hillshade" && show != "relief" && show != "slope" && show != "aspect" && show != "roughness" && show != "elevation" )
 	{
-		error = "show must be hillshade, relief, slope, aspect, roughness or elevation.";
+		error = "Ask for a hillshade, the relief, the slope, the aspect, the roughness or the elevation.";
 		return false;
 	}
 	const double azimuth  = action.value( "sun_azimuth" ).toDouble( 315.0 );
@@ -23469,7 +23509,7 @@ bool ccAniqAIDlg::opTerrain( ccPointCloud* cloud, const QJsonObject& action, QSt
 	}
 	if ( cellSize <= 0.0 || altitude <= 0.0 || altitude > 90.0 || zFactor <= 0.0 || contourStep < 0.0 )
 	{
-		error = "cell_size and z_factor must be positive, sun_altitude 0 to 90, contour_interval 0 or more.";
+		error = "The cell size and the height exaggeration must be more than 0, the sun's height 0 to 90 degrees and the contour spacing 0 or more.";
 		return false;
 	}
 	static const QRegularExpression groundName( "\\b(dtm|dem|ground|terrain|bare.?earth)\\b", QRegularExpression::CaseInsensitiveOption );
@@ -23484,7 +23524,7 @@ bool ccAniqAIDlg::opTerrain( ccPointCloud* cloud, const QJsonObject& action, QSt
 	}
 	else if ( source != "auto" && source != "class" )
 	{
-		error = "source must be auto, csf or cloud.";
+		error = "Leave out where the ground comes from: the file's ground class is used when it has one, otherwise the ground is found by its shape.";
 		return false;
 	}
 
@@ -23827,7 +23867,7 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 	else if ( mode == "remove" || mode == "delete" || mode == "without" || mode == "filter" ) mode = "remove";
 	else
 	{
-		error = "mode must be remove (take the trees out) or keep (trees only).";
+		error = "Ask to remove the trees, or to keep only the trees.";
 		return false;
 	}
 	// what counts as a tree: all vegetation (from 0.5 m up, the default), or only vegetation above min_height
@@ -24313,7 +24353,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 			const int shown = cloud->getCurrentDisplayedScalarFieldIndex();
 			if ( shown < 0 )
 			{
-				error = "Say which field to grid (\"field\": \"Intensity\"), or show a scalar field on the cloud first.";
+				error = "Say which field to grid (\"rasterize the intensity\"), or show a field on the cloud first.";
 				return false;
 			}
 			field = QString::fromStdString( cloud->getScalarFieldName( shown ) );
@@ -24365,7 +24405,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 	if ( fill == "holes" || fill == "pinholes" || fill == "gaps" )             fill = "small";
 	if ( fill != "none" && fill != "small" && fill != "interpolate" && fill != "nearest" )
 	{
-		error = "fill must be small (pinholes only, the default), none, interpolate or nearest.";
+		error = "The holes can be filled small ones only (the default), not at all, all inside the data, or every cell.";
 		return false;
 	}
 	const int epsg = action.value( "epsg" ).toVariant().toInt();
@@ -24768,7 +24808,7 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 				hasData[k] = 2;
 				++filled;
 			}
-			fillNote = QStringLiteral( "holes up to %1 m across interpolated; the outside of the data is left empty (\"fill\": \"nearest\" fills it all)" ).arg( maxGap );
+			fillNote = QStringLiteral( "holes up to %1 m across interpolated; the outside of the data is left empty (\"fill every cell\" fills it all)" ).arg( maxGap );
 		}
 	}
 	if ( fill == "small" )
@@ -25241,8 +25281,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	}
 	if ( !ModelTools::Available() )
 	{
-		error = "Making a 3D model needs Leica Cloud Mapper's Poisson reconstruction library. Turn on "
-		        "PLUGIN_STANDARD_QPOISSON_RECON in CMake and rebuild.";
+		error = "This version of Leica Cloud Mapper was built without the part that makes 3D models: install the full version.";
 		return false;
 	}
 	QElapsedTimer timer;
@@ -26388,7 +26427,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		const double floorZ = action.value( "floor_z" ).toVariant().toDouble( &numberOk );
 		if ( !numberOk )
 		{
-			error = "floor_z must be a height in metres, e.g. 12.3.";
+			error = "The floor height must be in metres, e.g. \"floor plan with the floor at 12.3 m\".";
 			return false;
 		}
 		w.z = cloud->toLocal3d( CCVector3d( 0.0, 0.0, floorZ ) ).z;
@@ -30235,7 +30274,7 @@ bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )
 			if ( !align && std::fabs( typical ) >= 1.0 )
 			{
 				error = QStringLiteral( "The two scans are %1 m apart in height over most of the area (another height datum?). Ask again without "
-				                        "\"align\": false to take that offset out, or bring them to one datum first." )
+				                        "keeping the offset to take it out, or bring them to one datum first." )
 				            .arg( typical, 0, 'f', 2 );
 			}
 			else
@@ -30527,11 +30566,11 @@ bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )
 		report << QStringLiteral( "  Alignment: the later scan sits %1 %2 overall%3%4" )
 		              .arg( metres >= 1.0 ? QStringLiteral( "%1 m" ).arg( metres, 0, 'f', 2 ) : QStringLiteral( "%1 cm" ).arg( metres * 100.0, 0, 'f', 0 ) )
 		              .arg( shift > 0 ? QStringLiteral( "higher" ) : QStringLiteral( "lower" ) )
-		              .arg( align ? QStringLiteral( " - taken out before comparing (\"align\": false keeps it)" ) : QStringLiteral( " (kept: align false)" ) )
+		              .arg( align ? QStringLiteral( " - taken out before comparing (\"keep the offset\" keeps it)" ) : QStringLiteral( " (kept, as asked)" ) )
 		              .arg( metres >= 0.5 ? QStringLiteral( ". That is more than survey error: probably another height datum (ellipsoid against mean "
 		                                                    "sea level) or another control point - check which heights are right." )
 		                    : metres >= 0.1 && align ? QStringLiteral( ". If both scans were tied to the same ground control, that offset is a real change of "
-		                                                               "the whole area: ask again with \"align\": false to keep it." )
+		                                                               "the whole area: ask again with \"keep the offset\" to keep it." )
 		                                             : QString() );
 	}
 	report << QStringLiteral( "  Noise (cell to cell): %1 cm; changes of less than %2 m and patches under %3 %4 are not outlined" )
@@ -30591,7 +30630,7 @@ bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )
 			{
 				report << QStringLiteral( "  Steep faces: %1% of the area is steeper than 60 degrees (a cliff, a quarry face or walls). There a height "
 				                          "difference mostly shows where the points fell in each cell, so changes on those faces are rough. For a "
-				                          "rock face, compare in 3D (cloud to cloud distance: command_line -C2C_DIST, or the M3C2 plugin)." )
+				                          "rock face, compare in 3D (Tools > Distances > Cloud/Cloud Dist., or the M3C2 plugin)." )
 				              .arg( 100.0 * steep / sloped, 0, 'f', 0 );
 			}
 		}
@@ -30642,7 +30681,7 @@ bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )
 	if ( !fieldNote.isEmpty() ) report << fieldNote;
 	if ( how.startsWith( QStringLiteral( "the first one selected" ) ) )
 	{
-		report << QStringLiteral( "If \"%1\" is the later scan, ask again with \"before\": \"%2\"." ).arg( before->getName(), after->getName() );
+		report << QStringLiteral( "If \"%1\" is the later scan, ask again: \"what changed between the two scans, \"%2\" is the before scan\"." ).arg( before->getName(), after->getName() );
 	}
 	if ( !savedFiles.isEmpty() ) report << QStringLiteral( "Saved: %1" ).arg( savedFiles.join( ", " ) );
 	if ( !saveNotes.isEmpty() ) report << QStringLiteral( "Not saved: %1" ).arg( saveNotes.join( "; " ) );
@@ -30781,7 +30820,7 @@ bool ccAniqAIDlg::opSplitTiles( ccPointCloud* cloud, const QJsonObject& action, 
 	const double overlap = std::max( 0.0, std::min( size, action.value( "overlap" ).toDouble( 0.0 ) ) );
 	if ( size < 1.0 )
 	{
-		error = "tile_size must be at least 1 m.";
+		error = "Tiles must be at least 1 m across.";
 		return false;
 	}
 	const QString format = cloudFormat( action.value( "format" ).toString( action.value( "save_as" ).toString() ) );
@@ -30927,8 +30966,8 @@ bool ccAniqAIDlg::runStepOnCloud( ccPointCloud* cloud, const QJsonObject& step, 
 		}
 		return opSubsample( cloud, count, error );
 	}
-	error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building_outlines, footprints, floor_plan, filter_trees, classify, "
-	                        "clean_noise, ground_filter, dsm_to_dtm, rasterize, subsample." ).arg( op );
+	error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building outlines, footprints, floor plans, tree removal, classification, "
+	                        "noise cleaning, the ground filter, DTMs, rasters and subsampling." ).arg( op );
 	return false;
 }
 
@@ -30955,8 +30994,7 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 	}
 	if ( steps.isEmpty() )
 	{
-		error = "Say what to run on each file or tile, e.g. {\"operation\": \"batch\", \"steps\": [{\"operation\": \"building_outlines\", "
-		        "\"mode\": \"buildings\"}]}.";
+		error = "Say what to run on each file or tile, e.g. \"building outlines for every las file in a folder\".";
 		return false;
 	}
 	if ( steps.size() > 10 )
@@ -30974,8 +31012,8 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 		const QString op = step.value( "operation" ).toString();
 		if ( !allowed.contains( op ) )
 		{
-			error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building_outlines, footprints, floor_plan, filter_trees, classify, "
-			                        "clean_noise, ground_filter, dsm_to_dtm, rasterize, subsample." ).arg( op.isEmpty() ? QStringLiteral( "(no operation)" ) : op );
+			error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building outlines, footprints, floor plans, tree removal, classification, "
+			                        "noise cleaning, the ground filter, DTMs, rasters and subsampling." ).arg( op.isEmpty() ? QStringLiteral( "(no operation)" ) : op );
 			return false;
 		}
 		// the batch saves every result itself, without asking, and keeps no check files per job
@@ -30997,7 +31035,7 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 	if ( source.isEmpty() ) source = ( action.contains( "tile_size" ) || action.value( "tiles" ).toBool( false ) ) ? QStringLiteral( "tiles" ) : QStringLiteral( "folder" );
 	if ( source != "tiles" && source != "folder" && source != "files" )
 	{
-		error = "source must be folder (every file in a folder) or tiles (the selected cloud, tile by tile).";
+		error = "A batch runs on every file in a folder, or on the selected cloud tile by tile.";
 		return false;
 	}
 	const bool    tiles      = ( source == "tiles" );
@@ -31029,7 +31067,7 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 		if ( size < 10.0 )
 		{
 			settings.endGroup();
-			error = "tile_size must be at least 10 m.";
+			error = "Tiles must be at least 10 m across.";
 			return false;
 		}
 		// a quarter of the tile (at least 20 m): a building up to half a tile across is seen whole by the tile its middle is in
@@ -32951,7 +32989,7 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 	if ( mode == "dsm" || mode == "undo" || mode == "put_back" || mode == "keep" ) mode = "restore";
 	if ( mode != "remove" && mode != "restore" && mode != "flatten" )
 	{
-		error = "mode must be remove (fill from the ground around), restore (the surface as it was) or flatten (one level).";
+		error = "Inside the outline the DTM can be filled from the ground around, put back as it was, or flattened to one level.";
 		return false;
 	}
 	// ---- the polygons and the DTM ----
@@ -33105,7 +33143,7 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 						}
 					if ( touches ) ring.push_back( z[k] );
 				}
-			if ( ring.empty() ) { error = "Nothing round the polygon to take a level from - give the level (\"level\": 12.5)."; return false; }
+			if ( ring.empty() ) { error = "Nothing round the polygon to take a level from - give the level (\"flatten it to 12.5 m\")."; return false; }
 			std::nth_element( ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>( ring.size() / ( action.value( "lowest" ).toBool( true ) ? 10 : 2 ) ), ring.end() );
 			level = ring[ring.size() / ( action.value( "lowest" ).toBool( true ) ? 10 : 2 )]; // water lies at the low edge of its shore
 		}
@@ -33426,7 +33464,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			delete ground;
 			delete offGround;
-			error = "The ground filter (CSF) found no ground. Try \"rigidness\": 1 for steep ground.";
+			error = "The ground filter (CSF) found no ground. If the ground is steep, say so (\"separate the ground, the ground is steep\").";
 			return false;
 		}
 		groundFrom = QStringLiteral( "CSF (cloth %1 m, threshold %2 m%3)" ).arg( s_refinedCloth > 0.0 ? s_refinedCloth : params.cloth_resolution )
@@ -34037,7 +34075,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		report << QStringLiteral( "  %1: %2%3%4" ).arg( piece.name ).arg( levelLines.join( ", " ) )
 		              .arg( split.roof ? QStringLiteral( "; roof at %1 m" ).arg( cloud->toGlobal3d( CCVector3d( 0, 0, split.roofZ ) ).z, 0, 'f', 2 ) : QString() )
 		              .arg( split.estimated && n == 1 ? QStringLiteral( " - one storey (no floors seen inside, and lower than two storeys of about %1 m)" ).arg( storey )
-		                    : split.estimated ? QStringLiteral( " - no floors seen inside, so storeys of about %1 m are assumed (ask with \"storey\": 3.5 to change)" ).arg( storey )
+		                    : split.estimated ? QStringLiteral( " - no floors seen inside, so storeys of about %1 m are assumed (\"3.5 m storeys\" changes it)" ).arg( storey )
 		                    : guessed > 0 ? QStringLiteral( " - the storeys above level %1 were not scanned inside, so their floors are spaced like the ones below" ).arg( split.seen )
 		                                  : QString() );
 	}
