@@ -22,6 +22,7 @@
 //   --every <n>               (before --clouds) write only every n-th point
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with a Gemini key (for --route; nothing is sent)
+//   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
 //   --steps-pdf               the step report's PDF of the day ("(test)" in its name, in Documents\Leica Cloud Mapper\Reports)
 
@@ -51,8 +52,10 @@
 
 #include <FileIOFilter.h>
 #include <ccColorScalesManager.h>
+#include <ccGenericMesh.h>
 #include <ccHObject.h>
 #include <ccIOPluginInterface.h>
+#include <ccMaterialSet.h>
 #include <ccMainAppInterface.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
@@ -182,7 +185,19 @@ static void dumpTree( ccHObject* obj, int depth, QTextStream& out, bool vertices
 	else if ( obj->isA( CC_TYPES::POLY_LINE ) )
 		line += QStringLiteral( "[polyline %1%2] " ).arg( static_cast<ccPolyline*>( obj )->size() ).arg( static_cast<ccPolyline*>( obj )->isClosed() ? " closed" : "" );
 	else if ( obj->isKindOf( CC_TYPES::MESH ) )
-		line += QStringLiteral( "[mesh] " );
+	{
+		// triangles, materials (with a texture picture or not), per point colours, and what the 3D view shows
+		const ccGenericMesh* mesh = static_cast<ccGenericMesh*>( obj );
+		const ccMaterialSet* materials = mesh->getMaterialSet();
+		int textured = 0;
+		if ( materials ) for ( const ccMaterial::CShared& m : *materials ) if ( m && m->hasTexture() ) ++textured;
+		const ccGenericPointCloud* v = mesh->getAssociatedCloud();
+		line += QStringLiteral( "[mesh %1 triangles, %2 materials (%3 textured)%4%5%6] " )
+		            .arg( mesh->size() ).arg( materials ? static_cast<int>( materials->size() ) : 0 ).arg( textured )
+		            .arg( mesh->hasTextures() ? QStringLiteral( ", texture coordinates" ) : QString() )
+		            .arg( v && v->hasColors() ? QStringLiteral( ", point colours" ) : QString() )
+		            .arg( mesh->materialsShown() ? QStringLiteral( ", materials shown" ) : ( mesh->colorsShown() ? QStringLiteral( ", colours shown" ) : QString() ) );
+	}
 	else
 		line += QStringLiteral( "[%1] " ).arg( obj->getClassID() == CC_TYPES::HIERARCHY_OBJECT ? QStringLiteral( "group" ) : QString::number( static_cast<qulonglong>( obj->getClassID() ) ) );
 	line += obj->getName();
@@ -245,7 +260,11 @@ int main( int argc, char** argv )
 	FileIOFilter::InitInternalFilters();
 	HarnessApp stub;
 
-	// message boxes and file dialogs: printed and answered Cancel (an operation that asks waits for nobody)
+	// message boxes and file dialogs: printed and answered Cancel (an operation that asks waits for nobody); with
+	// --save-dir <folder>, save dialogs and folder pickers are answered with that folder
+	QString saveDir;
+	for ( int i = 1; i + 1 < argc; ++i ) if ( QString( argv[i] ) == "--save-dir" ) saveDir = QDir::fromNativeSeparators( QString::fromLocal8Bit( argv[i + 1] ) );
+	if ( !saveDir.isEmpty() ) QDir().mkpath( saveDir );
 	QTimer watchdog;
 	watchdog.setInterval( 250 );
 	QObject::connect( &watchdog, &QTimer::timeout, [&]()
@@ -256,6 +275,24 @@ int main( int argc, char** argv )
 		{
 			say( QStringLiteral( "MESSAGE BOX (answered with Escape): %1 | %2" ).arg( box->windowTitle(), box->text() ) );
 			box->reject();
+		}
+		else if ( QFileDialog* files = qobject_cast<QFileDialog*>( modal ); files && !saveDir.isEmpty()
+		          && ( files->acceptMode() == QFileDialog::AcceptSave || files->fileMode() == QFileDialog::Directory ) )
+		{
+			// --save-dir: a save (or a folder for the files) goes to that folder, under the name the operation suggested
+			if ( files->fileMode() == QFileDialog::Directory )
+			{
+				files->setDirectory( saveDir );
+				files->selectFile( saveDir );
+			}
+			else
+			{
+				QString name = QFileInfo( files->selectedFiles().value( 0 ) ).fileName();
+				if ( name.isEmpty() ) name = QStringLiteral( "export" );
+				files->selectFile( QDir( saveDir ).filePath( name ) );
+			}
+			say( QStringLiteral( "DIALOG (accepted into %1): %2" ).arg( saveDir, modal->windowTitle() ) );
+			static_cast<QDialog*>( files )->accept(); // (QFileDialog's own accept is protected; it is the one called)
 		}
 		else if ( qobject_cast<QFileDialog*>( modal ) || qobject_cast<QInputDialog*>( modal ) )
 		{
@@ -312,6 +349,7 @@ int main( int argc, char** argv )
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
 		if ( arg == "--gui" || arg == "--with-key" ) continue;
+		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
 		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }
 		if ( arg == "--io" )

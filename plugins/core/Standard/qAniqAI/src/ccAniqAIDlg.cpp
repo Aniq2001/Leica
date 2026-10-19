@@ -12,6 +12,7 @@
 #include "ccRasterIO.h"
 #include "ccMediaTools.h"
 #include "ccStepReport.h"
+#include "ccGdbWriter.h"
 
 //Qt
 #include <QColor>
@@ -809,6 +810,8 @@ full building outline => {"operation": "building_outlines", "mode": "buildings",
 all the outlines of the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 full building outline save as dxf => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true, "save_as": "dxf"}
 outline penuh bangunan => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
+building outlines and save as gdb => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb"}
+save the buildings as a file geodatabase for arcgis, epsg 3375 => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb", "epsg": 3375}
 filter all the trees => {"operation": "filter_trees", "mode": "remove"}
 remove all the trees => {"operation": "filter_trees", "mode": "remove"}
 trees only => {"operation": "filter_trees", "mode": "keep"}
@@ -1848,13 +1851,24 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch();
 	};
+	// "save as gdb", "file geodatabase" (ArcGIS Pro, a web city builder): an Esri File Geodatabase - then "arcgis" alone
+	// does not ask for a shapefile as well
+	const bool gdb = wants( "\\b(gdb|geo ?database|file ?geo ?database|fgdb)\\b" );
 	if ( wants( "\\b(dxf|autocad|cad|strata)\\b" ) )           formats.append( "dxf" ); // (a strata plan is drawn in CAD)
-	if ( wants( "\\b(shp|shapefiles?|gis|arcgis|qgis)\\b" ) )   formats.append( "shp" );
+	if ( wants( gdb ? "\\b(shp|shapefiles?)\\b" : "\\b(shp|shapefiles?|gis|arcgis|qgis)\\b" ) ) formats.append( "shp" );
+	if ( gdb )                                                 formats.append( "gdb" );
 	if ( wants( "\\bgeo ?json\\b" ) )                          formats.append( "geojson" );
 	if ( wants( "\\b(csv|excel|spreadsheet|table)\\b" ) )      formats.append( "csv" );
 	if ( !formats.isEmpty() )
 	{
 		action["save_as"] = formats;
+	}
+	// the coordinate system of a GDB / shapefile: "epsg 3375", "utm 49n"
+	{
+		const QRegularExpressionMatch epsg = QRegularExpression( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b",
+		                                                         QRegularExpression::CaseInsensitiveOption ).match( prompt );
+		if ( epsg.hasMatch() )
+			action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
 	}
 	// "building outlines", "buildings only", "without trees": the tidy building mode. "footprints" on
 	// its own (or "footprints of everything") is the outline around everything above the ground.
@@ -8442,6 +8456,27 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	}
 	if ( op == "filter_by_value" )
 	{
+		// a scan with no classes yet (most scans straight from a scanner, E57 files): "keep only the ground" finds the ground
+		// by its shape (CSF); other classes need a classification first - said in words, not "no Classification field"
+		ccPointCloud* cloud = firstSelectedCloud();
+		const bool classes = action.value( "field" ).toString( "Classification" ).compare( "Classification", Qt::CaseInsensitive ) == 0;
+		if ( cloud && classes && scalarFieldIndex( cloud, "Classification" ) < 0 )
+		{
+			const QJsonArray values = action.value( "values" ).toArray();
+			const bool groundOnly = values.size() == 1 && values.at( 0 ).toInt() == 2 && action.value( "mode" ).toString( "keep" ) != "remove";
+			if ( groundOnly )
+			{
+				QJsonObject ground;
+				ground["operation"] = "ground_filter";
+				if ( !opGroundFilter( cloud, ground, error ) ) return false;
+				m_lastReport = QStringLiteral( "\"%1\" has no classes yet, so its ground was found by the shape of the scan (the CSF ground filter):\n" )
+				                   .arg( cloud->getName() ) + m_lastReport;
+				return true;
+			}
+			error = QStringLiteral( "\"%1\" has no classes yet - its points are not sorted into ground, buildings, trees... Classify it first "
+			                        "(\"classify ground vegetation and buildings\"), then ask again." ).arg( cloud->getName() );
+			return false;
+		}
 		return opFilterByValue( action, error );
 	}
 	if ( op == "ground_filter" )
@@ -14608,6 +14643,15 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 
 	QString baseName = saveAll ? QStringLiteral( "project" ) : entities.front()->getName();
+	// "kch_cbd_1.las" saved as E57 is "kch_cbd_1.e57", not "kch_cbd_1.las.e57"
+	for ( const QString& known : knownFileFormats() )
+	{
+		if ( baseName.endsWith( "." + known, Qt::CaseInsensitive ) )
+		{
+			baseName.chop( known.size() + 1 );
+			break;
+		}
+	}
 	baseName.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
 	if ( baseName.trimmed().isEmpty() )
 	{
@@ -15774,6 +15818,50 @@ static bool writeOutlinesShp( const QString& path, const std::vector<OutlineReco
 	    && writeBinary( base + ".dbf", dbf, error );
 }
 
+//! The scan's coordinate system as its LAS file carried it (a WKT record), else empty
+static QString scanCoordinateSystemWkt( const ccHObject* cloud )
+{
+	if ( !cloud ) return QString();
+	QString wkt = cloud->getMetaData( "LAS.projection" ).toString();
+	static const QString tag = QStringLiteral( "Coordinate System WKT: " );
+	if ( !wkt.startsWith( tag ) ) return QString();
+	wkt = wkt.mid( tag.size() ).trimmed();
+	return ( wkt.size() >= 20 && wkt.contains( '[' ) ) ? wkt : QString();
+}
+
+//! Esri File Geodatabase (.gdb, a folder): a layer of footprints with the measurements and one of the buildings in 3D
+//! (ccGdbWriter, through GDAL). 'layers' and 'notes' are for the report
+static bool writeOutlinesGdb( const QString& path, const std::vector<OutlineRecord>& records, const ccHObject* cloud, int epsg, bool footprints,
+                              QStringList& layers, QStringList& notes, QString& error )
+{
+	std::vector<GdbWriter::Building> buildings;
+	buildings.reserve( records.size() );
+	for ( const OutlineRecord& record : records )
+	{
+		GdbWriter::Building b;
+		b.id    = record.id;
+		b.block = record.block;
+		b.unit  = record.unit;
+		for ( const BuildingOutlines::Ring& ring : record.rings )
+		{
+			std::vector<std::pair<double, double>> r;
+			r.reserve( ring.size() );
+			for ( const BuildingOutlines::Point& p : ring ) r.emplace_back( p.x, p.y );
+			b.rings.push_back( std::move( r ) );
+		}
+		b.baseZ      = record.baseZ;
+		b.roofZ      = record.roofZ;
+		b.heightM    = ( record.roofZ - record.baseZ ) * record.metresPerZ;
+		b.area       = record.area;
+		b.perimeter  = record.perimeter;
+		b.storeys    = record.storeys;
+		b.floorsSeen = record.floorsSeen;
+		b.floorArea  = record.floorArea;
+		buildings.push_back( std::move( b ) );
+	}
+	return GdbWriter::Write( path, buildings, epsg, scanCoordinateSystemWkt( cloud ), footprints, layers, notes, error );
+}
+
 //! GeoJSON feature collection (projected coordinates, as in the cloud)
 static bool writeOutlinesGeoJson( const QString& path, const std::vector<OutlineRecord>& records, QString& error )
 {
@@ -16870,12 +16958,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			if ( format == "shapefile" )                  format = "shp";
 			if ( format == "json" )                       format = "geojson";
+			if ( format == "geodatabase" || format == "filegdb" || format == "fgdb" || format == "file_geodatabase" ) format = "gdb";
 			if ( format == "none" )                       continue;
 			if ( format == "both" )                       { formats << "dxf" << "shp"; continue; }
 			if ( format == "all" )                        { formats << "dxf" << "shp" << "geojson" << "csv"; continue; }
-			if ( format != "dxf" && format != "shp" && format != "geojson" && format != "csv" )
+			if ( format != "dxf" && format != "shp" && format != "geojson" && format != "csv" && format != "gdb" )
 			{
-				error = QStringLiteral( "Building outlines can be saved as dxf, shp, geojson or csv, not %1." ).arg( format );
+				error = QStringLiteral( "Building outlines can be saved as DXF, SHP, GDB (Esri File Geodatabase), GeoJSON or CSV, not %1." ).arg( format.toUpper() );
 				return false;
 			}
 			formats << format;
@@ -19931,6 +20020,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 
 	// ---- 9. saving ----
 	QStringList savedFiles;
+	QString     gdbProblem; // why the GDB was not written (no GDAL...), for the report
 	if ( !formats.isEmpty() )
 	{
 		const QString firstFormat = formats.front();
@@ -19938,10 +20028,20 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			if ( format == "dxf" )     return QStringLiteral( "AutoCAD DXF (*.dxf)" );
 			if ( format == "shp" )     return QStringLiteral( "ESRI Shapefile (*.shp)" );
+			if ( format == "gdb" )     return QStringLiteral( "Esri File Geodatabase (*.gdb)" );
 			if ( format == "geojson" ) return QStringLiteral( "GeoJSON (*.geojson)" );
 			return QStringLiteral( "CSV table (*.csv)" );
 		};
-		QString baseName = cloud->getName() + ( footprints ? "_footprints" : "_buildings" );
+		QString scanName = cloud->getName(); // "kch_cbd_1.las" -> kch_cbd_1_buildings.gdb, not kch_cbd_1.las_buildings.gdb
+		for ( const QString& known : knownFileFormats() )
+		{
+			if ( scanName.endsWith( "." + known, Qt::CaseInsensitive ) )
+			{
+				scanName.chop( known.size() + 1 );
+				break;
+			}
+		}
+		QString baseName = scanName + ( footprints ? "_footprints" : "_buildings" );
 		baseName.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
 
 		QSettings settings;
@@ -19968,8 +20068,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                                                       writeError );
 				else if ( format == "shp" )     ok = writeOutlinesShp( path, records, writeError );
 				else if ( format == "geojson" ) ok = writeOutlinesGeoJson( path, records, writeError );
+				else if ( format == "gdb" )
+				{
+					QStringList layers, notes;
+					ok = writeOutlinesGdb( path, records, cloud, action.value( "epsg" ).toInt( 0 ), footprints, layers, notes, writeError );
+					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - Esri File Geodatabase for ArcGIS Pro: layers %1; %2" )
+					                                                               .arg( layers.join( ", " ), notes.join( "; " ) );
+					else      gdbProblem = writeError;
+				}
 				else                            ok = writeOutlinesCsv( path, records, writeError );
-				if ( ok )
+				if ( ok && format != "gdb" )
 				{
 					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? QStringLiteral( " (+ .shx, .dbf)" ) : QString() );
 				}
@@ -20360,6 +20468,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			report << "  " + file;
 		}
 	}
+	if ( !gdbProblem.isEmpty() ) report << QStringLiteral( "Not saved as GDB: %1" ).arg( gdbProblem );
 	if ( !gridFile.isEmpty() )
 	{
 		report << QStringLiteral( "Grid of this run (for checking): %1" ).arg( gridFile );
@@ -20646,6 +20755,12 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 			const bool wantedColours = ( show == "rgb" || show == "colours" || show == "colors" );
 			const QString what = wantedColours ? QStringLiteral( "colours (RGB)" )
 			                                   : ( field.isEmpty() ? QStringLiteral( "scalar fields" ) : QStringLiteral( "%1 field" ).arg( field ) );
+			if ( !missing.isEmpty() && !wantedColours && field.compare( "Classification", Qt::CaseInsensitive ) == 0 )
+			{
+				error = QStringLiteral( "%1 has no classes yet - its points are not sorted into ground, buildings, trees... Classify it first "
+				                        "(\"classify ground vegetation and buildings\"), then ask to show the classification again." ).arg( missing.join( ", " ) );
+				return false;
+			}
 			error = missing.isEmpty() ? QStringLiteral( "Select a point cloud first." )
 			                          : QStringLiteral( "%1 has no %2%3." )
 			                                .arg( missing.join( ", " ), what,
@@ -23824,8 +23939,12 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 		{
 			QStringList names;
 			for ( unsigned i = 0; i < cloud->getNumberOfScalarFields(); ++i ) names << QString::fromStdString( cloud->getScalarFieldName( static_cast<int>( i ) ) );
-			error = QStringLiteral( "The cloud has no \"%1\" field%2." ).arg( field, names.isEmpty() ? QStringLiteral( " (it has no fields)" )
-			                                                                                           : QStringLiteral( "; it has: %1" ).arg( names.join( ", " ) ) );
+			if ( field.compare( "Classification", Qt::CaseInsensitive ) == 0 )
+				error = QStringLiteral( "\"%1\" has no classes yet - its points are not sorted into ground, buildings, trees... Classify it first "
+				                        "(\"classify ground vegetation and buildings\"), then ask for the classification map again." ).arg( cloud->getName() );
+			else
+				error = QStringLiteral( "The cloud has no \"%1\" field%2." ).arg( field, names.isEmpty() ? QStringLiteral( " (it has no fields)" )
+				                                                                                           : QStringLiteral( "; it has: %1" ).arg( names.join( ", " ) ) );
 			return false;
 		}
 		field = QString::fromStdString( cloud->getScalarFieldName( fieldIndex ) );
