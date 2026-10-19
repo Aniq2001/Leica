@@ -1797,6 +1797,13 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	                                             "footprints? (of |on |at |to )?the ground)\\b",
 	                                             QRegularExpression::CaseInsensitiveOption );
 	const bool atGround = groundLevel.match( prompt ).hasMatch();
+	// "do outline for me" (typed six times on 16 Oct), "outline it", "get the outlines": the outline of the buildings
+	static const QRegularExpression bareOutline( "^(?:(?:do|make|get|draw|create|give me|trace|show me|show|run)\\s+)?(?:the\\s+|an?\\s+|me\\s+(?:the\\s+|an?\\s+)?)?"
+	                                             "(?:outlines?|outlining)(?:\\s+(?:it|this|that|everything))?"
+	                                             "(?:\\s+(?:of|for|on)\\s+(?:it|this|that|everything|the\\s+(?:scan|cloud|site|area|las|file)))?\\s*[.!]*$",
+	                                             QRegularExpression::CaseInsensitiveOption );
+	if ( bareOutline.match( prompt.trimmed() ).hasMatch() )
+		return QJsonObject{ { "operation", "building_outlines" }, { "mode", "buildings" } };
 	// "show me the windows and doors", "facade outline": parts of a building, a building job by themselves; "count the
 	// floors of each building", "how many storeys does the building have": the outlines with their floors
 	static const QRegularExpression buildingParts( "\\bwindows?\\s+(?:and|&|n)\\s+doors?\\b|\\bdoors?\\s+(?:and|&|n)\\s+windows?\\b|\\bfa(?:c|\\x{e7})ades?\\b",
@@ -2347,6 +2354,15 @@ static QJsonObject localEverydayAction( const QString& prompt, bool hasClasses )
 			if ( what == "ground" )
 			{
 				action["operation"] = "ground_filter"; // no classes: CSF splits ground and the rest
+				return action;
+			}
+			if ( what.startsWith( "building" ) )
+			{
+				// no classes yet: the buildings are found by their shape first (runAction, "show the buildings")
+				action["operation"] = "filter_by_value";
+				action["field"]     = "Classification";
+				action["values"]    = QJsonArray{ 6 };
+				if ( !keepOnly ) action["mode"] = "remove";
 				return action;
 			}
 			return QJsonObject();
@@ -6498,6 +6514,113 @@ static void logPrompt( const QString& prompt, const QString& cloudName )
 	file.write( out );
 }
 
+//! The words requests are made of (5 letters and more: the routing test, the built-in examples, the prompts typed so far,
+//! everyday English and Malay) - what the typo fixer corrects towards. Rebuilt with docs/dev/tests/vocab.py.
+static const char* const kRequestWords =
+	"about above across after again against align aligned along also always analysis animate animation another "
+	"anything apart aras arcgis area areas around asingkan asked aspect atas auto autocad automatic automation "
+	"away back background bahagi bahagikan balconies bandingkan bangunan bare base based bawah before behind below "
+	"bersihkan berubah besarkan best better between bigger birds black blocks blue both bottom bridge bridges "
+	"bring broken brown browser buang buat building buildings built bump bushes calculate canopy cars cell cells "
+	"center centre change changed changes check choose city cityengine class classes classification classified "
+	"classify clean cleaning clear close cloth cloud clouds codes color colors colour coloured colours column "
+	"columns compare comparison contour contours convert coordinate copy corner corners could count create cross "
+	"current curve dalam data datum decimate deck default degrees delete denoise density detail detect detection "
+	"difference different digital distance divide does doors down downsample draw drawing each earth earthworks "
+	"edge edges elevation elevations else empty epsg every everything explain export extract extrude facade face "
+	"faces fast faster fences field fields file files fill filter find first flat flatten floating floor floorplan "
+	"floors flying folder footprint footprints forest frame from front full generate geodatabase geomatica geotiff "
+	"give gltf going gpstime gradient gray green grey grid ground half hand hapus have height heights hello help "
+	"here hide high higher hill hills hillshade hilly hole holes house houses hutan image include included "
+	"includes including index inside intensity interior interval into isipadu isolated jalan join kecilkan keep "
+	"keliling kepada keratan klasifikasi kolam kontur kurangkan laggy lake lama lantai large larger last layer "
+	"layers layout left leica lengkap less level levels lidar light lighter lightweight lihat like line lines list "
+	"load long look lower lukis make many mark median mesh meshes meter meters metre metres million mobile model "
+	"models more most move much name near need never next noise none normalized north number object objects offset "
+	"online only open optimise optimize orange orbit order origin ortho orthomosaic orthophoto other outliers "
+	"outline outlines outside over overlap padam page part parts pecahkan pelan penuh percent perspective "
+	"perubahan photo picture pintu pisahkan place plain plan plane plans please point points pokok pole poles "
+	"polygon polygons polyline polylines pond postterra potong profile project purple quick raster rasterise "
+	"rasterize rather really reclassify redo reduce reduced reference relief remove render rentas report restore "
+	"return returns right road roads roof roofs rotate roughness round rumah sahaja saja same save scalar scan "
+	"scans scene second seconds section sections segmented select selected semi semua separate setiap shade shaded "
+	"shape shapefile shapes should show side sides simpan simulation sisi site size slice slope small smaller "
+	"smooth smoother solid some south spacing speed split square statistical steep step steps stockpile storey "
+	"storeys straight strata stray street subsample surface system take tanah tasik tell terrain texture textured "
+	"than thank that them then there these thick thicker thin thinned this those three through tiff tile tiles "
+	"tingkap tingkat together tolong trace tree trees tress triangle triangles tukar tunjuk turn turntable "
+	"tutorial unclassified under undo until vegetation vehicles video view volume wall walls want warna water "
+	"website what when where which white whole wide wider width window windows with without work would yang yellow "
+	"your zoom ";
+
+//! Typing slips in a request ("change backgroudn to defaukt", "remvoe the trees"): a word of 5 letters or more that is not
+//! one of the request words, starts with the same letter as one and is one slip from it (a letter wrong, missing, added, or
+//! two swapped; two slips for 8 letters and more) - and from no other - is taken for it. Names with digits, dots or
+//! underscores (file and scan names) and quoted text are left as they are. 'fixed' lists "slip > word".
+static QString fixTypos( const QString& text, QStringList* fixed = nullptr )
+{
+	static const QStringList words = QString::fromLatin1( kRequestWords ).split( ' ', Qt::SkipEmptyParts );
+	static const QSet<QString> known( words.begin(), words.end() );
+	// optimal string alignment distance, stopping early past 'limit'
+	auto distance = []( const QString& a, const QString& b, int limit ) -> int
+	{
+		const int n = a.size(), m = b.size();
+		if ( std::abs( n - m ) > limit ) return limit + 1;
+		std::vector<int> prev2( m + 1 ), prev( m + 1 ), cur( m + 1 );
+		for ( int j = 0; j <= m; ++j ) prev[j] = j;
+		for ( int i = 1; i <= n; ++i )
+		{
+			cur[0] = i;
+			int best = cur[0];
+			for ( int j = 1; j <= m; ++j )
+			{
+				const int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+				cur[j] = std::min( { prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost } );
+				if ( i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] ) cur[j] = std::min( cur[j], prev2[j - 2] + 1 );
+				best = std::min( best, cur[j] );
+			}
+			if ( best > limit ) return limit + 1;
+			prev2.swap( prev );
+			prev.swap( cur );
+		}
+		return prev[m];
+	};
+	// the quoted parts are names: left alone
+	std::vector<std::pair<int, int>> quoted;
+	{
+		static const QRegularExpression quote( "\"[^\"]*\"|'[^']*'" );
+		QRegularExpressionMatchIterator q = quote.globalMatch( text );
+		while ( q.hasNext() ) { const QRegularExpressionMatch m = q.next(); quoted.emplace_back( m.capturedStart(), m.capturedEnd() ); }
+	}
+	static const QRegularExpression word( "(?<![\\w.\\-])([A-Za-z]{5,})(?![\\w.\\-])" );
+	QString out = text;
+	std::vector<QRegularExpressionMatch> matches;
+	QRegularExpressionMatchIterator it = word.globalMatch( text );
+	while ( it.hasNext() ) matches.push_back( it.next() );
+	for ( auto m = matches.rbegin(); m != matches.rend(); ++m )
+	{
+		const int at = m->capturedStart( 1 );
+		bool inQuotes = false;
+		for ( const auto& q : quoted ) inQuotes = inQuotes || ( at >= q.first && at < q.second );
+		if ( inQuotes ) continue;
+		const QString w = m->captured( 1 ).toLower();
+		if ( known.contains( w ) ) continue;
+		const int limit = w.size() >= 8 ? 2 : 1;
+		QString best;
+		int bestDistance = limit + 1, ties = 0;
+		for ( const QString& k : words )
+		{
+			if ( k.size() < 4 || k[0] != w[0] ) continue;
+			const int d = distance( w, k, limit );
+			if ( d < bestDistance ) { bestDistance = d; best = k; ties = 1; }
+			else if ( d == bestDistance ) ++ties;
+		}
+		if ( best.isEmpty() || bestDistance > limit || ties != 1 ) continue;
+		out.replace( at, m->capturedLength( 1 ), best );
+		if ( fixed ) fixed->prepend( QStringLiteral( "%1 > %2" ).arg( m->captured( 1 ), best ) );
+	}
+	return out;
+}
 // ---------------------------------------------------------------------------
 // The local phrase recognisers, in order: what a typed request is, without an AI call
 // ---------------------------------------------------------------------------
@@ -6505,7 +6628,8 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 {
 	// the polite words round a request are not part of it: "please remove the trees for me", "can you make a dtm?",
 	// "tolong buang pokok", "keep only the ground points please" (many matchers read the whole sentence)
-	static const QRegularExpression politeStart( "^\\s*(?:(?:please|pls|plz|kindly|tolong)\\s+|(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?)+",
+	static const QRegularExpression politeStart( "^\\s*(?:(?:please|pls|plz|kindly|tolong)\\s+|(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|"
+	                                             "(?:now|ok|okay|alright|then|so|and(?:\\s+then)?|also)\\s*,?\\s+)+", // ("now top view", "ok then ..."; not "right": the right view)
 	                                             QRegularExpression::CaseInsensitiveOption );
 	// (whole words: "buang pokok" keeps its "ok")
 	static const QRegularExpression politeEnd( "(?:(?:^|[\\s,.!]+)(?:please|pls|plz|thanks|thank you|thx|for me|ya|ok|okay)\\b)+\\s*[.!?]*\\s*$",
@@ -6517,6 +6641,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	if ( askedPolitely ) request.remove( QRegularExpression( "\\s*\\?+\\s*$" ) ); // "can you ...?" asks for the job
 	request = request.trimmed();
 	if ( request.isEmpty() ) request = typed;
+	request = fixTypos( request ); // "change backgroudn to defaukt"
 	// asking to be told something, not for a job: "tell me what a dtm is", "explain csf", "what is the difference between
 	// dsm and dtm" - Gemini answers (but "how many floors does each building have" is the outline job's floors)
 	static const QRegularExpression asksToBeTold(
@@ -6707,8 +6832,29 @@ void ccAniqAIDlg::onAsk()
 			return;
 		}
 	}
+	// a follow-up that only adds to the request before it - "include windows, doors and pole" after "do outline for me",
+	// "with the floors", "without the columns", "and save it as dxf": the two together, when they make the same job again
+	QString recognisedAs = prompt;
+	if ( local.isEmpty() && !m_lastLocalRequest.isEmpty() )
+	{
+		static const QRegularExpression addOn( "^\\s*(?:(?:and|but|also|plus|now|ok|okay|then|please)\\s*,?\\s+)*(?:include|includes|including|with|without|"
+		                                       "add|also|plus|and|but|except|same\\s+but|this\\s+time|instead|as\\s+well)\\b",
+		                                       QRegularExpression::CaseInsensitiveOption );
+		if ( addOn.match( prompt ).hasMatch() )
+		{
+			const QString both = m_lastLocalRequest + QStringLiteral( ", " ) + prompt;
+			const QJsonObject combined = recognise( both );
+			if ( !combined.isEmpty() && combined.value( "operation" ).toString() == m_lastLocalOperation )
+			{
+				local        = combined;
+				recognisedAs = both;
+			}
+		}
+	}
 	if ( !local.isEmpty() )
 	{
+		m_lastLocalRequest   = recognisedAs;
+		m_lastLocalOperation = local.value( "operation" ).toString();
 		proposeLocally( local, prompt );
 		return;
 	}
@@ -8581,6 +8727,10 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 				                   .arg( cloud->getName() ) + m_lastReport;
 				return true;
 			}
+			// buildings, vegetation, other: sorted by the shape of the scan first, as "classify" does ("show the buildings")
+			bool sortable = !values.isEmpty();
+			for ( const QJsonValue& v : values ) sortable = sortable && v.toInt( -1 ) >= 1 && v.toInt( -1 ) <= 6;
+			if ( sortable ) return opFilterByShapeClasses( cloud, action, error );
 			error = QStringLiteral( "\"%1\" has no classes yet - its points are not sorted into ground, buildings, trees... Classify it first "
 			                        "(\"classify ground vegetation and buildings\"), then ask again." ).arg( cloud->getName() );
 			return false;
@@ -24090,6 +24240,112 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 		                : QStringLiteral( "\"%1\" is shown; the rest is in the hidden \"%2\". The original is hidden." )
 		                      .arg( treeCloud->getName(), restName ) );
 	}
+	showReport( report.join( "\n" ) );
+	return true;
+}
+
+//! "Show the buildings", "keep only the buildings", "remove the buildings" on a scan with no classes yet: its points are
+//! sorted by their shape first (the classification of classify, kept in memory, nothing written to the scan), then the
+//! classes asked for become a cloud of their own (shown) and the rest another (hidden). The scan itself is hidden.
+bool ccAniqAIDlg::opFilterByShapeClasses( ccPointCloud* cloud, const QJsonObject& action, QString& error )
+{
+	if ( !cloud || cloud->size() < 100 )
+	{
+		error = "Select the point cloud first.";
+		return false;
+	}
+	QElapsedTimer timer;
+	timer.start();
+	QSet<int> wanted;
+	for ( const QJsonValue& v : action.value( "values" ).toArray() ) wanted.insert( v.toInt( -1 ) );
+	const bool keep = action.value( "mode" ).toString( "keep" ).toLower() != "remove";
+	// the classes in words: "the buildings", "the vegetation", "the ground and the buildings"
+	QStringList names;
+	if ( wanted.contains( 3 ) && wanted.contains( 4 ) && wanted.contains( 5 ) ) names << QStringLiteral( "vegetation" );
+	for ( int c : { 1, 2, 3, 4, 5, 6 } )
+	{
+		if ( !wanted.contains( c ) || ( c >= 3 && c <= 5 && names.contains( QStringLiteral( "vegetation" ) ) ) ) continue;
+		names << ( c == 6 ? QStringLiteral( "buildings" ) : c == 2 ? QStringLiteral( "ground" ) : c == 1 ? QStringLiteral( "other points" ) : className( c ).toLower() );
+	}
+	const QString what = names.join( QStringLiteral( " and " ) );
+
+	StepProgress progress( this, QStringLiteral( "Sorting the points" ) );
+	QJsonObject settings;
+	settings["others"] = "unclassified";
+	std::vector<unsigned char> classes;
+	ClassifyRun run;
+	if ( !classifyCloud( cloud, settings, m_app, progress, classes, run, error ) )
+	{
+		progress.close();
+		return false;
+	}
+	progress.step( QStringLiteral( "Making the clouds..." ) );
+	const unsigned count = cloud->size();
+	size_t picked = 0;
+	for ( unsigned i = 0; i < count; ++i ) picked += wanted.contains( classes[i] ) ? 1 : 0;
+	if ( picked == 0 )
+	{
+		progress.close();
+		error = QStringLiteral( "No %1 were found in \"%2\" (its points sorted by their shape: %3)." ).arg( what, cloud->getName(), run.groundSource );
+		return false;
+	}
+	CCCoreLib::ReferenceCloud shown( cloud ), others( cloud );
+	const size_t shownCount = keep ? picked : count - picked;
+	if ( !shown.reserve( static_cast<unsigned>( std::max<size_t>( 1, shownCount ) ) ) || !others.reserve( static_cast<unsigned>( std::max<size_t>( 1, count - shownCount ) ) ) )
+	{
+		progress.close();
+		error = "Not enough memory.";
+		return false;
+	}
+	for ( unsigned i = 0; i < count; ++i )
+	{
+		if ( wanted.contains( classes[i] ) == keep ) shown.addPointIndex( i );
+		else                                         others.addPointIndex( i );
+	}
+	std::vector<unsigned char>().swap( classes );
+	ccPointCloud* shownCloud = shown.size() ? cloneShown( cloud, &shown ) : nullptr;
+	ccPointCloud* restCloud  = others.size() ? cloneShown( cloud, &others ) : nullptr;
+	progress.close();
+	if ( !shownCloud )
+	{
+		delete restCloud;
+		error = keep ? "Not enough memory to make the result." : QStringLiteral( "Everything in \"%1\" is %2 - nothing would be left." ).arg( cloud->getName(), what );
+		return false;
+	}
+	const QString name = cloud->getName();
+	shownCloud->setName( keep ? QStringLiteral( "%1 - %2" ).arg( name, what ) : QStringLiteral( "%1 without %2" ).arg( name, what ) );
+	shownCloud->copyGlobalShiftAndScale( *cloud );
+	shownCloud->showColors( cloud->colorsShown() );
+	shownCloud->setEnabled( true );
+	ccHObject* group = new ccHObject( QStringLiteral( "%1 - %2 %3" ).arg( name, what, keep ? QStringLiteral( "shown" ) : QStringLiteral( "taken out" ) ) );
+	group->addChild( shownCloud );
+	if ( restCloud )
+	{
+		restCloud->setName( keep ? QStringLiteral( "%1 without %2" ).arg( name, what ) : QStringLiteral( "%1 - %2" ).arg( name, what ) );
+		restCloud->copyGlobalShiftAndScale( *cloud );
+		restCloud->showColors( cloud->colorsShown() );
+		restCloud->setEnabled( false );
+		group->addChild( restCloud );
+	}
+	cloud->setEnabled( false );
+	if ( m_app ) m_app->addToDB( group );
+	else         delete group;
+
+	const QLocale english( QLocale::English );
+	QStringList report;
+	report << QStringLiteral( "%1 %2 in \"%3\" (%4 s)" ).arg( keep ? QStringLiteral( "Only the" ) : QStringLiteral( "Everything but the" ), what, name )
+	              .arg( timer.elapsed() / 1000.0, 0, 'f', 1 );
+	report << QStringLiteral( "  \"%1\" has no classes yet, so its points were sorted by their shape first (as \"classify\" does; nothing is "
+	                          "written to the scan)" ).arg( name );
+	report << QStringLiteral( "  The %1: %2 points (%3%)%4" ).arg( what, english.toString( static_cast<qulonglong>( picked ) ) )
+	              .arg( 100.0 * picked / count, 0, 'f', 1 )
+	              .arg( wanted.contains( 6 ) && run.buildings ? QStringLiteral( ", %1 buildings, about %2 m² of roof" ).arg( run.buildings )
+	                                                                   .arg( english.toString( static_cast<qlonglong>( std::llround( run.buildingArea ) ) ) )
+	                                                     : QString() );
+	report << QStringLiteral( "  Ground from: %1" ).arg( run.groundSource );
+	report << QString();
+	report << QStringLiteral( "\"%1\" is shown; the rest is in the hidden \"%2\" and the scan is hidden (nothing is deleted - Undo puts it back)." )
+	              .arg( shownCloud->getName(), restCloud ? restCloud->getName() : QStringLiteral( "-" ) );
 	showReport( report.join( "\n" ) );
 	return true;
 }

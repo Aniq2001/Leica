@@ -183,6 +183,8 @@ protected:
 	bool opTerrain( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! Takes the trees (and other vegetation) out of a cloud, or keeps only them
 	bool opFilterTrees( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! Keep or remove classes (buildings, vegetation...) of a scan with no classes yet: sorted by their shape first
+	bool opFilterByShapeClasses( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! Grids the cloud (highest / lowest / mean per cell) into a raster cloud, a surface, an ASC or a PNG
 	bool opRasterize( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! A solid, coloured 3D model (mesh) of the scan: screened Poisson, trimmed back to the scan
@@ -273,6 +275,8 @@ protected:
 	bool                   m_nudged = false;    //!< this request was already sent back once for its operation (no loops)
 	QString                m_nudgedFor;         //!< the request that was sent back
 	QString                m_answeredInWords;  //!< the last request Gemini answered in words, not with an action: "do it for me" looks at it again
+	QString                m_lastLocalRequest;   //!< the last request recognised here (a follow-up "include the windows" is added to it)
+	QString                m_lastLocalOperation; //!< ... and the job it made
 
 	// set by a batch while its steps run: where operations that write files put them (no dialogs),
 	// the files they wrote, and (tiles) the part of the cloud a raster covers, in real coordinates
