@@ -187,6 +187,7 @@ protected:
 	bool opRasterize( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! A solid, coloured 3D model (mesh) of the scan: screened Poisson, trimmed back to the scan
 	bool opMakeModel( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	bool opOptimizeModel( const QJsonObject& action, QString& error );
 	//! Floor plans of an indoor scan: the floors found by height, the walls of each from a cut at
 	//! 1.2 m, doors and windows in them, as lines (and a DXF)
 	bool opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, QString& error );

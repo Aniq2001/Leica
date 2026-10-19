@@ -132,7 +132,24 @@ namespace ModelTools
 	//! triangle turns over, the surface stays a clean sheet and its border does not move. Only
 	//! edges up to maxEdge long (0 = any) and whose ends differ in colour by at most maxColour
 	//! per channel (0 = colour not looked at) are collapsed. Returns how many triangles went.
-	size_t Simplify( Mesh& mesh, double maxError, double maxEdge = 0.0, double maxColour = 0.0 );
+	//! targetTriangles (0 = none): stop as soon as no more than that many triangles are left - the lightest model of
+	//! that many triangles the error allows (a model for the web or ArcGIS: maxError large, colours in a texture).
+	size_t Simplify( Mesh& mesh, double maxError, double maxEdge = 0.0, double maxColour = 0.0, size_t targetTriangles = 0 );
+
+	//! A picture of the model's colours and where each triangle's corners sit on it
+	struct Texture
+	{
+		int width = 0, height = 0;
+		std::vector<unsigned char> rgb; //!< width x height x 3, the first row at the top
+		std::vector<float>         uv;  //!< 6 per triangle: u, v of its three corners (0..1, v from the bottom)
+	};
+	//! Paints the model's colours from the scan (xyz, rgb, n points) into a texture of at most maxSize x maxSize: every
+	//! triangle gets its own little patch (two triangles share a square, split along its diagonal), and every texel there
+	//! the colour of the scan where it lands on the triangle - the scan points within 'radius', the nearest counting most
+	//! (twice as far when none is that close, else the model's own colour). A light model keeps the scan's colour detail
+	//! that vertex colours lose with its large triangles. False when there is nothing to paint (no colours).
+	bool BakeTexture( const Mesh& mesh, const float* xyz, const unsigned char* rgb, size_t n, double radius, int maxSize, Texture& texture,
+	                  unsigned threads );
 
 	//! Colours each vertex from the scan points (full resolution) within 'radius' of it, the
 	//! nearest counting most. Vertices with no point that close keep their colour.

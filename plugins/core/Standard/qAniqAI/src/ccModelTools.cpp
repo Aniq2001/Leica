@@ -975,7 +975,170 @@ namespace ModelTools
 		} );
 	}
 
-	size_t Simplify( Mesh& mesh, double maxError, double maxEdge, double maxColour )
+	bool BakeTexture( const Mesh& mesh, const float* xyz, const unsigned char* rgb, size_t n, double radius, int maxSize, Texture& texture,
+	                  unsigned threads )
+	{
+		texture = Texture();
+		const size_t nt = mesh.triangleCount();
+		if ( nt == 0 || !rgb || n == 0 || radius <= 0.0 || maxSize < 64 ) return false;
+
+		// ---- the layout: two triangles of about the same size to a square, each square as many texels across as its
+		// triangles' size asks for (the same texels per square metre everywhere, so a big flat road or roof is as sharp as
+		// a small detail - one size for all smeared the big ones into streaks), squares of 4, 8, 16... 256 texels packed
+		// in rows (largest first), the density as high as the picture allows ----
+		std::vector<double> area( nt );
+		for ( size_t t = 0; t < nt; ++t )
+		{
+			const float* A = &mesh.xyz[3 * mesh.triangles[3 * t]];
+			const float* B = &mesh.xyz[3 * mesh.triangles[3 * t + 1]];
+			const float* C = &mesh.xyz[3 * mesh.triangles[3 * t + 2]];
+			const double u[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] }, v[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
+			const double cx = u[1] * v[2] - u[2] * v[1], cy = u[2] * v[0] - u[0] * v[2], cz = u[0] * v[1] - u[1] * v[0];
+			area[t] = 0.5 * std::sqrt( cx * cx + cy * cy + cz * cz );
+		}
+		std::vector<unsigned> byArea( nt );
+		for ( size_t t = 0; t < nt; ++t ) byArea[t] = static_cast<unsigned>( t );
+		std::sort( byArea.begin(), byArea.end(), [&]( unsigned a, unsigned b ) { return area[a] > area[b]; } );
+		const size_t squares = ( nt + 1 ) / 2; // square q holds byArea[2q] (the upper half) and byArea[2q + 1]
+		auto sideFor = [&]( size_t q, double density ) -> int
+		{
+			// a triangle covers about half its square: side^2 / 2 texels for area x density texels, plus a texel of border
+			const double want = std::sqrt( 2.0 * area[byArea[2 * q]] * density ) + 3.0;
+			int s = 4;
+			while ( s < want && s < 256 ) s *= 2;
+			return s;
+		};
+		const int width = maxSize;
+		auto heightFor = [&]( double density ) -> long long
+		{
+			long long y = 0;
+			int x = 0, shelf = 0;
+			for ( size_t q = 0; q < squares; ++q )
+			{
+				const int s = std::min( sideFor( q, density ), width );
+				if ( x + s > width ) { y += shelf; x = 0; shelf = 0; }
+				if ( shelf == 0 ) shelf = s;
+				x += s;
+			}
+			return y + shelf;
+		};
+		double totalArea = 0.0;
+		for ( double a : area ) totalArea += a;
+		// texels per unit of area: from "everything at 4 texels" up, the largest that fits (halving the search)
+		double lo = 0.0, hi = std::max( 1e-9, 4.0 * static_cast<double>( width ) * maxSize / std::max( 1e-12, totalArea ) );
+		for ( int i = 0; i < 40; ++i )
+		{
+			const double mid = 0.5 * ( lo + hi );
+			if ( heightFor( mid ) <= maxSize ) lo = mid; else hi = mid;
+		}
+		const double density = lo;
+		std::vector<int> squareX( squares ), squareY( squares ), squareSide( squares );
+		{
+			int x = 0, y = 0, shelf = 0;
+			for ( size_t q = 0; q < squares; ++q )
+			{
+				const int s = std::min( sideFor( q, density ), width );
+				if ( x + s > width ) { y += shelf; x = 0; shelf = 0; }
+				if ( shelf == 0 ) shelf = s;
+				squareX[q] = x; squareY[q] = y; squareSide[q] = s;
+				x += s;
+			}
+			texture.width  = width;
+			texture.height = std::max( 4, ( ( y + shelf ) + 3 ) / 4 * 4 );
+		}
+		if ( texture.height > maxSize ) return false; // (too many triangles for the picture even at 4 texels each)
+		std::vector<unsigned> slotOf( nt ); // the square of each triangle, times 2, + 1 for the lower half
+		for ( size_t i = 0; i < nt; ++i ) slotOf[byArea[i]] = static_cast<unsigned>( i );
+		texture.rgb.assign( static_cast<size_t>( texture.width ) * texture.height * 3, 128 );
+		texture.uv.assign( nt * 6, 0.0f );
+		const bool   modelColours = mesh.rgb.size() == mesh.xyz.size();
+		const PointGrid grid( xyz, n, radius );
+		const double sigma2 = 0.25 * radius * radius;
+		const double W = texture.width, H = texture.height;
+
+		parallelFor( nt, threads, [&]( size_t begin, size_t end )
+		{
+			for ( size_t t = begin; t < end; ++t )
+			{
+				// the square and which half of it (texel space: x to the right, y down, a texel's centre at +0.5)
+				const size_t sq    = slotOf[t] / 2;
+				const bool   upper = ( slotOf[t] % 2 ) == 0;
+				const int    s     = squareSide[sq];
+				const double X0 = squareX[sq], Y0 = squareY[sq];
+				// the corners: the upper-left half takes the top-left corner, the lower-right half the bottom-right one,
+				// a texel in from the square's sides and away from the diagonal
+				double P[3][2];
+				if ( upper )
+				{
+					P[0][0] = X0 + 1.0;     P[0][1] = Y0 + 1.0;
+					P[1][0] = X0 + s - 2.0; P[1][1] = Y0 + 1.0;
+					P[2][0] = X0 + 1.0;     P[2][1] = Y0 + s - 2.0;
+				}
+				else
+				{
+					P[0][0] = X0 + s - 1.0; P[0][1] = Y0 + s - 1.0;
+					P[1][0] = X0 + 2.0;     P[1][1] = Y0 + s - 1.0;
+					P[2][0] = X0 + s - 1.0; P[2][1] = Y0 + 2.0;
+				}
+				for ( int k = 0; k < 3; ++k )
+				{
+					texture.uv[6 * t + 2 * k]     = static_cast<float>( P[k][0] / W );
+					texture.uv[6 * t + 2 * k + 1] = static_cast<float>( 1.0 - P[k][1] / H );
+				}
+				const unsigned* T = &mesh.triangles[3 * t];
+				const float* V[3] = { &mesh.xyz[3 * T[0]], &mesh.xyz[3 * T[1]], &mesh.xyz[3 * T[2]] };
+				const double det = ( P[1][1] - P[2][1] ) * ( P[0][0] - P[2][0] ) + ( P[2][0] - P[1][0] ) * ( P[0][1] - P[2][1] );
+				if ( std::fabs( det ) < 1e-12 ) continue;
+				// the square's texels on this half's side of the diagonal (every texel of the square is one half's, so the
+				// border around the triangle - read by smooth sampling and by the smaller pictures of a far view - has
+				// the colour of the triangle's nearest edge too)
+				const int ix0 = static_cast<int>( X0 ), iy0 = static_cast<int>( Y0 );
+				for ( int y = iy0; y < iy0 + s; ++y )
+				{
+					for ( int x = ix0; x < ix0 + s; ++x )
+					{
+						const bool mine = ( ( x - ix0 ) + ( y - iy0 ) < s - 1 ) == upper;
+						if ( !mine ) continue;
+						const double cx = x + 0.5, cy = y + 0.5;
+						double b0 = ( ( P[1][1] - P[2][1] ) * ( cx - P[2][0] ) + ( P[2][0] - P[1][0] ) * ( cy - P[2][1] ) ) / det;
+						double b1 = ( ( P[2][1] - P[0][1] ) * ( cx - P[2][0] ) + ( P[0][0] - P[2][0] ) * ( cy - P[2][1] ) ) / det;
+						double b2 = 1.0 - b0 - b1;
+						// outside the triangle: its nearest point (the weights clipped)
+						b0 = std::max( 0.0, b0 ); b1 = std::max( 0.0, b1 ); b2 = std::max( 0.0, b2 );
+						const double sum = b0 + b1 + b2;
+						b0 /= sum; b1 /= sum; b2 /= sum;
+						const double px = b0 * V[0][0] + b1 * V[1][0] + b2 * V[2][0];
+						const double py = b0 * V[0][1] + b1 * V[1][1] + b2 * V[2][1];
+						const double pz = b0 * V[0][2] + b1 * V[1][2] + b2 * V[2][2];
+						double w = 0.0, c[3] = { 0, 0, 0 };
+						for ( double reach : { radius, 2.0 * radius } )
+						{
+							grid.forEachWithin( px, py, pz, reach, [&]( uint32_t j, double d2 )
+							{
+								const double wj = std::exp( -d2 / sigma2 );
+								for ( int d = 0; d < 3; ++d ) c[d] += wj * rgb[3 * j + d];
+								w += wj;
+							} );
+							if ( w > 1e-12 ) break;
+						}
+						unsigned char* out = &texture.rgb[( static_cast<size_t>( y ) * texture.width + x ) * 3];
+						if ( w > 1e-12 )
+						{
+							for ( int d = 0; d < 3; ++d ) out[d] = static_cast<unsigned char>( std::min( 255.0, c[d] / w + 0.5 ) );
+						}
+						else if ( modelColours )
+						{
+							for ( int d = 0; d < 3; ++d )
+								out[d] = static_cast<unsigned char>( std::min( 255.0, b0 * mesh.rgb[3 * T[0] + d] + b1 * mesh.rgb[3 * T[1] + d] + b2 * mesh.rgb[3 * T[2] + d] + 0.5 ) );
+						}
+					}
+				}
+			}
+		} );
+		return true;
+	}
+
+	size_t Simplify( Mesh& mesh, double maxError, double maxEdge, double maxColour, size_t targetTriangles )
 	{
 		const size_t nv = mesh.vertexCount(), nt = mesh.triangleCount();
 		if ( nv < 4 || nt < 2 || maxError <= 0.0 )
@@ -1177,6 +1340,7 @@ namespace ModelTools
 		size_t removed = 0;
 		while ( !heap.empty() )
 		{
+			if ( targetTriangles > 0 && nt - removed <= targetTriangles ) break; // light enough
 			const Candidate c = heap.top();
 			heap.pop();
 			if ( vertGone[c.a] || vertGone[c.b] || version[c.a] != c.va || version[c.b] != c.vb ) continue;

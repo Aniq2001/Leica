@@ -811,6 +811,8 @@ all the outlines of the building => {"operation": "building_outlines", "mode": "
 full building outline save as dxf => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true, "save_as": "dxf"}
 outline penuh bangunan => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 building outlines and save as gdb => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb"}
+make a light 3d model for the web and save as glb => {"operation": "make_model", "detail": "low", "web": true, "save_as": "glb"}
+3d model for arcgis pro with 200000 triangles => {"operation": "make_model", "detail": "low", "web": true, "triangles": 200000, "save_as": "glb"}
 save the buildings as a file geodatabase for arcgis, epsg 3375 => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb", "epsg": 3375}
 filter all the trees => {"operation": "filter_trees", "mode": "remove"}
 remove all the trees => {"operation": "filter_trees", "mode": "remove"}
@@ -2567,6 +2569,36 @@ static QJsonObject localTreesAction( const QString& prompt )
 }
 
 //! Recognises "make a 3D model of this", "mesh the scan", "turn the las into a model", "high detail model"
+//! "150000 triangles", "150k triangles", "1.5 million faces": the count (0 when none, or under 1000)
+static double triangleCountIn( const QString& prompt )
+{
+	const QRegularExpressionMatch m = QRegularExpression( "\\b(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|thousand|million|m)?\\s*(?:triangles?|faces|polygons|tris)\\b",
+	                                                      QRegularExpression::CaseInsensitiveOption ).match( prompt );
+	if ( !m.hasMatch() ) return 0.0;
+	double n = QString( m.captured( 1 ) ).remove( ',' ).toDouble();
+	const QString unit = m.captured( 2 ).toLower();
+	if ( unit == "k" || unit == "thousand" ) n *= 1000.0;
+	else if ( !unit.isEmpty() )              n *= 1.0e6;
+	return n >= 1000.0 ? n : 0.0;
+}
+
+//! Recognises "make the model lighter", "optimise the mesh for arcgis", "reduce the model to 100000 triangles", "decimate the
+//! mesh": the selected 3D model made light (not a new model: "make a light 3d model" is localModelAction's)
+static QJsonObject localOptimizeModelAction( const QString& prompt )
+{
+	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	if ( looksLikeQuestion( prompt ) ) return QJsonObject();
+	const bool modelWord = rx( "\\b(3d model|model|mesh|triangles?|polygons|faces|tris)\\b" );
+	const bool lighten   = rx( "\\b(optimi[sz]e[ds]?|optimi[sz]ation|simplif(?:y|ied)|decimate[ds]?|lighter|lighten|light ?weight|reduce[ds]?|fewer|less|low ?poly|lag|laggy)\\b" );
+	const bool newModel  = rx( "\\b(make|create|build|generate|buat)\\s+(?:me\\s+)?(?:a|an)\\b|\\bfrom the (?:scan|cloud|points?)\\b" );
+	if ( !modelWord || !lighten || newModel ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "optimize_model";
+	const double tris = triangleCountIn( prompt );
+	if ( tris > 0.0 ) action["triangles"] = tris;
+	return action;
+}
+
 static QJsonObject localModelAction( const QString& prompt )
 {
 	static const QRegularExpression model( "\\b(3d model|model|mesh|meshes|surface|solid)\\b", QRegularExpression::CaseInsensitiveOption );
@@ -2588,9 +2620,21 @@ static QJsonObject localModelAction( const QString& prompt )
 	                    : wants( "\\b(low|fast|quick|draft|light|lighter)\\b" )                                              ? "low"
 	                                                                                                                         : "medium";
 	if ( wants( "\\b(smooth|smoother|clean|cleaner|less rough|less bumpy|not bumpy|no ripples?)\\b" ) ) action["smooth"] = true;
-	static const QRegularExpression saveAs( "\\b(obj|ply|fbx|stl|off|dxf|vtk)\\b", QRegularExpression::CaseInsensitiveOption );
+	// a light model for the web, ArcGIS Pro, CityEngine, a city builder (heavy ones lag when zooming): a triangle budget
+	// and its colours in a texture - from the low detail build unless more detail is asked for
+	const double tris = triangleCountIn( prompt );
+	if ( tris > 0.0 ) action["triangles"] = tris;
+	if ( tris > 0.0 || wants( "\\b(web|website|online|browser|arcgis|arc gis|cityengine|city ?engine|city ?builder|sketchfab|unity|unreal|game|mobile|"
+	                          "light(?:er|weight)?|optimi[sz]e[ds]?|optimi[sz]ation|lag|laggy|lagging|fewer triangles|less triangles|low ?poly)\\b" ) )
+	{
+		action["web"] = true;
+		if ( action.value( "detail" ).toString() == "medium" ) action["detail"] = "low";
+	}
+	// (glb / gltf: the 3D model for the web and for city builders that make an ArcGIS multipatch of it - it was left out,
+	// so "make a 3d model and save as glb" made the model and saved nothing)
+	static const QRegularExpression saveAs( "\\b(obj|ply|fbx|stl|off|dxf|vtk|glb|gltf)\\b", QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch m = saveAs.match( prompt );
-	if ( m.hasMatch() ) action["save_as"] = m.captured( 1 ).toLower();
+	if ( m.hasMatch() ) action["save_as"] = m.captured( 1 ).toLower() == "gltf" ? QStringLiteral( "glb" ) : m.captured( 1 ).toLower();
 	return action;
 }
 
@@ -6458,7 +6502,9 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	if ( local.isEmpty() ) local = localFootprint3dAction( request ); // "3d buildings", "make the polygons 3d"
 	if ( local.isEmpty() ) local = localFootprintPolygonsAction( request ); // "polygon", "save the footprint as a shapefile"
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localOutlineAction( request, noKey );
-	// "make a 3D model and save it as OBJ" is a model job (saved at the end), not a save
+	// "make the model lighter": the selected model made light; "make a 3D model and save it as OBJ" is a model job (saved at
+	// the end), not a save
+	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localOptimizeModelAction( request );
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
 	// "auto classify and save as laz", "export the dtm as asc", "remove the trees and save as laz": a job whose
 	// result is saved, not a save of what is selected (an .asc DTM is a grid, not a list of points) - the job
@@ -7089,9 +7135,18 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	}
 	if ( op == "make_model" || op == "mesh" || op == "model" || op == "surface" )
 	{
-		return QStringLiteral( "About to make a 3D model (a coloured surface) of the selected scan, %1 detail%2." )
+		const bool web = action.value( "web" ).toBool( false ) || action.contains( "triangles" );
+		return QStringLiteral( "About to make a 3D model (a coloured surface) of the selected scan, %1 detail%2%3." )
 		           .arg( action.value( "detail" ).toString( "medium" ) )
-		           .arg( action.value( "smooth" ).toBool( false ) ? QStringLiteral( ", smoothed" ) : QString() );
+		           .arg( action.value( "smooth" ).toBool( false ) ? QStringLiteral( ", smoothed" ) : QString() )
+		           .arg( web ? QStringLiteral( ", light for the web and ArcGIS (%1 triangles, its colours in a texture)" )
+		                           .arg( QLocale( QLocale::English ).toString( action.value( "triangles" ).toDouble( 150000.0 ), 'f', 0 ) )
+		                     : QString() );
+	}
+	if ( op == "optimize_model" || op == "optimise_model" || op == "simplify_mesh" || op == "decimate" )
+	{
+		return QStringLiteral( "About to make the selected 3D model light for the web and ArcGIS: %1 triangles, its colours in a texture." )
+		    .arg( QLocale( QLocale::English ).toString( action.value( "triangles" ).toDouble( 150000.0 ), 'f', 0 ) );
 	}
 	if ( op == "sample_points" )
 	{
@@ -8364,6 +8419,15 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		ccPointCloud* cloud = firstSelectedCloud();
 		if ( !cloud ) { error = "Select the point cloud (or its file) to make a model of first."; return false; }
 		return opMakeModel( cloud, action, error );
+	}
+	if ( op == "optimize_model" || op == "optimise_model" || op == "simplify_mesh" || op == "decimate" )
+	{
+		return opOptimizeModel( action, error );
+	}
+	// "make it lighter", "subsample" with a 3D model selected (no cloud): the model made light, not points thinned
+	if ( op == "subsample" && !firstSelectedCloud() && firstSelected() && firstSelected()->isKindOf( CC_TYPES::MESH ) && !action.contains( "spacing" ) )
+	{
+		return opOptimizeModel( action, error );
 	}
 	if ( op == "subsample" )
 	{
@@ -14292,7 +14356,9 @@ static bool writeGlb( const ccHObject::Container& roots, const QString& path, si
 					const ccMaterial::CShared& mat = set->at( static_cast<size_t>( mt.first ) );
 					const ccColor::Rgbaf& d = mat->getDiffuseFront();
 					r = d.r; g = d.g; b = d.b;
-					const QImage image = mat->getTexture();
+					// CloudCompare keeps a texture upside down (for its 3D view: the OBJ reader and setTexture flip it), and the
+					// corners' v runs from the bottom: back the right way up, with v from the top, for glTF
+					const QImage image = mat->getTexture().mirrored();
 					if ( !image.isNull() )
 					{
 						const QString key = mat->getTextureFilename().isEmpty() ? mat->getName() : mat->getTextureFilename();
@@ -14432,6 +14498,18 @@ static bool writeGlb( const ccHObject::Container& roots, const QString& path, si
 	note = QStringLiteral( "  GLB (binary glTF 2.0): %1. Y up, in metres, centred on %2, %3, %4 (the offset is in the file as asset.extras.offset_xyz) - "
 	                       "it opens in Blender, Windows 3D Viewer, three.js / web viewers, Sketchfab, Unity and Unreal." )
 	           .arg( parts.join( ", " ) ).arg( w.offset.x, 0, 'f', 0 ).arg( w.offset.y, 0, 'f', 0 ).arg( w.offset.z, 0, 'f', 0 );
+	if ( meshList.empty() && !cloudList.empty() )
+	{
+		// a city builder or CityEngine export says "no mesh geometry" for a GLB of points
+		note += QStringLiteral( "\n  It holds points, not a surface: ArcGIS Pro, CityEngine and city builders need a 3D model (a mesh) - "
+		                        "ask \"make a light 3d model for the web and save as glb\"." );
+	}
+	else if ( w.trianglesWritten > 400000 )
+	{
+		note += QStringLiteral( "\n  %1 triangles is heavy for ArcGIS Pro and websites (slow when zooming): ask \"make the model lighter\" "
+		                        "for about 150,000 triangles with its colours painted on, then save that one." )
+		            .arg( english.toString( static_cast<qulonglong>( w.trianglesWritten ) ) );
+	}
 	return true;
 }
 
@@ -20104,8 +20182,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					if ( writeOutlinesShp( columnsPath, columnRecords, columnsError ) ) savedFiles << QDir::toNativeSeparators( columnsPath ) + QStringLiteral( " (+ .shx, .dbf: the columns)" );
 					else m_app->dispToConsole( columnsError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
 				}
-				else
+				else if ( !ok && !writeError.isEmpty() )
 				{
+					// (only a save that failed: an empty error here popped up an empty "Error" box after every good save)
 					m_app->dispToConsole( writeError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
 				}
 			}
@@ -24745,6 +24824,90 @@ bool ccAniqAIDlg::opRasterize( ccPointCloud* cloud, const QJsonObject& action, Q
 // 3D model: a solid, coloured surface through the scan (screened Poisson), trimmed back to where
 // the scan has points - what the qPoissonRecon plugin does, with the settings chosen for the user
 // ---------------------------------------------------------------------------
+//! A model (ModelTools) as a CloudCompare mesh in the cloud's place (its global shift): per vertex colours when it has
+//! them, and - with a texture - a material with the picture and every triangle's texture corners, so the model keeps its
+//! colours in any format that takes a texture (OBJ, GLB, BIN...) and ArcGIS / web viewers draw it light. nullptr (with
+//! 'error') when out of memory
+static ccMesh* meshFromModel( const ModelTools::Mesh& model, const ModelTools::Texture* texture, const ccPointCloud* shiftFrom, QString& error )
+{
+	const bool coloured = !model.rgb.empty();
+	ccPointCloud* vertices = new ccPointCloud( QStringLiteral( "vertices" ) );
+	if ( !vertices->reserve( static_cast<unsigned>( model.vertexCount() ) ) || ( coloured && !vertices->reserveTheRGBTable() ) )
+	{
+		delete vertices;
+		error = "Not enough memory for the model.";
+		return nullptr;
+	}
+	for ( size_t i = 0; i < model.vertexCount(); ++i )
+	{
+		vertices->addPoint( CCVector3( model.xyz[3 * i], model.xyz[3 * i + 1], model.xyz[3 * i + 2] ) );
+		if ( coloured )
+		{
+			vertices->addColor( ccColor::Rgb( static_cast<ColorCompType>( std::min( 255.0f, model.rgb[3 * i] + 0.5f ) ),
+			                                  static_cast<ColorCompType>( std::min( 255.0f, model.rgb[3 * i + 1] + 0.5f ) ),
+			                                  static_cast<ColorCompType>( std::min( 255.0f, model.rgb[3 * i + 2] + 0.5f ) ) ) );
+		}
+	}
+	if ( shiftFrom ) vertices->copyGlobalShiftAndScale( *shiftFrom );
+	ccMesh* mesh = new ccMesh( vertices );
+	mesh->addChild( vertices );
+	vertices->setEnabled( false );
+	const size_t nt = model.triangleCount();
+	if ( !mesh->reserve( nt ) )
+	{
+		delete mesh;
+		error = "Not enough memory for the model.";
+		return nullptr;
+	}
+	for ( size_t t = 0; t < nt; ++t ) mesh->addTriangle( model.triangles[3 * t], model.triangles[3 * t + 1], model.triangles[3 * t + 2] );
+	mesh->computeNormals( true );
+	mesh->showNormals( true );
+	mesh->showColors( coloured );
+	vertices->showColors( coloured );
+
+	if ( texture && texture->width > 0 && texture->uv.size() == nt * 6 )
+	{
+		QImage image( texture->width, texture->height, QImage::Format_RGB888 );
+		if ( image.isNull() )
+		{
+			delete mesh;
+			error = "Not enough memory for the model's texture.";
+			return nullptr;
+		}
+		for ( int y = 0; y < texture->height; ++y )
+			memcpy( image.scanLine( y ), &texture->rgb[static_cast<size_t>( y ) * texture->width * 3], static_cast<size_t>( texture->width ) * 3 );
+		// (a name of its own: CloudCompare keeps textures by name)
+		static int s_textures = 0;
+		const QString name = QStringLiteral( "lcm_model_texture_%1_%2.jpg" ).arg( QDateTime::currentMSecsSinceEpoch() ).arg( ++s_textures );
+		ccMaterial::Shared material( new ccMaterial( QStringLiteral( "texture" ) ) );
+		material->setDiffuse( ccColor::Rgbaf( 1.0f, 1.0f, 1.0f, 1.0f ) );
+		material->setAmbient( ccColor::Rgbaf( 0.6f, 0.6f, 0.6f, 1.0f ) );
+		material->setTexture( image, name, true ); // (stored upside down, as CloudCompare's 3D view wants it)
+		ccMaterialSet* materials = new ccMaterialSet( QStringLiteral( "materials" ) );
+		materials->addMaterial( material );
+		TextureCoordsContainer* corners = new TextureCoordsContainer();
+		if ( !corners->reserveSafe( static_cast<unsigned>( nt * 3 ) ) || !mesh->reservePerTriangleTexCoordIndexes() || !mesh->reservePerTriangleMtlIndexes() )
+		{
+			corners->release();
+			materials->release();
+			delete mesh;
+			error = "Not enough memory for the model's texture.";
+			return nullptr;
+		}
+		for ( size_t t = 0; t < nt; ++t )
+		{
+			for ( int k = 0; k < 3; ++k ) corners->addElement( TexCoords2D( texture->uv[6 * t + 2 * k], texture->uv[6 * t + 2 * k + 1] ) );
+			mesh->addTriangleTexCoordIndexes( static_cast<int>( 3 * t ), static_cast<int>( 3 * t + 1 ), static_cast<int>( 3 * t + 2 ) );
+			mesh->addTriangleMtlIndex( 0 );
+		}
+		mesh->setMaterialSet( materials );
+		mesh->setTexCoordinatesTable( corners );
+		mesh->showMaterials( true );
+		mesh->showColors( false );
+	}
+	return mesh;
+}
+
 bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
 	if ( !cloud || cloud->size() < 1000 )
@@ -24830,6 +24993,16 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		if ( fitsAll < budget ) budget = std::max<size_t>( 1000000, fitsAll );
 	}
 
+	// a light model for the web, ArcGIS and city builders ("for the web", "200000 triangles"): at most this many
+	// triangles (the least important edges collapsed first, the shape kept), its colours painted from the full scan into
+	// a texture - millions of triangles with a colour per corner made them lag when zooming (0: the model as built)
+	const size_t webTarget = ( action.value( "web" ).toBool( false ) || action.contains( "triangles" ) )
+	                             ? static_cast<size_t>( std::max( 2000.0, action.value( "triangles" ).toDouble( 150000.0 ) ) )
+	                             : 0;
+	ModelTools::Texture texture;
+	bool                textured    = false;
+	size_t              beforeLight = 0;
+
 	// ---- the heavy part runs in a worker thread; the window keeps redrawing meanwhile ----
 	StepProgress progress( this, "Make a 3D model" );
 	std::atomic<int>        stage{ 0 }, tileNow{ 0 }, tileCount{ 0 };
@@ -24850,6 +25023,22 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 			else
 				ok = ModelTools::BuildModel( xyz.data(), haveColours ? rgb.data() : nullptr, haveNormals ? normals.data() : nullptr, count,
 				                             options, model, built, failure, [&]( int k ) { stage = k; } );
+			if ( ok && webTarget > 0 && !cancelled )
+			{
+				tileNow = 0;
+				beforeLight = model.triangleCount();
+				if ( beforeLight > webTarget )
+				{
+					stage = 9;
+					ModelTools::Simplify( model, 10.0 * scale, 0.0, 0.0, webTarget );
+				}
+				if ( haveColours && !cancelled )
+				{
+					stage = 10;
+					const double radius = std::max( 2.0 * built.spacing, 0.02 * scale );
+					textured = ModelTools::BakeTexture( model, xyz.data(), rgb.data(), count, radius, 4096, texture, options.threads );
+				}
+			}
 		}
 		catch ( ... )
 		{
@@ -24866,7 +25055,9 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	                             QStringLiteral( "Taking the scanner noise out of flat surfaces..." ),
 	                             QStringLiteral( "Colouring it from the scan..." ),
 	                             QStringLiteral( "Making flat, evenly coloured parts lighter..." ),
-	                             QStringLiteral( "Checking how closely it follows the scan..." ) };
+	                             QStringLiteral( "Checking how closely it follows the scan..." ),
+	                             QStringLiteral( "Making it light for the web and ArcGIS..." ),
+	                             QStringLiteral( "Painting its texture from the scan..." ) };
 	int shown = -1, shownTile = -1;
 	while ( !done )
 	{
@@ -24891,44 +25082,13 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	// ---- the model as a CloudCompare mesh ----
 	progress.step( QStringLiteral( "Adding the model..." ) );
 	const bool colouredModel = !model.rgb.empty();
-	ccPointCloud* vertices = new ccPointCloud( QStringLiteral( "vertices" ) );
-	if ( !vertices->reserve( static_cast<unsigned>( model.vertexCount() ) ) || ( colouredModel && !vertices->reserveTheRGBTable() ) )
+	ccMesh* mesh = meshFromModel( model, textured ? &texture : nullptr, cloud, error );
+	if ( !mesh )
 	{
-		delete vertices;
 		progress.close();
-		error = "Not enough memory for the model.";
 		return false;
 	}
-	for ( size_t i = 0; i < model.vertexCount(); ++i )
-	{
-		vertices->addPoint( CCVector3( model.xyz[3 * i], model.xyz[3 * i + 1], model.xyz[3 * i + 2] ) );
-		if ( colouredModel )
-		{
-			vertices->addColor( ccColor::Rgb( static_cast<ColorCompType>( model.rgb[3 * i] + 0.5f ),
-			                                  static_cast<ColorCompType>( model.rgb[3 * i + 1] + 0.5f ),
-			                                  static_cast<ColorCompType>( model.rgb[3 * i + 2] + 0.5f ) ) );
-		}
-	}
-	vertices->copyGlobalShiftAndScale( *cloud );
-	ccMesh* mesh = new ccMesh( vertices );
-	mesh->addChild( vertices );
-	vertices->setEnabled( false );
-	if ( !mesh->reserve( model.triangleCount() ) )
-	{
-		delete mesh;
-		progress.close();
-		error = "Not enough memory for the model.";
-		return false;
-	}
-	for ( size_t t = 0; t < model.triangleCount(); ++t )
-	{
-		mesh->addTriangle( model.triangles[3 * t], model.triangles[3 * t + 1], model.triangles[3 * t + 2] );
-	}
-	mesh->computeNormals( true );
-	mesh->showNormals( true );
-	mesh->showColors( colouredModel );
-	vertices->showColors( colouredModel );
-	mesh->setName( QStringLiteral( "3D model - %1" ).arg( cloud->getName() ) );
+	mesh->setName( QStringLiteral( "3D model - %1" ).arg( cloud->getName() ) + ( webTarget > 0 ? QStringLiteral( " (light)" ) : QString() ) );
 	mesh->setVisible( true );
 	cloud->setEnabled( false );
 	progress.close();
@@ -24945,7 +25105,16 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	const QString saveAs = action.value( "save_as" ).toString().toLower().remove( '.' );
 	if ( !saveAs.isEmpty() && saveAs != "none" && saveAs != "no" )
 	{
-		QString base = cloud->getName() + QStringLiteral( "_model" );
+		QString scanName = cloud->getName(); // kch_cbd_1_model.glb, not kch_cbd_1.las_model.glb
+		for ( const QString& known : knownFileFormats() )
+		{
+			if ( scanName.endsWith( "." + known, Qt::CaseInsensitive ) )
+			{
+				scanName.chop( known.size() + 1 );
+				break;
+			}
+		}
+		QString base = scanName + QStringLiteral( "_model" );
 		base.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
 		QString saveError;
 		if ( !saveOneEntity( this, mesh, saveAs, base, savedPath, saveError ) ) saveNote = saveError;
@@ -24959,6 +25128,13 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	              .arg( english.toString( static_cast<qulonglong>( model.triangleCount() ) ) )
 	              .arg( english.toString( static_cast<qulonglong>( model.vertexCount() ) ) )
 	              .arg( colouredModel ? QStringLiteral( ", coloured from the scan" ) : QStringLiteral( " (the scan has no colours)" ) );
+	if ( webTarget > 0 )
+		report << QStringLiteral( "  Light for the web, ArcGIS and city builders: %1 triangles made %2 (the flattest parts first, the shape kept)%3" )
+		              .arg( english.toString( static_cast<qulonglong>( beforeLight ) ) )
+		              .arg( english.toString( static_cast<qulonglong>( model.triangleCount() ) ) )
+		              .arg( textured ? QStringLiteral( "; its colours painted from the scan into a %1 x %2 texture, so it keeps the scan's colour detail - "
+		                                               "save it as GLB or OBJ (with the texture beside it)" ).arg( texture.width ).arg( texture.height )
+		                             : QStringLiteral( "; no texture (the scan has no colours)" ) );
 	// distances are measured up to 50 cm: a point further than that from the model counts as 50 cm
 	const double deviationCap = 0.5 * scale;
 	auto share = [&]( double v, const QString& part, const QString& rest ) -> QString
@@ -25026,7 +25202,14 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		if ( !s_lastSaveNote.isEmpty() ) report << s_lastSaveNote; // the texture of a coloured OBJ
 	}
 	else if ( !saveNote.isEmpty() ) report << QStringLiteral( "Not saved: %1" ).arg( saveNote );
-	else report << QStringLiteral( "To keep it, ask me to save it as OBJ or PLY - both keep the colours (or File > Save)." );
+	else report << QStringLiteral( "To keep it, ask me to save it as OBJ, PLY or GLB - all keep the colours (or File > Save)." );
+	if ( webTarget == 0 && mesh->size() > 400000 )
+	{
+		// a full-detail model is too heavy for ArcGIS Pro and web city builders: they slow down when zooming
+		report << QStringLiteral( "For ArcGIS Pro, CityEngine or a website this model is heavy (%1 triangles - slow when zooming): "
+		                          "ask \"make the model lighter\" for about 150,000 triangles with the scan's colours painted on, then save it as GLB." )
+		              .arg( english.toString( static_cast<qulonglong>( mesh->size() ) ) );
+	}
 	showReport( report.join( "\n" ) );
 	return true;
 }
@@ -25549,6 +25732,217 @@ static ccPointCloud* cloudInside( ccPointCloud* cloud, double x0, double y0, dou
 // ---------------------------------------------------------------------------
 // Floor plans
 // ---------------------------------------------------------------------------
+//! "make the model lighter", "optimise the mesh for arcgis": the selected 3D model made light for the web, ArcGIS Pro and city
+//! builders - at most 'triangles' triangles (the least important edges collapsed first, the shape kept) with its colours
+//! painted into a texture: from the scan it was made of when that is open, else from the model's own colours (its
+//! texture, or its corners' colours), sampled all over its surface. A new model beside it; the heavy one is hidden.
+bool ccAniqAIDlg::opOptimizeModel( const QJsonObject& action, QString& error )
+{
+	ccHObject* picked = firstSelected();
+	ccMesh*    source = ( picked && picked->isA( CC_TYPES::MESH ) ) ? static_cast<ccMesh*>( picked ) : nullptr;
+	if ( !source && picked )
+	{
+		ccHObject::Container meshes;
+		picked->filterChildren( meshes, true, CC_TYPES::MESH, true );
+		if ( !meshes.empty() ) source = static_cast<ccMesh*>( meshes.front() );
+	}
+	ccPointCloud* corners = source ? ccHObjectCaster::ToPointCloud( source->getAssociatedCloud() ) : nullptr;
+	if ( !source || !corners || source->size() == 0 )
+	{
+		error = "Select the 3D model (a mesh) to make lighter first.";
+		return false;
+	}
+	const size_t target = static_cast<size_t>( std::max( 2000.0, action.value( "triangles" ).toDouble( 150000.0 ) ) );
+	const QLocale english( QLocale::English );
+	if ( source->size() <= target )
+	{
+		error = QStringLiteral( "\"%1\" has %2 triangles - already that light. Ask for fewer, for example \"make the model lighter, 50000 triangles\"." )
+		            .arg( source->getName(), english.toString( static_cast<qulonglong>( source->size() ) ) );
+		return false;
+	}
+
+	// ---- the model as it is ----
+	ModelTools::Mesh model;
+	const unsigned nv = corners->size(), nt = source->size();
+	model.xyz.resize( static_cast<size_t>( nv ) * 3 );
+	for ( unsigned i = 0; i < nv; ++i )
+	{
+		const CCVector3* P = corners->getPoint( i );
+		model.xyz[3 * i] = P->x; model.xyz[3 * i + 1] = P->y; model.xyz[3 * i + 2] = P->z;
+	}
+	model.triangles.resize( static_cast<size_t>( nt ) * 3 );
+	for ( unsigned t = 0; t < nt; ++t )
+	{
+		const CCCoreLib::VerticesIndexes* T = source->getTriangleVertIndexes( t );
+		model.triangles[3 * t] = T->i1; model.triangles[3 * t + 1] = T->i2; model.triangles[3 * t + 2] = T->i3;
+	}
+
+	// ---- what its colours are painted from: the scan it was made of ("3D model - <scan>"), else samples of its surface ----
+	std::vector<float>         sampleXyz;
+	std::vector<unsigned char> sampleRgb;
+	QString                    paintedFrom;
+	{
+		QString scanName = source->getName();
+		scanName.remove( QRegularExpression( "^3D model - " ) ).remove( QRegularExpression( "\\s*\\(light\\)$" ) );
+		ccHObject::Container clouds;
+		if ( m_app && m_app->dbRootObject() ) m_app->dbRootObject()->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+		for ( ccHObject* o : clouds )
+		{
+			ccPointCloud* c = static_cast<ccPointCloud*>( o );
+			if ( c == corners || c->getName() != scanName || !c->hasColors() || c->size() < 1000 ) continue;
+			const CCVector3d shift = c->getGlobalShift() - corners->getGlobalShift(); // (the same place in both)
+			sampleXyz.resize( static_cast<size_t>( c->size() ) * 3 );
+			sampleRgb.resize( static_cast<size_t>( c->size() ) * 3 );
+			for ( unsigned i = 0; i < c->size(); ++i )
+			{
+				const CCVector3* P = c->getPoint( i );
+				sampleXyz[3 * i] = static_cast<float>( P->x - shift.x ); sampleXyz[3 * i + 1] = static_cast<float>( P->y - shift.y ); sampleXyz[3 * i + 2] = static_cast<float>( P->z - shift.z );
+				const ccColor::Rgba& col = c->getPointColor( i );
+				sampleRgb[3 * i] = col.r; sampleRgb[3 * i + 1] = col.g; sampleRgb[3 * i + 2] = col.b;
+			}
+			paintedFrom = QStringLiteral( "the scan \"%1\"" ).arg( c->getName() );
+			break;
+		}
+	}
+	double sampleSpacing = 0.0;
+	if ( sampleXyz.empty() )
+	{
+		// samples all over the surface (about 6 million), their colours from its texture or from its corners' colours
+		const ccMaterialSet* materials = source->getMaterialSet();
+		const bool textured = materials && source->hasTextures() && source->hasPerTriangleMtlIndexes();
+		const bool coloured = corners->hasColors();
+		if ( !textured && !coloured )
+		{
+			error = QStringLiteral( "\"%1\" has no colours, and the scan it was made of is not open - open the scan (or make the model again from it) "
+			                        "so its colours can be painted on the light model." ).arg( source->getName() );
+			return false;
+		}
+		double totalArea = 0.0;
+		std::vector<double> area( nt );
+		for ( unsigned t = 0; t < nt; ++t )
+		{
+			const CCVector3 *A = corners->getPoint( model.triangles[3 * t] ), *B = corners->getPoint( model.triangles[3 * t + 1] ), *C = corners->getPoint( model.triangles[3 * t + 2] );
+			area[t] = 0.5 * ( ( *B - *A ).cross( *C - *A ) ).normd();
+			totalArea += area[t];
+		}
+		const double perArea = 6.0e6 / std::max( 1e-9, totalArea );
+		sampleSpacing = std::sqrt( 1.0 / std::max( 1e-12, perArea ) );
+		std::vector<QImage> images;
+		if ( textured )
+			for ( size_t m = 0; m < materials->size(); ++m ) images.push_back( materials->at( m )->getTexture() ); // (stored with v from the bottom)
+		double carry = 0.0;
+		for ( unsigned t = 0; t < nt; ++t )
+		{
+			carry += area[t] * perArea;
+			const int count = std::max( 1, static_cast<int>( carry ) );
+			carry -= count;
+			const unsigned* vi = &model.triangles[3 * t];
+			TexCoords2D *ta = nullptr, *tb = nullptr, *tc = nullptr;
+			int mtl = -1;
+			if ( textured )
+			{
+				source->getTriangleTexCoordinates( t, ta, tb, tc );
+				mtl = source->getTriangleMtlIndex( t );
+			}
+			const QImage* image = ( mtl >= 0 && static_cast<size_t>( mtl ) < images.size() && !images[mtl].isNull() && ta && tb && tc ) ? &images[mtl] : nullptr;
+			for ( int k = 0; k < count; ++k )
+			{
+				// spread over the triangle (a low-discrepancy pattern)
+				double r1 = std::fmod( 0.5 + k * 0.6180339887, 1.0 ), r2 = std::fmod( 0.5 + k * 0.7548776662, 1.0 );
+				if ( r1 + r2 > 1.0 ) { r1 = 1.0 - r1; r2 = 1.0 - r2; }
+				const double b0 = 1.0 - r1 - r2;
+				for ( int d = 0; d < 3; ++d )
+					sampleXyz.push_back( static_cast<float>( b0 * model.xyz[3 * vi[0] + d] + r1 * model.xyz[3 * vi[1] + d] + r2 * model.xyz[3 * vi[2] + d] ) );
+				if ( image )
+				{
+					const double u = b0 * ta->tx + r1 * tb->tx + r2 * tc->tx, v = b0 * ta->ty + r1 * tb->ty + r2 * tc->ty;
+					const int px = std::clamp( static_cast<int>( ( u - std::floor( u ) ) * image->width() ), 0, image->width() - 1 );
+					const int py = std::clamp( static_cast<int>( ( v - std::floor( v ) ) * image->height() ), 0, image->height() - 1 );
+					const QRgb c = image->pixel( px, py );
+					sampleRgb.push_back( static_cast<unsigned char>( qRed( c ) ) );
+					sampleRgb.push_back( static_cast<unsigned char>( qGreen( c ) ) );
+					sampleRgb.push_back( static_cast<unsigned char>( qBlue( c ) ) );
+				}
+				else if ( coloured )
+				{
+					const ccColor::Rgba &ca = corners->getPointColor( vi[0] ), &cb = corners->getPointColor( vi[1] ), &cc = corners->getPointColor( vi[2] );
+					sampleRgb.push_back( static_cast<unsigned char>( b0 * ca.r + r1 * cb.r + r2 * cc.r + 0.5 ) );
+					sampleRgb.push_back( static_cast<unsigned char>( b0 * ca.g + r1 * cb.g + r2 * cc.g + 0.5 ) );
+					sampleRgb.push_back( static_cast<unsigned char>( b0 * ca.b + r1 * cb.b + r2 * cc.b + 0.5 ) );
+				}
+				else
+				{
+					sampleRgb.insert( sampleRgb.end(), { 200, 200, 200 } );
+				}
+			}
+		}
+		paintedFrom = textured ? QStringLiteral( "the model's own texture" ) : QStringLiteral( "the model's own colours" );
+	}
+
+	// ---- made light and painted, in a worker thread (the window keeps redrawing) ----
+	StepProgress progress( this, QStringLiteral( "Make the model lighter" ) );
+	std::atomic<int>  stage{ 0 };
+	std::atomic<bool> done{ false };
+	ModelTools::Texture texture;
+	bool textured = false, failed = false;
+	const unsigned threads = std::max( 1u, std::thread::hardware_concurrency() );
+	const size_t samples = sampleXyz.size() / 3;
+	std::thread worker( [&]()
+	{
+		try
+		{
+			stage = 1;
+			ModelTools::Simplify( model, 1.0e6, 0.0, 0.0, target ); // (any error: the budget decides)
+			stage = 2;
+			const double spacing = sampleSpacing > 0.0 ? sampleSpacing : ModelTools::TypicalSpacing( sampleXyz.data(), samples, 0.5 );
+			const double radius  = std::max( 2.0 * spacing, 1.0e-3 );
+			textured = ModelTools::BakeTexture( model, sampleXyz.data(), sampleRgb.data(), samples, radius, 4096, texture, threads );
+		}
+		catch ( ... )
+		{
+			failed = true;
+		}
+		done = true;
+	} );
+	int shown = -1;
+	while ( !done )
+	{
+		if ( stage != shown )
+		{
+			shown = stage;
+			progress.step( shown <= 1 ? QStringLiteral( "Making it light (the flattest parts first)..." ) : QStringLiteral( "Painting its texture..." ) );
+		}
+		QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+		QThread::msleep( 30 );
+	}
+	worker.join();
+	progress.close();
+	if ( failed )
+	{
+		error = "Not enough memory to make the model lighter.";
+		return false;
+	}
+	ccMesh* light = meshFromModel( model, textured ? &texture : nullptr, corners, error );
+	if ( !light ) return false;
+	QString name = source->getName();
+	name.remove( QRegularExpression( "\\s*\\(light\\)$" ) );
+	light->setName( name + QStringLiteral( " (light)" ) );
+	source->setEnabled( false );
+	if ( m_app )
+	{
+		m_app->addToDB( light );
+		m_app->setSelectedInDB( source, false );
+		m_app->setSelectedInDB( light, true );
+	}
+	showReport( QStringLiteral( "\"%1\" made light for the web, ArcGIS and city builders: %2 triangles made %3 (the flattest parts first, the shape kept)%4. "
+	                            "New model: \"%5\" - save it as GLB or OBJ. The heavy one is hidden, not deleted; Undo brings it back." )
+	                .arg( source->getName(), english.toString( static_cast<qulonglong>( nt ) ), english.toString( static_cast<qulonglong>( model.triangleCount() ) ),
+	                      textured ? QStringLiteral( "; its colours painted from %1 into a %2 x %3 texture" ).arg( paintedFrom ).arg( texture.width ).arg( texture.height )
+	                               : QString(),
+	                      light->getName() ) );
+	return true;
+}
+
 bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
 	if ( !cloud || cloud->size() < 1000 )

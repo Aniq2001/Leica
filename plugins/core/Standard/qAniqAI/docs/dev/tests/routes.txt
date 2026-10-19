@@ -232,6 +232,14 @@ restore the hill	edit_dtm
 make a 3d model	make_model
 make a mesh	make_model
 create a mesh and save as obj	make_model
+# --- light models for the web, ArcGIS and city builders
+make a light 3d model for the web and save as glb	make_model
+3d model for arcgis pro with 200000 triangles	make_model
+make the model lighter	optimize_model
+optimise the mesh for arcgis	optimize_model
+reduce the model to 100000 triangles	optimize_model
+decimate the mesh	optimize_model
+the model is laggy in arcgis, make it lighter	optimize_model
 # --- undo / redo
 undo	undo
 undo that	undo

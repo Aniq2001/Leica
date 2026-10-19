@@ -573,31 +573,101 @@ namespace StepReport
 		++r;
 	}
 
+	//! A number as people write it: 10, 0.5, 12.25 (no trailing zeros)
+	static QString number( double v )
+	{
+		return QLocale( QLocale::English ).toString( v, 'g', 10 );
+	}
+
+	//! A length in metres: "10 cm" under a metre, "1.5 m" above
+	static QString metres( double v )
+	{
+		return ( v > 0.0 && v < 1.0 ) ? QStringLiteral( "%1 cm" ).arg( number( v * 100.0 ) ) : QStringLiteral( "%1 m" ).arg( number( v ) );
+	}
+
+	//! The settings of a step in plain words - the ones a surveyor would recognise, with their units ("Smallest building
+	//! 10 m2", "Coordinate system EPSG 3375"); the program's own names never show (the others are kept quietly: "and
+	//! other settings")
 	static QString settingsText( const QJsonObject& action )
 	{
+		const QString op = action.value( "operation" ).toString();
+		const QChar   sq( 0x00B2 );
 		QStringList lines;
+		bool others = false;
+		auto add = [&]( const QString& name, const QString& value )
+		{
+			if ( !value.isEmpty() ) lines << QStringLiteral( "<span style='color:%1'>%2</span>&nbsp;&nbsp;%3" ).arg( kDim, name.toHtmlEscaped(), value.toHtmlEscaped() );
+		};
+		auto yesNo = []( const QJsonValue& v ) { return v.toBool() ? QStringLiteral( "yes" ) : QStringLiteral( "no" ); };
+		auto list = []( const QJsonValue& v )
+		{
+			QStringList parts;
+			if ( v.isArray() )
+				for ( const QJsonValue& e : v.toArray() ) parts << ( e.isDouble() ? number( e.toDouble() ) : e.toString().toUpper() );
+			else
+				parts << ( v.isDouble() ? number( v.toDouble() ) : v.toString().toUpper() );
+			return parts.join( ", " );
+		};
 		for ( auto it = action.begin(); it != action.end(); ++it )
 		{
-			const QString key = it.key();
-			if ( key == "operation" || key.startsWith( '_' ) || key == "of_points" ) continue;
-			QString name = key;
-			name.replace( '_', ' ' );
-			name[0] = name[0].toUpper();
-			QString value;
-			const QJsonValue v = it.value();
-			if ( v.isBool() ) value = v.toBool() ? QStringLiteral( "yes" ) : QStringLiteral( "no" );
-			else if ( v.isDouble() ) value = QLocale( QLocale::English ).toString( v.toDouble(), 'g', 10 );
-			else if ( v.isArray() )
-			{
-				QStringList parts;
-				for ( const QJsonValue& e : v.toArray() ) parts << ( e.isDouble() ? QString::number( e.toDouble() ) : e.toString() );
-				value = parts.join( ", " );
-			}
-			else if ( v.isString() ) value = v.toString();
-			else continue;
-			lines << QStringLiteral( "<span style='color:%1'>%2</span>&nbsp;&nbsp;%3" ).arg( kDim, name.toHtmlEscaped(), value.toHtmlEscaped() );
+			const QString    key = it.key();
+			const QJsonValue v   = it.value();
+			const QString    s   = v.toString().toLower();
+			if ( key == "operation" || key.startsWith( '_' ) || key == "of_points" || key == "no_amount" || key == "relative" ) continue;
+			if      ( key == "save_as" || key == "format" ) add( QStringLiteral( "Save as" ), s == "auto" ? QStringLiteral( "the format that suits it" ) : list( v ) );
+			else if ( key == "epsg" )                    add( QStringLiteral( "Coordinate system" ), QStringLiteral( "EPSG %1" ).arg( v.toInt() ) );
+			else if ( key == "target" && s == "all" )    add( QStringLiteral( "What" ), QStringLiteral( "everything that is open" ) );
+			else if ( key == "percent" )                 add( QStringLiteral( "Keep" ), QStringLiteral( "%1% of the points" ).arg( number( v.toDouble() ) ) );
+			else if ( key == "count" && op == "subsample" ) add( QStringLiteral( "Keep" ), QStringLiteral( "%1 points" ).arg( QLocale( QLocale::English ).toString( v.toDouble(), 'f', 0 ) ) );
+			else if ( key == "spacing" )                 add( QStringLiteral( "One point every" ), metres( v.toDouble() ) );
+			else if ( key == "min_area" )                add( op == "building_outlines" || op == "footprints" ? QStringLiteral( "Smallest building" ) : QStringLiteral( "Smallest area" ),
+			                                                  QStringLiteral( "%1 m%2" ).arg( number( v.toDouble() ) ).arg( sq ) );
+			else if ( key == "min_height" )              add( QStringLiteral( "Lowest height" ), metres( v.toDouble() ) );
+			else if ( key == "max_roughness" )           add( QStringLiteral( "Uneven roofs" ), v.toDouble() > 0.35 ? QStringLiteral( "allowed" ) : QStringLiteral( "as usual" ) );
+			else if ( key == "mode" && ( op == "building_outlines" || op == "footprints" ) )
+				add( QStringLiteral( "What" ), s == "buildings" ? QStringLiteral( "buildings only (trees and cars left out)" ) : QStringLiteral( "everything that stands above the ground" ) );
+			else if ( key == "mode" && op == "filter_trees" ) add( QStringLiteral( "Trees" ), s == "keep" ? QStringLiteral( "keep only the trees" ) : QStringLiteral( "take them out" ) );
+			else if ( key == "mode" && op == "clean_noise" )  add( QStringLiteral( "Noise" ), s == "classify" ? QStringLiteral( "marked as class 7 (kept)" ) : QStringLiteral( "removed" ) );
+			else if ( key == "mode" && op == "filter_by_value" ) add( QStringLiteral( "Those points" ), s == "remove" ? QStringLiteral( "removed" ) : QStringLiteral( "kept, the rest removed" ) );
+			else if ( key == "all_sides" )               add( QStringLiteral( "All sides" ), yesNo( v ) );
+			else if ( key == "windows" )                 add( QStringLiteral( "Windows and doors" ), yesNo( v ) );
+			else if ( key == "floors" )                  add( QStringLiteral( "Floors" ), yesNo( v ) );
+			else if ( key == "columns" )                 add( QStringLiteral( "Columns and poles" ), yesNo( v ) );
+			else if ( key == "edges" )                   add( QStringLiteral( "Lines" ), s == "grid" ? QStringLiteral( "grid steps" ) : s );
+			else if ( key == "levels" )                  add( QStringLiteral( "Levels" ), v.isDouble() ? QStringLiteral( "level %1" ).arg( v.toInt() ) : ( s == "top" ? QStringLiteral( "the top one" ) : QStringLiteral( "all" ) ) );
+			else if ( key == "cut_height" )              add( QStringLiteral( "Walls cut at" ), metres( v.toDouble() ) + QStringLiteral( " above the floor" ) );
+			else if ( key == "floor_z" )                 add( QStringLiteral( "Floor at" ), metres( v.toDouble() ) );
+			else if ( key == "storey" )                  add( QStringLiteral( "Storey height" ), metres( v.toDouble() ) );
+			else if ( key == "per_building" && !v.toBool() ) add( QStringLiteral( "Split" ), QStringLiteral( "the whole scan as one building" ) );
+			else if ( key == "buildings" || key == "building" ) add( QStringLiteral( "Building" ), list( v ) );
+			else if ( key == "show_points" )             add( QStringLiteral( "Points in colour" ), yesNo( v ) );
+			else if ( key == "cell_size" )               add( QStringLiteral( "Cell size" ), metres( v.toDouble() ) );
+			else if ( key == "cell_sizes" )              add( QStringLiteral( "Cell sizes" ), list( v ) + QStringLiteral( " m" ) );
+			else if ( key == "contour_interval" )        add( QStringLiteral( "Contours every" ), metres( v.toDouble() ) );
+			else if ( key == "source" )                  add( QStringLiteral( "Ground found by" ), s == "csf" ? QStringLiteral( "its shape (CSF)" ) : s == "class" ? QStringLiteral( "the file's ground class" ) : QStringLiteral( "the best way for the scan" ) );
+			else if ( key == "rigidness" )               add( QStringLiteral( "Ground type" ), v.toInt() == 1 ? QStringLiteral( "steep or hilly" ) : v.toInt() == 3 ? QStringLiteral( "flat" ) : QStringLiteral( "some relief" ) );
+			else if ( key == "cloth_resolution" )        add( QStringLiteral( "Ground detail" ), metres( v.toDouble() ) );
+			else if ( key == "scene" || key == "terrain" ) add( QStringLiteral( "Terrain" ), QString( s ).replace( '_', ' ' ) );
+			else if ( key == "axis" )                    add( QStringLiteral( "Colours along" ), s == "z" ? QStringLiteral( "the height" ) : s.toUpper() );
+			else if ( key == "view" )                    add( QStringLiteral( "View" ), s.startsWith( "iso" ) ? QStringLiteral( "3D" ) : s );
+			else if ( key == "zoom" )                    add( QStringLiteral( "Zoom" ), s == "fit" ? QStringLiteral( "everything in view" ) : s );
+			else if ( key == "point_size" )              add( QStringLiteral( "Point size" ), number( v.toDouble() ) );
+			else if ( key == "background" )              add( QStringLiteral( "Background" ), s );
+			else if ( key == "height" && op == "slice" ) add( QStringLiteral( "Slice at" ), metres( v.toDouble() ) );
+			else if ( key == "thickness" )               add( QStringLiteral( "Thickness" ), metres( v.toDouble() ) );
+			else if ( key == "values" && action.value( "field" ).toString( "Classification" ).compare( "Classification", Qt::CaseInsensitive ) == 0 )
+				add( QStringLiteral( "Classes" ), list( v ) );
+			else if ( key == "field" && s == "classification" ) continue;
+			else if ( key == "min" )                     add( QStringLiteral( "From" ), number( v.toDouble() ) );
+			else if ( key == "max" )                     add( QStringLiteral( "To" ), number( v.toDouble() ) );
+			else if ( key == "from" && op == "set_class" ) add( QStringLiteral( "Classes changed" ), list( v ) );
+			else if ( key == "to" && op == "set_class" )   add( QStringLiteral( "To class" ), list( v ) );
+			else if ( key == "duration" || key == "seconds" ) add( QStringLiteral( "Length" ), QStringLiteral( "%1 s" ).arg( number( v.toDouble() ) ) );
+			else others = true;
 		}
-		return lines.isEmpty() ? QStringLiteral( "<span style='color:%1'>the usual settings</span>" ).arg( kDim ) : lines.join( "<br>" );
+		if ( lines.isEmpty() ) return QStringLiteral( "<span style='color:%1'>the usual settings</span>" ).arg( kDim );
+		if ( others ) lines << QStringLiteral( "<span style='color:%1'>and other settings</span>" ).arg( kDim );
+		return lines.join( "<br>" );
 	}
 
 	QWidget* View::runningBody( const Step& s )
