@@ -102,6 +102,22 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   - remove the trees: the file's low vegetation where the shape test sees ground (lawns) stays; with a height ("above
     10 m") the file's classes are not taken; the building columns' key no longer overflows past 4.2 M cubes; the
     selection swap after a job touches only the cloud the job hid.
+- **The textured 3D model in a GDB** (user: "improve gdb and can load texture gdb texture"; chose the 3D model, made via
+  ArcGIS Pro). A GDB keeps a texture only in ArcGIS's textured multipatch, which GDAL cannot write and ArcGIS Pro is not on
+  this PC, so `writeModelForArcGis` saves, where the user picks the .gdb: the model as OBJ + MTL + texture (real-world
+  coordinates; CloudCompare's OBJ for the light textured model, writeColouredObj for a model coloured per point), a .prj
+  (the scan's WKT), `<name>_to_arcgis.py` (arcpy: CreateFileGDB when missing, Import3DFiles into layer model_3d, the EPSG
+  or .prj) and `<name> - make the GDB in ArcGIS Pro.bat` (finds ArcGIS Pro's propy.bat in the registry; a double-click).
+  Picking the outlines' .gdb adds the model to it. "make a 3d model and save as gdb" makes the light textured model (as
+  for the web); "save the model as gdb" / "export the 3d model to a file geodatabase" / "save as gdb" with a model
+  selected save the selected one. "epsg 2154" / "utm 49n" in the request set the coordinate system (LAS files with GeoTIFF
+  keys and no WKT have none ArcGIS can read - the report says so) and the model keeps it for the next save. Tested on
+  09_IGN_LidarHD_toy_tile: 150,000 triangles, a 4096 texture; the OBJ reloads with its texture. NOT tested in ArcGIS Pro
+  (not on this PC): the user runs the .bat there. The examples text (BUILTIN_TEACHING) is now two raw strings - MSVC
+  takes at most about 16 KB in one (C2026).
+- **The live test** (scratchpad live_test.ps1, run in a Terminal tab so the user can watch): 22 checks of the 20 Oct fixes
+  on the installed plugin, all passed. It found the harness kept a deleted cloud selected after an Undo removed its
+  group (crashed the harness, not Leica - Leica's tree deselects children): harness removeFromDB now deselects them.
 - **Every built-in example on two scans** (sweep.py, 178 requests each, on 11_Zurich_city_block.laz and kch_cbd_1.las,
   the installed build): 0 crashes, 0 message boxes, every request to the right job. The failures (31 Zurich, 33 kch)
   are all jobs that need something not given - a DTM raster, a drawn polygon / centre line, two scans, a scan made

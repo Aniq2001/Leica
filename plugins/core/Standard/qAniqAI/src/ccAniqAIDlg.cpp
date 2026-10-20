@@ -262,7 +262,10 @@ static const char* SYSTEM_PROMPT =
     "finest colours; slower and heavier, up to about 15 million triangles). smooth: true takes the scanner's noise out of flat walls "
     "and roofs (a cleaner look, slightly less close to the points) - use it when the user says the model "
     "looks rough, bumpy or ribbed. save_as: a mesh format to save it in (obj, ply, fbx, stl...), or leave it "
-    "out. Not for building new shapes from boxes and cylinders, which is build. Outlines can be traced on the "
+    "out; \"gdb\" (an Esri File Geodatabase, ArcGIS) makes the light textured model and saves it with the files ArcGIS Pro "
+    "puts it into a GDB with (a double-click .bat; \"epsg\": the code when the scan has no coordinate system). The model "
+    "already made goes into a GDB the same way with {\"operation\": \"save\", \"format\": \"gdb\"} and the model selected. "
+    "Not for building new shapes from boxes and cylinders, which is build. Outlines can be traced on the "
     "model afterwards (building_outlines with the model selected), but they come from the same scan, so "
     "outlines traced on the points are at least as good.\n"
     "{\"operation\": \"subsample\", \"count\": 100000}  or  {\"operation\": \"subsample\", \"percent\": 10}\n"
@@ -819,6 +822,8 @@ outline penuh bangunan => {"operation": "building_outlines", "mode": "buildings"
 building outlines and save as gdb => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb"}
 make a light 3d model for the web and save as glb => {"operation": "make_model", "detail": "low", "web": true, "save_as": "glb"}
 3d model for arcgis pro with 200000 triangles => {"operation": "make_model", "detail": "low", "web": true, "triangles": 200000, "save_as": "glb"}
+make a 3d model and save as gdb => {"operation": "make_model", "save_as": "gdb"}
+save the model as gdb with its texture, epsg 2154 => {"operation": "save", "format": "gdb", "epsg": 2154}
 save the buildings as a file geodatabase for arcgis, epsg 3375 => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb", "epsg": 3375}
 filter all the trees => {"operation": "filter_trees", "mode": "remove"}
 remove all the trees => {"operation": "filter_trees", "mode": "remove"}
@@ -954,7 +959,7 @@ show it in 3d => {"operation": "display", "view": "iso", "zoom": "fit"}
 show the classification => {"operation": "display", "show": "scalar_field", "field": "Classification"}
 subsample to 1 million points => {"operation": "subsample", "count": 1000000}
 footprint by colour index => {"operation": "footprint_lines"}
-footprint semi automation by color index => {"operation": "footprint_lines"}
+)TEACH" R"TEACH(footprint semi automation by color index => {"operation": "footprint_lines"}
 footprint lines and save as dxf => {"operation": "footprint_lines", "save_as": "dxf"}
 footprint the color index at 4 m => {"operation": "footprint_lines", "slice_height": 4}
 straight wall lines => {"operation": "footprint_lines", "mode": "walls"}
@@ -2741,9 +2746,38 @@ static QJsonObject localModelAction( const QString& prompt )
 	}
 	// (glb / gltf: the 3D model for the web and for city builders that make an ArcGIS multipatch of it - it was left out,
 	// so "make a 3d model and save as glb" made the model and saved nothing)
-	static const QRegularExpression saveAs( "\\b(obj|ply|fbx|stl|off|dxf|vtk|glb|gltf)\\b", QRegularExpression::CaseInsensitiveOption );
+	// (gdb: the textured model for ArcGIS Pro to put into a File Geodatabase - writeModelForArcGis)
+	static const QRegularExpression saveAs( "\\b(obj|ply|fbx|stl|off|dxf|vtk|glb|gltf|gdb|geo ?database|file geodatabase|fgdb)\\b",
+	                                        QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch m = saveAs.match( prompt );
-	if ( m.hasMatch() ) action["save_as"] = m.captured( 1 ).toLower() == "gltf" ? QStringLiteral( "glb" ) : m.captured( 1 ).toLower();
+	if ( m.hasMatch() )
+	{
+		const QString format = m.captured( 1 ).toLower();
+		action["save_as"] = format == "gltf" ? QStringLiteral( "glb" ) : ( format.contains( "data" ) || format == "fgdb" ) ? QStringLiteral( "gdb" ) : format;
+		// the coordinate system for ArcGIS when the scan's file has none ArcGIS can read: "epsg 2154", "utm 49n"
+		const QRegularExpressionMatch epsg = QRegularExpression( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b",
+		                                                         QRegularExpression::CaseInsensitiveOption ).match( prompt );
+		if ( epsg.hasMatch() )
+			action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
+	}
+	return action;
+}
+
+//! Recognises "save the model as gdb", "export the 3d model to a file geodatabase", "put the model in a gdb", and "save as gdb"
+//! with a model selected: the selected 3D model, textured, for ArcGIS Pro to put into a GDB (the building outlines' GDB is
+//! their own job's: "building outlines and save as gdb")
+static QJsonObject localModelGdbAction( const QString& prompt, bool meshSelected )
+{
+	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	if ( looksLikeQuestion( prompt ) || !rx( "\\b(gdb|geo ?database|file geodatabase|fgdb)\\b" ) ) return QJsonObject();
+	if ( rx( "\\b(buildings?|outlines?|footprints?|polygons?|houses?|bangunan)\\b" ) ) return QJsonObject();
+	if ( !rx( "\\b(3d model|model|mesh|textured?)\\b" ) && !meshSelected ) return QJsonObject();
+	if ( !rx( "\\b(save|export|put|write|send|convert|simpan|as|to|into|in)\\b" ) ) return QJsonObject();
+	QJsonObject action{ { "operation", "save" }, { "format", "gdb" } };
+	const QRegularExpressionMatch epsg = QRegularExpression( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b",
+	                                                         QRegularExpression::CaseInsensitiveOption ).match( prompt );
+	if ( epsg.hasMatch() )
+		action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
 	return action;
 }
 
@@ -6865,6 +6899,14 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	// the end), not a save
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localOptimizeModelAction( request );
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
+	if ( local.isEmpty() )
+	{
+		// "save the model as gdb": the selected model for ArcGIS Pro's GDB ("save as gdb" alone when a model is selected)
+		bool meshSelected = false;
+		if ( m_app )
+			for ( ccHObject* e : m_app->getSelectedEntities() ) meshSelected = meshSelected || ( e && e->isKindOf( CC_TYPES::MESH ) );
+		local = localModelGdbAction( request, meshSelected );
+	}
 	// "auto classify and save as laz", "export the dtm as asc", "remove the trees and save as laz": a job whose
 	// result is saved, not a save of what is selected (an .asc DTM is a grid, not a list of points) - the job
 	// matchers below take those, each with its own "save as". "save the classified cloud / the trees / the
@@ -8771,6 +8813,31 @@ static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud
 	return note;
 }
 
+static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccHObject* scan, int epsgGiven, const QString& baseName,
+                                 QStringList& written, QString& coordinates, QString& error );
+
+//! What was saved for ArcGIS Pro and what to do next, for the report
+static QString arcGisKitReport( const QStringList& written, const QString& coordinates )
+{
+	QString bat, obj = written.isEmpty() ? QString() : written.first();
+	for ( const QString& f : written )
+		if ( f.endsWith( ".bat", Qt::CaseInsensitive ) ) bat = f;
+	QString gdb = QFileInfo( bat ).fileName();
+	gdb.remove( QRegularExpression( " - make the GDB in ArcGIS Pro\\.bat$" ) );
+	QStringList lines;
+	lines << QStringLiteral( "Saved for ArcGIS Pro - the textured 3D model, ready to go into a GDB:" );
+	for ( const QString& f : written ) lines << QStringLiteral( "  %1" ).arg( f );
+	if ( !coordinates.isEmpty() ) lines << QStringLiteral( "  Coordinate system: %1" ).arg( coordinates );
+	lines << QString();
+	lines << QStringLiteral( "Next, on a computer with ArcGIS Pro: double-click \"%1\". It makes %2.gdb in the same folder (or adds to it, if it is "
+	                         "already there - the building outlines' GDB, for one) with the model as the layer model_3d, its texture included, "
+	                         "in the scan's coordinate system. Then in ArcGIS Pro: Add Data > %2.gdb > model_3d, in a local or global scene." )
+	             .arg( QFileInfo( bat ).fileName(), gdb );
+	lines << QStringLiteral( "(A GDB keeps a texture only in ArcGIS's own textured multipatch, which only ArcGIS writes - so ArcGIS Pro's Import 3D Files "
+	                         "makes it, from the OBJ and its texture. Without ArcGIS Pro, the OBJ opens in Blender, SketchUp, CityEngine, QGIS 3D...)" );
+	return lines.join( "\n" );
+}
+
 bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 {
 	const QString op = action.value( "operation" ).toString();
@@ -8943,6 +9010,40 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "volume" )
 	{
 		return opVolume( action, error );
+	}
+	if ( op == "save" && action.value( "format" ).toString().compare( "gdb", Qt::CaseInsensitive ) == 0 )
+	{
+		// the textured 3D model for an ArcGIS Pro GDB (the building outlines go into a GDB with their own job's "save_as": "gdb")
+		ccGenericMesh* mesh = nullptr;
+		for ( ccHObject* e : resolvedSelection() )
+		{
+			if ( e->isKindOf( CC_TYPES::MESH ) ) { mesh = static_cast<ccGenericMesh*>( e ); break; }
+		}
+		if ( !mesh )
+		{
+			error = "Select the 3D model to put in a GDB (make one with \"make a 3d model\", or ask \"make a 3d model and save as gdb\"). "
+			        "For the building outlines in a GDB, ask \"building outlines and save as gdb\".";
+			return false;
+		}
+		// the scan it was made of ("3D model - kch_cbd_1.las (light)"): its coordinate system, and the files' name
+		QString scanName = mesh->getName();
+		scanName.remove( QRegularExpression( "^3D model - " ) ).remove( QRegularExpression( "\\s*\\(light\\)$" ) );
+		const ccHObject* scan = nullptr;
+		if ( m_app && m_app->dbRootObject() )
+		{
+			ccHObject::Container clouds;
+			m_app->dbRootObject()->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+			for ( ccHObject* c : clouds )
+				if ( c->getName() == scanName ) { scan = c; break; }
+		}
+		QString base = scanName;
+		base.remove( QRegularExpression( "\\.(las|laz|e57|ply|bin|xyz|txt|pts|ptx)$", QRegularExpression::CaseInsensitiveOption ) );
+		base.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
+		QStringList written;
+		QString coordinates;
+		if ( !writeModelForArcGis( this, mesh, scan, action.value( "epsg" ).toInt( 0 ), base + "_model", written, coordinates, error ) ) return false;
+		showReport( arcGisKitReport( written, coordinates ) );
+		return true;
 	}
 	if ( op == "save" )
 	{
@@ -16386,6 +16487,201 @@ static QString scanCoordinateSystemWkt( const ccHObject* cloud )
 	if ( !wkt.startsWith( tag ) ) return QString();
 	wkt = wkt.mid( tag.size() ).trimmed();
 	return ( wkt.size() >= 20 && wkt.contains( '[' ) ) ? wkt : QString();
+}
+
+//! The textured 3D model for an Esri File Geodatabase. A GDB keeps a model's texture only in ArcGIS's own textured
+//! multipatch, which no library outside ArcGIS writes (GDAL writes multipatch without textures), so ArcGIS Pro makes it:
+//! beside the GDB's place go the model as OBJ with its texture (real-world coordinates; a model coloured per point gets
+//! its colours as a texture, writeColouredObj), the scan's coordinate system (.prj), a Python script for ArcGIS Pro's
+//! "Import 3D Files" and a .bat that runs it with ArcGIS Pro's own Python - a double-click makes the GDB (or adds the
+//! model to the GDB already there, the building outlines' for one) with the model as a textured layer "model_3d".
+//! 'written' gets the files made (the OBJ first). False with error "Save cancelled." when the dialog is cancelled.
+static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccHObject* scan, int epsgGiven, const QString& baseName,
+                                 QStringList& written, QString& coordinates, QString& error )
+{
+	if ( !mesh || mesh->size() == 0 )
+	{
+		error = "Select the 3D model (a mesh) to save for ArcGIS.";
+		return false;
+	}
+	QSettings settings;
+	settings.beginGroup( "qAniqAI" );
+	const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
+	QString chosen = QFileDialog::getSaveFileName( parent, QStringLiteral( "Save the textured 3D model for an ArcGIS Pro GDB" ),
+	                                               lastDir + "/" + baseName + ".gdb", QStringLiteral( "Esri File Geodatabase (*.gdb)" ) );
+	if ( chosen.isEmpty() )
+	{
+		s_saveCancelled = true;
+		error = "Save cancelled.";
+		return false;
+	}
+	settings.setValue( "saveDir", QFileInfo( chosen ).absolutePath() );
+	settings.endGroup();
+	if ( !chosen.endsWith( ".gdb", Qt::CaseInsensitive ) ) chosen += ".gdb";
+	const QFileInfo gdbInfo( chosen );
+	const QString   folder = gdbInfo.absolutePath();
+	QString         stem   = gdbInfo.completeBaseName();
+	stem.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
+	if ( !stem.contains( QRegularExpression( "[A-Za-z0-9]" ) ) ) stem = QStringLiteral( "model" );
+
+	// ---- the model as OBJ with its texture ----
+	const QString objPath = folder + "/" + stem + ".obj";
+	if ( colouredMeshForObj( mesh ) )
+	{
+		if ( !writeColouredObj( parent, mesh, objPath, written, error ) ) return false;
+	}
+	else
+	{
+		// a model with a texture of its own (the light model) or no colours: CloudCompare's OBJ writer (MTL and texture beside)
+		FileIOFilter::Shared obj;
+		for ( const FileIOFilter::Shared& filter : FileIOFilter::GetFilters() )
+		{
+			bool multiple = false, exclusive = true;
+			if ( !filter || !filter->canSave( mesh->getClassID(), multiple, exclusive ) ) continue;
+			for ( const QString& fileFilter : filter->getFileFilters( false ) )
+				if ( fileFilter.contains( "*.obj", Qt::CaseInsensitive ) ) obj = filter;
+			if ( obj ) break;
+		}
+		if ( !obj )
+		{
+			error = "This build cannot save OBJ files.";
+			return false;
+		}
+		FileIOFilter::SaveParameters parameters;
+		parameters.alwaysDisplaySaveDialog = false;
+		parameters.parentWidget            = parent;
+		if ( FileIOFilter::SaveToFile( mesh, objPath, parameters, obj ) != CC_FERR_NO_ERROR )
+		{
+			error = QStringLiteral( "Saving %1 failed." ).arg( QDir::toNativeSeparators( objPath ) );
+			return false;
+		}
+		written << QDir::toNativeSeparators( objPath );
+	}
+
+	// ---- the coordinate system: the EPSG code when the scan's WKT names one (its outermost), else the WKT as a .prj ----
+	// (the model's own, copied from its scan when it was made, else the scan's - 'scan', found by the model's name)
+	const QString wkt  = !scanCoordinateSystemWkt( mesh ).isEmpty() ? scanCoordinateSystemWkt( mesh ) : scanCoordinateSystemWkt( scan );
+	int           epsg = 0;
+	{
+		QRegularExpressionMatchIterator it = QRegularExpression( "(?:AUTHORITY|ID)\\[\\s*\"EPSG\"\\s*,\\s*\"?(\\d+)\"?\\s*\\]" ).globalMatch( wkt );
+		while ( it.hasNext() ) epsg = it.next().captured( 1 ).toInt(); // (the last one is the whole system's)
+	}
+	// (a code asked for once stays with the model: "save the model as gdb" again keeps it)
+	const bool askedBefore = epsgGiven <= 0 && mesh->getMetaData( "LCM.epsg" ).toInt() > 0;
+	if ( askedBefore ) epsgGiven = mesh->getMetaData( "LCM.epsg" ).toInt();
+	else if ( epsgGiven > 0 ) mesh->setMetaData( "LCM.epsg", epsgGiven );
+	if ( epsgGiven > 0 )        coordinates = QStringLiteral( "EPSG %1 (as you asked%2)" ).arg( epsgGiven ).arg( askedBefore ? QStringLiteral( " before" ) : QString() );
+	else if ( epsg > 0 )        coordinates = QStringLiteral( "EPSG %1 (from the scan's file)" ).arg( epsg );
+	else if ( !wkt.isEmpty() )  coordinates = QStringLiteral( "the scan's own (its file's WKT, in the .prj beside the model)" );
+	else                        coordinates = QStringLiteral( "none came with the scan's file (ArcGIS can only read it when the file has it as WKT). The model is "
+	                                                          "at its real coordinates; ask again with the code to have ArcGIS place it on its map - "
+	                                                          "\"save the model as gdb, epsg 2154\" - or set it in ArcGIS Pro afterwards" );
+	if ( epsgGiven > 0 ) epsg = epsgGiven;
+	QString prjName;
+	if ( !wkt.isEmpty() )
+	{
+		prjName = stem + ".prj";
+		QFile prj( folder + "/" + prjName );
+		if ( prj.open( QIODevice::WriteOnly | QIODevice::Truncate ) )
+		{
+			prj.write( wkt.toUtf8() );
+			written << QDir::toNativeSeparators( prj.fileName() );
+		}
+		else
+		{
+			prjName.clear();
+		}
+	}
+
+	// ---- the script for ArcGIS Pro and the .bat that runs it ----
+	const QString pyName  = stem + "_to_arcgis.py";
+	const QString batName = stem + " - make the GDB in ArcGIS Pro.bat";
+	auto pyText = []( QString text ) { return text.replace( "\\", "\\\\" ).replace( "\"", "\\\"" ); };
+	QString py = QString::fromUtf8( R"PY(# -*- coding: utf-8 -*-
+# Leica Cloud Mapper: the textured 3D model into an Esri File Geodatabase, with ArcGIS Pro's "Import 3D Files".
+# Double-click "{BAT}" beside this file (it runs this with ArcGIS Pro's own Python), or run it in ArcGIS Pro's Python window.
+import os
+import sys
+
+try:
+    import arcpy
+except ImportError:
+    print("This needs ArcGIS Pro's Python (arcpy): double-click \"{BAT}\" on a computer with ArcGIS Pro.")
+    sys.exit(1)
+
+here  = os.path.dirname(os.path.abspath(__file__))
+model = os.path.join(here, u"{OBJ}")
+gdb   = os.path.join(here, u"{GDB}")
+layer = u"model_3d"
+epsg  = {EPSG}
+prj   = os.path.join(here, u"{PRJ}") if u"{PRJ}" else ""
+
+if not os.path.exists(model):
+    print("The model is not beside this script: " + model)
+    sys.exit(1)
+if not arcpy.Exists(gdb):
+    print("Making " + gdb)
+    arcpy.management.CreateFileGDB(here, os.path.basename(gdb))
+out = os.path.join(gdb, layer)
+if arcpy.Exists(out):
+    arcpy.management.Delete(out)
+
+sr = None
+try:
+    if epsg:
+        sr = arcpy.SpatialReference(epsg)
+    elif prj and os.path.exists(prj):
+        sr = arcpy.SpatialReference(prj)
+except Exception as e:
+    print("The coordinate system could not be read (" + str(e) + "): the model goes in without one.")
+
+try:
+    if arcpy.CheckExtension("3D") == "Available":
+        arcpy.CheckOutExtension("3D")
+except Exception:
+    pass
+
+print("Putting the textured model into the GDB (this can take a minute)...")
+arcpy.ddd.Import3DFiles(in_files=model, out_featureClass=out, root_per_feature=False, spatial_reference=sr, y_is_up=False)
+print("Done: " + out)
+print("In ArcGIS Pro: Add Data, then " + out + " - a local or global scene shows it in 3D with its texture.")
+)PY" );
+	py.replace( "{BAT}", pyText( batName ) )
+	  .replace( "{OBJ}", pyText( QFileInfo( objPath ).fileName() ) )
+	  .replace( "{GDB}", pyText( gdbInfo.fileName() ) )
+	  .replace( "{EPSG}", QString::number( epsg ) )
+	  .replace( "{PRJ}", pyText( prjName ) );
+	QString bat = QString::fromUtf8( R"BAT(@echo off
+rem Leica Cloud Mapper: makes "{GDB}" with the textured 3D model, using ArcGIS Pro's own Python. Double-click to run.
+setlocal
+set "PRO="
+for /f "tokens=2,*" %%a in ('reg query "HKLM\SOFTWARE\ESRI\ArcGISPro" /v InstallDir 2^>nul ^| findstr /i "InstallDir"') do set "PRO=%%b"
+if not defined PRO for /f "tokens=2,*" %%a in ('reg query "HKCU\SOFTWARE\ESRI\ArcGISPro" /v InstallDir 2^>nul ^| findstr /i "InstallDir"') do set "PRO=%%b"
+if not defined PRO set "PRO=C:\Program Files\ArcGIS\Pro\"
+if not exist "%PRO%\bin\Python\Scripts\propy.bat" (
+  echo ArcGIS Pro was not found on this computer.
+  echo In ArcGIS Pro, run "{PY}" in the Python window, or use the tool Import 3D Files on "{OBJ}".
+  echo.
+  pause
+  exit /b 1
+)
+call "%PRO%\bin\Python\Scripts\propy.bat" "%~dp0{PY}"
+echo.
+pause
+)BAT" );
+	bat.replace( "{GDB}", gdbInfo.fileName() ).replace( "{PY}", pyName ).replace( "{OBJ}", QFileInfo( objPath ).fileName() );
+	bat.replace( "\r\n", "\n" ).replace( "\n", "\r\n" );
+	for ( const auto& file : { std::make_pair( pyName, py.toUtf8() ), std::make_pair( batName, bat.toLocal8Bit() ) } )
+	{
+		QFile out( folder + "/" + file.first );
+		if ( !out.open( QIODevice::WriteOnly | QIODevice::Truncate ) || out.write( file.second ) != file.second.size() )
+		{
+			error = QStringLiteral( "Could not write %1." ).arg( QDir::toNativeSeparators( out.fileName() ) );
+			return false;
+		}
+		written << QDir::toNativeSeparators( out.fileName() );
+	}
+	return true;
 }
 
 //! Esri File Geodatabase (.gdb, a folder): a layer of footprints with the measurements and one of the buildings in 3D
@@ -25916,7 +26212,9 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	// a light model for the web, ArcGIS and city builders ("for the web", "200000 triangles"): at most this many
 	// triangles (the least important edges collapsed first, the shape kept), its colours painted from the full scan into
 	// a texture - millions of triangles with a colour per corner made them lag when zooming (0: the model as built)
-	const size_t webTarget = ( action.value( "web" ).toBool( false ) || action.contains( "triangles" ) )
+	// (for a GDB too: ArcGIS draws a light model with a texture, and slows down on millions of coloured corners)
+	const bool   forGdb    = action.value( "save_as" ).toString().toLower().remove( '.' ) == "gdb";
+	const size_t webTarget = ( action.value( "web" ).toBool( forGdb ) || action.contains( "triangles" ) )
 	                             ? static_cast<size_t>( std::max( 2000.0, action.value( "triangles" ).toDouble( 150000.0 ) ) )
 	                             : 0;
 	ModelTools::Texture texture;
@@ -26020,6 +26318,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		return false;
 	}
 	mesh->setName( QStringLiteral( "3D model - %1" ).arg( cloud->getName() ) + ( webTarget > 0 ? QStringLiteral( " (light)" ) : QString() ) );
+	if ( cloud->hasMetaData( "LAS.projection" ) ) mesh->setMetaData( "LAS.projection", cloud->getMetaData( "LAS.projection" ) ); // (its coordinate system)
 	mesh->setVisible( true );
 	cloud->setEnabled( false );
 	progress.close();
@@ -26033,6 +26332,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	// ---- optionally saved straight away ----
 	QString savedPath;
 	QString saveNote;
+	QString arcGisKit; // (saved for a GDB: what was written and what to do in ArcGIS Pro)
 	const QString saveAs = action.value( "save_as" ).toString().toLower().remove( '.' );
 	if ( !saveAs.isEmpty() && saveAs != "none" && saveAs != "no" )
 	{
@@ -26048,7 +26348,16 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		QString base = scanName + QStringLiteral( "_model" );
 		base.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
 		QString saveError;
-		if ( !saveOneEntity( this, mesh, saveAs, base, savedPath, saveError ) ) saveNote = saveError;
+		if ( saveAs == "gdb" )
+		{
+			// a GDB: the textured model and the files ArcGIS Pro makes the GDB with (writeModelForArcGis)
+			QStringList written;
+			QString coordinates;
+			if ( writeModelForArcGis( this, mesh, cloud, action.value( "epsg" ).toInt( 0 ), base, written, coordinates, saveError ) )
+				arcGisKit = arcGisKitReport( written, coordinates );
+			else if ( saveError != "Save cancelled." ) saveNote = saveError;
+		}
+		else if ( !saveOneEntity( this, mesh, saveAs, base, savedPath, saveError ) ) saveNote = saveError;
 	}
 
 	const QLocale english( QLocale::English );
@@ -26127,7 +26436,8 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	report << QStringLiteral( "\"%1\" is shown and selected; the scan is hidden (nothing is deleted). Big holes stay where the scanner "
 	                          "saw nothing - the model only shows what was scanned." )
 	              .arg( mesh->getName() );
-	if ( !savedPath.isEmpty() )
+	if ( !arcGisKit.isEmpty() ) report << arcGisKit;
+	else if ( !savedPath.isEmpty() )
 	{
 		report << QStringLiteral( "Saved: %1" ).arg( savedPath );
 		const QString stlNote = stlPlacementNote( mesh, savedPath );

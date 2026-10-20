@@ -111,7 +111,10 @@ public:
 	void removeFromDB( ccHObject* obj, bool autoDelete ) override
 	{
 		if ( !obj ) return;
-		setSelectedInDB( obj, false );
+		// what is inside it is no longer selected either (Leica's tree does the same): an Undo that removes a job's group
+		// left the cloud inside it selected, deleted, and the next request crashed the harness on it
+		for ( ccHObject* s : ccHObject::Container( selected ) )
+			if ( s == obj || obj->isAncestorOf( s ) ) setSelectedInDB( s, false );
 		ccHObject* parent = obj->getParent();
 		if ( autoDelete )
 		{

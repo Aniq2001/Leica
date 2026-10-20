@@ -384,3 +384,21 @@ separate the ground from the rest	ground_filter|ground_vegetation
 ground and trees like the tutorial	ground_vegetation
 keep only the ground	filter_by_value|ground_filter
 remove everything above 3m	slice
+# --- 20 Oct bug hunt: sizes in cm, real words left alone, buildings and trees kept together
+contours every 50cm	dsm_to_dtm
+dtm with 25cm cells	dsm_to_dtm
+make a 50cm dtm	dsm_to_dtm
+cross sections every 1000 cm	sections
+building outlines for buildings taller than 5m	building_outlines
+move it back to the original position	GEMINI
+isolate the trees	filter_trees
+build a 3d model	make_model
+save the selection	save
+keep the buildings and the trees	filter_by_value
+remove everything except the trees and buildings	filter_by_value
+# --- the textured 3D model for an ArcGIS Pro GDB
+make a 3d model and save as gdb	make_model
+make a 3d model for arcgis and save it as a geodatabase	make_model
+save the model as gdb	save
+export the 3d model to a file geodatabase	save
+put the model in a gdb	save
