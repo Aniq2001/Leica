@@ -78,8 +78,14 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   makes room for it instead of the panel covering the scan. It can be pulled out to float and closed with its X; the
   AI button brings it back. Escape no longer hides the panel inside its dock (ccAniqAIDlg::reject). Harness
   `--window <png>`: a stand-in main window, the button pressed twice, the docks and sizes printed (1 dock, the panel
-  open after Escape, view 1124 of 1600 px). rec_setup.ps1 still places the panel as a separate window: change it for
-  the docked panel before the next video.
+  open after Escape, view 1124 of 1600 px). Scratchpad rec_setup.ps1 now fills the screen with Leica when the panel is
+  docked, and sets today's steps file aside (restore_steps.ps1 puts it back) instead of deleting it.
+- **Every built-in example on two scans** (sweep.py, 178 requests each, on 11_Zurich_city_block.laz and kch_cbd_1.las,
+  the installed build): 0 crashes, 0 message boxes, every request to the right job. The failures (31 Zurich, 33 kch)
+  are all jobs that need something not given - a DTM raster, a drawn polygon / centre line, two scans, a scan made
+  inside for a floor plan, the 3D view for a video, classes on an unclassified scan - and each says what to do. One
+  message made clearer: a value filter that matches nothing now says what the cloud has ("Every point in this cloud
+  has Intensity 255", "Intensity in this cloud runs from 1 to 7669").
 
 ## Update 92: E57, File Geodatabase, light models, trees removed completely (19 Oct 2026)
 

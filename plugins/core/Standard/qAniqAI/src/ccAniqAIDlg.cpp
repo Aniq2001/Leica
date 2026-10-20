@@ -21298,12 +21298,15 @@ bool ccAniqAIDlg::opFilterByValue( const QJsonObject& action, QString& error )
 			return false;
 		}
 		std::map<long, size_t> seen; // for the "nothing matched" hint
+		double lowest = std::numeric_limits<double>::max(), highest = -std::numeric_limits<double>::max();
 		for ( unsigned i = 0; i < cloud->size(); ++i )
 		{
 			const ScalarType v = sf->getValue( i );
 			bool match = false;
 			if ( std::isfinite( v ) )
 			{
+				lowest  = std::min( lowest, static_cast<double>( v ) );
+				highest = std::max( highest, static_cast<double>( v ) );
 				if ( !values.empty() )
 				{
 					for ( double wanted : values )
@@ -21328,10 +21331,14 @@ bool ccAniqAIDlg::opFilterByValue( const QJsonObject& action, QString& error )
 			{
 				for ( const auto& s : seen ) present << valueText( static_cast<double>( s.first ) );
 			}
+			// (the values it does have, so the next try can ask for a range that is there)
+			const QString range = ( isClass || lowest > highest ) ? QString()
+			                      : ( lowest == highest ) ? QStringLiteral( " Every point in this cloud has %1 %2." ).arg( fieldName, valueText( lowest ) )
+			                                              : QStringLiteral( " %1 in this cloud runs from %2 to %3." ).arg( fieldName, valueText( lowest ), valueText( highest ) );
 			report << QStringLiteral( "\"%1\": no points %2 %3 %4.%5" )
 			              .arg( cloud->getName(), keepMatching ? QStringLiteral( "have" ) : QStringLiteral( "are left without" ),
 			                    fieldName, what,
-			                    present.isEmpty() ? QString() : QStringLiteral( " Classes in this cloud: %1." ).arg( present.join( ", " ) ) );
+			                    present.isEmpty() ? range : QStringLiteral( " Classes in this cloud: %1." ).arg( present.join( ", " ) ) );
 			continue;
 		}
 
