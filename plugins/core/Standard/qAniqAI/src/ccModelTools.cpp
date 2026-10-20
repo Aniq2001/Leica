@@ -1309,7 +1309,7 @@ namespace ModelTools
 	}
 
 	bool BakeTexture( const Mesh& mesh, const float* xyz, const unsigned char* rgb, size_t n, double radius, int maxSize, Texture& texture,
-	                  unsigned threads )
+	                  unsigned threads, bool plainWalls )
 	{
 		texture = Texture();
 		const size_t nt = mesh.triangleCount();
@@ -1420,6 +1420,15 @@ namespace ModelTools
 				}
 				const unsigned* T = &mesh.triangles[3 * t];
 				const float* V[3] = { &mesh.xyz[3 * T[0]], &mesh.xyz[3 * T[1]], &mesh.xyz[3 * T[2]] };
+				// (plainWalls: a wall - steeper than about 65 degrees - keeps the model's own colours, not the scan's nearby points)
+				bool wall = false;
+				if ( plainWalls && modelColours )
+				{
+					const double ux = V[1][0] - V[0][0], uy = V[1][1] - V[0][1], uz = V[1][2] - V[0][2];
+					const double vx = V[2][0] - V[0][0], vy = V[2][1] - V[0][1], vz = V[2][2] - V[0][2];
+					const double nz = ux * vy - uy * vx, len = std::sqrt( ( uy * vz - uz * vy ) * ( uy * vz - uz * vy ) + ( uz * vx - ux * vz ) * ( uz * vx - ux * vz ) + nz * nz );
+					wall = len > 0.0 && std::fabs( nz ) < 0.42 * len;
+				}
 				const double det = ( P[1][1] - P[2][1] ) * ( P[0][0] - P[2][0] ) + ( P[2][0] - P[1][0] ) * ( P[0][1] - P[2][1] );
 				if ( std::fabs( det ) < 1e-12 ) continue;
 				// the square's texels on this half's side of the diagonal (every texel of the square is one half's, so the
@@ -1446,6 +1455,7 @@ namespace ModelTools
 						double w = 0.0, c[3] = { 0, 0, 0 };
 						for ( double reach : { radius, 2.0 * radius } )
 						{
+							if ( wall ) break;
 							grid.forEachWithin( px, py, pz, reach, [&]( uint32_t j, double d2 )
 							{
 								const double wj = std::exp( -d2 / sigma2 );
@@ -1884,6 +1894,531 @@ namespace ModelTools
 		if ( options.check )
 		{
 			step( 8 );
+			report.deviation = MeasureDeviation( model, xyz, n, 50000, 0.5 * metre, 0.02 * metre, options.threads );
+		}
+		return true;
+	}
+
+	ScanLook LookAtScan( const float* xyz, size_t n, double metre )
+	{
+		ScanLook look;
+		if ( n < 100 || metre <= 0.0 ) return look;
+		float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+		for ( size_t i = 0; i < n; ++i )
+			for ( int d = 0; d < 3; ++d ) { lo[d] = std::min( lo[d], xyz[3 * i + d] ); hi[d] = std::max( hi[d], xyz[3 * i + d] ); }
+		// 1 m cells (larger on a huge site: at most about 20 million)
+		const double area = std::max( 1e-9, double( hi[0] - lo[0] ) * double( hi[1] - lo[1] ) );
+		const double cell = std::max( metre, std::sqrt( area / 2.0e7 ) );
+		const int64_t nx = static_cast<int64_t>( ( hi[0] - lo[0] ) / cell ) + 1, ny = static_cast<int64_t>( ( hi[1] - lo[1] ) / cell ) + 1;
+		const size_t cells = static_cast<size_t>( nx * ny );
+		auto cellOf = [&]( size_t i ) -> size_t
+		{
+			const int64_t x = std::min<int64_t>( nx - 1, static_cast<int64_t>( ( xyz[3 * i] - lo[0] ) / cell ) );
+			const int64_t y = std::min<int64_t>( ny - 1, static_cast<int64_t>( ( xyz[3 * i + 1] - lo[1] ) / cell ) );
+			return static_cast<size_t>( y * nx + x );
+		};
+		// each cell's heights, sorted
+		std::vector<uint32_t> start( cells + 1, 0 );
+		for ( size_t i = 0; i < n; ++i ) ++start[cellOf( i ) + 1];
+		for ( size_t c = 0; c < cells; ++c ) start[c + 1] += start[c];
+		std::vector<float> z( n );
+		{
+			std::vector<uint32_t> at( start.begin(), start.end() - 1 );
+			for ( size_t i = 0; i < n; ++i ) z[at[cellOf( i )]++] = xyz[3 * i + 2];
+		}
+		size_t occupied = 0;
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( start[c + 1] == start[c] ) continue;
+			++occupied;
+			std::sort( z.begin() + start[c], z.begin() + start[c + 1] );
+		}
+		look.density = double( n ) / std::max( 1.0, double( occupied ) * cell * cell / ( metre * metre ) );
+		// the steps of 3 m or more between neighbouring cells: any point on the wall between them (1 m clear of both ends)?
+		const float step = static_cast<float>( 3.0 * metre ), clear = static_cast<float>( metre );
+		auto between = [&]( size_t c, float a, float b )
+		{
+			const auto first = z.begin() + start[c], last = z.begin() + start[c + 1];
+			const auto it = std::upper_bound( first, last, a );
+			return it != last && *it < b;
+		};
+		size_t steps = 0, seen = 0;
+		for ( int64_t y = 0; y < ny; ++y )
+			for ( int64_t x = 0; x < nx; ++x )
+			{
+				const size_t c = static_cast<size_t>( y * nx + x );
+				if ( start[c + 1] == start[c] ) continue;
+				for ( int k = 0; k < 2; ++k )
+				{
+					if ( ( k == 0 && x + 1 >= nx ) || ( k == 1 && y + 1 >= ny ) ) continue;
+					const size_t d = k == 0 ? c + 1 : c + static_cast<size_t>( nx );
+					if ( start[d + 1] == start[d] ) continue;
+					const float tc = z[start[c + 1] - 1], td = z[start[d + 1] - 1];
+					const float top = std::max( tc, td ), low = std::min( tc, td );
+					if ( top - low < step ) continue;
+					++steps;
+					if ( between( c, low + clear, top - clear ) || between( d, low + clear, top - clear ) ) ++seen;
+				}
+			}
+		look.steps     = steps;
+		look.wallShare = steps ? double( seen ) / double( steps ) : 0.0;
+		return look;
+	}
+
+	bool BuildSurface25D( const float* xyz, const unsigned char* rgb, const unsigned char* classes, size_t n, const BuildOptions& options,
+	                      Mesh& model, BuildReport& report, std::string& error, const std::function<void( int )>& stage )
+	{
+		model  = Mesh();
+		report = BuildReport();
+		report.surface25D = true;
+		auto stepTo = [&]( int k ) { if ( stage ) stage( k ); };
+		if ( n < 100 )
+		{
+			error = "Too few points to make a model from.";
+			return false;
+		}
+		const double metre = ( options.metre > 0.0 ) ? options.metre : 1.0;
+		// the detail: cells of 1.5 scan spacings (low 2.5, high 1), and how far flat parts may move when made lighter
+		double perSpacing = 1.5, lighter = 0.003, colourStep = 2.0;
+		if ( options.detail <= 0 )      { perSpacing = 2.5; lighter = 0.005; colourStep = 6.0; }
+		else if ( options.detail >= 2 ) { perSpacing = 1.0; lighter = 0.0; }
+
+		// 1. the scan's spacing, and the grid
+		stepTo( 1 );
+		report.spacing = TypicalSpacing( xyz, n, 0.25 * metre );
+		if ( report.spacing <= 0.0 ) report.spacing = TypicalSpacing( xyz, n, 2.5 * metre );
+		if ( report.spacing <= 0.0 ) report.spacing = 0.5 * metre;
+		float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+		for ( size_t i = 0; i < n; ++i )
+			for ( int d = 0; d < 3; ++d ) { lo[d] = std::min( lo[d], xyz[3 * i + d] ); hi[d] = std::max( hi[d], xyz[3 * i + d] ); }
+		const double area = std::max( 1e-9, double( hi[0] - lo[0] ) * double( hi[1] - lo[1] ) );
+		const double cell = std::max( { 0.1 * metre, perSpacing * report.spacing, std::sqrt( area / 8.0e6 ) } ); // (at most about 8 M cells)
+		report.cell = report.unit = report.surfaceCell = cell;
+		const int64_t nx = static_cast<int64_t>( ( hi[0] - lo[0] ) / cell ) + 2, ny = static_cast<int64_t>( ( hi[1] - lo[1] ) / cell ) + 2;
+		const size_t cells = static_cast<size_t>( nx * ny );
+
+		// 2. each cell's top, and the colour of the points near the top (the roof's, the ground's, a crown's)
+		stepTo( 3 );
+		std::vector<float>    top( cells, -FLT_MAX ), bottom( cells, FLT_MAX );
+		std::vector<uint32_t> count( cells, 0 );
+		auto cellOf = [&]( size_t i ) -> size_t
+		{
+			const int64_t x = static_cast<int64_t>( ( xyz[3 * i] - lo[0] ) / cell ), y = static_cast<int64_t>( ( xyz[3 * i + 1] - lo[1] ) / cell );
+			return static_cast<size_t>( y * nx + x );
+		};
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const size_t c = cellOf( i );
+			top[c]    = std::max( top[c], xyz[3 * i + 2] );
+			bottom[c] = std::min( bottom[c], xyz[3 * i + 2] );
+			++count[c];
+		}
+		// (the laser comes back from the top of a crown and from lower down in it, and the ground under it: points 1.5 m or
+		// more apart in a cell - one of the signs of a tree, below)
+		std::vector<unsigned char> layered( cells, 0 );
+		{
+			const float spread = static_cast<float>( 1.5 * metre );
+			for ( size_t c = 0; c < cells; ++c ) layered[c] = count[c] > 1 && top[c] - bottom[c] >= spread;
+		}
+		// the height: the average of the points near the top (the highest alone made roofs and crowns ragged), their colour too
+		// (and with the file's classes: how many of them are leaves, how many a building)
+		std::vector<float>    colour( rgb ? 3 * cells : 0, 0.0f );
+		std::vector<uint32_t> leafy, built;
+		{
+			const float band = static_cast<float>( std::max( 0.3 * metre, 1.5 * report.spacing ) );
+			std::vector<uint32_t> near( cells, 0 );
+			std::vector<double>   sumZ( cells, 0.0 );
+			if ( classes ) { leafy.assign( cells, 0 ); built.assign( cells, 0 ); }
+			for ( size_t i = 0; i < n; ++i )
+			{
+				const size_t c = cellOf( i );
+				if ( xyz[3 * i + 2] < top[c] - band ) continue;
+				sumZ[c] += xyz[3 * i + 2];
+				if ( classes )
+				{
+					if ( classes[i] >= 3 && classes[i] <= 5 ) ++leafy[c];
+					else if ( classes[i] == 6 )            ++built[c];
+				}
+				if ( rgb ) for ( int d = 0; d < 3; ++d ) colour[3 * c + d] += rgb[3 * i + d];
+				++near[c];
+			}
+			for ( size_t c = 0; c < cells; ++c )
+			{
+				if ( !near[c] ) continue;
+				top[c] = static_cast<float>( sumZ[c] / near[c] );
+				if ( rgb ) for ( int d = 0; d < 3; ++d ) colour[3 * c + d] /= float( near[c] );
+			}
+		}
+		// the trees: a patch of layered cells (most of the nine round a cell - a roof edge is a line of them, not a patch),
+		// or a cell 1.5 m or more above the ground near it that is green at the top (a hedge, a crown's edge); then the
+		// cells beside them standing above the ground too. Their heights are smoothed into crowns below, and their sides
+		// keep the leaves' colours (grey walls round the crowns and along the hedges looked like rocks)
+		std::vector<unsigned char> tree( cells, 0 );
+		std::vector<float>         ground; // (the ground near each cell, for the crowns' rounded edges too)
+		{
+			// the ground near each cell: the lowest point within about 5 m (rows, then columns) - the laser reaches the ground
+			// under the trees, so a dense group of them has its ground too (with the lowest top, it had none and stayed spiky)
+			const int r = std::max( 1, static_cast<int>( std::lround( 5.0 * metre / cell ) ) );
+			std::vector<float> rowMin( cells, FLT_MAX );
+			ground.assign( cells, FLT_MAX );
+			for ( int64_t y = 0; y < ny; ++y )
+				for ( int64_t x = 0; x < nx; ++x )
+				{
+					float m = FLT_MAX;
+					for ( int64_t k = std::max<int64_t>( 0, x - r ); k <= std::min<int64_t>( nx - 1, x + r ); ++k )
+						m = std::min( m, bottom[static_cast<size_t>( y * nx + k )] );
+					rowMin[static_cast<size_t>( y * nx + x )] = m;
+				}
+			for ( int64_t y = 0; y < ny; ++y )
+				for ( int64_t x = 0; x < nx; ++x )
+				{
+					float m = FLT_MAX;
+					for ( int64_t k = std::max<int64_t>( 0, y - r ); k <= std::min<int64_t>( ny - 1, y + r ); ++k ) m = std::min( m, rowMin[static_cast<size_t>( k * nx + x )] );
+					ground[static_cast<size_t>( y * nx + x )] = m;
+				}
+			const float tall = static_cast<float>( 1.5 * metre );
+			auto standing = [&]( size_t c ) { return top[c] > -FLT_MAX && ground[c] < FLT_MAX && top[c] - ground[c] >= tall; };
+			// (green: clearly - a roof edge with the grass under its eaves mixed in is only a little; greenish: leaves in shade)
+			auto green     = [&]( size_t c ) { return rgb && colour[3 * c + 1] > colour[3 * c] + 12.0f && colour[3 * c + 1] > colour[3 * c + 2] + 8.0f; };
+			auto greenish  = [&]( size_t c ) { return !rgb || ( colour[3 * c + 1] >= colour[3 * c] && colour[3 * c + 1] >= colour[3 * c + 2] ); };
+			const bool byClass = classes && std::any_of( leafy.begin(), leafy.end(), []( uint32_t v ) { return v > 0; } );
+			for ( int64_t y = 1; y + 1 < ny; ++y )
+				for ( int64_t x = 1; x + 1 < nx; ++x )
+				{
+					const size_t c = static_cast<size_t>( y * nx + x );
+					if ( byClass )
+					{
+						// the file says: more of the points at the top are leaves than a building's
+						tree[c] = ( standing( c ) && leafy[c] > built[c] ) ? 1 : 0;
+						continue;
+					}
+					int k = 0;
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx ) k += layered[static_cast<size_t>( ( y + dy ) * nx + x + dx )];
+					tree[c] = ( ( k >= 5 && greenish( c ) ) || ( green( c ) && standing( c ) ) ) ? 1 : 0;
+				}
+			for ( int pass = 0; pass < 2; ++pass )
+			{
+				std::vector<unsigned char> grown( tree );
+				for ( int64_t y = 1; y + 1 < ny; ++y )
+					for ( int64_t x = 1; x + 1 < nx; ++x )
+					{
+						const size_t c = static_cast<size_t>( y * nx + x );
+						if ( tree[c] || !standing( c ) || !greenish( c ) || ( byClass && built[c] > leafy[c] ) ) continue; // (not into a roof)
+						for ( int dy = -1; dy <= 1 && !grown[c]; ++dy )
+							for ( int dx = -1; dx <= 1; ++dx )
+								if ( tree[static_cast<size_t>( ( y + dy ) * nx + x + dx )] ) { grown[c] = 1; break; }
+					}
+				tree.swap( grown );
+			}
+		}
+		auto filled = [&]( int64_t x, int64_t y ) { return x >= 0 && y >= 0 && x < nx && y < ny && top[static_cast<size_t>( y * nx + x )] > -FLT_MAX; };
+		for ( size_t c = 0; c < cells; ++c ) report.thinned += count[c] ? 1 : 0;
+
+		// lone spikes - a cell 2 m or more above all its scanned neighbours, from a point or two (a bird, a stray return) -
+		// brought down to the highest of them (a mast or a chimney has more points)
+		{
+			const float rise = static_cast<float>( 2.0 * metre );
+			std::vector<float> lowered;
+			std::vector<size_t> where;
+			for ( int64_t y = 0; y < ny; ++y )
+				for ( int64_t x = 0; x < nx; ++x )
+				{
+					const size_t c = static_cast<size_t>( y * nx + x );
+					if ( count[c] == 0 || count[c] > 2 ) continue;
+					float highest = -FLT_MAX;
+					int   around  = 0;
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+							if ( ( dx || dy ) && filled( x + dx, y + dy ) ) { highest = std::max( highest, top[static_cast<size_t>( ( y + dy ) * nx + x + dx )] ); ++around; }
+					if ( around >= 3 && top[c] > highest + rise ) { where.push_back( c ); lowered.push_back( highest ); }
+				}
+			for ( size_t k = 0; k < where.size(); ++k ) top[where[k]] = lowered[k];
+			report.spikes = where.size();
+		}
+
+		// 3. the gaps between scanned cells (a few points missed, under a car...) filled in: an empty cell with scanned
+		// cells on both sides along a row, a column or a diagonal, within about 3 m, takes the heights and colours between
+		// them; the scan's outer edge is not grown, and a large unscanned area (water) stays open
+		{
+			const int reach = std::max( 2, static_cast<int>( std::lround( 3.0 * metre / cell ) ) );
+			const int dirs[4][2] = { { 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 } };
+			std::vector<float> newTop( top );
+			std::vector<float> newColour( colour );
+			for ( int64_t y = 0; y < ny; ++y )
+				for ( int64_t x = 0; x < nx; ++x )
+				{
+					const size_t c = static_cast<size_t>( y * nx + x );
+					if ( top[c] > -FLT_MAX ) continue;
+					int best = -1, bestA = 0, bestB = 0;
+					for ( int k = 0; k < 4; ++k )
+					{
+						int a = 0, b = 0;
+						for ( int s = 1; s <= reach && !a; ++s ) if ( filled( x - s * dirs[k][0], y - s * dirs[k][1] ) ) a = s;
+						for ( int s = 1; s <= reach && !b; ++s ) if ( filled( x + s * dirs[k][0], y + s * dirs[k][1] ) ) b = s;
+						if ( a && b && ( best < 0 || a + b < bestA + bestB ) ) { best = k; bestA = a; bestB = b; }
+					}
+					if ( best < 0 ) continue;
+					const size_t ca = static_cast<size_t>( ( y - bestA * dirs[best][1] ) * nx + x - bestA * dirs[best][0] );
+					const size_t cb = static_cast<size_t>( ( y + bestB * dirs[best][1] ) * nx + x + bestB * dirs[best][0] );
+					const float  t  = float( bestA ) / float( bestA + bestB );
+					newTop[c] = ( 1.0f - t ) * top[ca] + t * top[cb];
+					if ( rgb ) for ( int d = 0; d < 3; ++d ) newColour[3 * c + d] = ( 1.0f - t ) * colour[3 * ca + d] + t * colour[3 * cb + d];
+					++report.cellsFilled;
+				}
+			top.swap( newTop );
+			colour.swap( newColour );
+		}
+
+		// a few stray cells on their own (points far from the rest) dropped: groups of fewer than 25 touching cells (on the
+		// grid - the walls get corners of their own below, so the model's pieces are not the scan's)
+		{
+			std::vector<int32_t> group( cells, -1 );
+			std::vector<size_t>  stack, members;
+			for ( size_t start = 0; start < cells; ++start )
+			{
+				if ( top[start] <= -FLT_MAX || group[start] >= 0 ) continue;
+				members.clear();
+				stack.assign( 1, start );
+				group[start] = 1;
+				while ( !stack.empty() )
+				{
+					const size_t c = stack.back();
+					stack.pop_back();
+					members.push_back( c );
+					const int64_t x = static_cast<int64_t>( c % static_cast<size_t>( nx ) ), y = static_cast<int64_t>( c / static_cast<size_t>( nx ) );
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							if ( !filled( x + dx, y + dy ) ) continue;
+							const size_t d = static_cast<size_t>( ( y + dy ) * nx + x + dx );
+							if ( group[d] < 0 ) { group[d] = 1; stack.push_back( d ); }
+						}
+				}
+				if ( members.size() < 25 )
+				{
+					for ( size_t c : members ) top[c] = -FLT_MAX;
+					report.specks += members.size();
+				}
+			}
+		}
+
+		// peaks and pits smoothed: a cell more than 50 cm above its second highest neighbour (or below its second lowest)
+		// is brought to it - a tree's crown read cell by cell was a field of spikes, often two side by side. A roof's
+		// corner or edge, a ridge, a fence or a wall top have neighbours as high as themselves along them, so they stay
+		{
+			const float bump = static_cast<float>( 0.5 * metre );
+			for ( int pass = 0; pass < 3; ++pass )
+			{
+				std::vector<float> smoothed( top );
+				for ( int64_t y = 1; y + 1 < ny; ++y )
+					for ( int64_t x = 1; x + 1 < nx; ++x )
+					{
+						const size_t c = static_cast<size_t>( y * nx + x );
+						if ( top[c] <= -FLT_MAX ) continue;
+						float around[8];
+						int   k = 0;
+						for ( int dy = -1; dy <= 1; ++dy )
+							for ( int dx = -1; dx <= 1; ++dx )
+								if ( ( dx || dy ) && filled( x + dx, y + dy ) ) around[k++] = top[static_cast<size_t>( ( y + dy ) * nx + x + dx )];
+						if ( k < 5 ) continue;
+						std::sort( around, around + k );
+						if ( top[c] > around[k - 2] + bump )  smoothed[c] = around[k - 2];
+						else if ( top[c] < around[1] - bump ) smoothed[c] = around[1];
+					}
+				top.swap( smoothed );
+			}
+		}
+		// the crowns: each tree cell the average of the tree cells within 2 cells of it - a round crown, not a field of
+		// spikes; everything else the average of its neighbours within 25 cm of its height - a roof's or the ground's
+		// cell-to-cell noise gone (it rippled across a roof), its edges kept (a neighbour across a step is not counted)
+		{
+			const float flat = static_cast<float>( 0.25 * metre );
+			for ( int pass = 0; pass < 2; ++pass )
+			{
+				std::vector<float> smoothed( top );
+				for ( int64_t y = 0; y < ny; ++y )
+					for ( int64_t x = 0; x < nx; ++x )
+					{
+						const size_t c = static_cast<size_t>( y * nx + x );
+						if ( top[c] <= -FLT_MAX ) continue;
+						const int r = tree[c] ? 2 : 1;
+						double sum = 0.0;
+						int    k   = 0;
+						for ( int dy = -r; dy <= r; ++dy )
+							for ( int dx = -r; dx <= r; ++dx )
+							{
+								if ( !filled( x + dx, y + dy ) ) continue;
+								const size_t d = static_cast<size_t>( ( y + dy ) * nx + x + dx );
+								if ( tree[c] ? !tree[d] : ( tree[d] || std::fabs( top[d] - top[c] ) > flat ) ) continue;
+								sum += top[d];
+								++k;
+							}
+						if ( k > 0 ) smoothed[c] = static_cast<float>( sum / k );
+					}
+				top.swap( smoothed );
+			}
+			// the crowns' edges rounded: the outer ring of a crown at about half its height above the ground, the next at
+			// four fifths - domes, not columns standing straight up from the ground
+			std::vector<unsigned char> ring( cells, 0 ); // 1: beside a cell that is not a tree, 2: one further in
+			for ( int r = 1; r <= 2; ++r )
+				for ( int64_t y = 1; y + 1 < ny; ++y )
+					for ( int64_t x = 1; x + 1 < nx; ++x )
+					{
+						const size_t c = static_cast<size_t>( y * nx + x );
+						if ( !tree[c] || ring[c] ) continue;
+						bool edge = false;
+						for ( int dy = -1; dy <= 1 && !edge; ++dy )
+							for ( int dx = -1; dx <= 1 && !edge; ++dx )
+							{
+								const size_t d = static_cast<size_t>( ( y + dy ) * nx + x + dx );
+								edge = r == 1 ? !tree[d] : ring[d] == 1;
+							}
+						if ( edge ) ring[c] = static_cast<unsigned char>( r );
+					}
+			for ( size_t c = 0; c < cells; ++c )
+			{
+				if ( !ring[c] || top[c] <= -FLT_MAX || ground[c] >= FLT_MAX || top[c] <= ground[c] ) continue;
+				const float keep = ring[c] == 1 ? 0.5f : 0.8f;
+				top[c] = ground[c] + keep * ( top[c] - ground[c] );
+			}
+		}
+
+		// the cells' centres, and the steps along the walls straightened: a cell at the top or the foot of a wall (a
+		// neighbour 1.5 m lower, or higher) moves halfway to the middle of its neighbours on the same side of the wall - the
+		// cell grid drew every slanting wall as a staircase
+		std::vector<float> cx( cells ), cy( cells );
+		for ( int64_t y = 0; y < ny; ++y )
+			for ( int64_t x = 0; x < nx; ++x )
+			{
+				cx[static_cast<size_t>( y * nx + x )] = static_cast<float>( lo[0] + ( x + 0.5 ) * cell );
+				cy[static_cast<size_t>( y * nx + x )] = static_cast<float>( lo[1] + ( y + 0.5 ) * cell );
+			}
+		{
+			const float wall = static_cast<float>( 1.5 * metre ), same = static_cast<float>( 1.0 * metre );
+			std::vector<signed char> side( cells, 0 ); // +1 the top of a wall, -1 its foot
+			for ( int64_t y = 0; y < ny; ++y )
+				for ( int64_t x = 0; x < nx; ++x )
+				{
+					const size_t c = static_cast<size_t>( y * nx + x );
+					if ( top[c] <= -FLT_MAX || tree[c] ) continue; // (a crown's edge is not a wall)
+					for ( int k = 0; k < 4 && !side[c]; ++k )
+					{
+						const int dx = k == 0 ? 1 : k == 1 ? -1 : 0, dy = k == 2 ? 1 : k == 3 ? -1 : 0;
+						if ( !filled( x + dx, y + dy ) ) continue;
+						const float other = top[static_cast<size_t>( ( y + dy ) * nx + x + dx )];
+						if ( top[c] - other >= wall ) side[c] = 1;
+						else if ( other - top[c] >= wall ) side[c] = -1;
+					}
+				}
+			for ( int pass = 0; pass < 2; ++pass )
+			{
+				std::vector<float> nxs( cx ), nys( cy );
+				for ( int64_t y = 1; y + 1 < ny; ++y )
+					for ( int64_t x = 1; x + 1 < nx; ++x )
+					{
+						const size_t c = static_cast<size_t>( y * nx + x );
+						if ( !side[c] ) continue;
+						double sx = cx[c], sy = cy[c];
+						int    k  = 1;
+						for ( int dy = -1; dy <= 1; ++dy )
+							for ( int dx = -1; dx <= 1; ++dx )
+							{
+								const size_t d = static_cast<size_t>( ( y + dy ) * nx + x + dx );
+								if ( ( !dx && !dy ) || side[d] != side[c] || std::fabs( top[d] - top[c] ) > same ) continue;
+								sx += cx[d]; sy += cy[d]; ++k;
+							}
+						if ( k < 3 ) continue; // (a lone corner stays)
+						nxs[c] = static_cast<float>( 0.5 * cx[c] + 0.5 * sx / k );
+						nys[c] = static_cast<float>( 0.5 * cy[c] + 0.5 * sy / k );
+					}
+				cx.swap( nxs );
+				cy.swap( nys );
+			}
+		}
+
+		// 4. the cells' centres joined into triangles: two to each square of four, split along the corner pair of the
+		// closer heights (a roof edge stays along the cells instead of zig-zagging across them); three of four make one
+		std::vector<uint32_t>      index( cells, UINT32_MAX );
+		std::vector<unsigned char> treeCorner; // (per vertex: a crown's - its sides keep the leaves' colours)
+		for ( int64_t y = 0; y < ny; ++y )
+			for ( int64_t x = 0; x < nx; ++x )
+			{
+				const size_t c = static_cast<size_t>( y * nx + x );
+				if ( top[c] <= -FLT_MAX ) continue;
+				index[c] = static_cast<uint32_t>( model.vertexCount() );
+				model.xyz.push_back( cx[c] );
+				model.xyz.push_back( cy[c] );
+				model.xyz.push_back( top[c] );
+				if ( rgb ) for ( int d = 0; d < 3; ++d ) model.rgb.push_back( colour[3 * c + d] );
+				treeCorner.push_back( tree[c] );
+			}
+		// the walls (triangles standing steeper than about 65 degrees) get corners of their own in one plain facade colour: the
+		// scan from the air has no colours for them, and the roof's colour above and the ground's below drew them as streaks.
+		// Their own corners also give a crisp edge where the roof meets the wall
+		std::vector<uint32_t> wallIndex( model.vertexCount(), UINT32_MAX );
+		auto wallCorner = [&]( uint32_t v ) -> uint32_t
+		{
+			if ( wallIndex[v] == UINT32_MAX )
+			{
+				wallIndex[v] = static_cast<uint32_t>( model.vertexCount() );
+				for ( int d = 0; d < 3; ++d ) model.xyz.push_back( model.xyz[3 * v + d] );
+				if ( rgb ) { model.rgb.push_back( 206.0f ); model.rgb.push_back( 200.0f ); model.rgb.push_back( 190.0f ); }
+			}
+			return wallIndex[v];
+		};
+		auto tri = [&]( uint32_t a, uint32_t b, uint32_t c )
+		{
+			const float* A = &model.xyz[3 * a];
+			const float* B = &model.xyz[3 * b];
+			const float* C = &model.xyz[3 * c];
+			const double ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+			const double nx3 = uy * vz - uz * vy, ny3 = uz * vx - ux * vz, nz3 = ux * vy - uy * vx;
+			const double len = std::sqrt( nx3 * nx3 + ny3 * ny3 + nz3 * nz3 );
+			if ( len > 0.0 && std::fabs( nz3 ) < 0.42 * len && !treeCorner[a] && !treeCorner[b] && !treeCorner[c] )
+			{
+				a = wallCorner( a ); b = wallCorner( b ); c = wallCorner( c );
+			}
+			model.triangles.push_back( a );
+			model.triangles.push_back( b );
+			model.triangles.push_back( c );
+		};
+		for ( int64_t y = 0; y + 1 < ny; ++y )
+			for ( int64_t x = 0; x + 1 < nx; ++x )
+			{
+				const size_t   ca = static_cast<size_t>( y * nx + x ), cb = ca + 1, cc = ca + 1 + static_cast<size_t>( nx ), cd = ca + static_cast<size_t>( nx );
+				const uint32_t a = index[ca], b = index[cb], c = index[cc], d = index[cd]; // (anticlockwise seen from above)
+				const int      have = ( a != UINT32_MAX ) + ( b != UINT32_MAX ) + ( c != UINT32_MAX ) + ( d != UINT32_MAX );
+				if ( have == 4 )
+				{
+					if ( std::fabs( top[ca] - top[cc] ) <= std::fabs( top[cb] - top[cd] ) ) { tri( a, b, c ); tri( a, c, d ); }
+					else                                                                   { tri( a, b, d ); tri( b, c, d ); }
+				}
+				else if ( have == 3 )
+				{
+					if ( a == UINT32_MAX )      tri( b, c, d );
+					else if ( b == UINT32_MAX ) tri( a, c, d );
+					else if ( c == UINT32_MAX ) tri( a, b, d );
+					else                        tri( a, b, c );
+				}
+			}
+		if ( model.triangleCount() == 0 )
+		{
+			error = "Nothing was left of the surface (too few points close together).";
+			return false;
+		}
+
+		// 5. flat, evenly coloured parts made lighter, as BuildModel does
+		stepTo( 7 );
+		if ( lighter > 0.0 )
+		{
+			report.simplifyError = lighter * metre;
+			report.simplified    = Simplify( model, report.simplifyError, 25.0 * cell, rgb ? colourStep : 0.0 );
+		}
+		// 6. how closely it follows the scan
+		if ( options.check )
+		{
+			stepTo( 8 );
 			report.deviation = MeasureDeviation( model, xyz, n, 50000, 0.5 * metre, 0.02 * metre, options.threads );
 		}
 		return true;

@@ -2734,6 +2734,11 @@ static QJsonObject localModelAction( const QString& prompt )
 	                    : wants( "\\b(low|fast|quick|draft|light|lighter)\\b" )                                              ? "low"
 	                                                                                                                         : "medium";
 	if ( wants( "\\b(smooth|smoother|clean|cleaner|less rough|less bumpy|not bumpy|no ripples?)\\b" ) ) action["smooth"] = true;
+	// the kind of surface (by itself the job picks 2.5D for a scan from the air with few walls in it, else the fitted one)
+	if ( wants( "\\b(2[.,]?5 ?d|two and a half d|city model|block model|walls? (?:down )?to the ground|with walls|solid buildings)\\b" ) )
+		action["surface"] = "25d";
+	else if ( wants( "\\b(full 3d|true 3d|real 3d|poisson|fitted surface)\\b" ) )
+		action["surface"] = "3d";
 	// a light model for the web, ArcGIS Pro, CityEngine, a city builder (heavy ones lag when zooming): a triangle budget
 	// and its colours in a texture - from the low detail build unless more detail is asked for
 	const double tris = triangleCountIn( prompt );
@@ -26182,6 +26187,25 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 			normals[3 * k] = N.x; normals[3 * k + 1] = N.y; normals[3 * k + 2] = N.z;
 		}
 	}
+	// the file's own classes, when it has trees (3 to 5) or buildings (6) in them: the 2.5D model tells its trees by them
+	std::vector<unsigned char> classes;
+	{
+		const int classIndex = scalarFieldIndex( cloud, "Classification" );
+		if ( classIndex >= 0 )
+		{
+			const CCCoreLib::ScalarField* sf = cloud->getScalarField( classIndex );
+			classes.resize( count );
+			bool useful = false;
+			for ( size_t k = 0; k < count; ++k )
+			{
+				const ScalarType v = sf->getValue( static_cast<unsigned>( k * stride ) );
+				const long       c = std::isfinite( v ) ? std::lround( v ) : 0;
+				classes[k] = static_cast<unsigned char>( std::max( 0L, std::min( 255L, c ) ) );
+				useful = useful || ( c >= 3 && c <= 6 );
+			}
+			if ( !useful ) classes.clear();
+		}
+	}
 
 	// the surface takes about 1.6 kB per thinned point at its peak (normals, the Poisson octree, the
 	// mesh - measured on 0.9 to 2 million points): with little free memory the detail's point limit is
@@ -26230,11 +26254,25 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	ModelTools::TiledReport built;
 	std::string             failure;
 	bool                    ok = false;
+	// a scan from the air with few walls in it (airborne lidar: a few to a few tens of points a m2 - roofs and the ground)
+	// is built as a 2.5D surface, walls straight down from every roof: the surface fitted through the points left a gap
+	// where each wall should be and the roofs floating (the IGN tile, 20 Oct: "can you see how ugly that is"). "surface":
+	// "25d" / "3d" chooses
+	const QString         surfaceAsked = action.value( "surface" ).toString().toLower().remove( '.' );
+	ModelTools::ScanLook  look;
+	bool                  use25D = false;
 	std::thread worker( [&]()
 	{
 		try
 		{
-			if ( tiled )
+			look   = ModelTools::LookAtScan( xyz.data(), count, scale );
+			use25D = surfaceAsked == "25d" || surfaceAsked == "dsm"
+			         || ( surfaceAsked.isEmpty() && look.density * stride < 60.0 && look.wallShare < 0.5 );
+			if ( use25D )
+				ok = ModelTools::BuildSurface25D( xyz.data(), haveColours ? rgb.data() : nullptr, classes.empty() ? nullptr : classes.data(), count,
+				                                  options, model, built, failure,
+				                                  [&]( int k ) { stage = k; } );
+			else if ( tiled )
 				ok = ModelTools::BuildModelTiled( xyz.data(), haveColours ? rgb.data() : nullptr, haveNormals ? normals.data() : nullptr, count,
 				                                  options, budget, 0.0, 5.0 * scale, model, built, failure,
 				                                  [&]( int t, int of, int k ) { tileNow = t; tileCount = of; stage = k; },
@@ -26258,7 +26296,8 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 					// (out of memory here, the model is kept with its corner colours: it went with the texture, maybe after hours of tiles)
 					try
 					{
-						textured = ModelTools::BakeTexture( model, xyz.data(), rgb.data(), count, radius, 4096, texture, options.threads );
+						textured = ModelTools::BakeTexture( model, xyz.data(), rgb.data(), count, radius, 4096, texture, options.threads,
+						                                    built.surface25D ); // (a 2.5D model's walls stay plain)
 					}
 					catch ( ... )
 					{
@@ -26400,6 +26439,26 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		              .arg( freeBytes / 1.0e9, 0, 'f', 1 )
 		              .arg( detailName );
 	}
+	if ( built.surface25D )
+	{
+		report << QStringLiteral( "  Built as a 2.5D surface - one height per %1 cm cell, every roof with walls straight down to the ground and "
+		                          "nothing left open%2" )
+		              .arg( 100.0 * built.cell / scale, 0, 'f', 0 )
+		              .arg( surfaceAsked.isEmpty()
+		                        ? QStringLiteral( ": the scan is from the air (%1 points a m%2, points on the walls under %3% of its roof edges), and a "
+		                                          "surface fitted through its points left a gap where each wall should be. \"make a full 3d model\" "
+		                                          "builds it that way" )
+		                              .arg( look.density * stride, 0, 'f', 0 ).arg( QChar( 0x00B2 ) ).arg( 100.0 * look.wallShare, 0, 'f', 0 )
+		                        : QStringLiteral( " (as you asked)" ) );
+		report << QStringLiteral( "  Scan point spacing %1 mm; %2 cells with points, %3 small gaps between them filled in%4%5" )
+		              .arg( mm( built.spacing ) )
+		              .arg( english.toString( static_cast<qulonglong>( built.thinned ) ) )
+		              .arg( english.toString( static_cast<qulonglong>( built.cellsFilled ) ) )
+		              .arg( built.spikes ? QStringLiteral( ", %1 lone spikes (a bird, a stray point) brought down" ).arg( built.spikes ) : QString() )
+		              .arg( stride > 1 ? QStringLiteral( "; 1 point in %1 of %2 used" ).arg( stride ).arg( english.toString( total ) ) : QString() );
+	}
+	else
+	{
 	report << QStringLiteral( "  Scan point spacing %1 mm; built from %2 points (one per %3 cm cube%4), surface level %5 (cells of %6 cm)" )
 	              .arg( mm( built.spacing ) )
 	              .arg( english.toString( static_cast<qulonglong>( built.thinned ) ) )
@@ -26425,6 +26484,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	                                          : QString() )
 	              .arg( built.scanNormals ? QStringLiteral( "; the scan's own normals were used" ) : QString() )
 	              .arg( options.smooth ? QStringLiteral( "; scanner noise smoothed out of flat surfaces" ) : QString() );
+	}
 	if ( built.simplified > 0 )
 	{
 		report << QStringLiteral( "  %1 triangles saved on flat, evenly coloured parts (each corner kept within about %2 mm of the "

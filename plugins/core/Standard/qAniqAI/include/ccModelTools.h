@@ -159,8 +159,9 @@ namespace ModelTools
 	//! the colour of the scan where it lands on the triangle - the scan points within 'radius', the nearest counting most
 	//! (twice as far when none is that close, else the model's own colour). A light model keeps the scan's colour detail
 	//! that vertex colours lose with its large triangles. False when there is nothing to paint (no colours).
+	//! plainWalls (a 2.5D model): the walls keep the model's own plain colour - a scan from the air has none for them
 	bool BakeTexture( const Mesh& mesh, const float* xyz, const unsigned char* rgb, size_t n, double radius, int maxSize, Texture& texture,
-	                  unsigned threads );
+	                  unsigned threads, bool plainWalls = false );
 
 	//! Colours each vertex from the scan points (full resolution) within 'radius' of it, the
 	//! nearest counting most. Vertices with no point that close keep their colour.
@@ -186,6 +187,9 @@ namespace ModelTools
 		int       depth   = 0;
 		size_t    thinned = 0, trimmed = 0, specks = 0, simplified = 0;
 		size_t    holesClosed = 0; //!< small holes closed (the surface's own patch kept, or a new one)
+		bool      surface25D  = false; //!< built as a 2.5D surface (BuildSurface25D): one height per cell, walls down to the ground
+		size_t    cellsFilled = 0;     //!< (2.5D) cells between scanned ones filled in
+		size_t    spikes      = 0;     //!< (2.5D) lone high cells (a bird, a stray point) brought down to their neighbours
 		double    simplifyError = 0.0; //!< how far flat parts could move when made lighter
 		bool      scanNormals = false;
 		size_t    pointLimit  = 0; //!< the thinned-point limit used
@@ -198,6 +202,28 @@ namespace ModelTools
 	//! step starts (1 to 8).
 	bool BuildModel( const float* xyz, const unsigned char* rgb, const float* normals, size_t n, const BuildOptions& options,
 	                 Mesh& model, BuildReport& report, std::string& error, const std::function<void( int )>& stage = nullptr );
+
+	//! What kind of scan it is, for the model: points per square metre of the ground plan it covers, and how many of its
+	//! roof edges (a step of 3 m or more between two 1 m cells) have points on the wall below them - a drone photo survey or
+	//! a street scan sees walls, airborne lidar hardly any
+	struct ScanLook
+	{
+		double density   = 0.0; //!< points per m2
+		double wallShare = 0.0; //!< 0..1
+		size_t steps     = 0;   //!< roof edges looked at
+	};
+	ScanLook LookAtScan( const float* xyz, size_t n, double metre );
+
+	//! A 2.5D model: one height per cell - the top of what was scanned there; the gaps between scanned cells filled in,
+	//! lone spikes (a bird) brought down - its cells' centres joined into triangles, so every roof gets walls straight
+	//! down to the ground beside it and nothing is open. For a scan from the air: airborne lidar sees roofs and the ground
+	//! and hardly any walls, and the surface fitted through the points (BuildModel) left a gap where each wall should be
+	//! and its roofs floating. Coloured from the points at the top of each cell; flat parts made lighter as BuildModel
+	//! does; checked against the scan. stage( k ) as BuildModel's (1, 3, 7, 8).
+	//! classes (optional, per point - the file's LAS classes): the trees are told by them (3 to 5) and the buildings (6)
+	//! are never taken for trees; without them, by their layers and their green
+	bool BuildSurface25D( const float* xyz, const unsigned char* rgb, const unsigned char* classes, size_t n, const BuildOptions& options,
+	                      Mesh& model, BuildReport& report, std::string& error, const std::function<void( int )>& stage = nullptr );
 
 	//! The same job for a big site, tile by tile: one thinning cube for the whole scan (from a point budget several times
 	//! a single build's, since each tile is built on its own and only its points are in memory at once), each tile built

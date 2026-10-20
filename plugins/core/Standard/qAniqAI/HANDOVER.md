@@ -115,6 +115,19 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   09_IGN_LidarHD_toy_tile: 150,000 triangles, a 4096 texture; the OBJ reloads with its texture. NOT tested in ArcGIS Pro
   (not on this PC): the user runs the .bat there. The examples text (BUILTIN_TEACHING) is now two raw strings - MSVC
   takes at most about 16 KB in one (C2026).
+- **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
+  where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
+  landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground
+  plan; share of 3 m steps between 1 m cells with points on the wall: IGN 12 pts/m2 37 %, kch 140 pts/m2 59 %,
+  SAMPLE_DATA_DSM_DTM 54 %) and `BuildSurface25D`: one height per 1.5-spacing cell (the average of the points near
+  the top), lone spikes and stray cells removed, gaps filled along rows / columns / diagonals, peaks above the
+  second-highest neighbour flattened, trees (the file's classes 3-5 when it has them, else layered cells + green) smoothed
+  over 5x5 with rounded edges and green sides, roofs smoothed within 25 cm, the staircase along walls straightened,
+  walls (steeper than ~65 deg) on their own vertices in one facade colour (BakeTexture plainWalls keeps them plain in
+  the texture). opMakeModel picks it when density x stride < 60 pts/m2 and wall share < 50 % ("make a 2.5d model" /
+  "city model" / "with walls" and "make a full 3d model" choose). kch still gets the fitted surface. Before / after:
+  `Documents\Leica Cloud Mapper\Test results\3D model from an airborne scan - before and after (public IGN tile)`.
+  Still not perfect: trees are 2.5D crowns (no trunks), low fences come out as thin grey strips.
 - **The live test** (scratchpad live_test.ps1, run in a Terminal tab so the user can watch): 22 checks of the 20 Oct fixes
   on the installed plugin, all passed. It found the harness kept a deleted cloud selected after an Undo removed its
   group (crashed the harness, not Leica - Leica's tree deselects children): harness removeFromDB now deselects them.
