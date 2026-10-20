@@ -43,6 +43,23 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 20 Oct 2026: the 20-scan test again, and what it and the videos found
+
+- The 20-scan test (`debug20.py`, 240 runs) on the installed build: 0 crashes, Undo 240 of 240, all jobs 4.2x faster than
+  on 17 Oct (5,292 s > 1,262 s: the step report fix of 19 Oct); the only changed results are the five "divide the building
+  by floor" on scans with no building (now "no building found", the 17 Oct fix). Workbook with a "Compared with 17 Oct"
+  sheet: `Documents\Leica Cloud Mapper\Test results\Leica AI test - 20 scans - 2026-10-20.xlsx` (make_excel.py needs
+  Anaconda's Python, which has openpyxl; scratchpad excel_compare.py adds the comparison).
+- 80 everyday requests never tested before: 75 understood without Gemini, 80 after five new wordings (trees "gone", "sort
+  the points into ground, trees and buildings", "light 3d model for ...", "the buildings as gdb", "look from the front");
+  added to routes.txt (356 of 356).
+- **After a job that hides the selected cloud and shows one new cloud, that cloud is selected** (runPending): "colour by
+  height" after "remove the trees" coloured the hidden original. **Colour by height calls colorsHaveChanged()**: a cloud
+  already drawn kept its old colours on the graphics card. Both found recording the report videos (Test 18, 19).
+- Videos: Leica and the AI panel placed side by side (scratchpad rec_setup.ps1: SetWindowPos) so "3d view" fits the scan
+  where it can be seen; prompts typed by the recording are logged as Where = "video" (LCM_PROMPT_SOURCE), not "app".
+  The PowerShell mouse_event no longer reached Leica's 3D view on 20 Oct (computer-use clicks and scrolls did).
+
 ## Update 92: E57, File Geodatabase, light models, trees removed completely (19 Oct 2026)
 
 - **E57**: `PLUGIN_IO_QE57=ON` with Xerces (static, `C:/cc-git/deps/xerces`). Saves, opens again, every job runs on it.
