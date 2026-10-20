@@ -386,8 +386,11 @@ namespace StepReport
 		// each stage once: with two progress windows open (a job's and the ground filter's inside it) the text read every
 		// 300 ms went back and forth between them, the list grew by thousands and every redraw of the panel took longer -
 		// up to a second each, on a job held up by them (separate ground and trees on a steep scan: over 25 minutes)
-		if ( t.isEmpty() || s->stages.contains( t ) || s->stages.size() >= 60 ) return;
-		s->stages << t;
+		if ( t.isEmpty() || s->stages.contains( t ) ) return;
+		// at most 60 lines: then the last one says what the job is doing now (it stopped there, and a long tiled model showed
+		// an early tile as current for the rest of the job)
+		if ( s->stages.size() >= 60 ) s->stages.last() = t;
+		else                          s->stages << t;
 		rebuild();
 	}
 

@@ -100,7 +100,7 @@ namespace ModelTools
 	//! holeArea / holeSpan (0: none): the holes trimming would open up to that area and that size across are kept closed with
 	//! the surface drawn there (the smooth patch over ground under a tree, a bit of wall not seen); holesClosed counts them
 	size_t TrimToScan( Mesh& mesh, const float* xyz, size_t n, double maxDistance, unsigned threads, double holeArea = 0.0, double holeSpan = 0.0,
-	                   size_t* holesClosed = nullptr );
+	                   size_t* holesClosed = nullptr, const double* countBox = nullptr );
 
 	//! Drops the separate pieces of the model with fewer than minTriangles triangles (specks
 	//! of noise, a bird, a bit of a passing car). Returns how many triangles were removed.
@@ -109,9 +109,10 @@ namespace ModelTools
 	//! Closes the model's small holes (a bit of wall or ground the scanner did not see, gaps in a tree's crown): each loop
 	//! of open edges up to maxSpan across and maxEdges long gets a patch - rings drawn in from its edge to its middle, the
 	//! heights between relaxed into a smooth surface and the colours blended in from the edge's (or the outline cut into
-	//! triangles when the edge cannot all be seen from its middle). Where two holes meet at a corner they stay open.
-	//! Returns how many holes were closed.
-	size_t FillSmallHoles( Mesh& mesh, double maxSpan, size_t maxEdges );
+	//! triangles when the edge cannot all be seen from its middle). Where two holes meet at a corner they stay open, and so
+	//! does the edge round a whole small piece (a flat shed roof whose walls were cut away): its middle is the piece itself.
+	//! Returns how many holes were closed (with countBox x0, y0, x1, y1: those whose middle is inside it).
+	size_t FillSmallHoles( Mesh& mesh, double maxSpan, size_t maxEdges, const double* countBox = nullptr );
 
 	//! Moves each vertex onto the scanned surface under it: the plane through the scan points
 	//! (with normals) within 'radius' that face the same way as the model there, by at most
@@ -175,6 +176,9 @@ namespace ModelTools
 		size_t   maxPoints = 0;   //!< at most this many thinned points (0: the detail's own limit), to fit the free memory
 		double   cell      = 0.0; //!< the thinning cube to use (0: chosen from the detail's point limit) - set by the tiled build
 		bool     check     = true; //!< measure how closely the model follows the scan at the end
+		//! (tiled build) only the holes closed inside this square (x0, y0, x1, y1) are counted - the tile's own, not those
+		//! in the margin it shares with its neighbours (each counted them). x1 < x0: all
+		double   countBox[4] = { 0.0, 0.0, -1.0, -1.0 };
 	};
 	struct BuildReport
 	{

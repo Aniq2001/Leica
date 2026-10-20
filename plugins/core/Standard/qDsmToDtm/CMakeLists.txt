@@ -31,6 +31,7 @@ if( PLUGIN_STANDARD_QDSMTODTM )
 			${AI_DIR}/include/ccStepReport.h
 			${AI_DIR}/include/ccGdbWriter.h
 			${AI_DIR}/include/ccAiTheme.h
+			${AI_DIR}/include/ccSpellCheck.h
 			${AI_DIR}/src/ccAniqAIDlg.cpp
 			${AI_DIR}/src/ccBuildingOutlines.cpp
 			${AI_DIR}/src/ccTerrainTools.cpp
@@ -41,6 +42,7 @@ if( PLUGIN_STANDARD_QDSMTODTM )
 			${AI_DIR}/src/ccStepReport.cpp
 			${AI_DIR}/src/ccGdbWriter.cpp
 			${AI_DIR}/src/ccAiTheme.cpp
+			${AI_DIR}/src/ccSpellCheck.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE

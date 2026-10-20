@@ -57,6 +57,9 @@ public:
 
 	//! Puts the cursor in the message box
 	void focusPrompt();
+	//! The panel shown in Leica's window, docked on the right of the 3D view (the dock made the first time): what the AI
+	//! button and the DSM to DTM menu entry show. Without a main window (the harness), a window of its own
+	void showDocked();
 
 	//! Runs an action straight away (used by the DSM to DTM menu entry); the result shows
 	//! in the conversation as usual. Returns false and fills 'error' when it fails.
@@ -128,6 +131,8 @@ protected:
 
 	//! Runs the pending action and reports the result
 	void runPending();
+	//! the next of several jobs asked for at once ("remove the trees then classify"), when the one before it has finished
+	void runNextQueued();
 
 	//! Pulls a fenced JSON block out of the reply, if there is one
 	static QJsonObject extractAction( const QString& text );
@@ -279,6 +284,8 @@ protected:
 	QString                m_answeredInWords;  //!< the last request Gemini answered in words, not with an action: "do it for me" looks at it again
 	QString                m_lastLocalRequest;   //!< the last request recognised here (a follow-up "include the windows" is added to it)
 	QString                m_lastLocalOperation; //!< ... and the job it made
+	unsigned               m_lastLocalCloud = 0; //!< ... and the cloud it ran on (a follow-up runs on it again)
+	QStringList            m_queuedRequests;     //!< the jobs still to run of a request that asked for several, one after the other
 
 	// set by a batch while its steps run: where operations that write files put them (no dialogs),
 	// the files they wrote, and (tiles) the part of the cloud a raster covers, in real coordinates

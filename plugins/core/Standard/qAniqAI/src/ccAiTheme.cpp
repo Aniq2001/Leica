@@ -90,10 +90,12 @@ namespace AiTheme
 	{
 		const Theme& t = Current();
 		const int r = t.radius, pad = t.fontPt <= 8 ? 3 : 5;
+		// (the panel by its class: its object name changes once it is hooked to the application - "LeicaAIAssistant", how the
+		// DSM to DTM entry finds it - and rules on the name stopped matching in Leica, though not in the test harness)
 		QString css = QStringLiteral(
-		    "QDialog#LeicaAIPanel { background: %1; }"
-		    "QDialog#LeicaAIPanel, QDialog#LeicaAIPanel QWidget { font-family: '%2'; font-size: %3pt; }"
-		    "QDialog#LeicaAIPanel QLabel { color: %4; }"
+		    "ccAniqAIDlg { background: %1; }"
+		    "ccAniqAIDlg, ccAniqAIDlg QWidget { font-family: '%2'; font-size: %3pt; }"
+		    "ccAniqAIDlg QLabel { color: %4; }"
 		    "QLabel#aiStatus, QLabel#aiBuild { color: %5; }"
 		    "QLabel#aiBuild { font-size: %6pt; }"
 		    "QCheckBox { color: %5; }"

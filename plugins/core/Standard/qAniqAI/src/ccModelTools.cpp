@@ -728,7 +728,13 @@ namespace ModelTools
 	//! corners) of at most maxArea and maxSpan across, with at least three corners on the surface kept - the smooth patch the
 	//! surface drew over a spot the scanner did not see (ground under a tree, a bit of wall) instead of a hole. The big
 	//! pieces (the closed surface round the whole site) stay out, and so do bubbles with no corner on the kept surface.
-	static size_t restoreSmallHoles( const Mesh& mesh, std::vector<unsigned char>& keep, double maxArea, double maxSpan )
+	//! Whether a point is inside the counting square (none given: everywhere)
+	static bool inCountBox( const double* box, double x, double y )
+	{
+		return !box || box[2] < box[0] || ( x >= box[0] && x < box[2] && y >= box[1] && y < box[3] );
+	}
+
+	static size_t restoreSmallHoles( const Mesh& mesh, std::vector<unsigned char>& keep, double maxArea, double maxSpan, const double* countBox )
 	{
 		const size_t t = mesh.triangleCount(), nv = mesh.vertexCount();
 		if ( maxArea <= 0.0 ) return 0;
@@ -779,11 +785,13 @@ namespace ModelTools
 			if ( !keep[f] && small( pieces[root( mesh.triangles[3 * f] )] ) ) keep[f] = 1;
 		size_t restored = 0;
 		for ( const auto& piece : pieces )
-			if ( small( piece.second ) ) ++restored;
+			if ( small( piece.second ) && inCountBox( countBox, 0.5 * ( piece.second.lo[0] + piece.second.hi[0] ), 0.5 * ( piece.second.lo[1] + piece.second.hi[1] ) ) )
+				++restored;
 		return restored;
 	}
 
-	size_t TrimToScan( Mesh& mesh, const float* xyz, size_t n, double maxDistance, unsigned threads, double holeArea, double holeSpan, size_t* holesClosed )
+	size_t TrimToScan( Mesh& mesh, const float* xyz, size_t n, double maxDistance, unsigned threads, double holeArea, double holeSpan, size_t* holesClosed,
+	                   const double* countBox )
 	{
 		const size_t t = mesh.triangleCount();
 		if ( holesClosed ) *holesClosed = 0;
@@ -810,7 +818,7 @@ namespace ModelTools
 				keep[f] = grid.any( c[0], c[1], c[2], maxDistance ) ? 1 : 0;
 			}
 		} );
-		const size_t closed = restoreSmallHoles( mesh, keep, holeArea, holeSpan );
+		const size_t closed = restoreSmallHoles( mesh, keep, holeArea, holeSpan, countBox );
 		if ( holesClosed ) *holesClosed = closed;
 		keepTriangles( mesh, keep );
 		return t - mesh.triangleCount();
@@ -991,7 +999,7 @@ namespace ModelTools
 		return true;
 	}
 
-	size_t FillSmallHoles( Mesh& mesh, double maxSpan, size_t maxEdges )
+	size_t FillSmallHoles( Mesh& mesh, double maxSpan, size_t maxEdges, const double* countBox )
 	{
 		const size_t t = mesh.triangleCount();
 		if ( t == 0 || maxSpan <= 0.0 ) return 0;
@@ -1052,9 +1060,50 @@ namespace ModelTools
 			}
 			if ( ok && loop.size() >= 3 ) holes.push_back( std::move( loop ) );
 		}
+		// the edge round a whole small piece (a flat shed roof whose walls were cut away, a sign) is not a hole: the middle of
+		// a hole is open, the middle of that edge is the piece itself - a patch there lay over it in the same plane, facing the
+		// other way, and flickered. Open = no vertex near the middle in the hole's plane (within half the distance to its edge)
+		std::vector<char>   covered( holes.size(), 0 );
+		std::vector<double> middles( 2 * holes.size(), 0.0 );
+		{
+			const PointGrid grid( mesh.xyz.data(), mesh.vertexCount(), std::max( 1e-6, maxSpan / 16.0 ) ); // (before any vertex is added)
+			for ( size_t h = 0; h < holes.size(); ++h )
+			{
+				const std::vector<unsigned>& loop = holes[h];
+				const size_t n = loop.size();
+				double c[3] = { 0, 0, 0 }, N[3] = { 0, 0, 0 };
+				for ( unsigned v : loop )
+					for ( int d = 0; d < 3; ++d ) c[d] += mesh.xyz[3 * v + d] / double( n );
+				middles[2 * h] = c[0];
+				middles[2 * h + 1] = c[1];
+				double nearest = DBL_MAX;
+				for ( size_t i = 0; i < n; ++i )
+				{
+					const float* p = &mesh.xyz[3 * loop[i]];
+					const float* q = &mesh.xyz[3 * loop[( i + 1 ) % n]];
+					const double a[3] = { p[0] - c[0], p[1] - c[1], p[2] - c[2] }, b[3] = { q[0] - c[0], q[1] - c[1], q[2] - c[2] };
+					N[0] += a[1] * b[2] - a[2] * b[1];
+					N[1] += a[2] * b[0] - a[0] * b[2];
+					N[2] += a[0] * b[1] - a[1] * b[0];
+					nearest = std::min( nearest, std::sqrt( a[0] * a[0] + a[1] * a[1] + a[2] * a[2] ) );
+				}
+				const double len = std::sqrt( N[0] * N[0] + N[1] * N[1] + N[2] * N[2] );
+				const double r   = 0.5 * nearest;
+				if ( len < 1e-12 || r <= 0.0 ) continue;
+				bool hit = false;
+				grid.forEachWithin( c[0], c[1], c[2], r, [&]( uint32_t j, double )
+				{
+					if ( hit ) return;
+					const float* p = &mesh.xyz[3 * j];
+					const double off = ( ( p[0] - c[0] ) * N[0] + ( p[1] - c[1] ) * N[1] + ( p[2] - c[2] ) * N[2] ) / len;
+					hit = std::fabs( off ) < 0.5 * r;
+				} );
+				covered[h] = hit ? 1 : 0;
+			}
+		}
 		size_t closed = 0;
-		for ( const auto& loop : holes )
-			if ( fillHole( mesh, loop, maxSpan, colours ) ) ++closed;
+		for ( size_t h = 0; h < holes.size(); ++h )
+			if ( !covered[h] && fillHole( mesh, holes[h], maxSpan, colours ) && inCountBox( countBox, middles[2 * h], middles[2 * h + 1] ) ) ++closed;
 		return closed;
 	}
 
@@ -1801,7 +1850,8 @@ namespace ModelTools
 		report.trimDistance = std::max( 2.0 * report.unit, 0.10 * metre );
 		// (small holes - ground under a tree, a bit of wall the scanner did not see - kept closed with the smooth surface drawn
 		// there: up to 10 m2 and 8 m across; and loose specks dropped up to 3,000 triangles on a big model)
-		report.trimmed      = TrimToScan( model, xyz, n, report.trimDistance, options.threads, 10.0 * metre * metre, 8.0 * metre, &report.holesClosed );
+		report.trimmed      = TrimToScan( model, xyz, n, report.trimDistance, options.threads, 10.0 * metre * metre, 8.0 * metre, &report.holesClosed,
+		                                  options.countBox );
 		report.specks       = RemoveSmallPieces( model, std::max<size_t>( 100, std::min<size_t>( 3000, model.triangleCount() / 2000 ) ) );
 		if ( model.triangleCount() == 0 )
 		{
@@ -1822,7 +1872,7 @@ namespace ModelTools
 		}
 		// (the small holes still open - a bit of wall or ground the scanner did not see, gaps in a tree's crown - closed with
 		// a smooth patch in the colours round it, up to 8 m across)
-		report.holesClosed += FillSmallHoles( model, 8.0 * metre, 3000 );
+		report.holesClosed += FillSmallHoles( model, 8.0 * metre, 3000, options.countBox );
 		// 7. flat, evenly coloured parts made lighter: fewer triangles, the shape and colours kept
 		step( 7 );
 		if ( lighter > 0.0 )
@@ -1921,6 +1971,8 @@ namespace ModelTools
 				BuildReport pieceReport;
 				std::string pieceError;
 				const int   thisTile = tileNo;
+				tileOptions.countBox[0] = x0 + cx * tile; tileOptions.countBox[1] = y0 + cy * tile; // (its own square: the holes it counts)
+				tileOptions.countBox[2] = x0 + ( cx + 1 ) * tile; tileOptions.countBox[3] = y0 + ( cy + 1 ) * tile;
 				const bool  ok = BuildModel( txyz.data(), rgb ? trgb.data() : nullptr, normals ? tnormals.data() : nullptr, txyz.size() / 3, tileOptions,
 				                             piece, pieceReport, pieceError, [&]( int k ) { if ( progress ) progress( thisTile, report.tiles, k ); } );
 				std::vector<float>().swap( txyz ); std::vector<unsigned char>().swap( trgb ); std::vector<float>().swap( tnormals );

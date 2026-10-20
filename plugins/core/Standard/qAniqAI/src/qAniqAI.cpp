@@ -9,7 +9,6 @@
 
 //Qt
 #include <QAction>
-#include <QDockWidget>
 #include <QMainWindow>
 #include <QStringList>
 #include <QTimer>
@@ -272,23 +271,9 @@ void qAniqAI::doAction()
 
 	QMainWindow* window = m_app->getMainWindow();
 	createDialog();
-	if ( !m_dock && window )
+	if ( window )
 	{
-		// a panel in Leica's window, on the right of the 3D view (as the DB tree is on the left): the view makes room for
-		// it. As a window over the view, "3d view" and "zoom to fit" put part of the scan under the panel (20 Oct test).
-		// It can still be pulled out to float, and closed with its X; the AI button brings it back.
-		m_dock = new QDockWidget( m_dialog->windowTitle(), window );
-		m_dock->setObjectName( QStringLiteral( "LeicaAIDock" ) );
-		m_dialog->setWindowFlags( Qt::Widget );
-		m_dock->setWidget( m_dialog );
-		window->addDockWidget( Qt::RightDockWidgetArea, m_dock );
-		window->resizeDocks( { m_dock }, { 470 }, Qt::Horizontal );
-	}
-	if ( m_dock )
-	{
-		m_dock->show();
-		m_dock->raise();
-		m_dialog->show();
+		m_dialog->showDocked(); // docked on the right of the 3D view (the DSM to DTM menu entry shows it the same way)
 		m_dialog->focusPrompt();
 		return;
 	}

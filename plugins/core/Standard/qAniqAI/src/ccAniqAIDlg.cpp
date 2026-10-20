@@ -14,6 +14,7 @@
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
 #include "ccAiTheme.h"
+#include "ccSpellCheck.h"
 
 //Qt
 #include <QColor>
@@ -49,6 +50,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QDockWidget>
 #include <QMainWindow>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -1166,7 +1168,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	setModal( false );
 	resize( 460, 640 );
 
-	setObjectName( "LeicaAIPanel" ); // (the theme's style sheet is written for it: Settings > Style)
+	setObjectName( "LeicaAIPanel" ); // (renamed "LeicaAIAssistant" by installAppWideUndo; the theme matches the class)
 	QVBoxLayout* layout = new QVBoxLayout( this );
 
 	// the header on a widget of its own: some themes put it on a band of their main colour
@@ -1967,11 +1969,13 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	// "buildings 1.5 m or more high", "at least 4 m tall": how high a roof stands above the ground
 	{
 		static const QRegularExpression highFrom( "\\b(\\d+(?:\\.\\d+)?)\\s*m(?:etres?|eters?)?\\s+(?:or\\s+more\\s+|and\\s+(?:up|above|over)\\s+)?(?:high|tall)\\b|"
-		                                          "\\b(?:at\\s+least|over|above|taller\\s+than|higher\\s+than)\\s+(\\d+(?:\\.\\d+)?)\\s*m(?:etres?|eters?)?\\s+(?:high|tall)\\b",
+		                                          "\\b(?:at\\s+least|over|above)\\s+(\\d+(?:\\.\\d+)?)\\s*m(?:etres?|eters?)?\\s+(?:high|tall)\\b|"
+		                                          // ("buildings taller than 5m": the 5 m was dropped without a "high" after it)
+		                                          "\\b(?:taller|higher)\\s+than\\s+(\\d+(?:\\.\\d+)?)\\s*m(?:etres?|eters?)?\\b",
 		                                          QRegularExpression::CaseInsensitiveOption );
 		const QRegularExpressionMatch high = highFrom.match( prompt );
-		if ( high.hasMatch() )
-			action["min_height"] = ( high.captured( 1 ).isEmpty() ? high.captured( 2 ) : high.captured( 1 ) ).toDouble();
+		for ( int g = 1; high.hasMatch() && g <= 3; ++g )
+			if ( !high.captured( g ).isEmpty() ) { action["min_height"] = high.captured( g ).toDouble(); break; }
 	}
 	if ( buildingsOnly && wants( "\\b(envelope|outermost|round everything|around everything|(including|include|with|round|around) (the )?balcon(y|ies)|"
 	                             "don'?t fit|do not fit|without fitting)\\b" ) )
@@ -2644,6 +2648,19 @@ static QJsonObject localTreesAction( const QString& prompt )
 		return QJsonObject();
 	}
 	auto wants = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	// the trees AND the buildings kept - "keep the buildings and the trees", "remove everything except the trees and buildings":
+	// what stands on the ground, the ground taken away (it showed the trees alone, or took the trees out)
+	// (named together: "remove the trees but keep the buildings" still takes the trees out)
+	if ( wants( "\\b(trees?|vegetation|pokok)\\s+(and|&|n|plus)\\s+(the\\s+)?(buildings?|houses?|bangunan)\\b|"
+	            "\\b(buildings?|houses?|bangunan)\\s+(and|&|n|plus)\\s+(the\\s+)?(trees?|vegetation|pokok)\\b" )
+	     && wants( "\\b(only|keep|extract|isolate|except|apart from|other than|just)\\b" )
+	     && !wants( "\\b(remove|delete|take out|buang|without|get rid of)\\s+(the\\s+|all\\s+(the\\s+)?)?(trees?|vegetation|buildings?)\\b" ) )
+	{
+		QJsonObject both{ { "operation", "filter_by_value" }, { "field", "Classification" }, { "values", QJsonArray{ 3, 4, 5, 6 } } };
+		const QString saveFormat = cloudSaveFormatIn( prompt );
+		if ( !saveFormat.isEmpty() ) both["save_as"] = saveFormat;
+		return both;
+	}
 	QJsonObject action;
 	action["operation"] = "filter_trees";
 	action["mode"]      = wants( "\\b(only|keep|extract|isolate|show me)\\b" ) && !wants( "\\b(remove|delete|take out|buang|without)\\b" ) ? "keep" : "remove";
@@ -5713,6 +5730,9 @@ void ccAniqAIDlg::proposeLocally( const QJsonObject& action, const QString& prom
 void ccAniqAIDlg::onClear()
 {
 	m_inRequest     = false; // (the welcome is no step)
+	m_queuedRequests.clear();
+	m_lastLocalRequest.clear();
+	m_lastLocalOperation.clear();
 	m_history       = QJsonArray();
 	m_pendingAction = QJsonObject();
 	m_answeredInWords.clear();
@@ -5923,10 +5943,40 @@ void ccAniqAIDlg::installAppWideUndo()
 	installNativeUndo( window );
 }
 
+void ccAniqAIDlg::showDocked()
+{
+	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
+	QDockWidget* dock   = nullptr;
+	for ( QWidget* p = parentWidget(); p && !dock; p = p->parentWidget() ) dock = qobject_cast<QDockWidget*>( p );
+	if ( !dock && window )
+	{
+		// a panel in Leica's window, on the right of the 3D view (as the DB tree is on the left): the view makes room for it.
+		// As a window over the view, "3d view" and "zoom to fit" put part of the scan under the panel (20 Oct test). It can
+		// still be pulled out to float, and closed with its X; the AI button brings it back
+		dock = new QDockWidget( windowTitle(), window );
+		dock->setObjectName( QStringLiteral( "LeicaAIDock" ) );
+		setWindowFlags( Qt::Widget );
+		dock->setWidget( this );
+		window->addDockWidget( Qt::RightDockWidgetArea, dock );
+		window->resizeDocks( { dock }, { 470 }, Qt::Horizontal );
+	}
+	show();
+	if ( dock )
+	{
+		dock->show();
+		dock->raise();
+	}
+	else
+	{
+		raise();
+		activateWindow();
+	}
+}
+
 QString ccAniqAIDlg::runFromMenu( const QJsonObject& action )
 {
-	show();
-	raise();
+	// (in its dock: closed with its X, the panel was "shown" inside a hidden dock and the run could not be seen)
+	showDocked();
 	QString error;
 	runNow( action, error );
 	return error;
@@ -6093,11 +6143,37 @@ static QString lineageToken( ccHObject* o )
 	return o->getMetaData( "LCM.scan" ).toString();
 }
 
+void ccAniqAIDlg::runNextQueued()
+{
+	if ( m_queuedRequests.isEmpty() ) return;
+	const QString     next   = m_queuedRequests.takeFirst();
+	const QJsonObject action = recogniseRequest( next ); // (now, on what the job before shows)
+	if ( action.isEmpty() )
+	{
+		appendBlock( "Assistant", "#62c462", QStringLiteral( "*%1* could not be started after the job before it - ask for it again." ).arg( next ), true );
+		m_queuedRequests.clear();
+		return;
+	}
+	appendBlock( "Assistant", "#62c462", QStringLiteral( "Next: *%1*" ).arg( next.trimmed() ), true );
+	const ccPointCloud* selected = firstSelectedCloud();
+	m_inRequest = true;
+	if ( m_steps ) m_steps->asked( next.trimmed(), selected ? selected->getName() : QString(), selected ? static_cast<qint64>( selected->size() ) : 0 );
+	m_lastLocalRequest   = next;
+	m_lastLocalCloud     = selected ? selected->getUniqueID() : 0;
+	m_lastLocalOperation = action.value( "operation" ).toString();
+	remember( "user", next );
+	remember( "model", "```json\n" + QString::fromUtf8( QJsonDocument( action ).toJson( QJsonDocument::Compact ) ) + "\n```" );
+	handleAction( action, true ); // (asked for with the first one: it runs without a second Run)
+}
+
 void ccAniqAIDlg::runPending()
 {
 	const QJsonObject action = m_pendingAction;
 	m_pendingAction = QJsonObject();
 	m_runButton->hide();
+	// the cloud the job runs on, as it is now (the next request works on what the job shows - see below)
+	unsigned targetBefore = 0;
+	if ( const ccPointCloud* target = firstSelectedCloud() ) targetBefore = target->isEnabled() ? target->getUniqueID() : 0;
 	closeNativeStep( true ); // a change of the application's own still being watched is filed before this step
 	NativeSuspend quiet( m_suspendNative );
 	setBusy( true, QStringLiteral( "Running: %1" ).arg( describeAction( action ).section( '\n', 0, 0 ).left( 90 ) ) );
@@ -6484,10 +6560,12 @@ void ccAniqAIDlg::runPending()
 	// the next request works on what the job shows: when it hid the selected cloud and showed one new cloud in its place
 	// ("remove the trees" shows the scan without trees), that one is selected - "colour by height" after it coloured the
 	// hidden original and nothing changed on screen (found recording the 20 Oct video)
-	if ( ok && m_app && m_app->dbRootObject() && !stepResults.isEmpty() )
+	// (only when the job itself hid it - it was shown before - and only that cloud is swapped: a second cloud or a centre
+	// line selected with it stays selected)
+	if ( ok && m_app && m_app->dbRootObject() && !stepResults.isEmpty() && targetBefore )
 	{
 		ccPointCloud* target = firstSelectedCloud();
-		if ( target && !target->isEnabled() )
+		if ( target && target->getUniqueID() == targetBefore && !target->isEnabled() )
 		{
 			std::vector<ccHObject*> shown;
 			for ( unsigned id : stepResults )
@@ -6507,7 +6585,7 @@ void ccAniqAIDlg::runPending()
 			}
 			if ( shown.size() == 1 )
 			{
-				for ( ccHObject* e : m_app->getSelectedEntities() ) m_app->setSelectedInDB( e, false );
+				m_app->setSelectedInDB( target, false );
 				m_app->setSelectedInDB( shown.front(), true );
 			}
 		}
@@ -6521,13 +6599,19 @@ void ccAniqAIDlg::runPending()
 	if ( !ok )
 	{
 		if ( m_steps ) m_steps->failed( error == "Save cancelled." ? QStringLiteral( "The save dialog was cancelled." ) : error, error == "Save cancelled." );
+		// (the jobs asked for after this one in the same request are not started)
+		const QString notStarted = m_queuedRequests.isEmpty() ? QString()
+		                         : QStringLiteral( "Not started, as the job before did not finish: *%1*." ).arg( m_queuedRequests.join( QStringLiteral( "*, *" ) ) );
+		m_queuedRequests.clear();
 		if ( error == "Save cancelled." )
 		{
 			appendBlock( "Action", "#f0a030", "Cancelled." );
+			if ( !notStarted.isEmpty() ) appendBlock( "Assistant", "#62c462", notStarted, true );
 			remember( "user", "[The operation was cancelled by the user.]" );
 			return;
 		}
 		appendBlock( "Action failed", "#ec1d42", error );
+		if ( !notStarted.isEmpty() ) appendBlock( "Assistant", "#62c462", notStarted, true );
 		if ( !m_apiKey.isEmpty() )
 		{
 			sendToGemini( QStringLiteral( "[The operation failed with this message:]\n%1\n\n"
@@ -6548,6 +6632,13 @@ void ccAniqAIDlg::runPending()
 	const QString report = m_lastReport.isEmpty() ? QStringLiteral( "Done: " ) + done + "." : m_lastReport;
 	appendBlock( "Action", "#f0a030", report );
 	if ( m_steps ) m_steps->finished( report, stepResults, stepUndo );
+	if ( !m_queuedRequests.isEmpty() )
+	{
+		// the next job (its summary and the others' come at the end; Gemini is not asked in between)
+		remember( "user", "[The operation has finished: " + report.section( '\n', 0, 2 ) + "]" );
+		QTimer::singleShot( 0, this, &ccAniqAIDlg::runNextQueued );
+		return;
+	}
 
 	// a short summary with next steps, for results with something to say
 	if ( !m_apiKey.isEmpty() && report.count( '\n' ) >= 2 )
@@ -6626,6 +6717,30 @@ static const char* const kRequestWords =
 	"website what when where which white whole wide wider width window windows with without work would yang yellow "
 	"your zoom ";
 
+//! Sizes in centimetres and millimetres (and "half a metre") as metres, which every matcher reads: "contours every 50cm" was
+//! taken as 1 m, "dtm with 25cm cells" and "cross sections every 1000 cm" lost their size (the matchers read "N m").
+//! Numbers that are part of a name ("scan_50cm.las", "kch-5mm") are left as they are.
+static QString sizesInMetres( const QString& text )
+{
+	static const QRegularExpression small( "(?<![\\w.\\\\/-])(\\d+(?:\\.\\d+)?)\\s*(cm|centimet(?:re|er)s?|mm|millimet(?:re|er)s?)\\b(?![.\\-_]\\w)",
+	                                       QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression half( "\\b(?:half\\s+a|a\\s+half)\\s+met(?:re|er)\\b", QRegularExpression::CaseInsensitiveOption );
+	QString out = text;
+	out.replace( half, QStringLiteral( "0.5 m" ) );
+	QRegularExpressionMatchIterator it = small.globalMatch( out );
+	QString result;
+	qsizetype last = 0;
+	while ( it.hasNext() )
+	{
+		const QRegularExpressionMatch m = it.next();
+		const double perMetre = m.captured( 2 ).startsWith( 'c', Qt::CaseInsensitive ) ? 100.0 : 1000.0;
+		result += out.mid( last, m.capturedStart() - last );
+		result += QString::number( m.captured( 1 ).toDouble() / perMetre, 'g', 6 ) + QStringLiteral( " m" );
+		last = m.capturedEnd();
+	}
+	return result + out.mid( last );
+}
+
 //! Typing slips in a request ("change backgroudn to defaukt", "remvoe the trees"): a word of 5 letters or more that is not
 //! one of the request words, starts with the same letter as one and is one slip from it (a letter wrong, missing, added, or
 //! two swapped; two slips for 8 letters and more) - and from no other - is taken for it. Names with digits, dots or
@@ -6677,7 +6792,8 @@ static QString fixTypos( const QString& text, QStringList* fixed = nullptr )
 		for ( const auto& q : quoted ) inQuotes = inQuotes || ( at >= q.first && at < q.second );
 		if ( inQuotes ) continue;
 		const QString w = m->captured( 1 ).toLower();
-		if ( known.contains( w ) ) continue;
+		// (a word spelled right is not a slip: "original" is not "origin", "isolate" not "isolated", "build" not "built")
+		if ( known.contains( w ) || SpellCheck::IsEnglishWord( w ) ) continue;
 		const int limit = w.size() >= 8 ? 2 : 1;
 		QString best;
 		int bestDistance = limit + 1, ties = 0;
@@ -6715,6 +6831,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	request = request.trimmed();
 	if ( request.isEmpty() ) request = typed;
 	request = fixTypos( request ); // "change backgroudn to defaukt"
+	request = sizesInMetres( request ); // "contours every 50cm" > "contours every 0.5 m"
 	// asking to be told something, not for a job: "tell me what a dtm is", "explain csf", "what is the difference between
 	// dsm and dtm" - Gemini answers (but "how many floors does each building have" is the outline job's floors)
 	static const QRegularExpression asksToBeTold(
@@ -6825,6 +6942,7 @@ void ccAniqAIDlg::onAsk()
 	}
 	m_promptEdit->clear();
 	appendBlock( "You", "#4da3ff", prompt );
+	m_queuedRequests.clear(); // (a new request: the jobs still waiting from the one before are not run)
 	{
 		const ccPointCloud* selected = firstSelectedCloud();
 		logPrompt( prompt, selected ? selected->getName() : QString() );
@@ -6879,6 +6997,40 @@ void ccAniqAIDlg::onAsk()
 	}
 	// the requests recognised here, without an AI call (recogniseRequest)
 	auto recognise = [this]( const QString& request ) { return recogniseRequest( request ); };
+	// several jobs one after the other - "remove the trees then classify", "classify, then make a dtm": the first now and
+	// each next one when the one before has finished (on what it shows), each its own step with its own Undo. Only when
+	// every part is a job recognised here: before, the first one ran and the rest was dropped without a word
+	{
+		static const QRegularExpression thenWord( "\\s*,?\\s*\\b(?:and\\s+then|then|after\\s+that|afterwards|followed\\s+by|lepas\\s+tu|kemudian)\\b\\s*,?\\s*",
+		                                          QRegularExpression::CaseInsensitiveOption );
+		const QStringList parts = prompt.split( thenWord, Qt::SkipEmptyParts );
+		if ( parts.size() >= 2 && parts.size() <= 6 )
+		{
+			QList<QJsonObject> jobs;
+			for ( const QString& part : parts )
+			{
+				const QJsonObject job = recognise( part );
+				if ( job.isEmpty() || job.value( "operation" ).toString() == "undo" || job.value( "operation" ).toString() == "redo" ) break;
+				jobs << job;
+			}
+			if ( jobs.size() == parts.size() )
+			{
+				QStringList named;
+				for ( const QString& part : parts ) named << QStringLiteral( "*%1*" ).arg( part.trimmed() );
+				appendBlock( "Assistant", "#62c462",
+				             QStringLiteral( "%1 jobs, one after the other: %2. Each starts when the one before it has finished, on what it shows; "
+				                             "Undo takes them back one at a time." )
+				                 .arg( parts.size() ).arg( named.join( QStringLiteral( ", then " ) ) ),
+				             true );
+				m_queuedRequests     = parts.mid( 1 );
+				m_lastLocalCloud     = firstSelectedCloud() ? firstSelectedCloud()->getUniqueID() : 0;
+				m_lastLocalRequest   = parts.first();
+				m_lastLocalOperation = jobs.first().value( "operation" ).toString();
+				proposeLocally( jobs.first(), prompt );
+				return;
+			}
+		}
+	}
 	QJsonObject local = recognise( prompt );
 	// "do it for me" after an answer in words ("use Edit > Subsample..."): the request before it, if it is one
 	// that is recognised here, runs now
@@ -6906,31 +7058,90 @@ void ccAniqAIDlg::onAsk()
 		}
 	}
 	// a follow-up that only adds to the request before it - "include windows, doors and pole" after "do outline for me",
-	// "with the floors", "without the columns", "and save it as dxf": the two together, when they make the same job again
+	// "with the floors", "without the columns", "and save it as dxf", "same but 10%": the two together, when they make the
+	// same job again and the follow-up changes it. Its own values come first ("same but 10%" after "subsample to 50%" was
+	// read as 50% again), it runs on the cloud the job before ran on (not on that job's result), and a question ("and why
+	// did it take so long?") is never one - it ran the job again
 	QString recognisedAs = prompt;
+	bool    followUp     = false;
 	if ( local.isEmpty() && !m_lastLocalRequest.isEmpty() )
 	{
 		static const QRegularExpression addOn( "^\\s*(?:(?:and|but|also|plus|now|ok|okay|then|please)\\s*,?\\s+)*(?:include|includes|including|with|without|"
 		                                       "add|also|plus|and|but|except|same\\s+but|this\\s+time|instead|as\\s+well)\\b",
 		                                       QRegularExpression::CaseInsensitiveOption );
-		if ( addOn.match( prompt ).hasMatch() )
+		static const QRegularExpression leadIn( "^\\s*(?:(?:and|but|also|plus|now|ok|okay|then|please|so)\\s*,?\\s+)+", QRegularExpression::CaseInsensitiveOption );
+		QString asked = prompt;
+		asked.remove( leadIn );
+		const bool question = prompt.trimmed().endsWith( '?' ) || asksHowRatherThanDo( asked );
+		if ( addOn.match( prompt ).hasMatch() && !question )
 		{
-			const QString both = m_lastLocalRequest + QStringLiteral( ", " ) + prompt;
-			const QJsonObject combined = recognise( both );
-			if ( !combined.isEmpty() && combined.value( "operation" ).toString() == m_lastLocalOperation )
+			const QJsonObject before = recognise( m_lastLocalRequest );
+			QStringList orders;
 			{
-				local        = combined;
-				recognisedAs = both;
+				// a new amount - "same but 10%", "this time 0.5 m": put in place of the old one of the same kind ("subsample to 10%")
+				static const QRegularExpression amount( "(\\d+(?:\\.\\d+)?)\\s*(%|per\\s*cent|percent|m\\b|met(?:re|er)s?\\b)", QRegularExpression::CaseInsensitiveOption );
+				const QString newer = sizesInMetres( prompt );
+				QString       older = sizesInMetres( m_lastLocalRequest );
+				bool          changed = false;
+				QRegularExpressionMatchIterator it = amount.globalMatch( newer );
+				while ( it.hasNext() )
+				{
+					const QRegularExpressionMatch n = it.next();
+					const bool percent = n.captured( 2 ).contains( QRegularExpression( "%|cent", QRegularExpression::CaseInsensitiveOption ) );
+					QRegularExpressionMatchIterator o = amount.globalMatch( older );
+					while ( o.hasNext() )
+					{
+						const QRegularExpressionMatch m = o.next();
+						if ( m.captured( 2 ).contains( QRegularExpression( "%|cent", QRegularExpression::CaseInsensitiveOption ) ) != percent ) continue;
+						if ( m.captured( 1 ) != n.captured( 1 ) )
+						{
+							older.replace( m.capturedStart( 1 ), m.capturedLength( 1 ), n.captured( 1 ) );
+							changed = true;
+						}
+						break;
+					}
+				}
+				if ( changed ) orders << older;
+			}
+			orders << QString( prompt + QStringLiteral( ", " ) + m_lastLocalRequest ) << QString( m_lastLocalRequest + QStringLiteral( ", " ) + prompt );
+			for ( const QString& both : orders )
+			{
+				const QJsonObject combined = recognise( both );
+				if ( !combined.isEmpty() && combined.value( "operation" ).toString() == m_lastLocalOperation && combined != before )
+				{
+					local        = combined;
+					recognisedAs = both;
+					followUp     = true;
+					break;
+				}
 			}
 		}
 	}
 	if ( !local.isEmpty() )
 	{
+		if ( followUp && m_app && m_app->dbRootObject() && m_lastLocalCloud )
+		{
+			// on the cloud the job before ran on, when it is still there
+			ccHObject* source = m_app->dbRootObject()->find( m_lastLocalCloud );
+			if ( source && source->isA( CC_TYPES::POINT_CLOUD ) && source != firstSelectedCloud() )
+			{
+				for ( ccHObject* e : m_app->getSelectedEntities() ) m_app->setSelectedInDB( e, false );
+				m_app->setSelectedInDB( source, true );
+			}
+		}
+		else
+		{
+			const ccPointCloud* cloud = firstSelectedCloud();
+			m_lastLocalCloud = cloud ? cloud->getUniqueID() : 0;
+		}
 		m_lastLocalRequest   = recognisedAs;
 		m_lastLocalOperation = local.value( "operation" ).toString();
 		proposeLocally( local, prompt );
 		return;
 	}
+	// (a request that is not one of these: what follows it does not add to the one before)
+	m_lastLocalRequest.clear();
+	m_lastLocalOperation.clear();
 
 	if ( noKey )
 	{
@@ -22279,7 +22490,11 @@ static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const Poi
 		}
 		std::unordered_map<unsigned, Piece> pieces;
 		struct Column { unsigned piece = 0, cubes = 0; };
-		std::unordered_map<uint64_t, Column> stack; // building pieces: cubes in each of their columns
+		// building pieces: cubes in each of their columns, keyed by the column and the piece (the piece was packed into 22 bits
+		// of the key: past 4.2 million cubes - a big city scan - pieces in the same column were counted together)
+		struct ColumnKey { uint64_t xy; unsigned piece; bool operator==( const ColumnKey& o ) const { return xy == o.xy && piece == o.piece; } };
+		struct ColumnHash { size_t operator()( const ColumnKey& k ) const { return std::hash<uint64_t>()( ( k.xy * 0x9E3779B97F4A7C15ull ) ^ k.piece ); } };
+		std::unordered_map<ColumnKey, Column, ColumnHash> stack;
 		for ( unsigned k = 0; k < cubes.size(); ++k )
 		{
 			const Cube& q = cubes[k];
@@ -22297,7 +22512,7 @@ static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const Poi
 			if ( byBuilding[k] ) ++p.byBuilding;
 			if ( kind == 1 )
 			{
-				Column& column = stack[( keyOf( q.ix, q.iy, 0 ) >> 21 ) | ( static_cast<uint64_t>( r & 0x3FFFFF ) << 42 )];
+				Column& column = stack[ColumnKey{ keyOf( q.ix, q.iy, 0 ) >> 21, r }];
 				column.piece = r;
 				++column.cubes;
 			}
@@ -24133,11 +24348,13 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 	{
 		const unsigned char c = classes[i];
 		bool tree = ( c == PointClasses::LowVegetation || c == PointClasses::MediumVegetation || c == PointClasses::HighVegetation );
-		if ( !tree && fileClasses && c != PointClasses::Building )
+		// (not with a height asked for - "trees above 10 m": the file's classes say nothing of the height, and its 3 m trees
+		// went too - and not the file's low vegetation the shape test calls ground: lawns, fields, crops - holes in the ground)
+		if ( !tree && fileClasses && bushesToo && c != PointClasses::Building )
 		{
 			const ScalarType v = fileClasses->getValue( i );
 			const long fc = std::isfinite( v ) ? std::lround( v ) : 0;
-			if ( fc == PointClasses::HighVegetation || ( bushesToo && ( fc == PointClasses::LowVegetation || fc == PointClasses::MediumVegetation ) ) )
+			if ( fc == PointClasses::HighVegetation || fc == PointClasses::MediumVegetation || ( fc == PointClasses::LowVegetation && c != PointClasses::Ground ) )
 			{
 				tree = true;
 				++byFile;
@@ -25704,6 +25921,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	                             : 0;
 	ModelTools::Texture texture;
 	bool                textured    = false;
+	bool                noTextureRoom = false; // (the texture could not be painted for want of memory: the model is kept without it)
 	size_t              beforeLight = 0;
 
 	// ---- the heavy part runs in a worker thread; the window keeps redrawing meanwhile ----
@@ -25739,7 +25957,17 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 				{
 					stage = 10;
 					const double radius = std::max( 2.0 * built.spacing, 0.02 * scale );
-					textured = ModelTools::BakeTexture( model, xyz.data(), rgb.data(), count, radius, 4096, texture, options.threads );
+					// (out of memory here, the model is kept with its corner colours: it went with the texture, maybe after hours of tiles)
+					try
+					{
+						textured = ModelTools::BakeTexture( model, xyz.data(), rgb.data(), count, radius, 4096, texture, options.threads );
+					}
+					catch ( ... )
+					{
+						textured      = false;
+						texture       = ModelTools::Texture();
+						noTextureRoom = true;
+					}
 				}
 			}
 		}
@@ -25837,7 +26065,8 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		              .arg( english.toString( static_cast<qulonglong>( model.triangleCount() ) ) )
 		              .arg( textured ? QStringLiteral( "; its colours painted from the scan into a %1 x %2 texture, so it keeps the scan's colour detail - "
 		                                               "save it as GLB or OBJ (with the texture beside it)" ).arg( texture.width ).arg( texture.height )
-		                             : QStringLiteral( "; no texture (the scan has no colours)" ) );
+		                             : noTextureRoom ? QStringLiteral( "; no texture - not enough free memory to paint it (its colours are on its corners; close other programs and ask again for the texture)" )
+		                                             : QStringLiteral( "; no texture (the scan has no colours)" ) );
 	// distances are measured up to 50 cm: a point further than that from the model counts as 50 cm
 	const double deviationCap = 0.5 * scale;
 	auto share = [&]( double v, const QString& part, const QString& rest ) -> QString

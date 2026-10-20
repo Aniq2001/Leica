@@ -80,6 +80,28 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   `--window <png>`: a stand-in main window, the button pressed twice, the docks and sizes printed (1 dock, the panel
   open after Escape, view 1124 of 1600 px). Scratchpad rec_setup.ps1 now fills the screen with Leica when the panel is
   docked, and sets today's steps file aside (restore_steps.ps1 puts it back) instead of deleting it.
+- **Bug hunt (20 Oct, "find bugs in my AI")** - two code reviews (agents) and tricky / unit requests through the
+  harness; every finding checked on a real run before fixing:
+  - sizes in cm / mm / "half a metre" were lost or wrong ("contours every 50cm" = 1 m, "dtm with 25cm cells" no size):
+    `sizesInMetres` turns them into metres before the matchers read the request; "buildings taller than 5m" kept its 5 m;
+  - the typing-slip fixer changed real words ("move it back to the original position" > "origin" > move_to_origin;
+    isolate, build, selection...): a word Windows' English spell checker accepts is never changed (`ccSpellCheck`);
+  - follow-ups: a question ("and why did it take so long?") re-ran the last job; "same but 10%" kept 50% and ran on the
+    result; now a follow-up must change the job, a new amount replaces the old one, it runs on the cloud the job before
+    used, and Clear / a request that is not recognised here forget it;
+  - several jobs in one request ("remove the trees then classify") ran the first only: now each in turn
+    (`m_queuedRequests`, `runNextQueued`), each its own step and Undo; a failed one stops the rest;
+  - "keep the buildings and the trees" / "remove everything except the trees and buildings" kept the trees only or took
+    them out: now filter_by_value 3, 4, 5, 6 (works on unclassified scans too);
+  - the panel style (Settings > Style) never applied in Leica: its rules named the panel "LeicaAIPanel", renamed
+    "LeicaAIAssistant" at start - now they match the class; the DSM to DTM menu showed nothing once the dock was closed
+    (`showDocked`, used by the AI button and the menu); a step card stopped updating after 60 stages;
+  - 3D models: the edge round a whole small open piece (a flat shed roof) was "filled" with a flickering second surface
+    - skipped now (the middle of a hole is open); tiles no longer count the holes in their shared margins twice; out of
+    memory while painting a light model's texture no longer throws the finished model away;
+  - remove the trees: the file's low vegetation where the shape test sees ground (lawns) stays; with a height ("above
+    10 m") the file's classes are not taken; the building columns' key no longer overflows past 4.2 M cubes; the
+    selection swap after a job touches only the cloud the job hid.
 - **Every built-in example on two scans** (sweep.py, 178 requests each, on 11_Zurich_city_block.laz and kch_cbd_1.las,
   the installed build): 0 crashes, 0 message boxes, every request to the right job. The failures (31 Zurich, 33 kch)
   are all jobs that need something not given - a DTM raster, a drawn polygon / centre line, two scans, a scan made
