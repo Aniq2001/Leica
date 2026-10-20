@@ -1407,6 +1407,11 @@ void ccAniqAIDlg::appendBlock( const QString& who, const QString& colour, const 
 	if ( m_steps && m_inRequest && who == QLatin1String( "Assistant" ) ) m_steps->assistant( text );
 }
 
+void ccAniqAIDlg::reject()
+{
+	if ( isWindow() ) QDialog::reject(); // (in Leica's window the panel stays: its dock has the X)
+}
+
 void ccAniqAIDlg::applyTheme()
 {
 	setStyleSheet( AiTheme::PanelStyleSheet() );
@@ -25866,10 +25871,13 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		              .arg( 100.0 * extent / 4096.0, 0, 'f', 0 )
 		              .arg( english.toString( static_cast<qulonglong>( budget ) ) )
 		              .arg( budget < ( options.detail <= 0 ? 3000000 : ( options.detail >= 2 ? 16000000 : 8000000 ) ) ? QStringLiteral( " (lowered to fit the free memory)" ) : QString() );
-	report << QStringLiteral( "  %1 triangles cut away where the scan has no points (more than %2 cm from it), %3 in loose specks%4%5" )
+	report << QStringLiteral( "  %1 triangles cut away where the scan has no points (more than %2 cm from it), %3 in loose specks%4%5%6" )
 	              .arg( english.toString( static_cast<qulonglong>( built.trimmed ) ) )
 	              .arg( 100.0 * built.trimDistance / scale, 0, 'f', 0 )
 	              .arg( english.toString( static_cast<qulonglong>( built.specks ) ) )
+	              .arg( built.holesClosed > 0 ? QStringLiteral( "; %1 small holes closed (up to 8 m across), so the surface looks whole" )
+	                                                .arg( english.toString( static_cast<qulonglong>( built.holesClosed ) ) )
+	                                          : QString() )
 	              .arg( built.scanNormals ? QStringLiteral( "; the scan's own normals were used" ) : QString() )
 	              .arg( options.smooth ? QStringLiteral( "; scanner noise smoothed out of flat surfaces" ) : QString() );
 	if ( built.simplified > 0 )
@@ -25880,7 +25888,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		              .arg( mm( built.simplifyError ) );
 	}
 	report << QString();
-	report << QStringLiteral( "\"%1\" is shown and selected; the scan is hidden (nothing is deleted). Holes stay where the scanner "
+	report << QStringLiteral( "\"%1\" is shown and selected; the scan is hidden (nothing is deleted). Big holes stay where the scanner "
 	                          "saw nothing - the model only shows what was scanned." )
 	              .arg( mesh->getName() );
 	if ( !savedPath.isEmpty() )

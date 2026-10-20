@@ -101,6 +101,8 @@ protected slots:
 protected:
 	//! Lets Ctrl+Z / Ctrl+Y through to Undo / Redo while the typing box has nothing of its own to undo
 	bool eventFilter( QObject* watched, QEvent* event ) override;
+	//! Esc closes the panel only when it is a window of its own: in Leica's window (a dock) it would leave an empty panel
+	void reject() override;
 
 	//! What a request to Gemini is for
 	enum RequestKind

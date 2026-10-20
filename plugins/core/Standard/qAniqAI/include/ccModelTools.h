@@ -97,11 +97,21 @@ namespace ModelTools
 
 	//! The same against the full scan (xyz, n points): a triangle stays when its centre and its
 	//! three corners are all within maxDistance of a scan point.
-	size_t TrimToScan( Mesh& mesh, const float* xyz, size_t n, double maxDistance, unsigned threads );
+	//! holeArea / holeSpan (0: none): the holes trimming would open up to that area and that size across are kept closed with
+	//! the surface drawn there (the smooth patch over ground under a tree, a bit of wall not seen); holesClosed counts them
+	size_t TrimToScan( Mesh& mesh, const float* xyz, size_t n, double maxDistance, unsigned threads, double holeArea = 0.0, double holeSpan = 0.0,
+	                   size_t* holesClosed = nullptr );
 
 	//! Drops the separate pieces of the model with fewer than minTriangles triangles (specks
 	//! of noise, a bird, a bit of a passing car). Returns how many triangles were removed.
 	size_t RemoveSmallPieces( Mesh& mesh, size_t minTriangles );
+
+	//! Closes the model's small holes (a bit of wall or ground the scanner did not see, gaps in a tree's crown): each loop
+	//! of open edges up to maxSpan across and maxEdges long gets a patch - rings drawn in from its edge to its middle, the
+	//! heights between relaxed into a smooth surface and the colours blended in from the edge's (or the outline cut into
+	//! triangles when the edge cannot all be seen from its middle). Where two holes meet at a corner they stay open.
+	//! Returns how many holes were closed.
+	size_t FillSmallHoles( Mesh& mesh, double maxSpan, size_t maxEdges );
 
 	//! Moves each vertex onto the scanned surface under it: the plane through the scan points
 	//! (with normals) within 'radius' that face the same way as the model there, by at most
@@ -171,6 +181,7 @@ namespace ModelTools
 		double    spacing = 0.0, cell = 0.0, unit = 0.0, trimDistance = 0.0, surfaceCell = 0.0;
 		int       depth   = 0;
 		size_t    thinned = 0, trimmed = 0, specks = 0, simplified = 0;
+		size_t    holesClosed = 0; //!< small holes closed (the surface's own patch kept, or a new one)
 		double    simplifyError = 0.0; //!< how far flat parts could move when made lighter
 		bool      scanNormals = false;
 		size_t    pointLimit  = 0; //!< the thinned-point limit used

@@ -24,9 +24,17 @@
 //   --with-key                recognise requests as the app does with a Gemini key (for --route; nothing is sent)
 //   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
+//   --window <png>            Leica's window as a stand-in (an empty 3D view): the AI button pressed twice, so the panel
+//                             docks as in the app; prints the docks, the panel's and the view's sizes and whether Escape
+//                             leaves the panel open, and saves a picture of the window
 //   --steps-pdf               the step report's PDF of the day ("(test)" in its name, in Documents\Leica Cloud Mapper\Reports)
 
+#include <QAction>
 #include <QApplication>
+#include <QDockWidget>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMainWindow>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -79,7 +87,8 @@ public:
 	ccHObject::Container  selected;
 	QStringList           reports; //!< what the assistant reported ("[Gemini AI] ..." console lines)
 
-	QMainWindow*                getMainWindow() override { return nullptr; }
+	QMainWindow*                window = nullptr; //!< (--window) a stand-in for Leica's window, for the panel's dock
+	QMainWindow*                getMainWindow() override { return window; }
 	ccGLWindowInterface*        getActiveGLWindow() override { return nullptr; }
 	ccUniqueIDGenerator::Shared getUniqueIDGenerator() override { return ccObject::GetUniqueIDGenerator(); }
 	ccColorScalesManager*       getColorScalesManager() override { return ccColorScalesManager::GetUniqueInstance(); }
@@ -262,6 +271,17 @@ int main( int argc, char** argv )
 	ccColorScalesManager::GetUniqueInstance();
 	FileIOFilter::InitInternalFilters();
 	HarnessApp stub;
+	for ( int i = 1; i < argc; ++i )
+		if ( QString( argv[i] ) == "--window" && !stub.window )
+		{
+			// (made before the plugin, which parents its panel to the main window)
+			stub.window = new QMainWindow;
+			QLabel* view = new QLabel( "3D view" );
+			view->setAlignment( Qt::AlignCenter );
+			view->setStyleSheet( "background: #3c4c6c; color: white; font-size: 28px;" );
+			stub.window->setCentralWidget( view );
+			stub.window->resize( 1600, 1000 );
+		}
 
 	// message boxes and file dialogs: printed and answered Cancel (an operation that asks waits for nobody); with
 	// --save-dir <folder>, save dialogs and folder pickers are answered with that folder
@@ -344,6 +364,7 @@ int main( int argc, char** argv )
 	QString pluginPath = QDir( QCoreApplication::applicationDirPath() ).filePath( "QANIQAI_PLUGIN.dll" );
 	QWidget* dialog = nullptr;
 	QPluginLoader* loader = nullptr;
+	QList<QAction*> pluginActions;
 	auto ensurePlugin = [&]() -> bool
 	{
 		if ( dialog ) return true;
@@ -356,7 +377,7 @@ int main( int argc, char** argv )
 			return false;
 		}
 		plugin->setMainAppInterface( &stub );
-		plugin->getActions(); // makes the panel (hidden)
+		pluginActions = plugin->getActions(); // makes the panel (hidden)
 		for ( QWidget* w : QApplication::topLevelWidgets() )
 			if ( QString( w->metaObject()->className() ) == "ccAniqAIDlg" ) dialog = w;
 		if ( !dialog ) say( "PLUGIN LOADED BUT NO PANEL" );
@@ -509,6 +530,32 @@ int main( int argc, char** argv )
 			QString path;
 			QMetaObject::invokeMethod( dialog, "exportStepReportPng", Qt::DirectConnection, Q_RETURN_ARG( QString, path ), Q_ARG( QString, file ) );
 			say( QStringLiteral( "STEPS PNG %1" ).arg( path.isEmpty() ? QStringLiteral( "NOT SAVED" ) : path ) );
+			continue;
+		}
+		if ( arg == "--window" )
+		{
+			const QString file = next();
+			if ( !ensurePlugin() ) return 5;
+			if ( !stub.window || pluginActions.isEmpty() ) { say( "WINDOW: no window or no AI button" ); continue; }
+			stub.window->show();
+			pluginActions.front()->trigger();
+			QApplication::processEvents();
+			pluginActions.front()->trigger(); // (a second press: the same panel, not a second one)
+			QApplication::processEvents();
+			const QList<QDockWidget*> docks = stub.window->findChildren<QDockWidget*>();
+			QStringList where;
+			for ( QDockWidget* d : docks )
+				where << QStringLiteral( "\"%1\" %2 at %3,%4 %5x%6%7" ).arg( d->windowTitle(), d->objectName() ).arg( d->x() ).arg( d->y() ).arg( d->width() ).arg( d->height() )
+				                                                        .arg( d->isVisible() ? "" : " (hidden)" );
+			QKeyEvent escape( QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier );
+			QApplication::sendEvent( dialog, &escape );
+			QApplication::processEvents();
+			say( QStringLiteral( "WINDOW %1 dock(s): %2; panel in %3, %4x%5, %6 after Escape; 3D view %7x%8" )
+			         .arg( docks.size() ).arg( where.join( "; " ) )
+			         .arg( dialog->isWindow() ? QStringLiteral( "its own window" ) : QStringLiteral( "the window" ) )
+			         .arg( dialog->width() ).arg( dialog->height() ).arg( dialog->isVisible() ? "open" : "CLOSED" )
+			         .arg( stub.window->centralWidget()->width() ).arg( stub.window->centralWidget()->height() ) );
+			say( QStringLiteral( "WINDOW PICTURE %1" ).arg( stub.window->grab().save( file ) ? file : QStringLiteral( "NOT SAVED" ) ) );
 			continue;
 		}
 		if ( arg == "--grab-panel" )

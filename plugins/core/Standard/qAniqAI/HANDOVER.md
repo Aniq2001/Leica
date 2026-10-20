@@ -1,4 +1,4 @@
-# Handover — where the work stands (19 Oct 2026, after update 92)
+# Handover — where the work stands (20 Oct 2026, after update 92)
 
 The plugin was developed in Claude chat sessions as numbered updates (an `install_updateNN.cmd` + a
 `qAniqAI_updateNN.zip` in Downloads, run from a Command Prompt; the script checks the file sizes, copies the
@@ -59,6 +59,27 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - Videos: Leica and the AI panel placed side by side (scratchpad rec_setup.ps1: SetWindowPos) so "3d view" fits the scan
   where it can be seen; prompts typed by the recording are logged as Where = "video" (LCM_PROMPT_SOURCE), not "app".
   The PowerShell mouse_event no longer reached Leica's 3D view on 20 Oct (computer-use clicks and scrolls did).
+- **3D models without holes** ("make its looks perfect"): the model's shape was already good (straight walls, flat roofs);
+  what showed were holes where the scanner saw nothing (465 under 8 m across in a 110 m square of kch_cbd_1: a tree's
+  crown, ground under it, bits of wall) and loose specks. `ModelTools::FillSmallHoles` (after the colours, before the
+  simplification) closes every loop of open edges up to 8 m across: rings drawn in from the edge to its middle, heights
+  relaxed into a smooth surface, colours blended from the edge (ear clipping when the edge cannot all be seen from its
+  middle; left open where two holes touch or the loop is a slit). TrimToScan also keeps the surface's own patch over
+  holes up to 10 m2 (`restoreSmallHoles`; on a one-piece build it found none - the trimmed parts join the big outer
+  sheet - so the fill does the work). Specks: pieces under max(100, min(3000, triangles / 2000)) triangles dropped
+  (was 100). Same detail before / after on the hotel square: 465 > 8 small holes, 2-4 s more per model, the fit to the
+  scan unchanged (97% within 2 cm). The report says "N small holes closed (up to 8 m across)". Before / after picture:
+  `Documents\Leica Cloud Mapper\Test results\3D model - holes closed (kch_cbd_1) - 2026-10-20.png`. Scratchpad tools:
+  render_mesh.py (a PLY drawn as the eye sees it, shade-only option), holes.py / holes_view.py (holes counted / marked),
+  crop_las.py (a square of a LAS).
+  Note: with little free memory (another program using 3 GB) the model is built coarser (fewer thinned points) - compare
+  models only at the same "built from N points".
+- **The AI panel docks on the right of Leica's window** (qAniqAI::doAction, QDockWidget "LeicaAIDock", 470 px): the 3D view
+  makes room for it instead of the panel covering the scan. It can be pulled out to float and closed with its X; the
+  AI button brings it back. Escape no longer hides the panel inside its dock (ccAniqAIDlg::reject). Harness
+  `--window <png>`: a stand-in main window, the button pressed twice, the docks and sizes printed (1 dock, the panel
+  open after Escape, view 1124 of 1600 px). rec_setup.ps1 still places the panel as a separate window: change it for
+  the docked panel before the next video.
 
 ## Update 92: E57, File Geodatabase, light models, trees removed completely (19 Oct 2026)
 

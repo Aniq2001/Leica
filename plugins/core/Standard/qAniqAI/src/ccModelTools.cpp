@@ -7,6 +7,7 @@
 #include "ccModelTools.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cstdlib>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <numeric>
 #include <queue>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #ifdef LCM_WITH_POISSON
@@ -722,9 +724,69 @@ namespace ModelTools
 		return t - mesh.triangleCount();
 	}
 
-	size_t TrimToScan( Mesh& mesh, const float* xyz, size_t n, double maxDistance, unsigned threads )
+	//! The trimmed-away triangles put back in the small holes they leave: pieces of the removed triangles (joined by their
+	//! corners) of at most maxArea and maxSpan across, with at least three corners on the surface kept - the smooth patch the
+	//! surface drew over a spot the scanner did not see (ground under a tree, a bit of wall) instead of a hole. The big
+	//! pieces (the closed surface round the whole site) stay out, and so do bubbles with no corner on the kept surface.
+	static size_t restoreSmallHoles( const Mesh& mesh, std::vector<unsigned char>& keep, double maxArea, double maxSpan )
+	{
+		const size_t t = mesh.triangleCount(), nv = mesh.vertexCount();
+		if ( maxArea <= 0.0 ) return 0;
+		std::vector<unsigned char> onKept( nv, 0 );
+		for ( size_t f = 0; f < t; ++f )
+			if ( keep[f] ) for ( int j = 0; j < 3; ++j ) onKept[mesh.triangles[3 * f + j]] = 1;
+		// pieces of removed triangles: their corners joined
+		std::vector<size_t> parent( nv );
+		std::iota( parent.begin(), parent.end(), size_t( 0 ) );
+		auto root = [&]( size_t a ) { while ( parent[a] != a ) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+		for ( size_t f = 0; f < t; ++f )
+		{
+			if ( keep[f] ) continue;
+			const unsigned* v = &mesh.triangles[3 * f];
+			for ( int j = 1; j < 3; ++j )
+			{
+				const size_t a = root( v[0] ), b = root( v[j] );
+				if ( a != b ) parent[a] = b;
+			}
+		}
+		struct Piece { double area = 0.0; float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX }; size_t onKept = 0; };
+		std::unordered_map<size_t, Piece> pieces;
+		std::vector<unsigned char> counted( nv, 0 );
+		for ( size_t f = 0; f < t; ++f )
+		{
+			if ( keep[f] ) continue;
+			const unsigned* v = &mesh.triangles[3 * f];
+			Piece& p = pieces[root( v[0] )];
+			const float* a = &mesh.xyz[3 * v[0]];
+			const float* b = &mesh.xyz[3 * v[1]];
+			const float* c = &mesh.xyz[3 * v[2]];
+			const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = c[0] - a[0], wy = c[1] - a[1], wz = c[2] - a[2];
+			p.area += 0.5 * std::sqrt( ( uy * wz - uz * wy ) * ( uy * wz - uz * wy ) + ( uz * wx - ux * wz ) * ( uz * wx - ux * wz ) + ( ux * wy - uy * wx ) * ( ux * wy - uy * wx ) );
+			for ( int j = 0; j < 3; ++j )
+			{
+				const float* q = &mesh.xyz[3 * v[j]];
+				for ( int d = 0; d < 3; ++d ) { p.lo[d] = std::min( p.lo[d], q[d] ); p.hi[d] = std::max( p.hi[d], q[d] ); }
+				if ( onKept[v[j]] && !counted[v[j]] ) { counted[v[j]] = 1; ++p.onKept; }
+			}
+		}
+		auto small = [&]( const Piece& p )
+		{
+			const double span = std::sqrt( double( p.hi[0] - p.lo[0] ) * ( p.hi[0] - p.lo[0] ) + double( p.hi[1] - p.lo[1] ) * ( p.hi[1] - p.lo[1] )
+			                               + double( p.hi[2] - p.lo[2] ) * ( p.hi[2] - p.lo[2] ) );
+			return p.area <= maxArea && span <= maxSpan && p.onKept >= 3;
+		};
+		for ( size_t f = 0; f < t; ++f )
+			if ( !keep[f] && small( pieces[root( mesh.triangles[3 * f] )] ) ) keep[f] = 1;
+		size_t restored = 0;
+		for ( const auto& piece : pieces )
+			if ( small( piece.second ) ) ++restored;
+		return restored;
+	}
+
+	size_t TrimToScan( Mesh& mesh, const float* xyz, size_t n, double maxDistance, unsigned threads, double holeArea, double holeSpan, size_t* holesClosed )
 	{
 		const size_t t = mesh.triangleCount();
+		if ( holesClosed ) *holesClosed = 0;
 		if ( n == 0 || t == 0 || maxDistance <= 0.0 ) return 0;
 		const PointGrid grid( xyz, n, maxDistance );
 		// a vertex is near the scan or not, once
@@ -748,6 +810,8 @@ namespace ModelTools
 				keep[f] = grid.any( c[0], c[1], c[2], maxDistance ) ? 1 : 0;
 			}
 		} );
+		const size_t closed = restoreSmallHoles( mesh, keep, holeArea, holeSpan );
+		if ( holesClosed ) *holesClosed = closed;
 		keepTriangles( mesh, keep );
 		return t - mesh.triangleCount();
 	}
@@ -772,6 +836,226 @@ namespace ModelTools
 		for ( size_t f = 0; f < t; ++f ) keep[f] = count[root( mesh.triangles[3 * f] )] >= minTriangles ? 1 : 0;
 		keepTriangles( mesh, keep );
 		return t - mesh.triangleCount();
+	}
+
+	//! One hole closed: 'loop' its open edge, in the order its triangles go round it. Rings drawn in from the edge to its
+	//! middle when every bit of the edge can be seen from there (the heights between relaxed into a smooth surface, the
+	//! colours blended in from the edge's), otherwise the outline cut into triangles. False (nothing added) when it is
+	//! more than maxSpan across or too twisted to lay a surface over.
+	static bool fillHole( Mesh& mesh, const std::vector<unsigned>& loop, double maxSpan, bool colours )
+	{
+		const size_t n = loop.size();
+		double lo[3] = { DBL_MAX, DBL_MAX, DBL_MAX }, hi[3] = { -DBL_MAX, -DBL_MAX, -DBL_MAX }, c[3] = { 0, 0, 0 }, col[3] = { 0, 0, 0 }, length = 0.0;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const float* p = &mesh.xyz[3 * loop[i]];
+			const float* q = &mesh.xyz[3 * loop[( i + 1 ) % n]];
+			for ( int d = 0; d < 3; ++d )
+			{
+				lo[d] = std::min( lo[d], double( p[d] ) );
+				hi[d] = std::max( hi[d], double( p[d] ) );
+				c[d] += p[d] / double( n );
+				if ( colours ) col[d] += mesh.rgb[3 * loop[i] + d] / double( n );
+			}
+			length += std::sqrt( double( q[0] - p[0] ) * ( q[0] - p[0] ) + double( q[1] - p[1] ) * ( q[1] - p[1] ) + double( q[2] - p[2] ) * ( q[2] - p[2] ) );
+		}
+		if ( std::sqrt( ( hi[0] - lo[0] ) * ( hi[0] - lo[0] ) + ( hi[1] - lo[1] ) * ( hi[1] - lo[1] ) + ( hi[2] - lo[2] ) * ( hi[2] - lo[2] ) ) > maxSpan ) return false;
+		// the way the hole faces (the edge's own average plane), and two directions across it
+		double N[3] = { 0, 0, 0 };
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const float* p = &mesh.xyz[3 * loop[i]];
+			const float* q = &mesh.xyz[3 * loop[( i + 1 ) % n]];
+			const double a[3] = { p[0] - c[0], p[1] - c[1], p[2] - c[2] }, b[3] = { q[0] - c[0], q[1] - c[1], q[2] - c[2] };
+			N[0] += a[1] * b[2] - a[2] * b[1];
+			N[1] += a[2] * b[0] - a[0] * b[2];
+			N[2] += a[0] * b[1] - a[1] * b[0];
+		}
+		const double twiceArea = std::sqrt( N[0] * N[0] + N[1] * N[1] + N[2] * N[2] );
+		// a slit with next to no area across it (or an edge folded over itself): left open
+		if ( twiceArea < 1e-12 || 4.0 * 3.14159265 * 0.5 * twiceArea < 0.01 * length * length ) return false;
+		for ( double& v : N ) v /= twiceArea;
+		double U[3] = { 0, 0, 0 };
+		U[std::fabs( N[0] ) < 0.6 ? 0 : 1] = 1.0;
+		const double along = U[0] * N[0] + U[1] * N[1] + U[2] * N[2];
+		for ( int d = 0; d < 3; ++d ) U[d] -= along * N[d];
+		const double ul = std::sqrt( U[0] * U[0] + U[1] * U[1] + U[2] * U[2] );
+		for ( double& v : U ) v /= ul;
+		const double V[3] = { N[1] * U[2] - N[2] * U[1], N[2] * U[0] - N[0] * U[2], N[0] * U[1] - N[1] * U[0] };
+		std::vector<double> u( n ), v( n ), h( n );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const float* p = &mesh.xyz[3 * loop[i]];
+			const double d[3] = { p[0] - c[0], p[1] - c[1], p[2] - c[2] };
+			u[i] = d[0] * U[0] + d[1] * U[1] + d[2] * U[2];
+			v[i] = d[0] * V[0] + d[1] * V[1] + d[2] * V[2];
+			h[i] = d[0] * N[0] + d[1] * N[1] + d[2] * N[2];
+		}
+		auto addVertex = [&]( double pu, double pv, double ph, const double* rgb ) -> unsigned
+		{
+			for ( int d = 0; d < 3; ++d ) mesh.xyz.push_back( static_cast<float>( c[d] + pu * U[d] + pv * V[d] + ph * N[d] ) );
+			if ( colours ) for ( int d = 0; d < 3; ++d ) mesh.rgb.push_back( static_cast<float>( rgb[d] ) );
+			return static_cast<unsigned>( mesh.xyz.size() / 3 - 1 );
+		};
+		// (the new triangles go round each edge the other way from the triangle already on it)
+		bool seenFromMiddle = true;
+		for ( size_t i = 0; i < n && seenFromMiddle; ++i )
+		{
+			const size_t j = ( i + 1 ) % n;
+			seenFromMiddle = ( u[i] * v[j] - u[j] * v[i] ) > 1e-9 * twiceArea;
+		}
+		if ( seenFromMiddle )
+		{
+			// about one ring per edge length from the edge to the middle
+			double radius = 0.0;
+			for ( size_t i = 0; i < n; ++i ) radius += std::sqrt( u[i] * u[i] + v[i] * v[i] ) / double( n );
+			const int rings = std::max( 1, std::min( 60, static_cast<int>( std::lround( radius / ( length / double( n ) ) ) ) ) );
+			// heights on the rings (ring 0 the edge itself, the last one the middle point), relaxed from a cone into a smooth surface
+			std::vector<double> H( static_cast<size_t>( rings ) * n + 1, 0.0 );
+			for ( int r = 0; r < rings; ++r )
+				for ( size_t i = 0; i < n; ++i ) H[r * n + i] = ( 1.0 - double( r ) / rings ) * h[i];
+			const size_t middle = static_cast<size_t>( rings ) * n;
+			for ( int it = 0; it < std::min( 300, 4 * rings * rings ); ++it )
+			{
+				double m = 0.0;
+				for ( size_t i = 0; i < n; ++i ) m += H[( rings - 1 ) * n + i];
+				H[middle] = m / n;
+				for ( int r = 1; r < rings; ++r )
+					for ( size_t i = 0; i < n; ++i )
+					{
+						const double inner = ( r + 1 < rings ) ? H[( r + 1 ) * n + i] : H[middle];
+						H[r * n + i] = 0.25 * ( H[r * n + ( i + n - 1 ) % n] + H[r * n + ( i + 1 ) % n] + H[( r - 1 ) * n + i] + inner );
+					}
+			}
+			std::vector<unsigned> index( middle + 1 );
+			for ( size_t i = 0; i < n; ++i ) index[i] = loop[i];
+			for ( int r = 1; r < rings; ++r )
+			{
+				const double s = 1.0 - double( r ) / rings;
+				for ( size_t i = 0; i < n; ++i )
+				{
+					double rgb[3];
+					for ( int d = 0; d < 3; ++d ) rgb[d] = colours ? s * mesh.rgb[3 * loop[i] + d] + ( 1.0 - s ) * col[d] : 0.0;
+					index[r * n + i] = addVertex( s * u[i], s * v[i], H[r * n + i], rgb );
+				}
+			}
+			index[middle] = addVertex( 0.0, 0.0, H[middle], col );
+			auto tri = [&]( unsigned a, unsigned b, unsigned d ) { mesh.triangles.push_back( a ); mesh.triangles.push_back( b ); mesh.triangles.push_back( d ); };
+			for ( int r = 0; r < rings; ++r )
+				for ( size_t i = 0; i < n; ++i )
+				{
+					const size_t j = ( i + 1 ) % n;
+					const unsigned oi = index[r * n + i], oj = index[r * n + j];
+					if ( r + 1 == rings )
+					{
+						tri( oj, oi, index[middle] );
+						continue;
+					}
+					const unsigned ii = index[( r + 1 ) * n + i], ij = index[( r + 1 ) * n + j];
+					tri( oj, oi, ii );
+					tri( oj, ii, ij );
+				}
+			return true;
+		}
+		// the outline cut into triangles, an ear at a time (a corner whose triangle has no other corner of the outline in it)
+		if ( n > 400 ) return false;
+		std::vector<size_t> left( n );
+		std::iota( left.begin(), left.end(), size_t( 0 ) );
+		std::vector<unsigned> made;
+		auto cross = []( double ax, double ay, double bx, double by, double cx, double cy ) { return ( bx - ax ) * ( cy - ay ) - ( by - ay ) * ( cx - ax ); };
+		while ( left.size() > 3 )
+		{
+			const size_t m = left.size();
+			bool cut = false;
+			for ( size_t k = 0; k < m && !cut; ++k )
+			{
+				const size_t a = left[( k + m - 1 ) % m], b = left[k], d = left[( k + 1 ) % m];
+				if ( cross( u[a], v[a], u[b], v[b], u[d], v[d] ) <= 0.0 ) continue; // a corner pointing in
+				bool empty = true;
+				for ( size_t q = 0; q < m && empty; ++q )
+				{
+					const size_t p = left[q];
+					if ( p == a || p == b || p == d ) continue;
+					empty = !( cross( u[a], v[a], u[b], v[b], u[p], v[p] ) >= 0.0 && cross( u[b], v[b], u[d], v[d], u[p], v[p] ) >= 0.0
+					           && cross( u[d], v[d], u[a], v[a], u[p], v[p] ) >= 0.0 );
+				}
+				if ( !empty ) continue;
+				made.insert( made.end(), { loop[d], loop[b], loop[a] } );
+				left.erase( left.begin() + k );
+				cut = true;
+			}
+			if ( !cut ) return false; // the outline crosses itself seen from any side
+		}
+		made.insert( made.end(), { loop[left[2]], loop[left[1]], loop[left[0]] } );
+		mesh.triangles.insert( mesh.triangles.end(), made.begin(), made.end() );
+		return true;
+	}
+
+	size_t FillSmallHoles( Mesh& mesh, double maxSpan, size_t maxEdges )
+	{
+		const size_t t = mesh.triangleCount();
+		if ( t == 0 || maxSpan <= 0.0 ) return 0;
+		const bool colours = ( mesh.rgb.size() == mesh.xyz.size() );
+		auto edgeKey = [&]( size_t f, int j ) -> uint64_t
+		{
+			const uint64_t a = mesh.triangles[3 * f + j], b = mesh.triangles[3 * f + ( j + 1 ) % 3];
+			return a < b ? ( a << 32 ) | b : ( b << 32 ) | a;
+		};
+		// the open edges: on one triangle only
+		std::vector<uint64_t> open;
+		{
+			std::vector<uint64_t> all( 3 * t );
+			for ( size_t f = 0; f < t; ++f )
+				for ( int j = 0; j < 3; ++j ) all[3 * f + j] = edgeKey( f, j );
+			std::sort( all.begin(), all.end() );
+			for ( size_t i = 0; i < all.size(); )
+			{
+				size_t j = i + 1;
+				while ( j < all.size() && all[j] == all[i] ) ++j;
+				if ( j == i + 1 ) open.push_back( all[i] );
+				i = j;
+			}
+		}
+		if ( open.empty() ) return 0;
+		// each one the way its triangle goes round it
+		std::unordered_map<unsigned, unsigned> next;
+		std::unordered_map<unsigned, int> leaving;
+		next.reserve( 2 * open.size() );
+		for ( size_t f = 0; f < t; ++f )
+			for ( int j = 0; j < 3; ++j )
+			{
+				if ( !std::binary_search( open.begin(), open.end(), edgeKey( f, j ) ) ) continue;
+				const unsigned a = mesh.triangles[3 * f + j];
+				next[a] = mesh.triangles[3 * f + ( j + 1 ) % 3];
+				++leaving[a];
+			}
+		// round each hole from a corner of it, closing the small ones (not where two holes meet at a corner)
+		std::unordered_map<unsigned, char> seen;
+		seen.reserve( 2 * next.size() );
+		std::vector<std::vector<unsigned>> holes;
+		for ( const auto& edge : next )
+		{
+			if ( seen.count( edge.first ) ) continue;
+			std::vector<unsigned> loop;
+			unsigned v = edge.first;
+			bool ok = true;
+			while ( true )
+			{
+				seen[v] = 1;
+				if ( leaving[v] != 1 ) ok = false;
+				loop.push_back( v );
+				const auto it = next.find( v );
+				if ( it == next.end() ) { ok = false; break; }
+				v = it->second;
+				if ( v == edge.first ) break;
+				if ( seen.count( v ) || loop.size() > maxEdges ) { ok = false; break; }
+			}
+			if ( ok && loop.size() >= 3 ) holes.push_back( std::move( loop ) );
+		}
+		size_t closed = 0;
+		for ( const auto& loop : holes )
+			if ( fillHole( mesh, loop, maxSpan, colours ) ) ++closed;
+		return closed;
 	}
 
 	double SnapToScan( Mesh& mesh, const Points& points, double radius, double maxMove, unsigned threads )
@@ -1515,8 +1799,10 @@ namespace ModelTools
 		// 4. cut back to the scan, specks dropped
 		step( 4 );
 		report.trimDistance = std::max( 2.0 * report.unit, 0.10 * metre );
-		report.trimmed      = TrimToScan( model, xyz, n, report.trimDistance, options.threads );
-		report.specks       = RemoveSmallPieces( model, 100 );
+		// (small holes - ground under a tree, a bit of wall the scanner did not see - kept closed with the smooth surface drawn
+		// there: up to 10 m2 and 8 m across; and loose specks dropped up to 3,000 triangles on a big model)
+		report.trimmed      = TrimToScan( model, xyz, n, report.trimDistance, options.threads, 10.0 * metre * metre, 8.0 * metre, &report.holesClosed );
+		report.specks       = RemoveSmallPieces( model, std::max<size_t>( 100, std::min<size_t>( 3000, model.triangleCount() / 2000 ) ) );
 		if ( model.triangleCount() == 0 )
 		{
 			error = "Nothing was left of the surface after trimming it to the scan.";
@@ -1534,6 +1820,9 @@ namespace ModelTools
 			step( 6 );
 			ColourFromScan( model, xyz, rgb, n, report.unit, options.threads );
 		}
+		// (the small holes still open - a bit of wall or ground the scanner did not see, gaps in a tree's crown - closed with
+		// a smooth patch in the colours round it, up to 8 m across)
+		report.holesClosed += FillSmallHoles( model, 8.0 * metre, 3000 );
 		// 7. flat, evenly coloured parts made lighter: fewer triangles, the shape and colours kept
 		step( 7 );
 		if ( lighter > 0.0 )
@@ -1642,6 +1931,7 @@ namespace ModelTools
 				report.thinned     += pieceReport.thinned;
 				report.trimmed     += pieceReport.trimmed;
 				report.specks      += pieceReport.specks;
+				report.holesClosed += pieceReport.holesClosed;
 				report.simplified  += pieceReport.simplified;
 				report.simplifyError = pieceReport.simplifyError;
 				report.scanNormals = pieceReport.scanNormals;
