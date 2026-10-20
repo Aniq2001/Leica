@@ -303,3 +303,84 @@ what changed between the two scans, "site b.las" is the before scan	compare
 flatten the pond to 12.5 m	edit_dtm
 separate the ground, the ground is steep	ground_filter
 building outlines for every las file in a folder	batch
+# --- 20 Oct: everyday requests never tested before (80 of 80)
+can u take out all the trees pls	filter_trees
+i want the trees gone	filter_trees
+get rid of the vegetation	filter_trees
+remove tress	filter_trees
+buang semua pokok dalam scan ni	filter_trees
+show me only the trees	filter_trees
+keep just the trees	filter_trees
+outline all the buildings	building_outlines
+draw the building footprints	building_outlines
+trace the roofs	building_outlines
+building outline pls	building_outlines
+buat outline bangunan	building_outlines
+outline the houses and export to autocad	building_outlines
+building outlines for arcgis pro	building_outlines
+give me the buildings as gdb	building_outlines
+make me a terrain model	dsm_to_dtm
+bare ground model please	dsm_to_dtm
+dtm 50cm	dsm_to_dtm
+make a dtm and contours every 2m	dsm_to_dtm
+buat dtm	dsm_to_dtm
+contour lines every half a metre	dsm_to_dtm
+make contours	dsm_to_dtm
+classify the cloud	classify
+auto classify everything	classify
+clasify the points	classify
+sort the points into ground, trees and buildings	classify
+klasifikasi point cloud	classify
+clean up the noise	clean_noise
+remove the flying points	clean_noise
+get rid of the outliers	clean_noise
+remove the birds	clean_noise
+remove points under the ground	clean_noise
+make a hillshade map	terrain
+slope map	terrain
+show the slope	terrain|display
+make the file smaller	subsample
+reduce the points by half	subsample
+thin the cloud to 20%	subsample
+keep 1 in 10 points	subsample
+kurangkan point 50%	subsample
+make a 3d model	make_model
+turn the scan into a mesh	make_model
+light 3d model for my friends website	make_model
+make the mesh lighter	optimize_model
+the model is too heavy, reduce it	optimize_model
+save as laz	save
+export it to las	save|convert
+save everything	save
+save as e57	save
+convert to ply	save|convert
+top view	display
+look from the front	display
+make the background white	display
+bigger points	display
+zoom to fit	display
+colour it by height	color_by_height
+colour by elevation	color_by_height
+show the classification	display
+floor plan of the ground floor	floor_plan
+plan of level 2	floor_plan
+split the building into floors	split_levels
+how many floors does the building have	building_outlines
+see inside the house	see_inside
+fly around the scan	fly_around
+make a video around the building	fly_around
+what changed between the two scans	compare
+compare before and after	compare
+volume of the stockpile	volume
+cut and fill above 12 m	volume
+cross sections every 10 m along the line	sections
+rasterize at 25 cm	rasterize
+make an orthophoto	rasterize
+canopy height model	rasterize
+keep only class 2	filter_by_value
+remove class 7	filter_by_value
+change class 1 to class 6	set_class
+separate the ground from the rest	ground_filter|ground_vegetation
+ground and trees like the tutorial	ground_vegetation
+keep only the ground	filter_by_value|ground_filter
+remove everything above 3m	slice

@@ -1706,7 +1706,9 @@ static QJsonObject localDisplayAction( const QString& prompt )
 	if ( !background.match( prompt ).hasMatch() && !looksLikeQuestion( prompt ) && !hasNumbers( prompt ) )
 	{
 		static const QRegularExpression politeEnds( "^please\\s+|\\s+please$|[.!]+$", QRegularExpression::CaseInsensitiveOption );
-		const QString p = QString( prompt.trimmed() ).remove( politeEnds ).trimmed();
+		// ("look from the front", "see it from the side", "seen from above": a view from there)
+		const QString p = QString( prompt.trimmed() ).remove( politeEnds ).trimmed()
+		                      .replace( QRegularExpression( "^(?:look|looking|see|seen|show)(?: at)?(?: it| the (?:scan|cloud))? from\\b", QRegularExpression::CaseInsensitiveOption ), QStringLiteral( "view from" ) );
 		auto is = [&]( const QString& pattern ) { return QRegularExpression( "^(?:" + pattern + ")$", QRegularExpression::CaseInsensitiveOption ).match( p ).hasMatch(); };
 		const QString to = QStringLiteral( "(?:show (?:me )?|go to |switch to |change to |set |give me )?(?:the |a )?" );
 		QJsonObject action;
@@ -1841,7 +1843,9 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	                                            QRegularExpression::CaseInsensitiveOption );
 	const bool partsAlone = buildingParts.match( prompt ).hasMatch();
 	const bool countFloors = floorCount.match( prompt ).hasMatch() && building.match( prompt ).hasMatch();
-	const bool outlineWord = outline.match( prompt ).hasMatch() || countFloors;
+	// ("give me the buildings as gdb", "the buildings for autocad": buildings in a GIS or CAD file are their outlines)
+	static const QRegularExpression vectorFile( "\\b(gdb|geo ?database|shp|shape ?files?|dxf|geo ?json|autocad|cad)\\b", QRegularExpression::CaseInsensitiveOption );
+	const bool outlineWord = outline.match( prompt ).hasMatch() || countFloors || vectorFile.match( prompt ).hasMatch();
 	// "all sides", "top and bottom", "3d outline", "elevations": the top, the bottom and the four sides
 	static const QRegularExpression everySide( "\\b(all (the |its |their )?sides?|every side|each side|all (the )?surfaces?|surfaces? of (the |that |this )?building|"
 	                                           "top and bottom|bottom and top|top,? bottom|elevations?|3 ?-?d outlines?|wire ?frame|box of (the |that |this )?building|every surface|"
@@ -2550,7 +2554,8 @@ static QJsonObject localEverydayAction( const QString& prompt, bool hasClasses )
 //! Recognises "classify the cloud", "auto classification", "classify ground, trees and buildings"
 static QJsonObject localClassifyAction( const QString& prompt )
 {
-	static const QRegularExpression classify( "\\b(classif(y|ied|ication)|klasifikasi|clasify|classfy)\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression classify( "\\b(classif(y|ied|ication)|klasifikasi|clasify|classfy|sort (?:the |all the )?(?:points|cloud|scan) into|"
+	                                          "(?:sort|split|separate|divide) (?:it |them |the (?:points|cloud|scan) )?into (?:the )?(?:classes|ground))\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression manual( "\\b(manual(ly)?|re-?classify|set (the )?class|change (the )?class|to class|as class|into class|"
 	                                        "(inside|within|outside)\\s+(of\\s+)?(the\\s+)?selected)\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
@@ -2625,7 +2630,7 @@ static QJsonObject localNoiseAction( const QString& prompt )
 static QJsonObject localTreesAction( const QString& prompt )
 {
 	static const QRegularExpression trees( "\\b(trees?|tress|treees|vegetation|vegetations|pokok|bushes|canopy)\\b", QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression verb( "\\b(filter|remove|delete|take out|buang|strip|clear|without|only|keep|extract|isolate|show me|get rid of|cut down|clean out)\\b",
+	static const QRegularExpression verb( "\\b(filter|remove|delete|take out|buang|strip|clear|without|only|keep|extract|isolate|show me|get rid of|cut down|clean out|gone|no more)\\b",
 	                                      QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|contours?|outlines?|footprints?|classif|noise|volume|command|hillshade|slope|class \\d)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
@@ -2687,7 +2692,10 @@ static QJsonObject localModelAction( const QString& prompt )
 	                                       QRegularExpression::CaseInsensitiveOption );
 	// "make a 3d model", "create a mesh and save as obj" say what they are by themselves; "make a surface" needs "of the scan"
 	static const QRegularExpression plain( "\\b(3d model|mesh|meshes)\\b", QRegularExpression::CaseInsensitiveOption );
-	if ( looksLikeQuestion( prompt ) || !model.match( prompt ).hasMatch() || !verb.match( prompt ).hasMatch()
+	// ("light 3d model for my friends website", "a mesh for arcgis": the model named first is the request)
+	static const QRegularExpression startsWithModel( "^\\s*(?:a\\s+|an\\s+)?(?:(?:light|lighter|lightweight|low ?poly|detailed|high detail|simple|textured|small|web)\\s+)*(?:3d model|mesh)\\b",
+	                                                 QRegularExpression::CaseInsensitiveOption );
+	if ( looksLikeQuestion( prompt ) || !model.match( prompt ).hasMatch() || ( !verb.match( prompt ).hasMatch() && !startsWithModel.match( prompt ).hasMatch() )
 	     || ( !source.match( prompt ).hasMatch() && !plain.match( prompt ).hasMatch() ) || other.match( prompt ).hasMatch() )
 	{
 		return QJsonObject();
@@ -6468,6 +6476,37 @@ void ccAniqAIDlg::runPending()
 		}
 	}
 
+	// the next request works on what the job shows: when it hid the selected cloud and showed one new cloud in its place
+	// ("remove the trees" shows the scan without trees), that one is selected - "colour by height" after it coloured the
+	// hidden original and nothing changed on screen (found recording the 20 Oct video)
+	if ( ok && m_app && m_app->dbRootObject() && !stepResults.isEmpty() )
+	{
+		ccPointCloud* target = firstSelectedCloud();
+		if ( target && !target->isEnabled() )
+		{
+			std::vector<ccHObject*> shown;
+			for ( unsigned id : stepResults )
+			{
+				ccHObject* top = m_app->dbRootObject()->find( id );
+				if ( !top ) continue;
+				ccHObject::Container clouds;
+				if ( top->isA( CC_TYPES::POINT_CLOUD ) ) clouds.push_back( top );
+				top->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+				for ( ccHObject* c : clouds )
+				{
+					bool visible = c->isEnabled();
+					for ( const ccHObject* p = c->getParent(); visible && p; p = p->getParent() ) visible = p->isEnabled();
+					const ccHObject* parent = c->getParent();
+					if ( visible && !( parent && ( parent->isKindOf( CC_TYPES::MESH ) || parent->isKindOf( CC_TYPES::POLY_LINE ) ) ) ) shown.push_back( c );
+				}
+			}
+			if ( shown.size() == 1 )
+			{
+				for ( ccHObject* e : m_app->getSelectedEntities() ) m_app->setSelectedInDB( e, false );
+				m_app->setSelectedInDB( shown.front(), true );
+			}
+		}
+	}
 	if ( m_app )
 	{
 		m_app->refreshAll();
@@ -9429,6 +9468,10 @@ bool ccAniqAIDlg::opColorByHeight( ccPointCloud* cloud, const QString& axis, QSt
 
 	cloud->showColors( true );
 	cloud->showSF( false );
+	// the colours on the graphics card too: a cloud already drawn kept its old ones on screen (found recording the 20 Oct
+	// video - "colour by height" changed nothing to be seen)
+	cloud->colorsHaveChanged();
+	cloud->prepareDisplayForRefresh();
 	return true;
 }
 
