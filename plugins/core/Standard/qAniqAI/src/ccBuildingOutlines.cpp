@@ -1668,6 +1668,14 @@ namespace
 		return best;
 	}
 
+	//! How much squaring may change a building's area (a share of it): 30% for a small house - its traced edge is ragged
+	//! where the points are sparse - down to 10% from 1,000 m2: on a big building that much is a whole wing
+	double squaringTolerance( double rawArea, double metre )
+	{
+		const double m2 = rawArea / std::max( 1e-12, metre * metre );
+		return std::max( 0.10, std::min( 0.30, 0.30 - 0.20 * std::log10( std::max( 1.0, m2 / 100.0 ) ) ) );
+	}
+
 	//! True when every corner of the ring is a right angle (within toleranceDeg)
 	//! Every corner is a right angle; with 'chamfers', 45 degree corners (a cut-off corner,
 	//! a diagonal wall between two square ones) are allowed as well
@@ -3955,7 +3963,7 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 			if ( !regular.empty() )
 			{
 				const double area = std::fabs( SignedArea( regular.front() ) );
-				if ( area < 0.7 * rawArea || area > 1.3 * rawArea || selfIntersects( regular.front() ) )
+				if ( std::fabs( area - rawArea ) > squaringTolerance( rawArea, metre ) * rawArea || selfIntersects( regular.front() ) )
 				{
 					regular.clear();
 				}
@@ -3997,8 +4005,26 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 				b.regular = regular.front();
 			}
 		}
-		b.outer             = outer;
 		b.smooth            = smoothOutline( rings[outerIndex], cs, metre, std::max( 1, params.smoothing ) );
+		// a squared outline that changed the building's area by more than its size allows lost (or added) a part of it -
+		// the IGN tile's 4,400 m2 complex, its wings at two angles, was squared to one direction and lost a 1,200 m2 wing:
+		// its own shape instead (the traced edge in straight runs), every wing kept
+		if ( b.squared && params.edges == 0 )
+		{
+			const double rawArea = std::fabs( SignedArea( rings[outerIndex] ) );
+			if ( std::fabs( std::fabs( SignedArea( outer ) ) - rawArea ) > squaringTolerance( rawArea, metre ) * rawArea )
+			{
+				Ring own = simplifyRing( b.smooth.size() >= 3 ? b.smooth : rings[outerIndex], straightTol );
+				if ( own.size() >= 3 && !selfIntersects( own ) )
+				{
+					outer         = removeCollinear( own, cs * 0.05 );
+					b.squared     = false;
+					b.rightAngled = false;
+					regular.clear();
+				}
+			}
+		}
+		b.outer             = outer;
 		b.rawCorners        = rings[outerIndex].size();
 		b.simplifiedCorners = lastSimplified ? lastSimplified : outer.size();
 		b.rawArea           = std::fabs( SignedArea( rings[outerIndex] ) );
