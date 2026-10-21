@@ -14,6 +14,7 @@ import datetime as dt
 import glob
 import json
 import os
+import re
 import sys
 
 home = os.path.expanduser("~")
@@ -84,7 +85,9 @@ if os.path.exists(leica_log):
     with open(leica_log, encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             day, where = row.get("Date", ""), row.get("Where", "app")
-            if day:
+            # (rows logged before 17 Oct 2026 could be split by a prompt typed over several lines: the rest of the prompt
+            # came out as a row of its own with no date - "ines\"" - and stopped the count)
+            if re.fullmatch(r"\d{4}-\d\d-\d\d", day or ""):
                 leica.setdefault(day, {"app": 0, "test": 0, "auto-test": 0})
                 leica[day][where if where in ("app", "test", "auto-test") else "app"] += 1
 

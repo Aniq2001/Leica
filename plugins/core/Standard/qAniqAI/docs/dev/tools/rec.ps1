@@ -6,7 +6,9 @@ using System; using System.Runtime.InteropServices;
 public class RecW { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); }
 "@
 $root = [System.Windows.Automation.AutomationElement]::RootElement
-function SnipWindows { $p = Get-Process SnippingTool -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $p) { return @() }; $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id); return $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond) }
+# (every Snipping Tool process: the overlay and the recording toolbar can be another process than the main window's - 21 Oct
+# 2026 "no overlay" while recording)
+function SnipWindows { $all = @(); foreach ($p in @(Get-Process SnippingTool -ErrorAction SilentlyContinue)) { $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id); $all += @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)) }; return $all }
 function Find($win, $id) { $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id))) }
 function Invoke($el) { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
 switch ($What) {
