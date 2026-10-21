@@ -1722,10 +1722,11 @@ namespace
 	}
 
 	//! The walls an outline does not follow: of the long straight runs of 'runs' (the traced edge in straight runs; those
-	//! of 3 m or more), the share by length along whose middle no side of 'outline' runs within 'near' and 15 degrees.
-	//! With a direction 'theta', only the runs square to it or at 45 degrees (within 8) count: those a squared outline
-	//! can draw
-	double lostWalls( const Ring& runs, const Ring& outline, double metre, double near, double theta = std::numeric_limits<double>::quiet_NaN() )
+	//! of 3 m or more - 'shortest' metres), the share by length along whose middle no side of 'outline' runs within 'near'
+	//! and 15 degrees. With a direction 'theta', only the runs square to it or at 45 degrees (within 8) count: those a
+	//! squared outline can draw
+	double lostWalls( const Ring& runs, const Ring& outline, double metre, double near, double theta = std::numeric_limits<double>::quiet_NaN(),
+	                  double shortest = 3.0 )
 	{
 		const size_t n = runs.size(), m = outline.size();
 		if ( n < 3 || m < 3 ) return 0.0;
@@ -1736,7 +1737,7 @@ namespace
 			const Point& A = runs[i];
 			const Point& B = runs[( i + 1 ) % n];
 			const double L = std::hypot( B.x - A.x, B.y - A.y );
-			if ( L < 3.0 * metre ) continue;
+			if ( L < shortest * metre ) continue;
 			if ( std::isfinite( theta ) && std::fabs( std::remainder( std::atan2( B.y - A.y, B.x - A.x ) - theta, PI / 4.0 ) ) > 8.0 * PI / 180.0 ) continue;
 			total += L;
 			int followed = 0;
@@ -4056,6 +4057,7 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 		const bool roundish = ( lastRoundness > 0.0 && lastRoundness < 1.15 ) || ( hullRoundness > 0.0 && hullRoundness < 1.08 );
 		std::vector<Ring> regular; // the regularised rings (outer first), when they were made
 		b.smooth = smoothOutline( rings[outerIndex], cs, metre, std::max( 1, params.smoothing ) );
+		b.traced = midpointRing( rings[outerIndex], cs );
 		// the building's own outline: the traced edge in straight runs (what squaring is checked against, and kept when it fails)
 		const Ring ownRing = simplifyRing( b.smooth.size() >= 3 ? b.smooth : rings[outerIndex], straightTol );
 		if ( roundish && params.rightAngles && params.edges == 0 )
@@ -6906,9 +6908,100 @@ size_t RestoreCorners( Ring& ring, const std::vector<Point>& points, double unit
 	} );
 }
 
-double LostWalls( const Ring& runs, const Ring& outline, double metre, double near )
+double LostWalls( const Ring& runs, const Ring& outline, double metre, double near, double shortest )
 {
-	return lostWalls( runs, outline, metre, near );
+	return lostWalls( runs, outline, metre, near, std::numeric_limits<double>::quiet_NaN(), shortest );
+}
+
+Ring EdgeOnPoints( const Ring& edge, const std::vector<Point>& points, double unit, double inside, double outside, double spacing )
+{
+	if ( edge.size() < 3 || points.size() < 20 || unit <= 0.0 ) return Ring();
+	Ring ring = edge;
+	if ( SignedArea( ring ) < 0.0 ) std::reverse( ring.begin(), ring.end() );
+	// the edge every half metre
+	const double stepLen = 0.5 * unit;
+	Ring s;
+	double carry = 0.0;
+	for ( size_t i = 0; i < ring.size(); ++i )
+	{
+		const Point& A = ring[i];
+		const Point& B = ring[( i + 1 ) % ring.size()];
+		const double L = std::hypot( B.x - A.x, B.y - A.y );
+		double t = carry;
+		while ( t < L )
+		{
+			s.push_back( { A.x + ( B.x - A.x ) * t / L, A.y + ( B.y - A.y ) * t / L } );
+			t += stepLen;
+		}
+		carry = t - L;
+	}
+	const size_t n = s.size();
+	if ( n < 12 ) return Ring();
+	// the points in buckets as wide as the search round each half metre reaches
+	const double along  = 0.3 * unit;
+	const double bucket = std::max( std::hypot( std::max( inside, outside ), along ), 0.1 * unit );
+	double x0 = std::numeric_limits<double>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+	for ( const Point& p : points ) { x0 = std::min( x0, p.x ); y0 = std::min( y0, p.y ); x1 = std::max( x1, p.x ); y1 = std::max( y1, p.y ); }
+	const long cols = static_cast<long>( ( x1 - x0 ) / bucket ) + 1, rows = static_cast<long>( ( y1 - y0 ) / bucket ) + 1;
+	if ( cols <= 0 || rows <= 0 || static_cast<double>( cols ) * rows > 4.0e7 ) return Ring();
+	std::vector<size_t> start( static_cast<size_t>( cols * rows ) + 1, 0 ), items( points.size() );
+	auto bucketOf = [&]( const Point& p ) { return static_cast<size_t>( static_cast<long>( ( p.y - y0 ) / bucket ) * cols + static_cast<long>( ( p.x - x0 ) / bucket ) ); };
+	for ( const Point& p : points ) ++start[bucketOf( p ) + 1];
+	for ( size_t c = 1; c < start.size(); ++c ) start[c] += start[c - 1];
+	{
+		std::vector<size_t> fill( start.begin(), start.end() - 1 );
+		for ( size_t i = 0; i < points.size(); ++i ) items[fill[bucketOf( points[i] )]++] = i;
+	}
+	std::vector<double> moveBy( n, 0.0 ); // along the outward side
+	std::vector<Point>  side( n, Point{ 0.0, 0.0 } );
+	size_t found = 0;
+	for ( size_t i = 0; i < n; ++i )
+	{
+		// its outward side (the right of a counter-clockwise ring), from the edge a metre either way
+		const Point& P = s[( i + n - 2 ) % n];
+		const Point& Q = s[( i + 2 ) % n];
+		const double L = std::hypot( Q.x - P.x, Q.y - P.y );
+		if ( L <= 0.0 ) continue;
+		const double ux = ( Q.x - P.x ) / L, uy = ( Q.y - P.y ) / L, nx = uy, ny = -ux;
+		side[i] = { nx, ny };
+		const long cx = static_cast<long>( std::floor( ( s[i].x - x0 ) / bucket ) ), cy = static_cast<long>( std::floor( ( s[i].y - y0 ) / bucket ) );
+		double best = -std::numeric_limits<double>::max();
+		for ( long y = std::max( 0L, cy - 1 ); y <= std::min( rows - 1, cy + 1 ); ++y )
+			for ( long x = std::max( 0L, cx - 1 ); x <= std::min( cols - 1, cx + 1 ); ++x )
+			{
+				const size_t c = static_cast<size_t>( y * cols + x );
+				for ( size_t k = start[c]; k < start[c + 1]; ++k )
+				{
+					const double qx = points[items[k]].x - s[i].x, qy = points[items[k]].y - s[i].y;
+					const double a = qx * ux + qy * uy, t = qx * nx + qy * ny;
+					if ( std::fabs( a ) <= along && t >= -inside && t <= outside && t > best ) best = t;
+				}
+			}
+		if ( best == -std::numeric_limits<double>::max() ) continue;
+		moveBy[i] = best + 0.5 * spacing;
+		++found;
+	}
+	if ( 2 * found < n ) return Ring();
+	auto moved = [&]( const std::vector<double>& by )
+	{
+		Ring out( n );
+		for ( size_t i = 0; i < n; ++i ) out[i] = { s[i].x + side[i].x * by[i], s[i].y + side[i].y * by[i] };
+		return out;
+	};
+	Ring out = moved( moveBy );
+	if ( SignedArea( out ) > 0.0 && !selfIntersects( out ) ) return out;
+	// two half metres crossing over (at a notch, one moved past its neighbour): each move the middle one of five
+	std::vector<double> median( n );
+	for ( size_t i = 0; i < n; ++i )
+	{
+		double w[5];
+		for ( int k = -2; k <= 2; ++k ) w[k + 2] = moveBy[( i + n + k ) % n];
+		std::nth_element( w, w + 2, w + 5 );
+		median[i] = w[2];
+	}
+	out = moved( median );
+	if ( SignedArea( out ) <= 0.0 || selfIntersects( out ) ) return Ring();
+	return out;
 }
 
 void RingOverLabels( const Ring& ring, const std::vector<int>& labels, int cols, int rows, int label, double originX, double originY, double cs,

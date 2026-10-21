@@ -162,6 +162,29 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   left traced edges, Sample-Layout 0.877 / 5 of 20 corners (unchanged). Routes: 233 of 234 (as on 20 Oct: "convert to
   las" goes to save as LAS). Scripts: run_set.ps1 (Sample-Layout + the made-up scenes), regress.ps1 (public scans, old
   and new build side by side), shape_dump.py, zoom_pair.py.
+- **Own shapes on the roof's points: small stars (21 Oct)** - after the entry above, the test stars of 12 and 16 m were
+  still a square and an octagon. Not only the smoothing: at 0.4 m cells (two points a cell) the grid itself puts the
+  edge up to a cell outside the roof, the opening cuts the points and the closing fills the notches - the 12 m star's
+  notches (1 m deep) came out half as deep, and no fit could get them back. `fitOwnShape` (6a, also 6d) now fits on
+  `Building::traced` (new: the traced cells' midpoint ring) moved every half metre onto the outermost roof points
+  (`BuildingOutlines::EdgeOnPoints`, new; points within a metre of every building's edge, its own cells and empty ones
+  next to them, above halfway up with a ground model, gathered once by `gatherEdgePoints`; 0.7 m spacing or less, as
+  6f; two half metres crossing over at a notch: the median move of five). With that edge only (else the smooth line
+  and the rules as before - Madison's sparse buildings took on staircases and zigzags without that limit): walls from a
+  sixth of the size (2-3 m, `LostWalls` `shortest`), the fit within a fifteenth of the size (0.75-2 m: within 2 m the
+  IGN 10 tile's small odd roofs came out as triangles) and, under 24 m across when no lambda >= 3 keeps the walls, a
+  fine pass (lambda 1.5 to 0.2) judged on the long sides of the closest fit (a notch's cost goes with size cubed).
+  Results (made-up scans, old -> new): stars.las 12 m 4 -> 15 corners (no roof point within 0.37 m of the 16th),
+  16 m 8 -> 16, 24 m 14 -> 16; three more seeds of make_stars (21, 31, 41): every star 16/16 (old 12 m 4-6, 16 m 8);
+  unclassified stars: podium star 12 -> 16; segmented cut-outs (seg_cut.py, no ground but a 2 m ring): 40 m tower 5 ->
+  16/16 unclassified, 12 m 6 -> 16, 16 m 14 -> 16. Sample-Layout 0.877 / 5 of 20 (unchanged). Public scans: IGN 09,
+  IGN 10, Zurich unchanged, single house 0.87 -> 0.88, Autzen OK 36 -> 37. The user's Downloads files (with their
+  go-ahead, local only; none has class 6, judged by eye): Madison, 1PercentOnly, BUILDING_ROOF_3D unchanged, kch_cbd_1/2
+  5 outlines and kch_cbd.1 7 slightly changed (the star tower 59 -> 63 corners on its edge). Seen, not fixed: a podium
+  seen only in a tower's notches is never outlined (eight slivers under min area); sparse scans (0.7 m) keep the old
+  fit; kch_cbd.1 Building 21 runs 5 m past the scan's end; stars.las' squared rectangle and L have stubs and tabs.
+  Scripts (side session's scratchpad): run_stars.ps1, star_check.py, regress.ps1, downloads.ps1, seg_cut.py,
+  make_stars_seed.py.
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

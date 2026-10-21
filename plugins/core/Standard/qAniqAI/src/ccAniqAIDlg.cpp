@@ -18988,13 +18988,129 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	const bool crownTest = !useClass && !footprints && haveDtm && params.square && params.rightAngles
 	                       && action.value( "crown_test" ).toBool( true );
 	// a building of its own shape (not square, kept because its top is roof, not crown): straight sides fitted through
-	// its edge as traced, at any angle - the fewest that keep within 2 m of the edge and 5 % of its area (scalloped
-	// eaves, a ring of small cone roofs, are cut through along their middle) - so its outline, bottom, side views and
-	// openings stand on walls, not on 1,500 steps of the traced edge. Left as traced when no fit is close enough
+	// its edge as traced, at any angle - the fewest that keep within 2 m of the edge (a fifteenth of a smaller building's
+	// size) and 5 % of its area (scalloped eaves, a ring of small cone roofs, are cut through along their middle) - so its
+	// outline, bottom, side views and openings stand on walls, not on 1,500 steps of the traced edge. Left as traced when
+	// no fit is close enough
 	size_t ownShapeFitted = 0, drawnAtEaves = 0;
+	// ... fitted on the roof's edge as the points show it: the grid puts the edge up to a cell outside the roof, cuts its
+	// points and fills its notches (at 0.4 m cells the test stars of 12 and 16 m came out as a square and an octagon). The
+	// roof points within a metre of the edge of every building (squared ones too: 6d may give one back its own shape),
+	// gathered once, when the first one is kept
+	std::vector<int> edgeSlotOf;                                  // by label: its slot (-1: none)
+	std::vector<std::vector<BuildingOutlines::Point>> edgePoints; // by slot
+	std::vector<double> edgeSpacing;                              // by slot: between neighbouring points (grid units)
+	bool edgePointsGathered = false;
+	auto gatherEdgePoints = [&]()
+	{
+		edgePointsGathered = true;
+		int maxLabel = 0;
+		for ( const BuildingOutlines::Building& b : buildings ) maxLabel = std::max( maxLabel, b.label );
+		edgeSlotOf.assign( static_cast<size_t>( maxLabel ) + 1, -1 );
+		std::vector<int> labelOf; // by slot
+		for ( const BuildingOutlines::Building& b : buildings )
+		{
+			if ( b.label <= 0 ) continue;
+			edgeSlotOf[static_cast<size_t>( b.label )] = static_cast<int>( labelOf.size() );
+			labelOf.push_back( b.label );
+		}
+		const size_t m = labelOf.size();
+		if ( m == 0 ) return;
+		auto slotAt = [&]( size_t c ) { const int l = labels[c]; return ( l > 0 && l <= maxLabel ) ? edgeSlotOf[static_cast<size_t>( l )] : -1; };
+		// the roof's points: with a ground model, those halfway up the building or more (not a car or a hedge by the wall)
+		std::vector<double> zMin( m, -std::numeric_limits<double>::max() );
+		std::vector<size_t> cellsIn( m, 0 );
+		{
+			std::vector<std::vector<float>> groundIn( m ), topIn( m );
+			for ( int y = 0; y < rows; ++y )
+				for ( int x = 0; x < cols; ++x )
+				{
+					const size_t c  = static_cast<size_t>( y ) * cols + x;
+					const int    sl = slotAt( c );
+					if ( sl < 0 ) continue;
+					++cellsIn[static_cast<size_t>( sl )];
+					if ( !haveDtm ) continue;
+					const double g = groundAt( originX + ( x + 0.5 ) * csLocal, originY + ( y + 0.5 ) * csLocal );
+					if ( g != DTM_NODATA ) groundIn[static_cast<size_t>( sl )].push_back( static_cast<float>( g ) );
+					if ( !std::isnan( topZ[c] ) ) topIn[static_cast<size_t>( sl )].push_back( topZ[c] );
+				}
+			for ( size_t sl = 0; sl < m && haveDtm; ++sl )
+			{
+				std::vector<float>& g = groundIn[sl];
+				std::vector<float>& t = topIn[sl];
+				if ( g.empty() || t.empty() ) continue;
+				std::nth_element( g.begin(), g.begin() + static_cast<long>( g.size() / 2 ), g.end() );
+				std::nth_element( t.begin(), t.begin() + static_cast<long>( 0.95 * ( t.size() - 1 ) ), t.end() );
+				const double g0 = g[g.size() / 2], t0 = t[static_cast<size_t>( 0.95 * ( t.size() - 1 ) )];
+				zMin[sl] = g0 + std::max( minHeightLocal, 0.5 * ( t0 - g0 ) );
+			}
+		}
+		// the band within a metre of each one's edge: its own cells and the cells of no building next to them (the
+		// points the grid's cleaning cut off)
+		std::vector<int>    bandOf( cells, -1 );
+		std::vector<size_t> frontier;
+		for ( int y = 0; y < rows; ++y )
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t c  = static_cast<size_t>( y ) * cols + x;
+				const int    sl = slotAt( c );
+				if ( sl < 0 ) continue;
+				const bool edge = x == 0 || y == 0 || x + 1 == cols || y + 1 == rows || labels[c - 1] != labels[c] || labels[c + 1] != labels[c]
+				                  || labels[c - cols] != labels[c] || labels[c + cols] != labels[c];
+				if ( !edge ) continue;
+				bandOf[c] = sl;
+				frontier.push_back( c );
+			}
+		const int reach = std::max( 1, static_cast<int>( std::ceil( 1.0 * scale / csLocal ) ) );
+		for ( int depth = 0; depth < reach && !frontier.empty(); ++depth )
+		{
+			std::vector<size_t> next;
+			for ( size_t c : frontier )
+			{
+				const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+				const int label = labelOf[static_cast<size_t>( bandOf[c] )];
+				const size_t nb[4] = { x > 0 ? c - 1 : c, x + 1 < cols ? c + 1 : c, y > 0 ? c - cols : c, y + 1 < rows ? c + cols : c };
+				for ( size_t j : nb )
+				{
+					if ( bandOf[j] >= 0 || ( labels[j] != label && labels[j] != 0 ) ) continue;
+					bandOf[j] = bandOf[c];
+					next.push_back( j );
+				}
+			}
+			frontier.swap( next );
+		}
+		edgePoints.assign( m, {} );
+		edgeSpacing.assign( m, 0.0 );
+		std::vector<size_t> onOwn( m, 0 );
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			if ( !candidate[i] ) continue;
+			const CCVector3* P  = cloud->getPoint( i );
+			const size_t     c  = cellOf( P );
+			const int        own = slotAt( c );
+			if ( own >= 0 && P->z >= zMin[static_cast<size_t>( own )] ) ++onOwn[static_cast<size_t>( own )];
+			const int sl = bandOf[c];
+			if ( sl >= 0 && P->z >= zMin[static_cast<size_t>( sl )] ) edgePoints[static_cast<size_t>( sl )].push_back( { P->x, P->y } );
+		}
+		for ( size_t sl = 0; sl < m; ++sl )
+			if ( onOwn[sl] > 0 ) edgeSpacing[sl] = std::sqrt( static_cast<double>( cellsIn[sl] ) * csLocal * csLocal / static_cast<double>( onOwn[sl] ) );
+	};
 	auto fitOwnShape = [&]( BuildingOutlines::Building& b )
 	{
-		const BuildingOutlines::Ring& edge = b.smooth.size() >= 12 ? b.smooth : b.outer;
+		// the edge as traced (the cell steps taken out, not smoothed: the smooth line rounds a small star's notches away)
+		// moved onto the roof's points, where they are dense enough to show it better than the grid (as 6f: 0.7 m apart at
+		// most). Else the smooth line, as before: a sparse scan's cells are coarse, and their edge along a slanting wall a
+		// staircase (Madison, a metre between points: 14 corners became 73)
+		BuildingOutlines::Ring onPoints;
+		if ( b.label > 0 && b.traced.size() >= 12 )
+		{
+			if ( !edgePointsGathered ) gatherEdgePoints();
+			const int sl = static_cast<size_t>( b.label ) < edgeSlotOf.size() ? edgeSlotOf[static_cast<size_t>( b.label )] : -1;
+			if ( sl >= 0 && edgeSpacing[static_cast<size_t>( sl )] > 0.0 && edgeSpacing[static_cast<size_t>( sl )] <= 0.7 * scale )
+				onPoints = BuildingOutlines::EdgeOnPoints( b.traced, edgePoints[static_cast<size_t>( sl )], scale, std::max( 0.6 * scale, 1.5 * csLocal ), 1.0 * scale,
+				                                           edgeSpacing[static_cast<size_t>( sl )] );
+		}
+		const BuildingOutlines::Ring& edge = onPoints.size() >= 12 ? onPoints : b.smooth.size() >= 12 ? b.smooth : b.outer;
 		if ( edge.size() < 12 ) return;
 		BuildingOutlines::Ring ring = edge;
 		if ( BuildingOutlines::SignedArea( ring ) < 0.0 ) std::reverse( ring.begin(), ring.end() );
@@ -19030,31 +19146,47 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 			return best;
 		};
-		// ... and that keeps its walls: every long straight run of the edge (3 m or more) with a side along it. Within 2 m
-		// alone, the user's eight-pointed star - and the test stars of 12 and 16 m - came out as octagons, the 6 and 8 m
-		// ones as squares: each point cut off, each notch filled, the sides at 22 degrees to every wall. A scalloped
-		// edge has no long runs, and is still cut through along its middle
+		// ... and that keeps its walls: every long straight run of the edge (3 m or more; a sixth of a smaller building's
+		// size, 2 m at least - the 12 m star's are 2.5 m) with a side along it. Within 2 m alone, the user's eight-pointed
+		// star - and the test stars of 12 and 16 m - came out as octagons, the 6 and 8 m ones as squares: each point cut
+		// off, each notch filled, the sides at 22 degrees to every wall. A scalloped edge has no long runs, and is still cut
+		// through along its middle
 		const BuildingOutlines::Ring runs = BuildingOutlines::SimplifyRing( ring, 0.5 * scale );
+		double across = 0.0; // metres
+		{
+			const double big = std::numeric_limits<double>::max();
+			double x0 = big, y0 = big, x1 = -big, y1 = -big;
+			for ( const BuildingOutlines::Point& p : ring ) { x0 = std::min( x0, p.x ); y0 = std::min( y0, p.y ); x1 = std::max( x1, p.x ); y1 = std::max( y1, p.y ); }
+			across = std::max( x1 - x0, y1 - y0 ) / scale;
+		}
+		// (a small building's detail, on the roof's points only: on the grid's smooth line its notches are gone anyway, and
+		// finer fits follow the grid - Madison's sparse buildings took on zigzags)
+		const bool   detail   = onPoints.size() >= 12;
+		const double shortest = detail ? std::max( 2.0, std::min( 3.0, across / 6.0 ) ) : 3.0;
+		// (within 2 m - a ring of cone roofs 60 m across - and a fifteenth of a smaller building's size: within 2 m, the IGN
+		// tile's small odd-shaped roofs came out as triangles, their corners over a metre off the roof)
+		const double within = ( detail ? std::max( 0.75, std::min( 2.0, across / 15.0 ) ) : 2.0 ) * scale;
 		BuildingOutlines::Ring chosen, closeOnly;
-		for ( double lambda : { 3.0, 6.0, 12.0, 24.0, 48.0, 96.0 } )
+		// the sides fitted for 'lambda' (the cost of one side more), when they keep close to the edge; else none
+		auto closeFit = [&]( double lambda ) -> BuildingOutlines::Ring
 		{
 			BuildingOutlines::Ring fitted = BuildingOutlines::FitSides( pts, scale, lambda, 12.0 );
-			if ( fitted.size() < 3 ) continue;
+			if ( fitted.size() < 3 ) return {};
 			const double a1 = std::fabs( BuildingOutlines::SignedArea( fitted ) );
-			if ( std::fabs( a1 - area0 ) > 0.05 * area0 ) continue;
+			if ( std::fabs( a1 - area0 ) > 0.05 * area0 ) return {};
 			double worst = 0.0;
-			for ( size_t j = 0; j < fitted.size() && worst <= 2.0 * scale; ++j )
+			for ( size_t j = 0; j < fitted.size() && worst <= within; ++j )
 			{
 				const BuildingOutlines::Point& A = fitted[j];
 				const BuildingOutlines::Point& B = fitted[( j + 1 ) % fitted.size()];
 				const int k = std::max( 1, static_cast<int>( std::hypot( B.x - A.x, B.y - A.y ) / ( 0.5 * scale ) ) );
-				for ( int i = 0; i <= k && worst <= 2.0 * scale; ++i ) worst = std::max( worst, distTo( A.x + ( B.x - A.x ) * i / k, A.y + ( B.y - A.y ) * i / k ) );
+				for ( int i = 0; i <= k && worst <= within; ++i ) worst = std::max( worst, distTo( A.x + ( B.x - A.x ) * i / k, A.y + ( B.y - A.y ) * i / k ) );
 			}
 			// ... and the traced edge keeps near the fit (no corner of the building cut off)
-			if ( worst <= 2.0 * scale )
+			if ( worst <= within )
 			{
 				double back = 0.0;
-				for ( size_t j = 0; j < pts.size() && back <= 2.0 * scale; j += 2 )
+				for ( size_t j = 0; j < pts.size() && back <= within; j += 2 )
 				{
 					double best = std::numeric_limits<double>::max();
 					for ( size_t q = 0; q < fitted.size(); ++q )
@@ -19070,16 +19202,41 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				worst = std::max( worst, back );
 			}
 #ifdef RT_FULL
-			fprintf( stderr, "OWNSHAPE label %d lambda %.0f: %zu sides, area %.0f -> %.0f m2, worst %.2f m\n", b.label, lambda, fitted.size(), area0 / ( scale * scale ), a1 / ( scale * scale ), worst / scale );
+			fprintf( stderr, "OWNSHAPE label %d lambda %.2f: %zu sides, area %.0f -> %.0f m2, worst %.2f m\n", b.label, lambda, fitted.size(), area0 / ( scale * scale ), a1 / ( scale * scale ), worst / scale );
 #endif
-			if ( worst > 2.0 * scale ) continue;
+			if ( worst > within ) return {};
+			return fitted;
+		};
+		// a larger lambda: fewer sides - the last one that keeps close and keeps the walls is taken
+		for ( double lambda : { 3.0, 6.0, 12.0, 24.0, 48.0, 96.0 } )
+		{
+			const BuildingOutlines::Ring fitted = closeFit( lambda );
+			if ( fitted.size() < 3 ) continue;
 			closeOnly = fitted;
-			if ( BuildingOutlines::LostWalls( runs, fitted, scale, 0.75 * scale ) > 0.2 ) continue;
-			chosen = fitted; // a larger lambda: fewer sides - the last one that keeps close is taken
+			if ( BuildingOutlines::LostWalls( runs, fitted, scale, 0.75 * scale, shortest ) <= 0.2 ) chosen = fitted;
+		}
+		// none keeps them, on a building under 24 m across seen on its points: more sides. A notch's cost goes with the cube
+		// of its size - lambda 3 keeps those of the 24 m test star, the 12 m one's (an eighth of that) cost less than the two
+		// sides more along them. The walls are then the long sides of the closest fit (the edge in straight runs cuts across
+		// a notch 1 m deep, and losing a fifth of the walls is losing one of a star's eight notches): the fewest sides that
+		// keep them (95 %)
+		if ( chosen.size() < 3 && detail && across < 24.0 )
+		{
+			const BuildingOutlines::Ring finest = closeFit( 0.2 );
+			if ( finest.size() >= 3 )
+				for ( double lambda : { 1.5, 0.75, 0.5, 0.3, 0.2 } )
+				{
+					const BuildingOutlines::Ring fitted = lambda > 0.2 ? closeFit( lambda ) : finest;
+					if ( fitted.size() >= 3 && BuildingOutlines::LostWalls( finest, fitted, scale, 0.75 * scale, shortest ) <= 0.05 )
+					{
+						chosen = fitted;
+						break;
+					}
+				}
 		}
 		// no fit keeps the walls (the 8 m test star: six sides at best): its edge in straight runs, when that keeps the
 		// area; else the closest fit of few sides, as before
-		if ( chosen.size() < 3 && closeOnly.size() >= 3 && runs.size() >= 3 && BuildingOutlines::LostWalls( runs, closeOnly, scale, 0.75 * scale ) > 0.2
+		if ( chosen.size() < 3 && closeOnly.size() >= 3 && runs.size() >= 3 && BuildingOutlines::LostWalls( runs, closeOnly, scale, 0.75 * scale, shortest ) > 0.2
 		     && std::fabs( std::fabs( BuildingOutlines::SignedArea( runs ) ) - area0 ) <= 0.05 * area0 )
 			chosen = runs;
 		if ( chosen.size() < 3 ) chosen = closeOnly;

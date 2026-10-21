@@ -83,6 +83,9 @@ namespace BuildingOutlines
 		Ring               outer;         //!< counter-clockwise, not repeating the first point
 		std::vector<Ring>  holes;         //!< clockwise courtyards
 		Ring               smooth;        //!< the true edge as scanned, as a smooth line (counter-clockwise)
+		//! The edge as traced, through the middle of the cell sides: the cell steps taken out, not smoothed - a star's
+		//! notches 1 m deep are still there (the smooth line rounds them away at 0.4 m cells)
+		Ring               traced;
 		//! The regular outline: square corners (or 45 degree chamfers) all round, on the building's
 		//! main direction. In buildings mode (edges 0 with rightAngles) it is 'outer' itself; with
 		//! the other edge styles it comes alongside. Empty when the shape is not a building.
@@ -338,8 +341,17 @@ namespace BuildingOutlines
 
 	//! The walls an outline does not follow: of the long straight runs of 'runs' (a traced edge in straight runs; those of
 	//! 3 m or more, 'metre' grid units a metre), the share by length along whose middle no side of 'outline' runs within
-	//! 'near' and 15 degrees. An eight-pointed star drawn as an octagon loses all of them
-	double LostWalls( const Ring& runs, const Ring& outline, double metre, double near );
+	//! 'near' and 15 degrees. An eight-pointed star drawn as an octagon loses all of them. 'shortest': the shortest run
+	//! that counts, in metres (a small building's walls are shorter: the 12 m star's are 2.5 m)
+	double LostWalls( const Ring& runs, const Ring& outline, double metre, double near, double shortest = 3.0 );
+	//! A traced edge moved onto the roof's edge as the points show it: every half metre along it (counter-clockwise), the
+	//! outermost of 'points' within 30 cm along it and 'inside' to 'outside' grid units across it, plus half the scan's
+	//! 'spacing' (the roof goes on to halfway to the next row of points). The grid's cells put the edge up to a cell outside
+	//! the roof, cut its points and fill its notches (a 12 m star's, 1 m deep, came out half as deep at 0.4 m cells); the
+	//! points keep them. A half metre with no points near keeps its place; where two cross over (at a notch), each takes
+	//! the middle move of the five round it. Empty when under half of the edge had points near or the result is not a
+	//! simple polygon. 'unit' = grid units per metre.
+	Ring EdgeOnPoints( const Ring& edge, const std::vector<Point>& points, double unit, double inside, double outside, double spacing );
 	//! What an outline does to the grid's buildings: the share of building 'label's own cells it leaves outside, and the
 	//! cells of other buildings it takes in (as a share of the building's own cells)
 	void RingOverLabels( const Ring& ring, const std::vector<int>& labels, int cols, int rows, int label, double originX, double originY, double cs,
