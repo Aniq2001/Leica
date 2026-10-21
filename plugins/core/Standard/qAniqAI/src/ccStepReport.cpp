@@ -348,6 +348,7 @@ namespace StepReport
 			m_steps.clear();
 		}
 		++m_request;
+		m_lastPictures.clear();
 		m_lastAsked  = text;
 		m_lastScan   = scan;
 		m_lastPoints = pts;
@@ -441,8 +442,19 @@ namespace StepReport
 		rebuild();
 	}
 
-	void View::assistant( const QString& text )
+	//! The AI's words without their markdown marks (**bold**, *italic*, `code`): the cards and the report show plain text,
+	//! and showed the stars
+	static QString withoutMarks( QString text )
 	{
+		text.replace( QStringLiteral( "**" ), QString() ).replace( QStringLiteral( "__" ), QString() ).replace( QChar( '`' ), QString() );
+		static const QRegularExpression italic( "(^|[\\s(])\\*([^*\\n]+)\\*(?=[\\s).,;:!?]|$)" );
+		text.replace( italic, QStringLiteral( "\\1\\2" ) );
+		return text.trimmed();
+	}
+
+	void View::assistant( const QString& rawText )
+	{
+		const QString text = withoutMarks( rawText );
 		// the AI's words go with the step this request made; a request with no step is an answer of its own
 		for ( auto it = m_steps.rbegin(); it != m_steps.rend(); ++it )
 		{
@@ -462,6 +474,7 @@ namespace StepReport
 		s.title      = m_lastAsked.isEmpty() ? QStringLiteral( "Answer" ) : QStringLiteral( "Answer" );
 		s.started    = QDateTime::currentDateTime();
 		s.state      = Step::Answer;
+		s.files      = m_lastPictures; // (the pictures it is about)
 		s.note       = text.trimmed();
 		s.expanded   = true;
 		m_steps.push_back( s );
@@ -799,6 +812,15 @@ namespace StepReport
 		grid->setColumnStretch( 1, 1 );
 		int r = 0;
 		if ( !s.asked.isEmpty() ) row( grid, r, QStringLiteral( "You asked" ), label( QStringLiteral( "\"%1\"" ).arg( s.asked ), body, kText ) );
+		if ( s.state == Step::Answer && !picture.isEmpty() )
+		{
+			// the picture the user sent with the question
+			QLabel* pic = new QLabel( body );
+			pic->setPixmap( thumbnail( picture, 200, 130 ) );
+			pic->setStyleSheet( QStringLiteral( "border: 1px solid %1;" ).arg( kLine ) );
+			pic->setToolTip( QFileInfo( picture ).fileName() );
+			row( grid, r, QStringLiteral( "Picture" ), pic );
+		}
 		if ( s.state != Step::Answer )
 		{
 			QLabel* settings = label( settingsText( s.action ), body );

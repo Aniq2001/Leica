@@ -42,8 +42,18 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QBuffer>
+#include <QClipboard>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
+#include <QMimeData>
+#include <QPainter>
+#include <QTextDocument>
+#include <QTextImageFormat>
+#include <QUrl>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QKeyEvent>
@@ -215,6 +225,12 @@ static std::function<void( const QString& )> s_stageListener;
 static const char* SYSTEM_PROMPT =
     "You are Gemini, an assistant embedded in Leica Cloud Mapper, a point cloud application built "
     "from Leica Cloud Mapper.\n"
+    "\n"
+    "The user may attach PICTURES to a message (\"[N pictures attached: ...]\"): a photo of a site or a building, a "
+    "sketch or a plan, a screenshot of this application or of an error. Look at them to answer. A picture is not "
+    "measured: give sizes from it as estimates, and for a job on the scan work on the scan (a picture of a building "
+    "the user wants outlined or modelled: the job on the selected cloud, as usual). A screenshot of an error: say what "
+    "went wrong and what to do, in plain words.\n"
     "\n"
     "You answer in one of two ways.\n"
     "\n"
@@ -1248,16 +1264,34 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_statusLabel->setObjectName( "aiStatus" );
 	layout->addWidget( m_statusLabel );
 
+	// the pictures waiting to go with the next message (the Image button, dragged onto the panel, or Ctrl+V)
+	m_attachBar = new QWidget( this );
+	m_attachBar->setObjectName( "aiAttachments" );
+	m_attachBar->setLayout( new QHBoxLayout );
+	m_attachBar->layout()->setContentsMargins( 0, 0, 0, 0 );
+	m_attachBar->hide();
+	layout->addWidget( m_attachBar );
+	setAcceptDrops( true );
+
 	QHBoxLayout* input = new QHBoxLayout;
 	m_promptEdit = new QPlainTextEdit( this );
-	m_promptEdit->setPlaceholderText( "Ask a question or tell it what to do, then press Send (Ctrl+Enter)" );
+	m_promptEdit->setPlaceholderText( "Ask a question or tell it what to do, then press Send (Ctrl+Enter). Pictures: Image, drag them here, or Ctrl+V" );
 	m_promptEdit->setMaximumHeight( 72 );
-	m_promptEdit->installEventFilter( this ); // Ctrl+Z / Ctrl+Y reach Undo / Redo when the box has nothing to undo
+	m_promptEdit->installEventFilter( this ); // Ctrl+Z / Ctrl+Y reach Undo / Redo when the box has nothing to undo; Ctrl+V and drops of pictures
+	m_promptEdit->viewport()->installEventFilter( this ); // (drops land on the box's viewport)
 	input->addWidget( m_promptEdit, 1 );
+	QVBoxLayout* buttons = new QVBoxLayout;
 	m_askButton = new QPushButton( "Send", this );
 	m_askButton->setObjectName( "aiSend" );
 	m_askButton->setAutoDefault( false );
-	input->addWidget( m_askButton );
+	buttons->addWidget( m_askButton );
+	m_imageButton = new QPushButton( "Image", this );
+	m_imageButton->setObjectName( "aiImage" );
+	m_imageButton->setAutoDefault( false );
+	m_imageButton->setToolTip( "Add a picture to your message - a photo, a sketch, a plan or a screenshot for the AI to look at, "
+	                           "or a GeoTIFF (DSM, DTM) to open in 3D. You can also drag pictures onto the panel, or paste one with Ctrl+V." );
+	buttons->addWidget( m_imageButton );
+	input->addLayout( buttons );
 	layout->addLayout( input );
 
 	// Shows when this panel was compiled, to spot an old build still being installed.
@@ -1270,6 +1304,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	layout->addWidget( buildLabel );
 
 	connect( m_askButton,      &QPushButton::clicked, this, &ccAniqAIDlg::onAsk );
+	connect( m_imageButton,    &QPushButton::clicked, this, &ccAniqAIDlg::onAddImage );
 	connect( m_runButton,      &QPushButton::clicked, this, &ccAniqAIDlg::onRun );
 	connect( m_undoButton,     &QPushButton::clicked, this, &ccAniqAIDlg::onUndo );
 	connect( m_redoButton,     &QPushButton::clicked, this, &ccAniqAIDlg::onRedo );
@@ -6021,8 +6056,241 @@ QString ccAniqAIDlg::runFromMenu( const QJsonObject& action )
 	return error;
 }
 
+//! The picture and grid files among those dropped or copied (Explorer's Copy puts their paths on the clipboard)
+static QStringList picturePaths( const QMimeData* mime )
+{
+	QStringList paths;
+	if ( !mime || !mime->hasUrls() ) return paths;
+	static const QStringList kinds = { "png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "asc" };
+	for ( const QUrl& url : mime->urls() )
+		if ( url.isLocalFile() && kinds.contains( QFileInfo( url.toLocalFile() ).suffix().toLower() ) ) paths << url.toLocalFile();
+	return paths;
+}
+
+bool ccAniqAIDlg::takePictures( const QMimeData* mime )
+{
+	if ( !mime ) return false;
+	const QStringList paths = picturePaths( mime );
+	if ( !paths.isEmpty() )
+	{
+		addImageFiles( paths );
+		return true;
+	}
+	if ( mime->hasImage() )
+	{
+		// a screenshot (Win+Shift+S, Print Screen) or a picture copied from a web page or a document
+		QString error;
+		if ( !addAttachment( QString(), qvariant_cast<QImage>( mime->imageData() ), QStringLiteral( "pasted picture %1" ).arg( m_attachments.size() + 1 ), error ) )
+			updateStatus( error );
+		return true;
+	}
+	return false;
+}
+
+void ccAniqAIDlg::dragEnterEvent( QDragEnterEvent* event )
+{
+	if ( !picturePaths( event->mimeData() ).isEmpty() || event->mimeData()->hasImage() ) event->acceptProposedAction();
+	else QDialog::dragEnterEvent( event );
+}
+
+void ccAniqAIDlg::dropEvent( QDropEvent* event )
+{
+	if ( takePictures( event->mimeData() ) ) event->acceptProposedAction();
+	else QDialog::dropEvent( event );
+}
+
+//! A plain tile for a grid Qt cannot draw (a GeoTIFF of heights): its kind written on it
+static QImage gridTile( int side, const QString& label )
+{
+	QImage tile( side, side, QImage::Format_RGB32 );
+	tile.fill( QColor( 70, 78, 92 ) );
+	QPainter painter( &tile );
+	painter.setPen( QColor( 230, 232, 236 ) );
+	QFont font = painter.font();
+	font.setBold( true );
+	font.setPixelSize( std::max( 9, side / 5 ) );
+	painter.setFont( font );
+	painter.drawText( tile.rect(), Qt::AlignCenter, label );
+	return tile;
+}
+
+bool ccAniqAIDlg::addAttachment( const QString& path, const QImage& pasted, const QString& name, QString& error )
+{
+	if ( m_attachments.size() >= 6 )
+	{
+		error = QStringLiteral( "Six pictures at most in one message." );
+		return false;
+	}
+	Attachment a;
+	a.path = path;
+	a.name = path.isEmpty() ? name : QFileInfo( path ).fileName();
+	const QString suffix = QFileInfo( path ).suffix().toLower();
+	a.raster = ( suffix == "tif" || suffix == "tiff" || suffix == "asc" );
+	QImage image = pasted;
+	if ( !path.isEmpty() && suffix != "asc" )
+	{
+		QImageReader reader( path );
+		reader.setAutoTransform( true ); // (a phone photo's own rotation)
+		const QSize size = reader.size();
+		if ( size.isValid() && std::max( size.width(), size.height() ) > 4000 ) reader.setScaledSize( size.scaled( 4000, 4000, Qt::KeepAspectRatio ) );
+		image = reader.read();
+	}
+	if ( image.isNull() && !a.raster )
+	{
+		error = QStringLiteral( "\"%1\" could not be read as a picture (PNG, JPEG, BMP, GIF and WebP can be)." ).arg( a.name );
+		return false;
+	}
+	if ( !image.isNull() )
+	{
+		// what Gemini gets: at most 1,600 pixels across, as JPEG (on white where the picture is see-through)
+		const QImage smaller = std::max( image.width(), image.height() ) > 1600 ? image.scaled( 1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation ) : image;
+		QImage flat( smaller.size(), QImage::Format_RGB32 );
+		flat.fill( Qt::white );
+		{
+			QPainter painter( &flat );
+			painter.drawImage( 0, 0, smaller );
+		}
+		QBuffer buffer( &a.jpeg );
+		buffer.open( QIODevice::WriteOnly );
+		flat.save( &buffer, "JPEG", 85 );
+		a.thumb   = flat.scaled( 120, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+		a.preview = flat.scaled( 220, 220, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+	}
+	else
+	{
+		// a grid of heights (a DSM / DTM GeoTIFF): Leica opens it itself; Gemini cannot see it
+		const QString label = suffix == "asc" ? QStringLiteral( "ASC" ) : QStringLiteral( "GeoTIFF" );
+		a.thumb   = gridTile( 56, label );
+		a.preview = gridTile( 110, label );
+	}
+	m_attachments << a;
+	refreshAttachments();
+	return true;
+}
+
+void ccAniqAIDlg::addImageFiles( const QStringList& paths )
+{
+	QStringList problems;
+	for ( const QString& path : paths )
+	{
+		QString error;
+		if ( !addAttachment( path, QImage(), QString(), error ) ) problems << error;
+	}
+	if ( !problems.isEmpty() ) updateStatus( problems.join( " " ) );
+}
+
+int ccAniqAIDlg::attachPicture( const QString& path )
+{
+	addImageFiles( QStringList{ path } );
+	return static_cast<int>( m_attachments.size() );
+}
+
+void ccAniqAIDlg::onAddImage()
+{
+	QSettings settings;
+	settings.beginGroup( "qAniqAI" );
+	const QString lastDir = settings.value( "imageDir", QStandardPaths::writableLocation( QStandardPaths::PicturesLocation ) ).toString();
+	const QStringList paths = QFileDialog::getOpenFileNames( this, QStringLiteral( "Add pictures to your message" ), lastDir,
+	                                                         QStringLiteral( "Pictures and grids (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff *.asc);;"
+	                                                                         "All files (*.*)" ) );
+	if ( paths.isEmpty() ) return;
+	settings.setValue( "imageDir", QFileInfo( paths.first() ).absolutePath() );
+	settings.endGroup();
+	addImageFiles( paths );
+	m_promptEdit->setFocus();
+}
+
+void ccAniqAIDlg::refreshAttachments()
+{
+	QLayout* row = m_attachBar->layout();
+	while ( QLayoutItem* item = row->takeAt( 0 ) )
+	{
+		if ( item->widget() ) item->widget()->deleteLater();
+		delete item;
+	}
+	for ( int i = 0; i < m_attachments.size(); ++i )
+	{
+		QWidget* chip = new QWidget( m_attachBar );
+		QHBoxLayout* inside = new QHBoxLayout( chip );
+		inside->setContentsMargins( 0, 0, 4, 0 );
+		inside->setSpacing( 2 );
+		QLabel* picture = new QLabel( chip );
+		picture->setPixmap( QPixmap::fromImage( m_attachments[i].thumb ) );
+		picture->setToolTip( m_attachments[i].name );
+		inside->addWidget( picture );
+		QToolButton* remove = new QToolButton( chip );
+		remove->setText( QString( QChar( 0x00D7 ) ) );
+		remove->setToolTip( QStringLiteral( "Take \"%1\" off the message" ).arg( m_attachments[i].name ) );
+		remove->setFixedSize( 18, 18 );
+		remove->setStyleSheet( QStringLiteral( "QToolButton { color: white; background: rgba(0,0,0,150); border: none; border-radius: 9px; font-weight: bold; }"
+		                                       "QToolButton:hover { background: #d0102e; }" ) );
+		connect( remove, &QToolButton::clicked, this, [this, i]()
+		{
+			if ( i < m_attachments.size() ) m_attachments.removeAt( i );
+			refreshAttachments();
+		} );
+		inside->addWidget( remove, 0, Qt::AlignTop );
+		row->addWidget( chip );
+	}
+	static_cast<QHBoxLayout*>( row )->addStretch( 1 );
+	m_attachBar->setVisible( !m_attachments.isEmpty() );
+	if ( !m_attachments.isEmpty() )
+		updateStatus( QStringLiteral( "%1 picture%2 to go with your message - type your question and press Send" )
+		                  .arg( m_attachments.size() ).arg( m_attachments.size() > 1 ? QStringLiteral( "s" ) : QString() ) );
+	else
+		updateStatus();
+}
+
+void ccAniqAIDlg::appendImages( const QList<Attachment>& images )
+{
+	QTextCursor cursor( m_chat->document() );
+	cursor.movePosition( QTextCursor::End );
+	cursor.insertBlock();
+	for ( const Attachment& a : images )
+	{
+		const QUrl key( QStringLiteral( "lcm-picture://%1" ).arg( ++m_imageCount ) );
+		m_chat->document()->addResource( QTextDocument::ImageResource, key, a.preview );
+		QTextImageFormat format;
+		format.setName( key.toString() );
+		format.setWidth( a.preview.width() );
+		format.setHeight( a.preview.height() );
+		format.setToolTip( a.name );
+		cursor.insertImage( format );
+		cursor.insertText( QStringLiteral( "  " ) );
+	}
+	m_chat->verticalScrollBar()->setValue( m_chat->verticalScrollBar()->maximum() );
+}
+
 bool ccAniqAIDlg::eventFilter( QObject* watched, QEvent* event )
 {
+	// pictures pasted into the typing box (Ctrl+V of a screenshot, or of picture files copied in Explorer) or dropped on it
+	// go with the next message (the box would take a dropped file as its path in text)
+	if ( m_promptEdit && ( watched == m_promptEdit || watched == m_promptEdit->viewport() ) )
+	{
+		if ( event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>( event )->matches( QKeySequence::Paste ) )
+		{
+			const QMimeData* mime = QApplication::clipboard()->mimeData();
+			if ( mime && ( mime->hasImage() || !picturePaths( mime ).isEmpty() ) && takePictures( mime ) ) return true;
+		}
+		else if ( event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove )
+		{
+			QDragMoveEvent* drag = static_cast<QDragMoveEvent*>( event );
+			if ( !picturePaths( drag->mimeData() ).isEmpty() || drag->mimeData()->hasImage() )
+			{
+				drag->acceptProposedAction();
+				return true;
+			}
+		}
+		else if ( event->type() == QEvent::Drop )
+		{
+			QDropEvent* drop = static_cast<QDropEvent*>( event );
+			if ( takePictures( drop->mimeData() ) )
+			{
+				drop->acceptProposedAction();
+				return true;
+			}
+		}
+	}
 	// the typing box normally keeps Ctrl+Z / Ctrl+Y for its own text; when it has nothing to undo
 	// or redo (e.g. just after Send), let them through to Undo / Redo of the actions
 	if ( watched == m_promptEdit && event->type() == QEvent::ShortcutOverride )
@@ -6982,21 +7250,99 @@ QString ccAniqAIDlg::routeRequest( const QString& prompt )
 
 void ccAniqAIDlg::onAsk()
 {
-	const QString prompt = m_promptEdit->toPlainText().trimmed();
+	// (a picture sent with nothing typed: Gemini is asked what it shows)
+	const QList<Attachment> pictures = m_askButton->isEnabled() ? m_attachments : QList<Attachment>();
+	QString typed = m_promptEdit->toPlainText().trimmed();
+	if ( typed.isEmpty() && !pictures.isEmpty() ) typed = QStringLiteral( "What does this picture show?" );
+	const QString prompt = typed;
 	if ( prompt.isEmpty() || !m_askButton->isEnabled() )
 	{
 		return;
 	}
 	m_promptEdit->clear();
 	appendBlock( "You", "#4da3ff", prompt );
+	QStringList pictureNames;
+	for ( const Attachment& a : pictures ) pictureNames << a.name;
+	if ( !pictures.isEmpty() )
+	{
+		appendImages( pictures );
+		m_attachments.clear();
+		refreshAttachments();
+	}
 	m_queuedRequests.clear(); // (a new request: the jobs still waiting from the one before are not run)
 	{
 		const ccPointCloud* selected = firstSelectedCloud();
 		logPrompt( prompt, selected ? selected->getName() : QString() );
 		m_inRequest = true;
-		if ( m_steps ) m_steps->asked( prompt, selected ? selected->getName() : QString(), selected ? static_cast<qint64>( selected->size() ) : 0 );
+		const QString asked = pictures.isEmpty() ? prompt : QStringLiteral( "%1  [picture: %2]" ).arg( prompt, pictureNames.join( ", " ) );
+		if ( m_steps ) m_steps->asked( asked, selected ? selected->getName() : QString(), selected ? static_cast<qint64>( selected->size() ) : 0 );
+		if ( m_steps && !pictures.isEmpty() )
+		{
+			// the pictures kept beside the day's steps (Documents\Leica Cloud Mapper\AI runs\pictures): the answer's card and
+			// the day's report show them
+			const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + QStringLiteral( "/Leica Cloud Mapper/AI runs/pictures" );
+			QDir().mkpath( folder );
+			QStringList saved;
+			for ( const Attachment& a : pictures )
+			{
+				if ( a.jpeg.isEmpty() ) continue;
+				QString stem = QFileInfo( a.name ).completeBaseName();
+				stem.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
+				const QString file = QStringLiteral( "%1/%2 %3.jpg" ).arg( folder, QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" ), stem.left( 60 ) );
+				QFile out( file );
+				if ( out.open( QIODevice::WriteOnly | QIODevice::Truncate ) && out.write( a.jpeg ) == a.jpeg.size() ) saved << file;
+			}
+			m_steps->pictures( saved );
+		}
 	}
 	m_nudged = false; // a new request: Gemini may be sent back once for its operation
+
+	// pictures with the message: a DSM / DTM grid (GeoTIFF, ASC) Leica opens itself, in 3D; a photo, a sketch, a plan or a
+	// screenshot goes to Gemini to look at
+	if ( !pictures.isEmpty() )
+	{
+		QStringList grids;
+		for ( const Attachment& a : pictures )
+			if ( a.raster && !a.path.isEmpty() ) grids << a.path;
+		static const QRegularExpression openWords( "\\b(open|load|show|view|display|import|3 ?d|dsm|dtm|dem|heights?|terrain|surface|model|mesh|elevation)\\b",
+		                                           QRegularExpression::CaseInsensitiveOption );
+		if ( !grids.isEmpty() && ( grids.size() == pictures.size() || openWords.match( prompt ).hasMatch() ) )
+		{
+			proposeLocally( QJsonObject{ { "operation", "open_raster" }, { "files", QJsonArray::fromStringList( grids ) } }, prompt );
+			return;
+		}
+		QList<Attachment> readable;
+		for ( const Attachment& a : pictures )
+			if ( !a.jpeg.isEmpty() ) readable << a;
+		if ( m_apiKey.isEmpty() )
+		{
+			appendBlock( "Assistant", "#62c462",
+			             "To look at a picture the AI needs the Gemini API key - add it in **Settings**. (A DSM or DTM GeoTIFF opens in 3D without it: "
+			             "add it with **Image** and press Send.)",
+			             true );
+			return;
+		}
+		if ( readable.isEmpty() )
+		{
+			appendBlock( "Assistant", "#62c462", "Gemini cannot see inside a GeoTIFF of heights. Ask *open it* (or *show it in 3D*) and Leica opens it.", true );
+			return;
+		}
+		m_sending = readable;
+		m_autoRun = isRunRequest( prompt );
+		QStringList sentNames;
+		for ( const Attachment& a : readable ) sentNames << a.name;
+		QString text = QStringLiteral( "%1\n\n[%2 picture%3 attached: %4]" )
+		                   .arg( prompt ).arg( readable.size() ).arg( readable.size() > 1 ? QStringLiteral( "s" ) : QString() ).arg( sentNames.join( ", " ) );
+		if ( m_includeScene->isChecked() && m_contextProvider )
+		{
+			text = QStringLiteral( "%1\n\nFile formats this application can save to: %2\n\nUser: %3" ).arg( m_contextProvider(), savableFormats().join( ", " ), text );
+		}
+		sendToGemini( text, Question );
+		m_lastPrompt = QStringLiteral( "%1 [with the picture%2 %3]" ).arg( prompt, readable.size() > 1 ? QStringLiteral( "s" ) : QString(), sentNames.join( ", " ) );
+		m_lastLocalRequest.clear();
+		m_lastLocalOperation.clear();
+		return;
+	}
 
 	// "undo" / "undo that" puts back what the last action changed - no AI call, works offline
 	if ( isUndoRequest( prompt ) )
@@ -7227,17 +7573,31 @@ void ccAniqAIDlg::sendToGemini( const QString& text, RequestKind kind )
 	QJsonArray contents = m_history;
 	QJsonObject userPart;
 	userPart["text"] = text;
-	QJsonObject userTurn;
-	userTurn["role"]  = "user";
-	userTurn["parts"] = QJsonArray{ userPart };
 	if ( !contents.isEmpty() && contents.last().toObject().value( "role" ).toString() == "user" )
 	{
 		// keep the turns alternating: fold the waiting user turn into this one
 		const QString earlier = contents.last().toObject().value( "parts" ).toArray().at( 0 ).toObject().value( "text" ).toString();
-		userPart["text"]  = QString( earlier + "\n" + text );
-		userTurn["parts"] = QJsonArray{ userPart };
+		userPart["text"] = QString( earlier + "\n" + text );
 		contents.removeLast();
 	}
+	QJsonArray userParts{ userPart };
+	// the pictures of the user's message, after its text (sent once: the conversation remembers them by name only)
+	if ( kind == Question )
+	{
+		for ( const Attachment& a : m_sending )
+		{
+			QJsonObject data;
+			data["mime_type"] = QStringLiteral( "image/jpeg" );
+			data["data"]      = QString::fromLatin1( a.jpeg.toBase64() );
+			QJsonObject part;
+			part["inline_data"] = data;
+			userParts.append( part );
+		}
+	}
+	m_sending.clear();
+	QJsonObject userTurn;
+	userTurn["role"]  = "user";
+	userTurn["parts"] = userParts;
 	contents.append( userTurn );
 
 	QJsonObject generation;
@@ -7257,6 +7617,16 @@ void ccAniqAIDlg::sendToGemini( const QString& text, RequestKind kind )
 //! Sends the request (again): the model name is part of the URL; 2 minutes at most for the answer
 void ccAniqAIDlg::postRequest()
 {
+	// (the test harness: the request written to this file instead of sent - what Gemini would get, pictures included)
+	const QString harnessFile = qEnvironmentVariable( "LCM_HARNESS_REQUEST_FILE" );
+	if ( !harnessFile.isEmpty() )
+	{
+		QFile out( harnessFile );
+		if ( out.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) out.write( m_lastBody );
+		setBusy( false );
+		updateStatus( QStringLiteral( "(test harness: the request was written to a file, not sent)" ) );
+		return;
+	}
 	const QUrl url( QStringLiteral( "%1/%2:generateContent" ).arg( QString::fromUtf8( API_BASE ), m_model ) );
 	QNetworkRequest request{ url };
 	request.setHeader( QNetworkRequest::ContentTypeHeader, "application/json" );

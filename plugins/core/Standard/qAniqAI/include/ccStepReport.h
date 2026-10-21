@@ -71,6 +71,8 @@ namespace StepReport
 
 		// ---- fed by the assistant, as things happen ----
 		void asked( const QString& text, const QString& scan, qint64 points );
+		//! The pictures the user sent with the request just asked (saved files): shown on the card it makes, and in the report
+		void pictures( const QStringList& files ) { m_lastPictures = files; }
 		void started( const QJsonObject& action, const QString& title, const QString& scan, qint64 points );
 		void stage( const QString& text );
 		void finished( const QString& report, const QList<unsigned>& results, const QString& undoLabel );
@@ -117,6 +119,7 @@ namespace StepReport
 		std::vector<Step> m_steps;
 		int               m_request = 0;
 		QString           m_lastAsked;
+		QStringList       m_lastPictures; //!< the pictures sent with it
 		QString           m_lastScan;
 		qint64            m_lastPoints = 0;
 		QString           m_undoTop;

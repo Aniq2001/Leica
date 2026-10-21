@@ -24,6 +24,7 @@
 //   --with-key                recognise requests as the app does with a Gemini key (for --route; nothing is sent)
 //   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
+//   --attach <file>           a picture added to the next message (the panel's Image button)
 //   --window <png>            Leica's window as a stand-in (an empty 3D view): the AI button pressed twice, so the panel
 //                             docks as in the app; prints the docks, the panel's and the view's sizes and whether Escape
 //                             leaves the panel open, and saves a picture of the window
@@ -533,6 +534,16 @@ int main( int argc, char** argv )
 			QString path;
 			QMetaObject::invokeMethod( dialog, "exportStepReportPng", Qt::DirectConnection, Q_RETURN_ARG( QString, path ), Q_ARG( QString, file ) );
 			say( QStringLiteral( "STEPS PNG %1" ).arg( path.isEmpty() ? QStringLiteral( "NOT SAVED" ) : path ) );
+			continue;
+		}
+		if ( arg == "--attach" )
+		{
+			// a picture added to the next message, as the panel's Image button does
+			const QString file = next();
+			if ( !ensurePlugin() ) return 5;
+			int waiting = 0;
+			QMetaObject::invokeMethod( dialog, "attachPicture", Qt::DirectConnection, Q_RETURN_ARG( int, waiting ), Q_ARG( QString, file ) );
+			say( QStringLiteral( "ATTACHED %1 (%2 picture(s) waiting)" ).arg( file ).arg( waiting ) );
 			continue;
 		}
 		if ( arg == "--window" )

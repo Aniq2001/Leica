@@ -7,7 +7,9 @@
 #ifndef CC_ANIQ_AI_DLG_HEADER
 #define CC_ANIQ_AI_DLG_HEADER
 
+#include <QByteArray>
 #include <QDialog>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -25,9 +27,12 @@ class ccMainAppInterface;
 class ccPointCloud;
 
 class QCheckBox;
+class QDragEnterEvent;
+class QDropEvent;
 class QLabel;
 class QLineEdit;
 class QMainWindow;
+class QMimeData;
 class QModelIndex;
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -81,6 +86,8 @@ public:
 	Q_INVOKABLE QString exportStepReportPng( const QString& path );
 	//! A picture of the panel as it is (the test harness's --grab-panel), 'style' "steps" or "classic" (empty: as set)
 	Q_INVOKABLE bool grabPanel( const QString& path, const QString& style );
+	//! (test harness) adds a picture file to the next message, as the Image button does; the pictures waiting after it
+	Q_INVOKABLE int attachPicture( const QString& path );
 
 	//! Makes this panel's Undo / Redo the application's: Ctrl+Z / Ctrl+Y anywhere in the main
 	//! window, and CloudCompare's Delete (toolbar, Del key, DB tree menu) made undoable. Called
@@ -106,6 +113,32 @@ protected:
 	bool eventFilter( QObject* watched, QEvent* event ) override;
 	//! Esc closes the panel only when it is a window of its own: in Leica's window (a dock) it would leave an empty panel
 	void reject() override;
+	//! Pictures dropped on the panel go with the next message
+	void dragEnterEvent( QDragEnterEvent* event ) override;
+	void dropEvent( QDropEvent* event ) override;
+
+	//! A picture added to the next message (the Image button, dragged onto the panel or pasted with Ctrl+V): what Gemini
+	//! is sent, and how the panel shows it
+	struct Attachment
+	{
+		QString    path;            //!< its file (empty when pasted)
+		QString    name;
+		QByteArray jpeg;            //!< what Gemini gets: at most 1,600 pixels across (empty: a grid Gemini cannot read)
+		QImage     thumb;           //!< 56 pixels high, above the typing box
+		QImage     preview;         //!< at most 220 pixels, in the conversation
+		bool       raster = false;  //!< a GeoTIFF / ASC grid (heights, a map image): Leica opens it itself
+	};
+	//! Adds a picture (a file, or a pasted image with 'name'); false with 'error' in plain words
+	bool addAttachment( const QString& path, const QImage& pasted, const QString& name, QString& error );
+	//! The files dropped or chosen: the pictures and grids among them added, the rest named in the status line
+	void addImageFiles( const QStringList& paths );
+	//! The thumbnails above the typing box, each with its x
+	void refreshAttachments();
+	//! Pictures (files or an image) from a drop or the clipboard added; false when there were none
+	bool takePictures( const QMimeData* mime );
+	//! The pictures of a message, small, under it in the conversation
+	void appendImages( const QList<Attachment>& images );
+	void onAddImage();
 
 	//! What a request to Gemini is for
 	enum RequestKind
@@ -258,6 +291,11 @@ protected:
 	QLabel*         m_statusLabel;
 	QStackedWidget*   m_views = nullptr; //!< the classic text chat, or the step report
 	StepReport::View* m_steps = nullptr; //!< the step report (each job a card; the day's PDF report)
+	QPushButton*      m_imageButton = nullptr; //!< adds a picture to the next message
+	QWidget*          m_attachBar   = nullptr; //!< the pictures waiting to go, above the typing box
+	QList<Attachment> m_attachments;           //!< ... those pictures
+	QList<Attachment> m_sending;               //!< the pictures of the message being sent to Gemini (cleared once sent)
+	int               m_imageCount  = 0;       //!< (names of the pictures shown in the conversation)
 
 	QString m_apiKey;
 	QString m_model;

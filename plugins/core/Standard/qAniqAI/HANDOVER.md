@@ -115,6 +115,25 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   09_IGN_LidarHD_toy_tile: 150,000 triangles, a 4096 texture; the OBJ reloads with its texture. NOT tested in ArcGIS Pro
   (not on this PC): the user runs the .bat there. The examples text (BUILTIN_TEACHING) is now two raw strings - MSVC
   takes at most about 16 KB in one (C2026).
+- **Pictures in the AI panel (21 Oct)**: an Image button under Send, pictures dragged onto the panel or pasted with Ctrl+V
+  (a screenshot, or picture files copied in Explorer); thumbnails above the typing box with a x each. On Send: a photo,
+  sketch, plan or screenshot goes to Gemini as inline_data (JPEG, at most 1,600 px, after the text; the history keeps
+  its name only), and the system prompt says what to do with pictures; a DSM / DTM GeoTIFF or ASC grid is opened by
+  Leica itself (open_raster, no key needed) when it is all that was attached or the request says open / show / 3d.
+  No key: the answer says the key is needed (and that a GeoTIFF opens without it). The pictures are kept in
+  Documents\Leica Cloud Mapper\AI runs\pictures and shown on the answer's step card (StepReport::View::pictures);
+  Gemini's words on the cards lose their markdown marks (withoutMarks - cards showed **stars**). Harness: --attach
+  <file>; LCM_HARNESS_REQUEST_FILE=<path> writes the Gemini request there instead of sending it (checked: text +
+  inline_data image/jpeg). Not covered by a real Gemini call (no key in the harness): the user tries it in Leica.
+  Qt in the installed app reads PNG, JPEG, BMP and GIF (no TIFF plugin): an RGB GeoTIFF orthophoto shows as a "GeoTIFF"
+  tile and is not sent to Gemini.
+- **Outline check (20-21 Oct)**: scratchpad outline_check.py scores every building against the file's class 6 (OK / rough
+  / poor / merged / missed / false, IoU, edge distance) and draws it numbered; outline_live.ps1 runs it scan by scan.
+  It found the squaring step accepting a 28% area change (a 4,400 m2 complex lost a 1,200 m2 wing): squaringTolerance
+  30% small houses -> 10% from 1,000 m2 (commit db6d0d72). Still to do: the rest of the scans (Autzen, Toronto, Sample
+  tile, France rural, Sample-Layout against the boss's 16 references - 12/16 found before the fix, kch_cbd_1/2,
+  BUILDING_ROOF_3D) and the subsample study (subsample_live.ps1: kch files at full, 10, 15, 20, 30, 50, 100 cm spacing;
+  roofs, walls, windows, doors, poles found at each - the user asked which spacing still finds all of them).
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground
