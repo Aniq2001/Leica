@@ -185,6 +185,21 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   fit; kch_cbd.1 Building 21 runs 5 m past the scan's end; stars.las' squared rectangle and L have stubs and tabs.
   Scripts (side session's scratchpad): run_stars.ps1, star_check.py, regress.ps1, downloads.ps1, seg_cut.py,
   make_stars_seed.py.
+- **Squared outlines: stubs and tabs from the metre grid (21 Oct)** - the made-up 30 x 18 m rectangle came out with a
+  13 x 2 m stub on one side (8 corners, +6 %) and the L with two tabs and a side 1.2 m out (12 corners, +11 %), with no
+  roof under either. `regularize` counted the 0.4 m cells onto its metre grid by their centres: 4, 6 or 9 to a metre
+  (shares up to 144 %), so along an edge the pattern, not the roof, decided which cells were half covered. Now two ways,
+  the better kept (`Extract`): as before, and "aligned" - each cell counted by area (4 x 4 parts) on a raster a tenth of
+  a step fine (an integral image, at most 4 million cells: coarser steps for a huge building), the grid slid by tenths to
+  where the fewest cells are half covered. The aligned one is tried only when the old one squared the building (so which
+  shapes are buildings does not change: tried alone, Madison's sparse tile gained five doubtful ones) and kept when it
+  passes the same checks and is closer to the traced edge (`ringMismatch`; alone, Sample-Layout's ragged 1,186 m2 block
+  came out 13 % small and lost its corners). Results: rectangle 4 corners 529 m2 (true 540), L 6 corners; Sample-Layout
+  0.877 / 5 of 20 (unchanged); Autzen OK 36 -> 42, rough 12 -> 7, poor 1 -> 0 (overall 0.94 -> 0.95), single house
+  0.88 -> 0.90, IGN 09 OK 5 -> 6, IGN 10 median 0.89 -> 0.90, Zurich unchanged; the user's files: same buildings,
+  kch_cbd_1/2 9 and kch_cbd.1 17 outlines a little changed (judged by eye: equal or closer to the roofs), Madison
+  unchanged. Still seen on kch_cbd.1: a raised road or walkway east of the star tower outlined as buildings 13/14/16/17,
+  odd outlines along the scan's cut west edge (24-37); kch_cbd_1 Building 17 takes in a low area on its west side.
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

@@ -1378,9 +1378,11 @@ namespace
 
 	//! The rings (outer first, counter-clockwise; holes clockwise) of one building, regularised.
 	//! 'step' is the coarse grid step in grid units (about a metre). Empty when it fails.
+	//! 'aligned': the coarse cells counted by area and the grid slid onto the building's edges (see below); else each
+	//! coarse cell counts the fine cells whose centres fall in it, the grid a cell and a half off the building
 	std::vector<Ring> regularize( const std::vector<int>& labels, int cols, int label,
 	                              int x0, int y0, int x1, int y1, double originX, double originY, double cs,
-	                              double theta, double step, double metre, double minHoleArea )
+	                              double theta, double step, double metre, double minHoleArea, bool aligned )
 	{
 		const double ct = std::cos( theta ), st = std::sin( theta );
 		// the building's cell centres in its own frame (u along theta, v across)
@@ -1402,26 +1404,109 @@ namespace
 		{
 			return {};
 		}
-		// coarse grid, one cell of margin around
-		const double gu0 = u0 - 1.5 * step, gv0 = v0 - 1.5 * step;
-		const int    gw  = static_cast<int>( ( u1 - gu0 ) / step ) + 3;
-		const int    gh  = static_cast<int>( ( v1 - gv0 ) / step ) + 3;
-		if ( static_cast<double>( gw ) * gh > 4.0e6 )
+		std::vector<unsigned char> coarse;
+		double gu0 = 0.0, gv0 = 0.0;
+		int    gw = 0, gh = 0;
+		if ( !aligned )
 		{
-			return {};
+			// coarse grid, one cell of margin around
+			gu0 = u0 - 1.5 * step;
+			gv0 = v0 - 1.5 * step;
+			gw  = static_cast<int>( ( u1 - gu0 ) / step ) + 3;
+			gh  = static_cast<int>( ( v1 - gv0 ) / step ) + 3;
+			if ( static_cast<double>( gw ) * gh > 4.0e6 )
+			{
+				return {};
+			}
+			std::vector<double> covered( static_cast<size_t>( gw ) * gh, 0.0 );
+			const double cellArea = cs * cs;
+			for ( const auto& c : centres )
+			{
+				const int gx = static_cast<int>( ( c.first - gu0 ) / step );
+				const int gy = static_cast<int>( ( c.second - gv0 ) / step );
+				if ( gx >= 0 && gy >= 0 && gx < gw && gy < gh ) covered[static_cast<size_t>( gy ) * gw + gx] += cellArea;
+			}
+			coarse.assign( covered.size(), 0 );
+			for ( size_t i = 0; i < covered.size(); ++i )
+			{
+				coarse[i] = ( covered[i] >= 0.5 * step * step ) ? 1 : 0;
+			}
 		}
-		std::vector<double> covered( static_cast<size_t>( gw ) * gh, 0.0 );
-		const double cellArea = cs * cs;
-		for ( const auto& c : centres )
+		else
 		{
-			const int gx = static_cast<int>( ( c.first - gu0 ) / step );
-			const int gy = static_cast<int>( ( c.second - gv0 ) / step );
-			if ( gx >= 0 && gy >= 0 && gx < gw && gy < gh ) covered[static_cast<size_t>( gy ) * gw + gx] += cellArea;
-		}
-		std::vector<unsigned char> coarse( covered.size(), 0 );
-		for ( size_t i = 0; i < covered.size(); ++i )
-		{
-			coarse[i] = ( covered[i] >= 0.5 * step * step ) ? 1 : 0;
+			// coarse grid, with margin around
+			gw = static_cast<int>( ( u1 - u0 ) / step ) + 5;
+			gh = static_cast<int>( ( v1 - v0 ) / step ) + 5;
+			if ( static_cast<double>( gw ) * gh > 4.0e6 )
+			{
+				return {};
+			}
+			// each coarse cell taken when its area is half covered - by area, each cell in 4 x 4 parts: counted by their
+			// centres, the 0.4 m cells fell 4, 6 or 9 to a metre, and the pattern, not the roof, decided whether a cell on the
+			// edge was half covered (a 30 x 18 m test building grew a 13 m stub on one side, an L two tabs). And the grid slid,
+			// by tenths of a step, to where the fewest cells are half covered: the building's edges on the grid's lines, not
+			// through the middle of its cells
+			const int    tenths = std::max( 2, std::min( 10, static_cast<int>( std::sqrt( 4.0e6 / ( static_cast<double>( gw ) * gh ) ) ) ) );
+			const double fine   = step / tenths;
+			const double fu0 = std::floor( u0 / step ) * step - 2.0 * step, fv0 = std::floor( v0 / step ) * step - 2.0 * step;
+			const int    fw = ( gw + 1 ) * tenths, fh = ( gh + 1 ) * tenths;
+			std::vector<double> area( static_cast<size_t>( fw + 1 ) * ( fh + 1 ), 0.0 ); // summed from the corner (an integral image)
+			{
+				const double part = cs * cs / 16.0;
+				for ( int y = y0; y <= y1; ++y )
+				{
+					for ( int x = x0; x <= x1; ++x )
+					{
+						if ( labels[static_cast<size_t>( y ) * cols + x] != label ) continue;
+						for ( int i = 0; i < 4; ++i )
+						{
+							for ( int j = 0; j < 4; ++j )
+							{
+								const double wx = originX + ( x + ( i + 0.5 ) / 4.0 ) * cs, wy = originY + ( y + ( j + 0.5 ) / 4.0 ) * cs;
+								const int    fx = static_cast<int>( ( wx * ct + wy * st - fu0 ) / fine ), fy = static_cast<int>( ( -wx * st + wy * ct - fv0 ) / fine );
+								if ( fx >= 0 && fy >= 0 && fx < fw && fy < fh ) area[static_cast<size_t>( fy + 1 ) * ( fw + 1 ) + fx + 1] += part;
+							}
+						}
+					}
+				}
+				for ( int fy = 1; fy <= fh; ++fy )
+					for ( int fx = 1; fx <= fw; ++fx )
+						area[static_cast<size_t>( fy ) * ( fw + 1 ) + fx] += area[static_cast<size_t>( fy - 1 ) * ( fw + 1 ) + fx] + area[static_cast<size_t>( fy ) * ( fw + 1 ) + fx - 1]
+						                                                    - area[static_cast<size_t>( fy - 1 ) * ( fw + 1 ) + fx - 1];
+			}
+			auto share = [&]( int a, int b, int gx, int gy )
+			{
+				const size_t xa = static_cast<size_t>( a + gx * tenths ), xb = xa + tenths, ya = static_cast<size_t>( b + gy * tenths ), yb = ya + tenths;
+				const size_t w  = static_cast<size_t>( fw + 1 );
+				return ( area[yb * w + xb] - area[ya * w + xb] - area[yb * w + xa] + area[ya * w + xa] ) / ( step * step );
+			};
+			int    bestA = 0, bestB = 0;
+			double fewest = std::numeric_limits<double>::max();
+			for ( int a = 0; a < tenths; ++a )
+			{
+				for ( int b = 0; b < tenths; ++b )
+				{
+					double halfCovered = 0.0;
+					for ( int gy = 0; gy < gh && halfCovered < fewest; ++gy )
+						for ( int gx = 0; gx < gw; ++gx )
+						{
+							const double s = share( a, b, gx, gy );
+							halfCovered += std::max( 0.0, std::min( s, 1.0 - s ) );
+						}
+					if ( halfCovered < fewest )
+					{
+						fewest = halfCovered;
+						bestA  = a;
+						bestB  = b;
+					}
+				}
+			}
+			gu0 = fu0 + bestA * fine;
+			gv0 = fv0 + bestB * fine;
+			coarse.assign( static_cast<size_t>( gw ) * gh, 0 );
+			for ( int gy = 0; gy < gh; ++gy )
+				for ( int gx = 0; gx < gw; ++gx )
+					coarse[static_cast<size_t>( gy ) * gw + gx] = share( bestA, bestB, gx, gy ) >= 0.5 ? 1 : 0;
 		}
 		// one-cell bumps and notches go
 		erode( coarse, gw, gh ); dilate( coarse, gw, gh );
@@ -4070,16 +4155,30 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 			// the building's cells on a metre grid turned to its main direction: bumps go, every
 			// corner is square (or a 45 degree chamfer), whatever the traced outline looked like
 			const double rawArea = std::fabs( SignedArea( rings[outerIndex] ) );
-			regular = regularize( labels, cols, label, bx0[label], by0[label], bx1[label], by1[label],
-			                      originX, originY, cs, theta, std::max( metre, cs ), metre, params.holeArea );
-			if ( !regular.empty() )
+			// two ways (the metre grid as it falls, and slid onto the building's edges with each cell counted by area - see
+			// regularize): the one that passes and keeps closer to the traced edge. Slid, the test buildings of 0.4 m cells
+			// lost their stubs and tabs; as it falls, Sample-Layout's ragged 1,186 m2 block keeps its squared corners (slid,
+			// it came out 13 % small). Slid only to better a building squared as it falls: which shapes are squared (and so
+			// buildings, not trees) stays as it was - slid alone, Madison's sparse scan gained five doubtful buildings
+			double closest = std::numeric_limits<double>::max();
+			for ( bool aligned : { false, true } )
 			{
-				const double area = std::fabs( SignedArea( regular.front() ) );
+				if ( aligned && regular.empty() ) break;
+				std::vector<Ring> candidate = regularize( labels, cols, label, bx0[label], by0[label], bx1[label], by1[label],
+				                                          originX, originY, cs, theta, std::max( metre, cs ), metre, params.holeArea, aligned );
+				if ( candidate.empty() ) continue;
+				const double area = std::fabs( SignedArea( candidate.front() ) );
 				const double tolerance = squaringTolerance( rawArea, metre );
-				if ( std::fabs( area - rawArea ) > tolerance * rawArea || selfIntersects( regular.front() )
-				     || shapeChanged( rings[outerIndex], regular.front(), ownRing, cs, tolerance, metre, theta ) )
+				if ( std::fabs( area - rawArea ) > tolerance * rawArea || selfIntersects( candidate.front() )
+				     || shapeChanged( rings[outerIndex], candidate.front(), ownRing, cs, tolerance, metre, theta ) )
 				{
-					regular.clear();
+					continue;
+				}
+				const double off = ringMismatch( rings[outerIndex], candidate.front(), cs );
+				if ( off < closest )
+				{
+					closest = off;
+					regular.swap( candidate );
 				}
 			}
 			// a building: nearly all of the regular outline runs square to its main direction (or
