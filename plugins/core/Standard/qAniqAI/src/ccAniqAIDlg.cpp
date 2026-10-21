@@ -19030,7 +19030,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 			return best;
 		};
-		BuildingOutlines::Ring chosen;
+		// ... and that keeps its walls: every long straight run of the edge (3 m or more) with a side along it. Within 2 m
+		// alone, the user's eight-pointed star - and the test stars of 12 and 16 m - came out as octagons, the 6 and 8 m
+		// ones as squares: each point cut off, each notch filled, the sides at 22 degrees to every wall. A scalloped
+		// edge has no long runs, and is still cut through along its middle
+		const BuildingOutlines::Ring runs = BuildingOutlines::SimplifyRing( ring, 0.5 * scale );
+		BuildingOutlines::Ring chosen, closeOnly;
 		for ( double lambda : { 3.0, 6.0, 12.0, 24.0, 48.0, 96.0 } )
 		{
 			BuildingOutlines::Ring fitted = BuildingOutlines::FitSides( pts, scale, lambda, 12.0 );
@@ -19068,8 +19073,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			fprintf( stderr, "OWNSHAPE label %d lambda %.0f: %zu sides, area %.0f -> %.0f m2, worst %.2f m\n", b.label, lambda, fitted.size(), area0 / ( scale * scale ), a1 / ( scale * scale ), worst / scale );
 #endif
 			if ( worst > 2.0 * scale ) continue;
+			closeOnly = fitted;
+			if ( BuildingOutlines::LostWalls( runs, fitted, scale, 0.75 * scale ) > 0.2 ) continue;
 			chosen = fitted; // a larger lambda: fewer sides - the last one that keeps close is taken
 		}
+		// no fit keeps the walls (the 8 m test star: six sides at best): its edge in straight runs, when that keeps the
+		// area; else the closest fit of few sides, as before
+		if ( chosen.size() < 3 && closeOnly.size() >= 3 && runs.size() >= 3 && BuildingOutlines::LostWalls( runs, closeOnly, scale, 0.75 * scale ) > 0.2
+		     && std::fabs( std::fabs( BuildingOutlines::SignedArea( runs ) ) - area0 ) <= 0.05 * area0 )
+			chosen = runs;
+		if ( chosen.size() < 3 ) chosen = closeOnly;
 		if ( chosen.size() < 3 ) return;
 		if ( b.smooth.size() < 3 ) b.smooth = ring;
 		b.outer = chosen;
@@ -19245,7 +19258,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// inside of an L), the squared outline stays. Needs a ground model and seen ground.
 	const bool useEnvelope = !footprints && haveDtm && !groundless && params.square && params.rightAngles
 	                         && action.value( "envelope" ).toBool( true );
-	size_t envelopeCount = 0;
+	size_t envelopeCount = 0, envelopeKept = 0; // (kept: buildings the envelope would have changed too much - their own shape stays)
 	std::vector<int> nestedHost; // by label: the building a part found inside its envelope belongs to (0 = none)
 	if ( useEnvelope )
 	{
@@ -19263,7 +19276,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 		for ( BuildingOutlines::Building& b : buildings )
 		{
-			if ( !b.rightAngled ) continue;
+			// (not round a building kept in its own shape because squaring would have changed it: the envelope is the hull
+			// of its cells, never drawn into a notch - a star on open ground came out as an octagon)
+			if ( !b.rightAngled || ( !b.squared && params.edges == 0 ) ) continue;
 			BuildingOutlines::Ring env = BuildingOutlines::Envelope( labels, b.label, topAbove, groundSeen, cols, rows,
 			                                                         originX, originY, csLocal, scale, minHeightLocal, nullptr, &lowAbove );
 			// a building seen only as walls: poles, lamp arms and trees against it pull its envelope out over the
@@ -19278,6 +19293,23 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					env = trimmed;
 			}
 			if ( env.size() < 3 ) continue;
+			// a building whose roof was scanned keeps its traced shape when the envelope cuts off its own roof or takes in
+			// another building's: the "corners" it closes are no corners - the user's eight-pointed star on a podium (its
+			// notches are the podium's roof, not open ground) came out as an octagon, every point cut off and every notch
+			// filled. Closing an unscanned corner or leaving out an awning, as it should, takes in no other building's roof
+			// and leaves out under a quarter of its own (Sample-Layout's awnings: up to 18 %); an envelope round only part
+			// of the building leaves out more (the test L's: 79 %). The shape alone cannot tell: a drone scan's traced edge
+			// is ragged, 10 % off even a good outline
+			if ( !roofUnscanned( b.label ) )
+			{
+				double ownOutside = 0.0, othersInside = 0.0;
+				BuildingOutlines::RingOverLabels( env, labels, cols, rows, b.label, originX, originY, csLocal, ownOutside, othersInside );
+				if ( ownOutside > 0.25 || othersInside > 0.03 )
+				{
+					++envelopeKept;
+					continue;
+				}
+			}
 			b.outer = env;
 			b.holes.clear();
 			b.area  = std::fabs( BuildingOutlines::SignedArea( env ) );
@@ -19446,6 +19478,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					if ( !t || !t->squared || t->smooth.size() < 3 ) continue;
 					t->outer   = t->smooth;
 					t->squared = false;
+					// ... in straight sides that keep its walls, as a building of its own shape (traced, the test podium
+					// under its star tower came out with 395 corners)
+					const size_t fittedBefore = ownShapeFitted;
+					fitOwnShape( *t );
+					ownShapeFitted = fittedBefore; // (counted here, not with the shapes kept from the trees)
 					double holes = 0.0;
 					for ( const BuildingOutlines::Ring& h : t->holes ) holes += std::fabs( BuildingOutlines::SignedArea( h ) );
 					t->area      = std::fabs( BuildingOutlines::SignedArea( t->outer ) ) - holes;
@@ -19685,7 +19722,31 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// where the lines meet. A side with too little roof edge seen along it (a party wall, trees over it) stays ----
 	size_t edgeBuildings = 0, edgeSides = 0;
 	double edgeMoveSum = 0.0;
-	if ( !footprints && haveDtm && !groundless && params.square && !fromStreet && action.value( "fit_roof_edges" ).toBool( true ) )
+	// a classified scan from above (its buildings from class 6) has no ground model - nothing was found by its height - and
+	// its outlines stayed squared through the grid's cells, each side up to a metre off the roof's edge (the test scene's
+	// 50 x 35 m block: a metre too long, a step in one side). The file's ground class gives one, for this step only (the
+	// steps before and after go on as without one)
+	bool roofEdgeGround = false;
+	if ( useClass && !haveDtm && hasGroundClass && !footprints && !groundless && params.square && !fromStreet
+	     && action.value( "fit_roof_edges" ).toBool( true ) )
+	{
+		step( "Gridding the ground points (class 2)..." );
+		ccPointCloud* groundCloud = new ccPointCloud( "ground" );
+		if ( groundCloud->reserve( static_cast<unsigned>( classCount[2] ) ) )
+		{
+			for ( unsigned i = 0; i < count; ++i )
+				if ( pointClass[i] == 2 ) groundCloud->addPoint( *cloud->getPoint( i ) );
+			const double dtmCell = std::max( 1.0, std::ceil( std::sqrt( width * depth / 4.0e6 ) ) );
+			QString dtmError;
+			roofEdgeGround = buildDtmGrid( groundCloud, cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
+			                               30.0 * scale, false, false, 0, 0, true, 0.0, dtm, dtmError );
+			delete dtm.points; // only the grid is needed
+			dtm.points = nullptr;
+			if ( roofEdgeGround ) fillDtmNearest( dtm );
+		}
+		delete groundCloud;
+	}
+	if ( !footprints && ( haveDtm || roofEdgeGround ) && !groundless && params.square && !fromStreet && action.value( "fit_roof_edges" ).toBool( true ) )
 	{
 		int maxLabel = 0;
 		for ( const BuildingOutlines::Building& b : buildings ) maxLabel = std::max( maxLabel, b.label );
@@ -21475,6 +21536,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				report << QStringLiteral( "  Envelopes:       %1 of them drawn around their upper walls and roof, like the contour tool "
 				                          "draws a segmented building (unscanned corners closed, awnings and steps left out)" )
 				              .arg( envelopeCount );
+			}
+			if ( envelopeKept )
+			{
+				report << QStringLiteral( "  Own shape kept:  %1 building%2 whose envelope would have changed the scanned roof's shape too much (a star, "
+				                          "a building with notches or wings): drawn along the roof's edge as traced" )
+				              .arg( envelopeKept ).arg( envelopeKept > 1 ? QStringLiteral( "s" ) : QString() );
 			}
 			if ( wallSteps )
 			{

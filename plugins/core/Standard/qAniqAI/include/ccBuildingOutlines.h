@@ -336,6 +336,15 @@ namespace BuildingOutlines
 	//! the result is not a simple polygon.
 	Ring FitSides( const std::vector<Point>& points, double unit, double lambda = 6.0, double snapDeg = 12.0 );
 
+	//! The walls an outline does not follow: of the long straight runs of 'runs' (a traced edge in straight runs; those of
+	//! 3 m or more, 'metre' grid units a metre), the share by length along whose middle no side of 'outline' runs within
+	//! 'near' and 15 degrees. An eight-pointed star drawn as an octagon loses all of them
+	double LostWalls( const Ring& runs, const Ring& outline, double metre, double near );
+	//! What an outline does to the grid's buildings: the share of building 'label's own cells it leaves outside, and the
+	//! cells of other buildings it takes in (as a share of the building's own cells)
+	void RingOverLabels( const Ring& ring, const std::vector<int>& labels, int cols, int rows, int label, double originX, double originY, double cs,
+	                     double& ownOutside, double& othersInside );
+
 	//! The edge as traced: a closed run of edge points (counter-clockwise, each already moved onto the wall or the roof's
 	//! edge it stands for) with the single jumps smoothed out (each point's offset from the run's chord replaced by the
 	//! median of its five neighbours') and then simplified to within 'tolerance' metres (Douglas-Peucker). For a building

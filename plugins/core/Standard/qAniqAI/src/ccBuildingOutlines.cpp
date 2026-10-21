@@ -7,6 +7,7 @@
 #include "ccBuildingOutlines.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cstdlib>
 #include <cmath>
 #include <cstdio>
@@ -1676,6 +1677,109 @@ namespace
 		return std::max( 0.10, std::min( 0.30, 0.30 - 0.20 * std::log10( std::max( 1.0, m2 / 100.0 ) ) ) );
 	}
 
+	//! How far one outline is from another (the traced one): the area inside one of them but not the other, as a share of
+	//! the traced one's area (0: the same shape), on cells of 'cell'. Area alone missed it: an eight-pointed star squared
+	//! into an octagon - every point cut off, every notch filled - kept its area within 2.5%
+	double ringMismatch( const Ring& traced, const Ring& other, double cell )
+	{
+		if ( traced.size() < 3 || other.size() < 3 || cell <= 0.0 ) return 1.0;
+		double x0 = DBL_MAX, y0 = DBL_MAX, x1 = -DBL_MAX, y1 = -DBL_MAX;
+		for ( const Ring* r : { &traced, &other } )
+			for ( const Point& p : *r ) { x0 = std::min( x0, p.x ); y0 = std::min( y0, p.y ); x1 = std::max( x1, p.x ); y1 = std::max( y1, p.y ); }
+		// (at most about 4 million cells: coarser on a huge outline)
+		const double c = std::max( cell, std::sqrt( ( x1 - x0 ) * ( y1 - y0 ) / 4.0e6 ) );
+		const int cols = static_cast<int>( ( x1 - x0 ) / c ) + 1, rows = static_cast<int>( ( y1 - y0 ) / c ) + 1;
+		std::vector<double> ca, cb;
+		auto crossings = []( const Ring& r, double wy, std::vector<double>& out )
+		{
+			out.clear();
+			for ( size_t i = 0; i < r.size(); ++i )
+			{
+				const Point& a = r[i];
+				const Point& b = r[( i + 1 ) % r.size()];
+				if ( ( a.y <= wy ) != ( b.y <= wy ) ) out.push_back( a.x + ( wy - a.y ) * ( b.x - a.x ) / ( b.y - a.y ) );
+			}
+			std::sort( out.begin(), out.end() );
+		};
+		size_t inTraced = 0, differ = 0;
+		for ( int y = 0; y < rows; ++y )
+		{
+			const double wy = y0 + ( y + 0.5 ) * c;
+			crossings( traced, wy, ca );
+			crossings( other, wy, cb );
+			size_t ka = 0, kb = 0;
+			for ( int x = 0; x < cols; ++x )
+			{
+				const double wx = x0 + ( x + 0.5 ) * c;
+				while ( ka < ca.size() && ca[ka] < wx ) ++ka;
+				while ( kb < cb.size() && cb[kb] < wx ) ++kb;
+				const bool a = ( ka % 2 ) == 1, b = ( kb % 2 ) == 1;
+				inTraced += a ? 1 : 0;
+				differ   += ( a != b ) ? 1 : 0;
+			}
+		}
+		return inTraced ? double( differ ) / double( inTraced ) : 1.0;
+	}
+
+	//! The walls an outline does not follow: of the long straight runs of 'runs' (the traced edge in straight runs; those
+	//! of 3 m or more), the share by length along whose middle no side of 'outline' runs within 'near' and 15 degrees.
+	//! With a direction 'theta', only the runs square to it or at 45 degrees (within 8) count: those a squared outline
+	//! can draw
+	double lostWalls( const Ring& runs, const Ring& outline, double metre, double near, double theta = std::numeric_limits<double>::quiet_NaN() )
+	{
+		const size_t n = runs.size(), m = outline.size();
+		if ( n < 3 || m < 3 ) return 0.0;
+		const double sin15 = std::sin( 15.0 * PI / 180.0 );
+		double total = 0.0, lost = 0.0;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const Point& A = runs[i];
+			const Point& B = runs[( i + 1 ) % n];
+			const double L = std::hypot( B.x - A.x, B.y - A.y );
+			if ( L < 3.0 * metre ) continue;
+			if ( std::isfinite( theta ) && std::fabs( std::remainder( std::atan2( B.y - A.y, B.x - A.x ) - theta, PI / 4.0 ) ) > 8.0 * PI / 180.0 ) continue;
+			total += L;
+			int followed = 0;
+			for ( double t : { 0.2, 0.35, 0.5, 0.65, 0.8 } )
+			{
+				const Point P{ A.x + t * ( B.x - A.x ), A.y + t * ( B.y - A.y ) };
+				double best = std::numeric_limits<double>::max();
+				size_t side = 0;
+				for ( size_t j = 0; j < m; ++j )
+				{
+					const double d = distanceToSegment( P, outline[j], outline[( j + 1 ) % m] );
+					if ( d < best ) { best = d; side = j; }
+				}
+				const Point& C = outline[side];
+				const Point& D = outline[( side + 1 ) % m];
+				const double l2 = std::hypot( D.x - C.x, D.y - C.y );
+				if ( l2 <= 0.0 ) continue;
+				const double cross = std::fabs( ( B.x - A.x ) * ( D.y - C.y ) - ( B.y - A.y ) * ( D.x - C.x ) ) / ( L * l2 );
+				if ( best <= near && cross <= sin15 ) ++followed;
+			}
+			if ( followed < 3 ) lost += L;
+		}
+		return total > 0.0 ? lost / total : 0.0;
+	}
+
+	//! Squaring changed the building's shape: the squared outline is further from the traced edge than the building's size
+	//! allows, and it does not follow the building's walls - a third or more (by length) of the long straight runs of its
+	//! own outline (the traced edge in straight runs) that a squared outline could have drawn (square to the building or
+	//! at 45 degrees) have no squared side along them. The eight-pointed star squared into an octagon loses every wall
+	//! (each at 45 degrees to the side cutting its point off). A ragged edge squared through the grid is as far from its
+	//! traced edge (Sample-Layout's 1,186 m2 block: 13%) and its bumps' slanted sides go, as they should, but its walls
+	//! stay - judged on the distance alone, that block lost its squared corners
+	bool shapeChanged( const Ring& traced, const Ring& squared, const Ring& own, double cell, double tolerance, double metre, double theta )
+	{
+		const double squaredOff = ringMismatch( traced, squared, cell );
+		if ( squaredOff <= tolerance ) return false;
+		if ( own.size() < 3 || squared.size() < 3 ) return true;
+		// (the squared sides are where the grid put them: up to a metre off the roof's edge, until it is fitted to it)
+		// (Sample-Layout's 1,186 and 2,149 m2 blocks: 0.29 and 0.24 lost - their bumps' sides at 45 degrees go, as they
+		// should; the star: all of them)
+		return lostWalls( own, squared, metre, std::max( 1.0 * metre, 2.0 * cell ), theta ) >= 0.34;
+	}
+
 	//! True when every corner of the ring is a right angle (within toleranceDeg)
 	//! Every corner is a right angle; with 'chamfers', 45 degree corners (a cut-off corner,
 	//! a diagonal wall between two square ones) are allowed as well
@@ -1847,6 +1951,9 @@ size_t RectangulateSmall( std::vector<Building>& buildings, double unit, double 
 		if ( !useStreet && ownFill < fill ) continue;
 		Ring rect = useStreet ? street : own;
 		if ( SignedArea( rect ) < 0.0 ) std::reverse( rect.begin(), rect.end() );
+		// ... when the rectangle runs along its walls: a jagged house's long sides lie along it, a star's do not (half of
+		// them at 45 degrees: the sparse test scan's 12 m star, 72 % of its rectangle, became that rectangle, 34 % larger)
+		if ( lostWalls( b.outer, rect, metre, 1.0 * metre ) > 0.34 ) continue;
 		b.outer = rect;
 		b.holes.clear();
 		b.area = std::fabs( SignedArea( rect ) );
@@ -3948,6 +4055,9 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 		const double hullRoundness = compactness( convexHull( rings[outerIndex] ) );
 		const bool roundish = ( lastRoundness > 0.0 && lastRoundness < 1.15 ) || ( hullRoundness > 0.0 && hullRoundness < 1.08 );
 		std::vector<Ring> regular; // the regularised rings (outer first), when they were made
+		b.smooth = smoothOutline( rings[outerIndex], cs, metre, std::max( 1, params.smoothing ) );
+		// the building's own outline: the traced edge in straight runs (what squaring is checked against, and kept when it fails)
+		const Ring ownRing = simplifyRing( b.smooth.size() >= 3 ? b.smooth : rings[outerIndex], straightTol );
 		if ( roundish && params.rightAngles && params.edges == 0 )
 		{
 			b.rightAngled = false;
@@ -3963,7 +4073,9 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 			if ( !regular.empty() )
 			{
 				const double area = std::fabs( SignedArea( regular.front() ) );
-				if ( std::fabs( area - rawArea ) > squaringTolerance( rawArea, metre ) * rawArea || selfIntersects( regular.front() ) )
+				const double tolerance = squaringTolerance( rawArea, metre );
+				if ( std::fabs( area - rawArea ) > tolerance * rawArea || selfIntersects( regular.front() )
+				     || shapeChanged( rings[outerIndex], regular.front(), ownRing, cs, tolerance, metre, theta ) )
 				{
 					regular.clear();
 				}
@@ -4005,19 +4117,20 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 				b.regular = regular.front();
 			}
 		}
-		b.smooth            = smoothOutline( rings[outerIndex], cs, metre, std::max( 1, params.smoothing ) );
 		// a squared outline that changed the building's area by more than its size allows lost (or added) a part of it -
 		// the IGN tile's 4,400 m2 complex, its wings at two angles, was squared to one direction and lost a 1,200 m2 wing:
 		// its own shape instead (the traced edge in straight runs), every wing kept
 		if ( b.squared && params.edges == 0 )
 		{
-			const double rawArea = std::fabs( SignedArea( rings[outerIndex] ) );
-			if ( std::fabs( std::fabs( SignedArea( outer ) ) - rawArea ) > squaringTolerance( rawArea, metre ) * rawArea )
+			// (or changed its shape that much: the star squared into an octagon, its area within 2.5%)
+			const double rawArea   = std::fabs( SignedArea( rings[outerIndex] ) );
+			const double tolerance = squaringTolerance( rawArea, metre );
+			if ( std::fabs( std::fabs( SignedArea( outer ) ) - rawArea ) > tolerance * rawArea
+			     || shapeChanged( rings[outerIndex], outer, ownRing, cs, tolerance, metre, theta ) )
 			{
-				Ring own = simplifyRing( b.smooth.size() >= 3 ? b.smooth : rings[outerIndex], straightTol );
-				if ( own.size() >= 3 && !selfIntersects( own ) )
+				if ( ownRing.size() >= 3 && !selfIntersects( ownRing ) )
 				{
-					outer         = removeCollinear( own, cs * 0.05 );
+					outer         = removeCollinear( ownRing, cs * 0.05 );
 					b.squared     = false;
 					b.rightAngled = false;
 					regular.clear();
@@ -6791,6 +6904,54 @@ size_t RestoreCorners( Ring& ring, const std::vector<Point>& points, double unit
 		}
 		return restore;
 	} );
+}
+
+double LostWalls( const Ring& runs, const Ring& outline, double metre, double near )
+{
+	return lostWalls( runs, outline, metre, near );
+}
+
+void RingOverLabels( const Ring& ring, const std::vector<int>& labels, int cols, int rows, int label, double originX, double originY, double cs,
+                     double& ownOutside, double& othersInside )
+{
+	ownOutside = othersInside = 0.0;
+	if ( ring.size() < 3 || cols <= 0 || rows <= 0 ) return;
+	size_t own = 0, lost = 0, taken = 0;
+	std::vector<double> crossings;
+	for ( int y = 0; y < rows; ++y )
+	{
+		const double wy = originY + ( y + 0.5 ) * cs;
+		crossings.clear();
+		for ( size_t i = 0; i < ring.size(); ++i )
+		{
+			const Point& a = ring[i];
+			const Point& b = ring[( i + 1 ) % ring.size()];
+			if ( ( a.y <= wy ) != ( b.y <= wy ) ) crossings.push_back( a.x + ( wy - a.y ) * ( b.x - a.x ) / ( b.y - a.y ) );
+		}
+		std::sort( crossings.begin(), crossings.end() );
+		size_t k = 0;
+		for ( int x = 0; x < cols; ++x )
+		{
+			const double wx = originX + ( x + 0.5 ) * cs;
+			while ( k < crossings.size() && crossings[k] < wx ) ++k;
+			const bool inside = ( k % 2 ) == 1;
+			const int  l      = labels[static_cast<size_t>( y ) * cols + x];
+			if ( l == label )
+			{
+				++own;
+				if ( !inside ) ++lost;
+			}
+			else if ( l > 0 && inside )
+			{
+				++taken;
+			}
+		}
+	}
+	if ( own )
+	{
+		ownOutside   = double( lost ) / double( own );
+		othersInside = double( taken ) / double( own );
+	}
 }
 
 } // namespace BuildingOutlines

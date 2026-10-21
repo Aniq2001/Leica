@@ -134,6 +134,34 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   tile, France rural, Sample-Layout against the boss's 16 references - 12/16 found before the fix, kch_cbd_1/2,
   BUILDING_ROOF_3D) and the subsample study (subsample_live.ps1: kch files at full, 10, 15, 20, 30, 50, 100 cm spacing;
   roofs, walls, windows, doors, poles found at each - the user asked which spacing still finds all of them).
+- **Roof outlines: stars, podiums, classified scans (21 Oct)** - the user's eight-pointed star tower came out as an octagon
+  ("improve the roof outline"; the user then asked not to use their scan again, so everything after that was found and
+  checked on made-up scans: scratchpad make_star.py / make_stars.py - stars of 6 to 16 m, a star half on a podium,
+  turned rectangles, an L; classified, unclassified, 0.3 and 0.7 m spacing). Four places drew a star as an octagon or a
+  box; each now checks that the outline keeps the building's **walls** (`LostWalls`: the long straight runs, 3 m or
+  more, of the edge in straight runs - each needs a side within 0.75-1 m and 15 deg along its middle):
+  - squaring (`shapeChanged`): rejected only when the squared outline is off by more than the size allows AND a third of
+    the walls it could have drawn (square or at 45 deg) are lost. The first version (area of difference alone) cost
+    Sample-Layout's 1,186 m2 block its squared corners (0.877 -> 0.855, corners 5 -> 2); a version on lost corners did
+    too (a drone scan's ragged edge has 24 sharp corners); on walls it is back at 0.877, 5/20.
+  - own shapes (`fitOwnShape`, step 6a): the fewest straight sides within 2 m picked the octagon (2 m was set for the
+    ring of cone roofs; scalloped edges have no long walls and are still cut through). Now the fewest sides that lose at
+    most 20 % of the walls; none: the edge in straight runs. Test stars: 8-12 -> 16 corners.
+  - envelopes (6b): only round buildings that were squared (the envelope is a convex hull, it never goes into a notch);
+    rejected when it takes in over 3 % of another building's roof or leaves out over 25 % of its own (`RingOverLabels`;
+    Sample-Layout's awnings: up to 18 % - the first limit, 8 %, threw out good envelopes).
+  - overlaps (6d): the outline that covers a neighbour now goes to its own straight-sided shape, not the traced edge
+    (the test podium: 395 corners -> 12). Sparse rectangles (6c, `RectangulateSmall`): not when the rectangle loses
+    a third of the walls (the sparse test star became a box 34 % too big).
+  - classified scans from above (class 6) never had a ground model, so step 6f (sides onto the roof's edge points)
+    never ran and every side stayed where the metre grid put it (up to a metre off). Now a ground model from class 2,
+    for 6f only (`roofEdgeGround`; the other steps still see haveDtm false).
+  Results, old (20 Oct) -> new: IGN 09 0.87 -> 0.89, IGN 10 0.91 -> 0.92, Zurich 0.90 -> 0.91 (median 0.85 -> 0.89),
+  single house 0.88 -> 0.87, Autzen OK 34 -> 36 (median 0.85 -> 0.87; the few "worse" sheds are drawn on their
+  outermost roof points now - outline_check's truth is padded by its gap closing), Toronto straight walls where 6d had
+  left traced edges, Sample-Layout 0.877 / 5 of 20 corners (unchanged). Routes: 233 of 234 (as on 20 Oct: "convert to
+  las" goes to save as LAS). Scripts: run_set.ps1 (Sample-Layout + the made-up scenes), regress.ps1 (public scans, old
+  and new build side by side), shape_dump.py, zoom_pair.py.
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground
