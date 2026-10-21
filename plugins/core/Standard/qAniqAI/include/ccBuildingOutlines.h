@@ -71,6 +71,9 @@ namespace BuildingOutlines
 		//! building; with ground seen inside, only the walls and the unseen corners were). Off: courtyards with
 		//! ground points stay open.
 		bool fillYards = false;
+		//! Buildings joined only by a link under 3 m wide (a covered walkway between two blocks) are split into one building
+		//! a block, wherever the 1.5 m within each one's edge taken away leaves two cores of 25 m2 or more
+		bool splitNecks = false;
 		//! The ground height under each cell (the same grid as the occupancy, NaN = unknown), or null.
 		//! With it, a small part lower than 2.5 m above the ground (a car, a bin, a bush) is not joined
 		//! to a much taller building it touches - it stays apart and is dropped as small - when splitting
@@ -114,6 +117,7 @@ namespace BuildingOutlines
 		size_t tooSmall       = 0; //!< parts dropped for being under minArea
 		size_t courtyards     = 0;
 		size_t wallEnclosed   = 0; //!< areas closed in by walls and filled as buildings
+		size_t necksSplit     = 0; //!< buildings split off where a narrow link joined them to another (Params::splitNecks)
 	};
 
 	//! Traces the footprints. 'topZ' (highest point per cell, NaN when empty) is only

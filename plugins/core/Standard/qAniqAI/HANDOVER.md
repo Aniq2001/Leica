@@ -199,7 +199,18 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   0.88 -> 0.90, IGN 09 OK 5 -> 6, IGN 10 median 0.89 -> 0.90, Zurich unchanged; the user's files: same buildings,
   kch_cbd_1/2 9 and kch_cbd.1 17 outlines a little changed (judged by eye: equal or closer to the roofs), Madison
   unchanged. Still seen on kch_cbd.1: a raised road or walkway east of the star tower outlined as buildings 13/14/16/17,
-  odd outlines along the scan's cut west edge (24-37); kch_cbd_1 Building 17 takes in a low area on its west side.
+  odd outlines along the scan's cut west edge (24-37).
+- **Linked blocks split (21 Oct)** - kch_cbd_1 Building 17 was two 80 m blocks joined by a covered walkway 2 m wide,
+  drawn as one 40-corner outline wrapped round both. `Extract` step 2b (`Params::splitNecks`, on in opBuildingOutlines
+  for scans from above, "split_necks": false / "keep linked blocks together" to keep them): each building's cells taken
+  in by 1.5 m; two or more cores of 100 m2 or more, and the cores grown back by 1.5 m 90 % of the building or more ->
+  every cell to its nearest core, one building each (the link's halves are stubs squaring drops; report line "Split:").
+  First version (cores of 25 m2, no 90 %, street scans too) cut Sample-Layout's ragged block in two and let a walled
+  yard of trees, split from its neighbour, through as a building: 0.877 -> 0.555; with the limits it is 0.877.
+  Results: kch_cbd_1/2 Building 17 -> two blocks (1,595 + 1,286 m2), the tower block's podium 4 -> 4 + 21; France rural:
+  two pitched roofs joined at a corner -> one each; IGN 10's 4,400 m2 complex -> its two wings (0.931 -> 0.919 against
+  the file's class 6, which counts the link: overall 0.92 -> 0.91); the rest of the public scans, Madison, kch_cbd.1,
+  the made-up scenes unchanged.
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

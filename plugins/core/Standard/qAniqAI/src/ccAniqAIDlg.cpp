@@ -1987,7 +1987,8 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	// the options the outline report names, each in words that work without a key (the report says to ask with them):
 	// "keep the walls and fences" (set aside as not buildings), "straight walls" (no steps put into the walls), "the
 	// grid's outline" (not fitted to the roof's edge), "keep the corners cut", "without roof lines", "without the 3d
-	// frame", "both lines", "check for trees" (the tree test on a scan from the street), "at the top of the roof"
+	// frame", "both lines", "check for trees" (the tree test on a scan from the street), "at the top of the roof", "keep
+	// linked blocks together" (two blocks joined by a walkway as one building)
 	if ( buildingsOnly && wants( "\\b(keep|include|show|list|with) (the )?(walls? and fences?|fences? and walls?|fences?|garden walls?|boundary walls?)\\b" ) )
 		action["drop_thin"] = false;
 	if ( buildingsOnly && wants( "\\bstraight (walls?|sides?|outlines?|lines?)\\b|\\b(no|without)( the)? (wall )?steps\\b" ) )
@@ -2004,6 +2005,8 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 		action["both_lines"] = true;
 	if ( buildingsOnly && wants( "\\b(check|test|look) for trees\\b|\\bwith the tree test\\b" ) )
 		action["tree_test"] = true;
+	if ( buildingsOnly && wants( "\\bkeep (the )?(linked|joined|connected) (blocks?|buildings?)( together| as one)?\\b|\\b(don'?t|do not) split (the )?(linked|joined) (blocks?|buildings?)\\b" ) )
+		action["split_necks"] = false;
 	if ( buildingsOnly && !atGround && wants( "\\b(at|on) the top of the roofs?\\b|\\bat the roof'?s? tops?\\b|\\bat the ridges?\\b" ) )
 		action["z"] = "top";
 	// "buildings 1.5 m or more high", "at least 4 m tall": how high a roof stands above the ground
@@ -18876,6 +18879,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// a street scan: the block closed in by walls is the building's, yards included ("fill_yards": false keeps the
 	// yards with ground points open; from above the fill is off anyway)
 	params.fillYards      = action.value( "fill_yards" ).toBool( fromStreet );
+	// two blocks joined by a covered walkway are two buildings ("split_necks": false keeps them as one) - in a scan from
+	// above: from the street a building is its walls, filled in, and a narrow neck a gap in them (Sample-Layout: a walled
+	// yard of trees, split from its neighbour, came back as a building - 0.877 -> 0.60)
+	params.splitNecks     = !footprints && !fromStreet && action.value( "split_necks" ).toBool( true );
 	// the ground under each cell: with a min_height under 2.5 m (which lets cars in), a car or a bush against a
 	// wall stays out of the building. (A porch or carport under 2.5 m and under min_area is left out with them.)
 	std::vector<float> groundGrid;
@@ -21678,6 +21685,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		              .arg( english.toString( totalArea, 'f', 0 ) ).arg( QChar( 0x00B2 ) )
 		              .arg( stats.courtyards ? QStringLiteral( ", %1 courtyard%2" ).arg( stats.courtyards ).arg( stats.courtyards == 1 ? "" : "s" )
 		                                     : QString() );
+		if ( stats.necksSplit )
+		{
+			report << QStringLiteral( "  Split:           %1 building%2 joined to another only by a link under 3 m wide (a covered walkway) "
+			                          "drawn on %3 own (\"building outlines, keep linked blocks together\" keeps them as one)" )
+			              .arg( stats.necksSplit ).arg( stats.necksSplit == 1 ? "" : "s" ).arg( stats.necksSplit == 1 ? "its" : "their" );
+		}
 		{
 			size_t squaredCount = 0;
 			double worst = 0.0;

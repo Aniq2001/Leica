@@ -3871,6 +3871,166 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 		stats.segments = static_cast<size_t>( count );
 	}
 
+	// ---- 2b. buildings joined by a narrow link (a covered walkway 2 m wide between two blocks) are two buildings ----
+	// each building's cells taken in by 1.5 m: a link under 3 m wide goes. Where that leaves two cores or more of 100 m2
+	// or more, and the cores grown back by 1.5 m are 90 % of the building or more (blocks and a thin link, not a ragged
+	// roof full of gaps), every cell goes to the core nearest it along the building, and each core is a building of its own
+	// (the two halves of the link are stubs, which squaring drops as bumps). kch_cbd_1: two blocks 80 m long, joined by a
+	// walkway, came out as one outline wrapped round both. (Cores of 25 m2 and no 90 % cut Sample-Layout's ragged
+	// 1,186 m2 block in two, and parts of what had been left out as trees came back as buildings: 0.877 -> 0.555)
+	if ( params.splitNecks && count > 0 )
+	{
+		const double unitM = ( params.unit > 0.0 ) ? params.unit : 1.0;
+		const int    reach = std::max( 1, static_cast<int>( std::lround( 1.5 * unitM / cs ) ) );
+		const size_t coreMin = static_cast<size_t>( std::ceil( 100.0 * unitM * unitM / cellArea ) );
+		// how far each cell is inside its building (in cells, square steps): 1 on the edge
+		std::vector<int>    depth( labels.size(), 0 );
+		std::vector<size_t> frontier;
+		for ( int y = 0; y < rows; ++y )
+		{
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				if ( labels[i] == 0 ) continue;
+				bool edge = x == 0 || y == 0 || x + 1 == cols || y + 1 == rows;
+				for ( int dy = -1; dy <= 1 && !edge; ++dy )
+					for ( int dx = -1; dx <= 1 && !edge; ++dx )
+						edge = labels[static_cast<size_t>( y + dy ) * cols + x + dx] != labels[i];
+				if ( edge )
+				{
+					depth[i] = 1;
+					frontier.push_back( i );
+				}
+			}
+		}
+		for ( int d = 1; d < reach && !frontier.empty(); ++d )
+		{
+			std::vector<size_t> next;
+			for ( size_t i : frontier )
+			{
+				const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+				for ( int dy = -1; dy <= 1; ++dy )
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int nx = x + dx, ny = y + dy;
+						if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+						const size_t j = static_cast<size_t>( ny ) * cols + nx;
+						if ( labels[j] != labels[i] || depth[j] != 0 ) continue;
+						depth[j] = d + 1;
+						next.push_back( j );
+					}
+			}
+			frontier.swap( next );
+		}
+		std::vector<unsigned char> core( labels.size(), 0 );
+		for ( size_t i = 0; i < labels.size(); ++i ) core[i] = ( labels[i] != 0 && depth[i] == 0 ) ? 1 : 0; // deeper than 'reach'
+		std::vector<int> cores;
+		const int coreCount = labelParts( core, cols, rows, [&]( size_t a, size_t b ) { return labels[a] == labels[b]; }, cores );
+		std::vector<size_t> coreSize( static_cast<size_t>( coreCount ) + 1, 0 );
+		std::vector<int>    coreOf( static_cast<size_t>( coreCount ) + 1, 0 ); // the building each core is in
+		for ( size_t i = 0; i < cores.size(); ++i )
+			if ( cores[i] )
+			{
+				++coreSize[static_cast<size_t>( cores[i] )];
+				coreOf[static_cast<size_t>( cores[i] )] = labels[i];
+			}
+		std::vector<int> bigCores( static_cast<size_t>( count ) + 1, 0 );
+		for ( int c = 1; c <= coreCount; ++c )
+			if ( coreSize[static_cast<size_t>( c )] >= coreMin ) ++bigCores[static_cast<size_t>( coreOf[static_cast<size_t>( c )] )];
+		// ... and their big cores grown back by 'reach' within it make 90 % of it or more
+		{
+			std::vector<size_t> labelCells( static_cast<size_t>( count ) + 1, 0 ), regrown( static_cast<size_t>( count ) + 1, 0 );
+			std::vector<unsigned char> grown( labels.size(), 0 );
+			frontier.clear();
+			for ( size_t i = 0; i < labels.size(); ++i )
+			{
+				if ( labels[i] == 0 ) continue;
+				++labelCells[static_cast<size_t>( labels[i] )];
+				if ( bigCores[static_cast<size_t>( labels[i] )] >= 2 && cores[i] && coreSize[static_cast<size_t>( cores[i] )] >= coreMin )
+				{
+					grown[i] = 1;
+					++regrown[static_cast<size_t>( labels[i] )];
+					frontier.push_back( i );
+				}
+			}
+			for ( int d = 0; d < reach && !frontier.empty(); ++d )
+			{
+				std::vector<size_t> next;
+				for ( size_t i : frontier )
+				{
+					const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int nx = x + dx, ny = y + dy;
+							if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+							const size_t j = static_cast<size_t>( ny ) * cols + nx;
+							if ( grown[j] || labels[j] != labels[i] ) continue;
+							grown[j] = 1;
+							++regrown[static_cast<size_t>( labels[j] )];
+							next.push_back( j );
+						}
+				}
+				frontier.swap( next );
+			}
+			for ( int l = 1; l <= count; ++l )
+				if ( bigCores[static_cast<size_t>( l )] >= 2 && regrown[static_cast<size_t>( l )] < 0.9 * labelCells[static_cast<size_t>( l )] ) bigCores[static_cast<size_t>( l )] = 0;
+		}
+		// each big core of a building with two or more: a building number (the first keeps the building's own)
+		std::vector<int> newLabel( static_cast<size_t>( coreCount ) + 1, 0 );
+		std::vector<unsigned char> firstTaken( static_cast<size_t>( count ) + 1, 0 );
+		int added = 0;
+		for ( int c = 1; c <= coreCount; ++c )
+		{
+			const int l = coreOf[static_cast<size_t>( c )];
+			if ( coreSize[static_cast<size_t>( c )] < coreMin || bigCores[static_cast<size_t>( l )] < 2 ) continue;
+			if ( !firstTaken[static_cast<size_t>( l )] )
+			{
+				firstTaken[static_cast<size_t>( l )] = 1;
+				newLabel[static_cast<size_t>( c )] = l;
+			}
+			else
+			{
+				newLabel[static_cast<size_t>( c )] = count + ( ++added );
+			}
+		}
+		if ( added > 0 )
+		{
+			// every cell of a split building to the nearest big core, along the building
+			std::vector<int> assigned( labels.size(), 0 );
+			frontier.clear();
+			for ( size_t i = 0; i < cores.size(); ++i )
+				if ( cores[i] && newLabel[static_cast<size_t>( cores[i] )] )
+				{
+					assigned[i] = newLabel[static_cast<size_t>( cores[i] )];
+					frontier.push_back( i );
+				}
+			while ( !frontier.empty() )
+			{
+				std::vector<size_t> next;
+				for ( size_t i : frontier )
+				{
+					const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+					const int nx[4] = { x - 1, x + 1, x, x };
+					const int ny[4] = { y, y, y - 1, y + 1 };
+					for ( int k = 0; k < 4; ++k )
+					{
+						if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+						const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+						if ( assigned[j] || labels[j] != labels[i] ) continue;
+						assigned[j] = assigned[i];
+						next.push_back( j );
+					}
+				}
+				frontier.swap( next );
+			}
+			for ( size_t i = 0; i < labels.size(); ++i )
+				if ( assigned[i] ) labels[i] = assigned[i];
+			count += added;
+			stats.necksSplit += static_cast<size_t>( added );
+		}
+	}
+
 	// ---- 3. drop small parts, renumber the rest 1..n ----
 	std::vector<size_t> cells( count + 1, 0 );
 	for ( int v : labels )
