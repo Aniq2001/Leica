@@ -455,6 +455,18 @@ static const char* SYSTEM_PROMPT =
     "more trees\"). Saved as a PNG in Documents\\Leica Cloud Mapper\\Pictures and shown in the panel. Use it for "
     "generate / create / make / draw / design an image, picture, photo, illustration, poster or render of anything that is "
     "not the scan; a picture OF the scan or the view is another job (see_inside, rasterize, save).\n"
+    "{\"operation\": \"building_from_photo\", \"photo\": \"attached\"}\n"
+    "   A 3D MODEL OF A BUILDING FROM A PHOTO (a photo the user sent, or a picture made with generate_picture): its size, "
+    "storeys, roof, windows, door and colours are read off the photo, the front wall is cut out of it, straightened and put "
+    "on the model's front as its texture, the other walls get the windows and colours seen. Makes a textured model and the "
+    "same building as a coloured point cloud (a point every spacing m, 0.05), added to the tree. photo: \"attached\" (sent "
+    "with the message), \"last\" (the last picture made), a file, or \"none\" (only the sizes given). Sizes the user gives "
+    "win over what is read: width (m, along the front), depth, storeys, storey_height, roof (\"flat\", \"gable\", \"hip\", "
+    "\"shed\"), roof_height, front_windows, side_windows (per storey), door (\"middle\", \"left\", \"right\", \"none\"), "
+    "shopfront (true). save_as \"las\" (the points; also \"laz\", \"e57\") and / or \"obj\", \"glb\" (the model). Use it "
+    "for photo / picture / image to 3D, to a model, to LAS or to a point cloud, and \"make a 3D model of this building\" "
+    "with a photo attached. A model of a SCAN is make_model. The model is as good as the photo: one wall seen gives the "
+    "front; the sizes are estimates.\n"
     "{\"operation\": \"floor_plan\", \"levels\": \"all\"}\n"
     "   Floor plan of an indoor scan (laser scanner or SLAM inside a building), floor by floor: finds the floors as "
     "split_levels does (floors: \"surfaces\" takes every level surface instead), cuts a 20 cm slice 1.2 m above each and "
@@ -960,6 +972,9 @@ make a fly-around video => {"operation": "fly_around"}
 make a 20 second video going round the scan => {"operation": "fly_around", "seconds": 20}
 generate me an image for kuching waterfront => {"operation": "generate_picture", "prompt": "generate me an image for kuching waterfront", "subject": "kuching waterfront"}
 draw a modern bungalow in 3d => {"operation": "generate_picture", "prompt": "draw a modern bungalow in 3d", "subject": "modern bungalow in 3d"}
+image to 3d model => {"operation": "building_from_photo"}
+turn the picture into a las file => {"operation": "building_from_photo", "save_as": ["las"]}
+make a 3d house 12 by 10 m with 2 storeys and a gable roof => {"operation": "building_from_photo", "photo": "none", "width": 12, "depth": 10, "storeys": 2, "roof": "gable"}
 floor plan => {"operation": "floor_plan", "levels": "all"}
 make a floor plan of this scan => {"operation": "floor_plan", "levels": "all"}
 floor plan save as dxf => {"operation": "floor_plan", "levels": "all", "save_as": "dxf"}
@@ -3163,6 +3178,61 @@ static QJsonObject localPictureAction( const QString& prompt, const QString& typ
 	else if ( rx( "\\b(?:portrait (?:format|orientation|mode)|vertical|phone wallpaper)\\b" ).hasMatch() ) aspect = "9:16";
 	else if ( rx( "\\b(?:square|instagram post|profile picture)\\b" ).hasMatch() ) aspect = "1:1";
 	if ( !aspect.isEmpty() ) action["aspect"] = aspect;
+	return action;
+}
+
+//! Recognises a building model to be made from a photo: "make a 3d model from this photo", "image to 3d model", "turn
+//! the picture into a las file", "make the picture 3d"; with a picture sent ('attached'), also "make a 3d model", "convert
+//! to las", "3d model of this building". And one from sizes alone: "make a 3d house 12 by 10 m with 2 storeys and a gable
+//! roof". Not a model of the scan ("make a 3d model of this scan": make_model) nor the scan's buildings in 3D
+static QJsonObject localPhotoModelAction( const QString& prompt, bool attached )
+{
+	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
+	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	static const QString pic   = QStringLiteral( "(?:photo(?:graph)?|picture|image|pic|gambar|foto|imej)s?" );
+	static const QString model = QStringLiteral( "(?:3d|3-d|three[- ]d|model|las|laz|point ?cloud|mesh|obj|glb)" );
+	bool fromPhoto = rx( "\\b" + pic + "\\b.*\\b(?:to|into|as|jadi)\\b.*\\b" + model + "\\b" ).hasMatch()
+	                 || rx( "\\b" + model + "\\b.*\\b(?:from|of|using|out of|based on|dari)\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|an?\\s+|last\\s+)?" + pic + "\\b" ).hasMatch()
+	                 || rx( "\\bmake\\s+(?:the|this|that|it|my)\\s+(?:" + pic + "\\s+)?(?:into\\s+)?(?:an?\\s+)?3d\\b" ).hasMatch();
+	if ( !fromPhoto && attached )
+		fromPhoto = rx( "\\b(?:make|create|build|generate|turn|convert|change|buat|jadikan)\\b.*\\b" + model + "\\b" ).hasMatch()
+		            || rx( "^\\s*(?:to\\s+)?(?:an?\\s+)?" + model + "\\b" ).hasMatch();
+	// a building from its sizes: "a 3d house 12 by 10 m", "a building with 3 storeys and a hip roof"
+	const QRegularExpressionMatch size = rx( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:m|metres?|meters?)?\\s*(?:x|by)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:m|metres?|meters?)?\\b" );
+	const QRegularExpressionMatch floors = rx( "\\b(\\d{1,2})[- ]?(?:storeys?|stories|story|floors?|levels?|tingkat)\\b" );
+	const bool fromSizes = !fromPhoto && ( size.hasMatch() || floors.hasMatch() )
+	                       && rx( "\\b(?:make|create|build|generate|model|design|buat)\\b.*\\ban?\\s+(?:(?:3d|3-d|simple|small|big|new)\\s+)*"
+	                              "(?:building|house|bungalow|shop ?house|terrace house|block|tower|office|warehouse|rumah)\\b" ).hasMatch();
+	if ( !fromPhoto && !fromSizes ) return QJsonObject();
+	// the jobs on a scan
+	if ( rx( "\\b(?:outlines?|footprints?|polygons?|floor ?plans?|dtm|dsm|classify|contours?|sections?|this scan|the scan|scans|extrude)\\b" ).hasMatch() )
+		return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "building_from_photo";
+	if ( attached ) action["photo"] = "attached";
+	else if ( fromSizes ) action["photo"] = "none";
+	if ( size.hasMatch() )
+	{
+		action["width"] = size.captured( 1 ).toDouble();
+		action["depth"] = size.captured( 2 ).toDouble();
+	}
+	if ( floors.hasMatch() ) action["storeys"] = floors.captured( 1 ).toInt();
+	QRegularExpressionMatch m = rx( "\\b(flat|gable|gabled|hip|hipped|shed|pitched|pyramid)\\s+roof" );
+	if ( m.hasMatch() )
+	{
+		const QString r = m.captured( 1 ).toLower();
+		action["roof"] = r.startsWith( "gable" ) || r == "pitched" ? QStringLiteral( "gable" ) : r.startsWith( "hip" ) || r == "pyramid" ? QStringLiteral( "hip" ) : r;
+	}
+	if ( rx( "\\bshop ?(?:front|house|lot)\\b|\\bkedai\\b" ).hasMatch() ) action["shopfront"] = true;
+	// what to save: the points (las, laz, e57, xyz) and / or the model (obj, glb, ply, stl, fbx)
+	QJsonArray save;
+	QRegularExpressionMatchIterator it = QRegularExpression( "\\b(las|laz|e57|xyz|obj|glb|gltf|ply|stl|fbx)\\b", QRegularExpression::CaseInsensitiveOption ).globalMatch( prompt );
+	while ( it.hasNext() )
+	{
+		const QString f = it.next().captured( 1 ).toLower();
+		if ( !save.contains( f ) ) save.append( f == "gltf" ? QStringLiteral( "glb" ) : f );
+	}
+	if ( !save.isEmpty() ) action["save_as"] = save;
 	return action;
 }
 
@@ -7255,6 +7325,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	QJsonObject local;
 	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
 	local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
+	if ( local.isEmpty() ) local = localPhotoModelAction( request, false ); // "image to 3d model" (before the scan's model)
 	if ( local.isEmpty() ) local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
 	if ( local.isEmpty() ) local = localFlyAroundAction( request );
 	if ( local.isEmpty() ) local = localSectionsAction( request ); // before the slice ("section at 20 m") and the batch ("every 20 m")
@@ -7435,6 +7506,19 @@ void ccAniqAIDlg::onAsk()
 		m_sending = readable;
 		m_lastAttached.clear(); // ("make this photo look like night": the picture made starts from these)
 		for ( const Attachment& a : readable ) m_lastAttached << a.jpeg;
+		m_madeIsNewer = false;
+		// "make a 3d model of this building", "convert it to las": the building in the photo, as a model (Gemini reads it there)
+		{
+			const QJsonObject photoModel = localPhotoModelAction( prompt, true );
+			if ( !photoModel.isEmpty() )
+			{
+				m_lastLocalRequest.clear();
+				m_lastLocalOperation.clear();
+				proposeLocally( photoModel, QStringLiteral( "%1 [with the picture%2 %3]" ).arg( prompt, readable.size() > 1 ? QStringLiteral( "s" ) : QString(),
+				                                                                               pictureNames.join( ", " ) ) );
+				return;
+			}
+		}
 		m_autoRun = isRunRequest( prompt );
 		QStringList sentNames;
 		for ( const Attachment& a : readable ) sentNames << a.name;
@@ -8734,6 +8818,20 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		          : from.startsWith( "last" ) ? QStringLiteral( " from the last picture made" ) : QString(),
 		          what );
 	}
+	if ( op == "building_from_photo" || op == "photo_to_3d" || op == "image_to_3d" || op == "model_from_photo" || op == "make_building" )
+	{
+		const QString photo = action.value( "photo" ).toString().toLower();
+		const QJsonArray save = action.value( "save_as" ).isArray() ? action.value( "save_as" ).toArray() : QJsonArray{ action.value( "save_as" ) };
+		QStringList formats;
+		for ( const QJsonValue& v : save )
+			if ( !v.toString().isEmpty() ) formats << v.toString().toUpper();
+		return QStringLiteral( "About to make a 3D building%1: a textured model and the same building as coloured points%2." )
+		    .arg( photo == "none" ? QStringLiteral( " from the sizes given" )
+		          : photo.startsWith( "attach" ) ? QStringLiteral( " from the photo you sent (Gemini reads its size, storeys, roof and windows)" )
+		          : photo.startsWith( "last" ) ? QStringLiteral( " from the last picture made (Gemini reads its size, storeys, roof and windows)" )
+		                                        : QStringLiteral( " from the photo (Gemini reads its size, storeys, roof and windows)" ),
+		          formats.isEmpty() ? QString() : QStringLiteral( ", saved as %1" ).arg( formats.join( " and " ) ) );
+	}
 	if ( op == "floor_plan" || op == "floor_plans" || op == "floorplan" )
 	{
 		QString which = QStringLiteral( "every floor found" );
@@ -9699,6 +9797,11 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "generate_picture" || op == "generate_image" || op == "make_picture" || op == "picture" )
 	{
 		return opGeneratePicture( action, error );
+	}
+	if ( op == "building_from_photo" || op == "photo_to_3d" || op == "image_to_3d" || op == "model_from_photo" || op == "make_building" )
+	{
+		try { return opBuildingFromPhoto( action, error ); }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory for the model - ask for fewer points (\"spacing 0.1\")."; return false; }
 	}
 	if ( op == "floor_plan" || op == "floor_plans" || op == "floorplan" )
 	{
@@ -36512,10 +36615,321 @@ bool ccAniqAIDlg::opGeneratePicture( const QJsonObject& action, QString& error )
 		return false;
 	}
 	m_lastPicture = QDir::toNativeSeparators( path );
+	m_madeIsNewer = true;
 	appendPicture( path );
 	m_lastReport = QStringLiteral( "Picture of %1 made by %2 (%3 x %4 pixels), saved as %5" )
 	                   .arg( name, picture.model ).arg( picture.image.width() ).arg( picture.image.height() ).arg( m_lastPicture );
 	if ( !picture.words.isEmpty() ) m_lastReport += QStringLiteral( "\nGemini: %1" ).arg( picture.words.simplified().left( 400 ) );
 	if ( m_app ) m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	return true;
+}
+
+//! What Gemini is asked about a building's photo (its answer: the BuildingSpec)
+static const char* BUILDING_QUESTION =
+    "Look at the building in this picture (the main one, if there are several) and describe it for a simple 3D model. "
+    "Answer with one JSON object only, with these keys:\n"
+    "width_m: the length of its front wall (the wall facing the camera most), in metres;\n"
+    "depth_m: front to back, in metres (from a side wall when one is seen, else a fair guess for this kind of building);\n"
+    "storeys: the number of floors above the ground;\n"
+    "storey_height_m: floor to floor (about 3 m for a house, 3.5 to 4 m for offices and shops);\n"
+    "roof: \"flat\", \"gable\" (two slopes, the ridge along the front), \"hip\" (four slopes) or \"shed\" (one slope);\n"
+    "roof_height_m: from the top of the walls to the ridge (0 for a flat roof);\n"
+    "front_windows: windows per floor along the front; side_windows: windows per floor along a side;\n"
+    "door: \"middle\", \"left\", \"right\" or \"none\" (the main door on the front); shopfront: true when the ground floor "
+    "is glazed all along the front (a shop);\n"
+    "wall_colour, roof_colour, glass_colour, frame_colour, door_colour: each \"#rrggbb\", as the photo shows them;\n"
+    "front_corners: the four corners of the front wall in the picture, from the ground up to the top of the wall (the "
+    "eaves, not the roof's ridge), each [x, y] as shares of the picture's width and height from its top-left corner, in the "
+    "order bottom-left, bottom-right, top-right, top-left - or null when the front is not seen;\n"
+    "kind: a few words for what the building is (\"two-storey house\", \"shophouse\", \"office tower\").\n"
+    "Judge the sizes from the floors (about 3 m each), doors (about 2.1 m high) and windows. JSON only, no other words.";
+
+//! A colour from "#rrggbb" or a colour name; false when it is none
+static bool colourFrom( const QJsonValue& value, unsigned char out[3] )
+{
+	const QString text = value.toString().trimmed();
+	if ( text.isEmpty() ) return false;
+	const QColor c = QColor::fromString( text );
+	if ( !c.isValid() ) return false;
+	out[0] = static_cast<unsigned char>( c.red() );
+	out[1] = static_cast<unsigned char>( c.green() );
+	out[2] = static_cast<unsigned char>( c.blue() );
+	return true;
+}
+
+bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error )
+{
+	if ( !m_app )
+	{
+		error = "The 3D view is not available.";
+		return false;
+	}
+	// ---- the photo: sent with the request, the last picture the AI made, a file, or none (the sizes given) ----
+	QString from = action.value( "photo" ).toString().trimmed();
+	if ( from.isEmpty() ) from = action.value( "start_from" ).toString().trimmed();
+	QString fromLower = from.toLower();
+	if ( fromLower.isEmpty() || fromLower == "auto" ) // (not said: the newer of the two)
+	{
+		if ( m_madeIsNewer && !m_lastPicture.isEmpty() ) fromLower = "last";
+		else if ( !m_lastAttached.isEmpty() ) fromLower = "attached";
+		else if ( !m_lastPicture.isEmpty() ) fromLower = "last";
+		else
+		{
+			error = "Send the photo of the building with the request (the Image button, or drag it onto the panel), or make one first "
+			        "(\"generate an image of a modern house\"), then ask again. Or give its sizes: \"make a 3d house 12 by 10 m with 2 storeys\".";
+			return false;
+		}
+	}
+	QByteArray photoBytes;
+	QString    photoName;
+	if ( fromLower.startsWith( "attach" ) || fromLower == "sent" )
+	{
+		if ( m_lastAttached.isEmpty() )
+		{
+			error = "Send the photo of the building with the request (the Image button, or drag it onto the panel) and ask again.";
+			return false;
+		}
+		photoBytes = m_lastAttached.first();
+		photoName  = QStringLiteral( "the photo you sent" );
+	}
+	else if ( fromLower.startsWith( "last" ) || fromLower == "previous" )
+	{
+		QFile file( m_lastPicture );
+		if ( m_lastPicture.isEmpty() || !file.open( QIODevice::ReadOnly ) )
+		{
+			error = "There is no picture made earlier - send a photo of the building, or make a picture first.";
+			return false;
+		}
+		photoBytes = file.readAll();
+		photoName  = QFileInfo( m_lastPicture ).completeBaseName();
+	}
+	else if ( fromLower != "none" && fromLower != "no" && fromLower != "sizes" )
+	{
+		QFile file( from );
+		if ( !file.open( QIODevice::ReadOnly ) )
+		{
+			error = QStringLiteral( "Cannot read the photo %1." ).arg( QDir::toNativeSeparators( from ) );
+			return false;
+		}
+		photoBytes = file.readAll();
+		photoName  = QFileInfo( from ).completeBaseName();
+	}
+	QImage photo;
+	if ( !photoBytes.isEmpty() )
+	{
+		photo = QImage::fromData( photoBytes );
+		if ( photo.isNull() )
+		{
+			error = "The photo could not be read as a picture.";
+			return false;
+		}
+		photo = photo.convertToFormat( QImage::Format_RGB888 );
+	}
+
+	QProgressDialog progress( QStringLiteral( "Making the 3D building..." ), QStringLiteral( "Cancel" ), 0, 0, this );
+	progress.setWindowTitle( QStringLiteral( "3D building" ) );
+	progress.setWindowModality( Qt::WindowModal );
+	progress.setMinimumDuration( 0 );
+	progress.show();
+	QCoreApplication::processEvents();
+
+	// ---- what Gemini reads off the photo ----
+	QJsonObject seen;
+	QString     readNote;
+	if ( !photo.isNull() )
+	{
+		if ( m_apiKey.isEmpty() )
+		{
+			readNote = QStringLiteral( "Without the Gemini key the photo could not be read: the whole picture is the front, with the usual sizes (add the key "
+			                           "in Settings for the building's own sizes, roof and windows)." );
+		}
+		else
+		{
+			progress.setLabelText( QStringLiteral( "Gemini is looking at the building (its size, storeys, roof, windows)..." ) );
+			QImage small = photo;
+			if ( std::max( small.width(), small.height() ) > 1600 ) small = small.scaled( 1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+			QByteArray jpeg;
+			QBuffer buffer( &jpeg );
+			buffer.open( QIODevice::WriteOnly );
+			small.save( &buffer, "JPEG", 90 );
+			QString askError;
+			if ( !PictureAI::AskJson( m_apiKey, m_model, QString::fromUtf8( BUILDING_QUESTION ), { jpeg }, [&progress]() { return progress.wasCanceled(); }, seen, askError ) )
+			{
+				if ( askError == "Cancelled." )
+				{
+					error = askError;
+					return false;
+				}
+				readNote = QStringLiteral( "Gemini could not read the building (%1): the whole picture is the front, with the usual sizes." ).arg( askError );
+				seen = QJsonObject();
+			}
+		}
+	}
+
+	// ---- the building: what was read, then what the user said ----
+	ModelTools::BuildingSpec spec;
+	auto number = [&]( const char* key, const char* readKey, double fallback )
+	{
+		if ( action.value( key ).isDouble() ) return action.value( key ).toDouble();
+		const QJsonValue v = seen.value( readKey );
+		return ( v.isDouble() && v.toDouble() > 0.0 ) ? v.toDouble() : fallback;
+	};
+	spec.width        = std::max( 2.0, std::min( 300.0, number( "width", "width_m", spec.width ) ) );
+	spec.depth        = std::max( 2.0, std::min( 300.0, number( "depth", "depth_m", spec.depth ) ) );
+	spec.storeys      = std::max( 1, std::min( 60, static_cast<int>( std::lround( number( "storeys", "storeys", spec.storeys ) ) ) ) );
+	spec.storeyHeight = std::max( 2.4, std::min( 8.0, number( "storey_height", "storey_height_m", spec.storeyHeight ) ) );
+	spec.frontWindows = std::max( 0, std::min( 60, static_cast<int>( std::lround( number( "front_windows", "front_windows", std::max( 1.0, std::round( spec.width / 3.5 ) ) ) ) ) ) );
+	spec.sideWindows  = std::max( 0, std::min( 60, static_cast<int>( std::lround( number( "side_windows", "side_windows", std::max( 1.0, std::round( spec.depth / 4.0 ) ) ) ) ) ) );
+	QString roof = action.value( "roof" ).toString().toLower();
+	if ( roof.isEmpty() ) roof = seen.value( "roof" ).toString().toLower();
+	spec.roof       = roof.startsWith( "gable" ) || roof == "pitched" ? 1 : roof.startsWith( "hip" ) || roof == "pyramid" ? 2 : roof.startsWith( "shed" ) || roof.startsWith( "mono" ) ? 3 : 0;
+	spec.roofHeight = std::max( 0.0, std::min( 30.0, number( "roof_height", "roof_height_m", 0.0 ) ) );
+	QString door = action.value( "door" ).toString().toLower();
+	if ( door.isEmpty() ) door = seen.value( "door" ).toString().toLower();
+	spec.door      = door == "none" || door == "no" ? 0 : door == "left" ? 2 : door == "right" ? 3 : 1;
+	spec.shopfront = action.contains( "shopfront" ) ? action.value( "shopfront" ).toBool() : seen.value( "shopfront" ).toBool();
+	for ( const auto& pair : { std::make_pair( "wall_colour", spec.wall ), std::make_pair( "roof_colour", spec.roofColour ), std::make_pair( "glass_colour", spec.glass ),
+	                           std::make_pair( "frame_colour", spec.frame ), std::make_pair( "door_colour", spec.doorColour ) } )
+	{
+		QString key = QString::fromLatin1( pair.first );
+		if ( !colourFrom( action.value( key ), pair.second ) && !colourFrom( action.value( QString( key ).replace( "colour", "color" ) ), pair.second ) )
+			colourFrom( seen.value( key ), pair.second );
+	}
+	if ( spec.roof == 0 ) // (a flat roof: grey, whatever colour the walls are)
+	{
+		bool roofGiven = !action.value( "roof_colour" ).toString().isEmpty();
+		if ( !roofGiven && seen.value( "roof_colour" ).toString().isEmpty() ) spec.roofColour[0] = spec.roofColour[1] = spec.roofColour[2] = 150;
+	}
+
+	// ---- the front wall cut out of the photo, straightened ----
+	QString frontNote;
+	if ( !photo.isNull() )
+	{
+		double corners[8] = { 0, 1, 1, 1, 1, 0, 0, 0 }; // (none read: the whole picture)
+		const QJsonArray read = seen.value( "front_corners" ).toArray();
+		bool fromCorners = false;
+		if ( read.size() == 4 )
+		{
+			fromCorners = true;
+			for ( int i = 0; i < 4 && fromCorners; ++i )
+			{
+				const QJsonArray xy = read.at( i ).toArray();
+				if ( xy.size() < 2 || !xy.at( 0 ).isDouble() || !xy.at( 1 ).isDouble() ) { fromCorners = false; break; }
+				double x = xy.at( 0 ).toDouble(), y = xy.at( 1 ).toDouble();
+				if ( x > 1.5 || y > 1.5 ) { x /= photo.width(); y /= photo.height(); } // (given in pixels)
+				corners[2 * i]     = x;
+				corners[2 * i + 1] = y;
+			}
+			if ( !fromCorners ) { const double whole[8] = { 0, 1, 1, 1, 1, 0, 0, 0 }; std::copy( whole, whole + 8, corners ); }
+		}
+		const double eaves = spec.storeys * spec.storeyHeight;
+		const int outW = std::max( 256, std::min( 2048, photo.width() ) );
+		const int outH = std::max( 64, std::min( 2048, static_cast<int>( std::lround( outW * eaves / spec.width ) ) ) );
+		std::vector<unsigned char> rgb( static_cast<size_t>( photo.width() ) * photo.height() * 3 );
+		for ( int y = 0; y < photo.height(); ++y )
+			memcpy( &rgb[static_cast<size_t>( y ) * photo.width() * 3], photo.constScanLine( y ), static_cast<size_t>( photo.width() ) * 3 );
+		if ( !ModelTools::StraightenPhoto( rgb.data(), photo.width(), photo.height(), corners, outW, outH, spec.photo ) && fromCorners )
+		{
+			const double whole[8] = { 0, 1, 1, 1, 1, 0, 0, 0 };
+			fromCorners = false;
+			ModelTools::StraightenPhoto( rgb.data(), photo.width(), photo.height(), whole, outW, outH, spec.photo );
+		}
+		if ( !spec.photo.empty() )
+		{
+			spec.photoWidth  = outW;
+			spec.photoHeight = outH;
+			frontNote = fromCorners ? QStringLiteral( "the front from the photo, straightened" ) : QStringLiteral( "the whole photo on the front" );
+		}
+	}
+
+	// ---- the model and its points ----
+	progress.setLabelText( QStringLiteral( "Building the model..." ) );
+	QCoreApplication::processEvents();
+	ModelTools::Mesh    model;
+	ModelTools::Texture texture;
+	if ( !ModelTools::BuildingFromSpec( spec, 1.0, model, texture ) )
+	{
+		error = "The building could not be made (too large for one texture?) - give smaller sizes.";
+		return false;
+	}
+	ccMesh* mesh = meshFromModel( model, &texture, nullptr, error );
+	if ( !mesh ) return false;
+	const QString kind  = seen.value( "kind" ).toString().trimmed();
+	const QString title = QStringLiteral( "3D building%1 (%2 x %3 m, %4 storey%5)" )
+	                          .arg( photoName.isEmpty() ? QString() : QStringLiteral( " from %1" ).arg( photoName.left( 50 ) ) )
+	                          .arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( spec.storeys ).arg( spec.storeys > 1 ? "s" : "" );
+	mesh->setName( QStringLiteral( "Model - %1" ).arg( kind.isEmpty() ? QStringLiteral( "building" ) : kind ) );
+
+	const double spacing = std::max( 0.01, std::min( 1.0, action.value( "spacing" ).toDouble( 0.05 ) ) );
+	progress.setLabelText( QStringLiteral( "Points on the model, one every %1 cm..." ).arg( spacing * 100.0, 0, 'f', 0 ) );
+	QCoreApplication::processEvents();
+	std::vector<float>         xyz;
+	std::vector<unsigned char> colours;
+	ModelTools::SampleTexturedMesh( model, texture, spacing, xyz, colours );
+	ccPointCloud* points = new ccPointCloud( QStringLiteral( "Points - %1" ).arg( kind.isEmpty() ? QStringLiteral( "building" ) : kind ) );
+	const unsigned count = static_cast<unsigned>( xyz.size() / 3 );
+	if ( !points->reserve( count ) || !points->reserveTheRGBTable() )
+	{
+		delete points;
+		delete mesh;
+		error = "Not enough memory for the points - ask for fewer (\"spacing 0.1\").";
+		return false;
+	}
+	for ( unsigned i = 0; i < count; ++i )
+	{
+		points->addPoint( CCVector3( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] ) );
+		points->addColor( ccColor::Rgb( colours[3 * i], colours[3 * i + 1], colours[3 * i + 2] ) );
+	}
+	points->showColors( true );
+	progress.close();
+
+	const QStringList formats = saveFormatsIn( action );
+	static const QStringList pointFormats = { "las", "laz", "e57", "xyz", "txt", "pts", "asc", "bin" };
+	bool showPoints = action.value( "show" ).toString().toLower().startsWith( "point" );
+	for ( const QString& f : formats ) showPoints = showPoints || pointFormats.contains( f );
+	mesh->setEnabled( !showPoints );
+	points->setEnabled( showPoints );
+	ccHObject* group = new ccHObject( title );
+	group->addChild( mesh );
+	group->addChild( points );
+	m_app->addToDB( group );
+	m_app->setSelectedInDB( group, false );
+	m_app->setSelectedInDB( showPoints ? static_cast<ccHObject*>( points ) : static_cast<ccHObject*>( mesh ), true );
+	m_app->zoomOnSelectedEntities();
+
+	// ---- saved as asked ----
+	QStringList saved;
+	// (no dot in the name: CloudCompare's OBJ writer cuts its material file's name at the first one)
+	const QString safeName = QStringLiteral( "3D building %1 x %2 m %3 storey%4" )
+	                             .arg( std::lround( spec.width ) ).arg( std::lround( spec.depth ) ).arg( spec.storeys ).arg( spec.storeys > 1 ? "s" : "" );
+	for ( const QString& f : formats )
+	{
+		ccHObject* what = pointFormats.contains( f ) ? static_cast<ccHObject*>( points ) : static_cast<ccHObject*>( mesh );
+		QString savedPath, saveError;
+		if ( saveOneEntity( this, what, f, safeName.simplified(), savedPath, saveError ) ) saved << QStringLiteral( "Saved: %1" ).arg( savedPath );
+		else if ( saveError != "Save cancelled." ) saved << QStringLiteral( "Not saved as %1: %2" ).arg( f.toUpper(), saveError );
+	}
+
+	// ---- the report ----
+	static const char* roofNames[] = { "a flat roof", "a gable roof", "a hip roof", "a shed roof" };
+	const double eaves = spec.storeys * spec.storeyHeight;
+	QString report = QStringLiteral( "%1: %2 x %3 m, %4 storey%5 (%6 m to the top of the walls), %7%8; %9 window%10 a storey on the front and %11 on each side%12%13." )
+	                     .arg( title.section( " (", 0, 0 ) ).arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( spec.storeys )
+	                     .arg( spec.storeys > 1 ? "s" : "" ).arg( eaves, 0, 'f', 1 ).arg( QString::fromLatin1( roofNames[spec.roof] ) )
+	                     .arg( spec.roof != 0 && spec.roofHeight > 0.0 ? QStringLiteral( " %1 m high" ).arg( spec.roofHeight, 0, 'f', 1 ) : QString() )
+	                     .arg( spec.frontWindows ).arg( spec.frontWindows == 1 ? "" : "s" ).arg( spec.sideWindows )
+	                     .arg( spec.door == 0 ? QString() : spec.door == 2 ? QStringLiteral( ", the door at the left" ) : spec.door == 3 ? QStringLiteral( ", the door at the right" ) : QStringLiteral( ", the door in the middle" ) )
+	                     .arg( spec.shopfront ? QStringLiteral( ", a shop front" ) : QString() );
+	if ( !seen.isEmpty() ) report += QStringLiteral( "\nRead off the photo by Gemini (the sizes are estimates: say \"make it 15 m wide\" or \"3 storeys\" to change them)." );
+	report += QStringLiteral( "\nModel: %1 triangles with a %2 x %3 texture (%4); points: %5, one every %6 cm, coloured from the model - %7 shown." )
+	              .arg( model.triangleCount() ).arg( texture.width ).arg( texture.height )
+	              .arg( frontNote.isEmpty() ? QStringLiteral( "walls, windows and roof drawn from the sizes" ) : frontNote )
+	              .arg( QLocale().toString( static_cast<qlonglong>( count ) ) ).arg( spacing * 100.0, 0, 'f', 0 )
+	              .arg( showPoints ? QStringLiteral( "the points" ) : QStringLiteral( "the model" ) );
+	if ( !readNote.isEmpty() ) report += "\n" + readNote;
+	if ( !saved.isEmpty() ) report += "\n" + saved.join( "\n" );
+	else report += QStringLiteral( "\nTo keep it: \"save the points as las\" (select the points) or \"save the model as obj\" / \"glb\"." );
+	m_lastReport = report;
+	m_app->dispToConsole( "[Gemini AI] " + QString( report ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }

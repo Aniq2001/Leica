@@ -242,6 +242,10 @@ protected:
 	bool opGeneratePicture( const QJsonObject& action, QString& error );
 	//! A picture made by the AI, large, in the conversation (a click on it opens it)
 	void appendPicture( const QString& path );
+	//! "make a 3D model from this photo", "image to las": a building read off a photo (Gemini: its size, storeys, roof,
+	//! windows, colours; the front wall cut out of the photo, straightened, as the front's texture) - a textured model and
+	//! the same building as coloured points
+	bool opBuildingFromPhoto( const QJsonObject& action, QString& error );
 	bool opFootprintLines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	bool opFootprintColour( const QJsonObject& action, QString& error );
 	bool opFootprintPolygons( const QJsonObject& action, QString& error );
@@ -303,6 +307,7 @@ protected:
 	int               m_imageCount  = 0;       //!< (names of the pictures shown in the conversation)
 	QList<QByteArray> m_lastAttached;          //!< the pictures of the last message that had some (JPEG): "make this photo look like night" starts from them
 	QString           m_lastPicture;           //!< the last picture the AI made (a file): "make it night instead" starts from it
+	bool              m_madeIsNewer = false;   //!< the last picture made is newer than the pictures last sent ("image to 3d" takes the newer)
 
 	QString m_apiKey;
 	QString m_model;

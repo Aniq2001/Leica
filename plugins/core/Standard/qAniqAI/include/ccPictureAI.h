@@ -7,6 +7,7 @@
 
 #include <QByteArray>
 #include <QImage>
+#include <QJsonObject>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -45,4 +46,10 @@ namespace PictureAI
 	//! worked is remembered. false with 'error' in plain words
 	bool MakePicture( const QString& apiKey, const QString& description, const QList<QByteArray>& references, const QString& aspect,
 	                  const Cancelled& cancelled, const Progress& progress, Picture& out, QString& error );
+
+	//! A question about pictures (JPEG or PNG) that Gemini's 'model' answers with a JSON object, in 'out' ("what size is
+	//! this building": a building from a photo). Google's current Flash model when 'model' is not found. false with
+	//! 'error' in plain words
+	bool AskJson( const QString& apiKey, const QString& model, const QString& question, const QList<QByteArray>& pictures,
+	              const Cancelled& cancelled, QJsonObject& out, QString& error );
 }

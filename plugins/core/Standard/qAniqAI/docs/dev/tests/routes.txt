@@ -417,3 +417,14 @@ draw a line from the corner	GEMINI
 make an image of the dtm	dsm_to_dtm
 show me a picture of the floor plan	floor_plan
 cut off the roof and the ground and save a picture	see_inside
+# --- a 3D building from a photo or a picture made (building_from_photo); the scan's own model is make_model
+image to 3d model	building_from_photo
+make a 3d model from this photo	building_from_photo
+turn this picture into a 3d model	building_from_photo
+turn the picture into a las file	building_from_photo
+convert the image to a point cloud	building_from_photo
+make the picture 3d	building_from_photo
+make a 3d house 12 by 10 m with 2 storeys and a gable roof	building_from_photo
+create a building with 3 storeys and a hip roof	building_from_photo
+make the buildings 3d	footprint_3d
+make a 3d model of this building	make_model

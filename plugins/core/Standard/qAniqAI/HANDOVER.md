@@ -265,6 +265,25 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   Tested offline only (the harness: LCM_HARNESS_REPLY_FILE is a stand-in answer, LCM_HARNESS_REQUEST_FILE what would be
   sent; nothing went to Google): routes 386 of 386 (14 new); the picture saved, shown, card and file link; "last" sends
   the last picture as a JPEG with the words. The live call with the user's key is not tested yet (the user tries it).
+- **A 3D building from a photo, and its LAS (22 Oct)** - the user: "generate image to 3d model or to las file model for
+  the building". New job `building_from_photo` (`opBuildingFromPhoto`; geometry in ccBuildingModel.cpp, declared in
+  ccModelTools.h): Gemini (the user's chat model, `PictureAI::AskJson`, JSON answer) reads the building off the photo -
+  width, depth, storeys, storey height, roof (flat / gable / hip / shed) and its height, windows per storey on the front
+  and sides, door, shop front, colours, and the front wall's four corners in the picture. `StraightenPhoto` (a
+  homography) cuts the front out and straightens it; `BuildingFromSpec` makes the walls (gable ends, a shed's high front,
+  a flat roof's parapet), the roof, one texture with each face drawn on it (the front the photo; the other walls their
+  colour with windows storey by storey, plinth, cornice; roof tiles in courses); `SampleTexturedMesh` puts a point every
+  5 cm (spacing) on it, coloured from the texture (R2 sequence: even, nothing twice on shared edges). In the tree: a group
+  with the textured model and the points (the points shown when LAS is asked). save_as las / laz / e57 / xyz (points),
+  obj / glb / ply (model). photo: "attached", "last" (the last picture the AI made: "generate an image of a house" then
+  "image to 3d model"), a file, "none" (sizes only: "make a 3d house 12 by 10 m with 2 storeys and a gable roof"); the
+  user's sizes win over Gemini's. With a picture sent, "make a 3d model of this building" / "convert to las" go here
+  without asking Gemini where; without one, "make a 3d model of this building" stays make_model (the scan).
+  OBJ names have no dot ("3D building 12 x 10 m 2 storeys"): CloudCompare's OBJ writer cut the .mtl name at "12.0".
+  Tested in the harness: sizes only (gable, flat + shop front, hip, shed, rendered with scratchpad render_big.py), and
+  a round trip - a render of the gable house used as the photo, a stand-in Gemini answer with its corners: the model's
+  front is the photo's front, straightened; 192,093 points at 5 cm. Routes 396 of 396 (10 new). Not tested with a real
+  photo and the real Gemini yet; it is a simple box-and-roof model (one front from the photo, the rest drawn).
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

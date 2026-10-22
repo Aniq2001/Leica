@@ -35,6 +35,7 @@ if( PLUGIN_STANDARD_QANIQAI )
 			${CMAKE_CURRENT_LIST_DIR}/src/ccSpellCheck.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccGltfIO.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccPictureAI.cpp
+			${CMAKE_CURRENT_LIST_DIR}/src/ccBuildingModel.cpp
 	)
 
 	target_include_directories( ${PROJECT_NAME}

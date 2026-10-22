@@ -415,4 +415,76 @@ bool MakePicture( const QString& apiKey, const QString& description, const QList
 	return false;
 }
 
+bool AskJson( const QString& apiKey, const QString& model, const QString& question, const QList<QByteArray>& pictures,
+              const Cancelled& cancelled, QJsonObject& out, QString& error )
+{
+	out = QJsonObject();
+	error.clear();
+	if ( apiKey.isEmpty() )
+	{
+		error = QStringLiteral( "This needs the Gemini API key - add it in Settings (aistudio.google.com gives one)." );
+		return false;
+	}
+	QJsonArray parts;
+	parts.append( QJsonObject{ { "text", question } } );
+	for ( const QByteArray& picture : pictures )
+	{
+		QJsonObject data;
+		data["mime_type"] = picture.startsWith( "\x89PNG" ) ? QStringLiteral( "image/png" ) : QStringLiteral( "image/jpeg" );
+		data["data"]      = QString::fromLatin1( picture.toBase64() );
+		parts.append( QJsonObject{ { "inline_data", data } } );
+	}
+	QJsonObject body;
+	body["contents"]         = QJsonArray{ QJsonObject{ { "role", "user" }, { "parts", parts } } };
+	body["generationConfig"] = QJsonObject{ { "responseMimeType", "application/json" }, { "maxOutputTokens", 8192 } };
+	const QByteArray bytes = QJsonDocument( body ).toJson( QJsonDocument::Compact );
+	QStringList models{ model.trimmed().isEmpty() ? QStringLiteral( "gemini-flash-latest" ) : model.trimmed() };
+	if ( !models.contains( "gemini-flash-latest" ) ) models << QStringLiteral( "gemini-flash-latest" );
+	for ( const QString& m : models )
+	{
+		int busyTries = 0;
+		for ( ;; )
+		{
+			const QString url = QStringLiteral( "%1/models/%2:generateContent" ).arg( QString::fromUtf8( kApi ), m );
+			QByteArray reply;
+			int status = 0;
+			if ( !Call( url, apiKey, bytes, 120000, cancelled, reply, status, error ) ) return false;
+			const QString detail = errorDetail( reply );
+			if ( ( status == 429 || status == 500 || status == 502 || status == 503 || status == 504 ) && busyTries < 2 )
+			{
+				if ( !wait( busyTries == 0 ? 3000 : 8000, cancelled ) )
+				{
+					error = QStringLiteral( "Cancelled." );
+					return false;
+				}
+				++busyTries;
+				continue;
+			}
+			if ( status == 404 || ( status == 400 && detail.contains( "model", Qt::CaseInsensitive ) && detail.contains( "not", Qt::CaseInsensitive ) ) )
+				break; // (the next model)
+			if ( status != 200 )
+			{
+				error = QStringLiteral( "Gemini answered HTTP %1%2" ).arg( status ).arg( detail.isEmpty() ? QString() : QStringLiteral( ": " ) + detail );
+				return false;
+			}
+			QString text;
+			const QJsonArray candidates = QJsonDocument::fromJson( reply ).object().value( "candidates" ).toArray();
+			for ( const QJsonValue& v : candidates.at( 0 ).toObject().value( "content" ).toObject().value( "parts" ).toArray() )
+				if ( !v.toObject().value( "thought" ).toBool() ) text += v.toObject().value( "text" ).toString();
+			const int from = static_cast<int>( text.indexOf( '{' ) ), to = static_cast<int>( text.lastIndexOf( '}' ) );
+			const QJsonDocument doc = ( from >= 0 && to > from ) ? QJsonDocument::fromJson( text.mid( from, to - from + 1 ).toUtf8() ) : QJsonDocument();
+			if ( !doc.isObject() )
+			{
+				error = text.trimmed().isEmpty() ? QStringLiteral( "Gemini gave no answer." )
+				                                 : QStringLiteral( "Gemini's answer could not be read: \"%1\"" ).arg( text.simplified().left( 200 ) );
+				return false;
+			}
+			out = doc.object();
+			return true;
+		}
+	}
+	error = QStringLiteral( "The model \"%1\" is not available - choose another in Settings." ).arg( model );
+	return false;
+}
+
 }
