@@ -284,6 +284,19 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   a round trip - a render of the gable house used as the photo, a stand-in Gemini answer with its corners: the model's
   front is the photo's front, straightened; 192,093 points at 5 cm. Routes 396 of 396 (10 new). Not tested with a real
   photo and the real Gemini yet; it is a simple box-and-roof model (one front from the photo, the rest drawn).
+- **Four photos for a building: front, back, left, right (22 Oct)** - the user, after the first live test: "make sure the
+  user send image front back left and right to make sure of accuracy". `building_from_photo` now takes up to four photos:
+  Gemini gets them all in one request and says which wall each shows (`photos`: picture, side, corners) - the width is read
+  off the front / back, the depth off the sides; each wall is straightened out of its own photo (`BuildingSpec::photos[4]`,
+  `Face::side`). With fewer than four of the user's photos `askForBuildingSides` (in handleAction) asks for the others
+  instead of building: the photos are kept (`m_buildingPhotos`), pictures sent next are added (any order, one by one or
+  together) and the model is made when there are four, or on "build it anyway" (`isAnywayRequest`; save formats named
+  then are kept). A picture the AI made shows one side: the picture model draws the back, left and right from it first
+  (3 more picture calls, saved beside it, listed as "Side drawn"); "sides": "one" skips that. The report names the walls
+  from photos and the ones drawn as guesses. Harness: four renders of the test house sent as right / back+front+left -
+  asked for 3 more, then built with each wall on its photo (front photo 3, back 2, left 4, right 1). Live (before this
+  change, with the user's key): "generate me an image for kuching waterfront" made a 1408 x 768 picture with
+  gemini-3.1-flash-image in 12 s; a shophouse picture, then "image to 3d model": a 6.5 x 15 m two-storey shophouse.
 - **GIS files open in Leica, and the AI opens files by path (22 Oct)** - the user: "WHY MY leica cant load glb gdb
   extension", "i want everything can load inside my leica". `GisFilter` (ccGisIO, registered by the plugin when built
   with GDAL - the same delay-loaded GDAL in the "gdal" folder that saves GDB; `GdbWriter::Available` loads it) reads

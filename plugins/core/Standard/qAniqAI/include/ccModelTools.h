@@ -261,20 +261,25 @@ namespace ModelTools
 		bool   shopfront    = false; //!< the ground floor glazed all along the front (a shop)
 		unsigned char wall[3] = { 214, 204, 186 }, roofColour[3] = { 128, 72, 58 }, glass[3] = { 64, 86, 108 },
 		              frame[3] = { 238, 238, 232 }, doorColour[3] = { 105, 72, 48 }, base[3] = { 150, 145, 138 };
-		//! the front wall as photographed, straightened (top row first, 3 bytes a pixel), drawn on the front from the ground
-		//! to the eaves; none: the front is drawn like the other walls
-		int photoWidth = 0, photoHeight = 0;
-		std::vector<unsigned char> photo;
+		//! A wall as photographed, straightened (top row first, 3 bytes a pixel), drawn on its wall from the ground to the
+		//! eaves; none: the wall is drawn in its colour with its windows
+		struct WallPhoto
+		{
+			int width = 0, height = 0;
+			std::vector<unsigned char> rgb;
+			bool valid() const { return width > 1 && height > 1 && rgb.size() >= static_cast<size_t>( width ) * height * 3; }
+		};
+		WallPhoto photos[4]; //!< the front, the back, the left side, the right side (left and right as seen facing the front)
 	};
 
-	//! The front wall straightened out of a photo: its four corners in the picture (x, y as shares of its width and height
+	//! A wall straightened out of a photo: its four corners in the picture (x, y as shares of its width and height
 	//! from the top left, in the order bottom-left, bottom-right, top-right, top-left) mapped onto an outW x outH picture
 	//! (top row first, 3 bytes a pixel). False when the corners make no four-sided wall
 	bool StraightenPhoto( const unsigned char* rgb, int width, int height, const double corners[8], int outW, int outH,
 	                      std::vector<unsigned char>& out );
 
 	//! The building as a mesh with one texture: four walls (with the gable's triangle on each end of a gable roof), the
-	//! roof, each face drawn on its own part of the texture - the front the photo when there is one, every other wall in
+	//! roof, each face drawn on its own part of the texture - a wall its photo when it has one, every other wall in
 	//! its colour with its windows storey by storey, the door at the front. x along the front, y to the back, z up from the
 	//! ground, 'metre' units a metre
 	bool BuildingFromSpec( const BuildingSpec& spec, double metre, Mesh& mesh, Texture& texture );

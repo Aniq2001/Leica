@@ -38,7 +38,8 @@ namespace
 		double w = 0.0, h = 0.0;
 		int    kind     = 0;     //!< 0 a wall, 1 a pitched roof, 2 a flat roof, 3 plain wall colour (the parapet's inside)
 		int    windows  = 0;     //!< per storey
-		bool   front    = false; //!< the photo, the door
+		bool   front    = false; //!< the door
+		int    side     = -1;    //!< a wall: 0 the front, 1 the back, 2 the left side, 3 the right side (its photo)
 		double wallTop  = 0.0;   //!< the storeys end here (the windows below it)
 		int    rx = 0, ry = 0, rw = 0, rh = 0; //!< its rectangle on the texture (pixels; ry the top row)
 	};
@@ -101,24 +102,24 @@ namespace
 		                        : frontWidth / 2;
 	}
 
-	//! The photo stretched over [0, w] x [0, top] of the face
-	void paintPhoto( Painter& p, const BuildingSpec& spec, double top )
+	//! A wall's photo stretched over [0, w] x [0, top] of its face
+	void paintPhoto( Painter& p, const BuildingSpec::WallPhoto& photo, double top )
 	{
 		const int x0 = p.px( 0.0 ), x1 = p.px( p.face->w ), y0 = p.py( top ), y1 = p.py( 0.0 );
 		for ( int y = std::max( y0, p.face->ry ); y < std::min( y1, p.face->ry + p.face->rh ); ++y )
 		{
-			const double fy = ( y + 0.5 - y0 ) / std::max( 1, y1 - y0 ) * spec.photoHeight - 0.5;
-			const int    iy = std::max( 0, std::min( spec.photoHeight - 2, static_cast<int>( std::floor( fy ) ) ) );
+			const double fy = ( y + 0.5 - y0 ) / std::max( 1, y1 - y0 ) * photo.height - 0.5;
+			const int    iy = std::max( 0, std::min( photo.height - 2, static_cast<int>( std::floor( fy ) ) ) );
 			const double ty = std::max( 0.0, std::min( 1.0, fy - iy ) );
 			for ( int x = std::max( x0, p.face->rx ); x < std::min( x1, p.face->rx + p.face->rw ); ++x )
 			{
-				const double fx = ( x + 0.5 - x0 ) / std::max( 1, x1 - x0 ) * spec.photoWidth - 0.5;
-				const int    ix = std::max( 0, std::min( spec.photoWidth - 2, static_cast<int>( std::floor( fx ) ) ) );
+				const double fx = ( x + 0.5 - x0 ) / std::max( 1, x1 - x0 ) * photo.width - 0.5;
+				const int    ix = std::max( 0, std::min( photo.width - 2, static_cast<int>( std::floor( fx ) ) ) );
 				const double tx = std::max( 0.0, std::min( 1.0, fx - ix ) );
 				unsigned char c[3];
 				for ( int k = 0; k < 3; ++k )
 				{
-					auto at = [&]( int xx, int yy ) { return spec.photo[( static_cast<size_t>( yy ) * spec.photoWidth + xx ) * 3 + k]; };
+					auto at = [&]( int xx, int yy ) { return photo.rgb[( static_cast<size_t>( yy ) * photo.width + xx ) * 3 + k]; };
 					const double v = ( at( ix, iy ) * ( 1 - tx ) + at( ix + 1, iy ) * tx ) * ( 1 - ty ) + ( at( ix, iy + 1 ) * ( 1 - tx ) + at( ix + 1, iy + 1 ) * tx ) * ty;
 					c[k] = static_cast<unsigned char>( std::max( 0.0, std::min( 255.0, v + 0.5 ) ) );
 				}
@@ -144,10 +145,10 @@ namespace
 		p.rect( 0.0, 0.0, f.w, f.h, spec.wall );
 		if ( f.kind == 3 ) return;
 		const double top = f.wallTop;
-		const bool   photo = f.front && spec.photoWidth > 1 && spec.photoHeight > 1 && spec.photo.size() >= static_cast<size_t>( spec.photoWidth ) * spec.photoHeight * 3;
+		const bool   photo = f.side >= 0 && f.side < 4 && spec.photos[f.side].valid();
 		if ( photo )
 		{
-			paintPhoto( p, spec, top );
+			paintPhoto( p, spec.photos[f.side], top );
 		}
 		else
 		{
@@ -319,11 +320,13 @@ bool BuildingFromSpec( const BuildingSpec& spec, double metre, Mesh& mesh, Textu
 	const double backTop  = H + ( roof == 0 ? parapet : 0.0 );
 	Face front = makeFace( { 0, 0, 0 }, X, Z, { { 0, 0 }, { W, 0 }, { W, frontTop }, { 0, frontTop } }, 0 );
 	front.front = true;
+	front.side  = 0;
 	front.windows = std::max( 0, spec.frontWindows );
 	front.wallTop = H;
 	faces.push_back( front );
 	Face back = makeFace( { W, D, 0 }, nX, Z, { { 0, 0 }, { W, 0 }, { W, backTop }, { 0, backTop } }, 0 );
 	back.windows = std::max( 0, spec.frontWindows );
+	back.side    = 1;
 	back.wallTop = H;
 	faces.push_back( back );
 	for ( int side = 0; side < 2; ++side )
@@ -340,6 +343,7 @@ bool BuildingFromSpec( const BuildingSpec& spec, double metre, Mesh& mesh, Textu
 		Face f = makeFace( o, u, Z, c, 0 );
 		f.windows = std::max( 0, spec.sideWindows );
 		f.wallTop = H;
+		f.side    = side == 0 ? 2 : 3;
 		faces.push_back( f );
 	}
 	// the roof

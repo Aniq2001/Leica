@@ -246,6 +246,9 @@ protected:
 	//! windows, colours; the front wall cut out of the photo, straightened, as the front's texture) - a textured model and
 	//! the same building as coloured points
 	bool opBuildingFromPhoto( const QJsonObject& action, QString& error );
+	//! A building from fewer than four photos of the user's: asks for the other sides first (front, back, left, right - for
+	//! an accurate model) and keeps the photos; true when it asked
+	bool askForBuildingSides( const QJsonObject& action );
 	//! "open C:\data\city.gdb": files opened with Leica's own readers (point clouds, models, GIS files), added to the tree
 	bool opOpenFile( const QJsonObject& action, QString& error );
 	bool opFootprintLines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
@@ -310,6 +313,9 @@ protected:
 	QList<QByteArray> m_lastAttached;          //!< the pictures of the last message that had some (JPEG): "make this photo look like night" starts from them
 	QString           m_lastPicture;           //!< the last picture the AI made (a file): "make it night instead" starts from it
 	bool              m_madeIsNewer = false;   //!< the last picture made is newer than the pictures last sent ("image to 3d" takes the newer)
+	QList<QByteArray> m_buildingPhotos;        //!< the photos of a building gathered so far (its four sides asked for)
+	QJsonObject       m_buildingAction;        //!< ... the job to run once they are all here
+	bool              m_waitingForSides = false; //!< the AI asked for the other sides of a building
 
 	QString m_apiKey;
 	QString m_model;
