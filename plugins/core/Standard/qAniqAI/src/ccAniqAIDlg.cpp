@@ -444,15 +444,21 @@ static const char* SYSTEM_PROMPT =
     "MP4 in Documents\\Leica Cloud Mapper\\Videos and opened. Use it for a fly-around, an animation, a video going "
     "round the scan, an orbit or turntable video.\n"
     "{\"operation\": \"floor_plan\", \"levels\": \"all\"}\n"
-    "   Floor plan of an indoor scan (laser scanner or SLAM inside a building): finds each floor by its height, "
-    "cuts a 20 cm slice 1.2 m above it and draws the walls as straight lines, with doors (gaps open to the floor) "
+    "   Floor plan of an indoor scan (laser scanner or SLAM inside a building), floor by floor: finds the floors as "
+    "split_levels does (floors: \"surfaces\" takes every level surface instead), cuts a 20 cm slice 1.2 m above each and "
+    "draws the walls as straight lines, with doors (gaps open to the floor) "
     "and windows (wall under them), wall ends joined at the corners, and each room closed all round by walls, doors and "
-    "windows outlined with its area. levels: \"all\" (default), a number (1 = the lowest floor) or a list; or "
+    "windows outlined with its area; the furniture on each floor (chairs, tables, cabinets...: what stands 0.3 to 2.2 m "
+    "on the floor under its ceiling) outlined in magenta and named with its size and height (furniture: false leaves it "
+    "out); and each level's own points cut out of the scan, its floor to 2.5 m up (see_in_height), the floors above and "
+    "below cut away (level_points: false: none), one level shown at a time. levels: \"all\" (default), a number (1 = the "
+    "lowest floor, the ground floor) or a list; or "
     "floor_z (the floor's real height) when the floor is not found. cut_height (m above the floor, 1.2), "
     "cut_thickness (0.2), min_wall (shortest wall kept, 0.5 m), openings (false: walls only), rooms (false: no rooms), "
-    "save_as \"dxf\" (layers L1_WALLS, L1_DOORS, L1_WINDOWS, L1_ROOMS... per level) or \"csv\". Use it for floor plan, "
+    "save_as \"dxf\" (layers L1_WALLS, L1_DOORS, L1_WINDOWS, L1_ROOMS, L1_FURNITURE... per level) or \"csv\". Use it for floor plan, "
     "floorplan, room areas, plan "
-    "of level 2, pelan lantai, as-built plan, wall layout from an indoor scan. Not for outdoor scans of whole "
+    "of level 2, pelan lantai, as-built plan, wall layout from an indoor scan, cut the building floor by floor and outline "
+    "each floor inside, outline the furniture / chairs / tables. Not for outdoor scans of whole "
     "buildings (that is building_outlines).\n"
     "{\"operation\": \"split_tiles\", \"tile_size\": 100}\n"
     "   Splits the selected cloud into square tiles (tile_size m; left out = about 20 million points per tile) "
@@ -946,6 +952,9 @@ floor plan save as dxf => {"operation": "floor_plan", "levels": "all", "save_as"
 floor plan of level 2 => {"operation": "floor_plan", "levels": 2}
 pelan lantai => {"operation": "floor_plan", "levels": "all"}
 as built plan with doors and windows => {"operation": "floor_plan", "levels": "all"}
+cut the building floor by floor and outline each floor inside including the chairs => {"operation": "floor_plan", "levels": "all"}
+outline the ground floor inside including the furniture => {"operation": "floor_plan", "levels": 1}
+floor plan without furniture => {"operation": "floor_plan", "levels": "all", "furniture": false}
 what changed between these two scans => {"operation": "compare", "cell_size": 0.5}
 compare the two scans => {"operation": "compare", "cell_size": 0.5}
 change detection => {"operation": "compare", "cell_size": 0.5}
@@ -2972,6 +2981,8 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 	                       "\\b(outlines?|footprints?) (of|for|on) (each|every|all the) (levels?|floors?|storeys?)\\b|\\blevel 1,? level 2\\b" ).hasMatch();
 	if ( !split ) return QJsonObject();
 	if ( rx( "\\b(floor ?plans?|plan view|walls? and doors|rooms?|dtm|dsm|terrain|ground|contours?|tiles?|volume|sections?|by height)\\b" ).hasMatch() ) return QJsonObject();
+	// "cut it floor by floor and outline each floor inside, including the chairs": the floor plan (its levels cut one by one)
+	if ( rx( "\\b(furniture|chairs?|tables?|desks?|cabinets?|sofas?|kerusi|meja|perabot|inside|interior|indoors?)\\b" ).hasMatch() ) return QJsonObject();
 	// a level that is a height, not a storey: "cut and fill above base level 12.5 m", "sea level", "the water level"
 	if ( rx( "\\bcut ?(?:and|&|/|n) ?fill\\b|\\bfill\\b|\\b(base|sea|water|reduced|datum|road|flood) levels?\\b|\\blevels? (?:of|at) \\d|\\bat level\\b|"
 	         "\\blevel \\d+(?:\\.\\d+)? ?m\\b|\\bstockpiles?\\b|\\bearthworks?\\b" ).hasMatch() ) return QJsonObject();
@@ -3501,18 +3512,30 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 {
 	static const QRegularExpression plan( "\\b(floor ?-?plans?|floorplans?|pelan lantai|plan lantai|as-? ?built (?:plans?|drawings?)|wall layout|"
 	                                      "plan of (the )?(level|floor|storey|tingkat|aras)s?\\b)", QRegularExpression::CaseInsensitiveOption );
-	if ( looksLikeQuestion( prompt ) || !plan.match( prompt ).hasMatch() )
+	auto wants = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	// ... or the inside of each floor outlined, the furniture with it: "cut it floor by floor and outline each floor including
+	// the chairs", "outline inside the building including the chairs", "outline the furniture on the ground floor"
+	const bool furniture = wants( "\\b(furniture|chairs?|tables?|desks?|cabinets?|sofas?|kerusi|meja|perabot)\\b" )
+	                       && wants( "\\b(outlines?|outlining|draw|map|plan|detect|find|trace|segment(?:ed)?)\\b" );
+	const bool floorByFloor = wants( "\\b(floor by floor|level by level|each (?:floor|level|storey)|every (?:floor|level|storey)|per (?:floor|level)|one by one)\\b" )
+	                          && wants( "\\b(outlines?|outlining|inside|interior|indoors?)\\b" );
+	const bool insideOutline = wants( "\\boutlines?\\b[^.]*\\b(inside|interior)\\b|\\b(inside|interior)\\b[^.]*\\boutlines?\\b" )
+	                           && wants( "\\b(floors?|levels?|storeys?|tingkat|aras)\\b" );
+	if ( looksLikeQuestion( prompt ) || !( plan.match( prompt ).hasMatch() || furniture || floorByFloor || insideOutline ) )
 	{
 		return QJsonObject();
 	}
-	auto wants = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
 	QJsonObject action;
 	action["operation"] = "floor_plan";
 	action["levels"]    = "all";
 	static const QRegularExpression levelNumber( "\\b(?:level|floor|storey|tingkat|aras)\\s*(\\d+)\\b|\\b(\\d+)(?:st|nd|rd|th)\\s+(?:floor|level|storey)\\b",
 	                                             QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch lm = levelNumber.match( prompt );
-	if ( lm.hasMatch() ) action["levels"] = ( lm.captured( 1 ).isEmpty() ? lm.captured( 2 ) : lm.captured( 1 ) ).toInt();
+	// "floor by floor ... e.g. cut floors 1 and 2, only the ground floor left ... do the same for floors 1 and 2": every
+	// floor; "cut floors 1 and 2, only the ground floor left": the ground floor, whatever numbers came before it
+	if ( floorByFloor || wants( "\\b(do the same|same for|and the others?|all (the )?(floors|levels))\\b" ) ) action["levels"] = "all";
+	else if ( wants( "\\b(only|just)\\s+(the\\s+)?ground floor\\b|\\bground floor\\s+(left|only|remains?|remaining)\\b" ) ) action["levels"] = 1;
+	else if ( lm.hasMatch() ) action["levels"] = ( lm.captured( 1 ).isEmpty() ? lm.captured( 2 ) : lm.captured( 1 ) ).toInt();
 	else if ( wants( "\\b(ground floor|lowest floor|bottom floor|tingkat bawah)\\b" ) ) action["levels"] = 1;
 	else if ( wants( "\\b(top floor|highest floor|top level)\\b" ) )                    action["levels"] = "top";
 	static const QRegularExpression cutAt( "\\b(?:cut|slice|section)\\s*(?:at|height)?\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b", QRegularExpression::CaseInsensitiveOption );
@@ -3524,9 +3547,11 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	const QRegularExpressionMatch fz = floorAt.match( prompt );
 	if ( fz.hasMatch() ) action["floor_z"] = fz.captured( 1 ).toDouble();
 	if ( wants( "\\b(walls? only|only (the )?walls|no (doors|windows|openings))\\b" ) ) action["openings"] = false;
+	if ( wants( "\\b(walls? only|only (the )?walls|(without|no|leave out|skip)( the)? (furniture|chairs?))\\b" ) ) action["furniture"] = false;
 	QJsonArray formats;
-	if ( wants( "\\b(dxf|autocad|cad|dwg)\\b" ) )             formats.append( "dxf" );
-	if ( wants( "\\b(csv|excel|spreadsheet|table|list)\\b" ) ) formats.append( "csv" );
+	if ( wants( "\\b(dxf|autocad|cad|dwg)\\b" ) ) formats.append( "dxf" );
+	// (a "table" is furniture here: a list of the walls is asked for "as a table")
+	if ( wants( "\\b(csv|excel|spreadsheet|list)\\b|\\b(as|in|into) (a )?table\\b" ) ) formats.append( "csv" );
 	if ( !formats.isEmpty() ) action["save_as"] = formats.size() == 1 ? formats.at( 0 ) : QJsonValue( formats );
 	return action;
 }
@@ -27916,6 +27941,32 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		}
 		found = finder.finish();
 	}
+	// the floors of "split into levels" (and of "see inside level 2"): a floor with a storey standing on it, the roof over
+	// the top one - not every level surface (on the TSS indoor/outdoor scan a 1.25 m step and the roof came out as floors 2
+	// and 5 of 6, where "split into levels" cut it into 3). "floors": "surfaces" draws every level surface, as before
+	double roofTop = mx.z; // where the top floor's storey ends (local Z)
+	if ( !action.contains( "floor_z" ) && action.value( "floors" ).toString().toLower() != "surfaces" )
+	{
+		progress.step( QStringLiteral( "Finding the floors as \"split into levels\" does..." ) );
+		std::vector<unsigned> all( n );
+		std::iota( all.begin(), all.end(), 0u );
+		const LevelSplit split = findLevelFloors( cloud, all, scale, 3.3, 2.2 );
+		if ( !split.estimated && split.seen > 0 && !split.floors.empty() )
+		{
+			std::vector<SurveyTools::FloorLevel> floors;
+			for ( size_t k = 0; k < split.floors.size() && k < split.seen; ++k ) // (the floors seen, not the storeys estimated above them)
+			{
+				SurveyTools::FloorLevel f;
+				f.z = split.floors[k];
+				for ( const SurveyTools::FloorLevel& s : found )
+					if ( std::fabs( s.z - f.z ) < 0.3 * scale ) f.area = std::max( f.area, s.area );
+				floors.push_back( f );
+			}
+			found.swap( floors );
+			if ( split.seen < split.floors.size() ) roofTop = split.floors[split.seen];
+			else if ( split.roof ) roofTop = split.roofZ;
+		}
+	}
 	// an indoor scan has a ceiling (or the storey above) over its floors; an outdoor scan (a drone survey,
 	// a building scanned from the street) has sky: share of each floor with something 2 to 8 m above it
 	double bestCovered  = 0.0;
@@ -27967,8 +28018,16 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		int    number = 0;
 		double z      = 0.0; // local
 		double area   = 0.0; // m2
+		double top    = 0.0; // local: where its storey ends (the next floor up, or the roof)
 	};
 	std::vector<Wanted> wanted;
+	auto storeyTop = [&]( double z )
+	{
+		double top = roofTop;
+		for ( const SurveyTools::FloorLevel& f : found )
+			if ( f.z > z + 1.5 * scale ) top = std::min( top, f.z );
+		return std::max( top, z + 2.0 * scale );
+	};
 	if ( action.contains( "floor_z" ) )
 	{
 		Wanted w;
@@ -28045,15 +28104,27 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		}
 	}
 	std::sort( wanted.begin(), wanted.end(), []( const Wanted& a, const Wanted& b ) { return a.z < b.z; } );
+	for ( Wanted& w : wanted ) w.top = storeyTop( w.z );
+
+	// the furniture on each floor (chairs, tables, cabinets...: "including the chairs"), and each floor's own points cut out
+	// of the scan - from its floor to 2.5 m up, under its ceiling, so the rooms show from above - one floor at a time
+	const bool   findFurniture = action.value( "furniture" ).toBool( true );
+	const bool   levelPoints   = action.value( "level_points" ).toBool( true );
+	const double seeInto       = std::max( 1.0, std::min( 3.0, action.value( "see_in_height" ).toDouble( 2.5 ) ) );
 
 	// ---- 2. one pass: the cut through each floor, and the low cut under window sills ----
 	progress.step( QStringLiteral( "Cutting through %1 floor(s) at %2 m..." ).arg( wanted.size() ).arg( cut ) );
 	struct Work
 	{
 		double c0, c1, l0, l1;
+		double f0, f1; // the storey (for its furniture)
+		double p0, p1; // its own points (floor to under the ceiling)
 		std::unique_ptr<SurveyTools::PlanBuilder> plan;
-		std::vector<unsigned> cutIndex;
+		std::unique_ptr<SurveyTools::FurnitureFinder> furniture;
+		std::vector<unsigned> cutIndex, levelIndex;
 	};
+	SurveyTools::FurnitureParams fprm;
+	fprm.unit = scale;
 	std::vector<Work> work( wanted.size() );
 	for ( size_t k = 0; k < wanted.size(); ++k )
 	{
@@ -28061,13 +28132,21 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		work[k].c1   = wanted[k].z + ( cut + band / 2.0 ) * scale;
 		work[k].l0   = wanted[k].z + 0.15 * scale;
 		work[k].l1   = wanted[k].z + 0.5 * scale;
+		work[k].f0   = wanted[k].z;
+		work[k].f1   = wanted[k].top + 0.5 * scale;
+		work[k].p0   = wanted[k].z - 0.15 * scale; // (the floor's own surface goes with the storey standing on it)
+		work[k].p1   = std::min( wanted[k].z + seeInto * scale, wanted[k].top - 0.15 * scale );
 		work[k].plan = std::make_unique<SurveyTools::PlanBuilder>( prm );
+		if ( findFurniture )
+			work[k].furniture = std::make_unique<SurveyTools::FurnitureFinder>( fprm, mn.x, mn.y, mx.x, mx.y, wanted[k].z, wanted[k].top );
 	}
 	double zLow = work.front().c0, zHigh = work.front().c1;
 	for ( const Work& w : work )
 	{
 		zLow  = std::min( zLow, std::min( w.c0, w.l0 ) );
 		zHigh = std::max( zHigh, std::max( w.c1, w.l1 ) );
+		if ( findFurniture ) { zLow = std::min( zLow, w.f0 ); zHigh = std::max( zHigh, w.f1 ); }
+		if ( levelPoints )   { zLow = std::min( zLow, w.p0 ); zHigh = std::max( zHigh, w.p1 ); }
 	}
 	for ( unsigned i = 0; i < n; ++i )
 	{
@@ -28084,6 +28163,8 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			{
 				w.plan->addLow( P->x, P->y );
 			}
+			if ( w.furniture && P->z >= w.f0 && P->z < w.f1 ) w.furniture->add( P->x, P->y, P->z );
+			if ( levelPoints && P->z >= w.p0 && P->z < w.p1 ) w.levelIndex.push_back( i );
 		}
 	}
 
@@ -28094,11 +28175,24 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	double angleUsed = 0.0, mostWall = 0.0;
 	struct LevelStats
 	{
-		int    walls = 0, doors = 0, windows = 0;
+		int    walls = 0, doors = 0, windows = 0, furniture = 0;
+		int    kinds[6] = { 0, 0, 0, 0, 0, 0 }; // furniture by SurveyTools::PlanObjectName's kinds
 		double wallLength = 0.0, roomArea = 0.0;
+		size_t points = 0;                      // the floor's own points
 	};
 	std::vector<LevelStats> stats( wanted.size() );
 	std::vector<std::vector<SurveyTools::PlanRoom>> roomsOf( wanted.size() );
+	std::vector<std::vector<SurveyTools::PlanObject>> furnitureOf( wanted.size() );
+	// "3 chairs, 2 tables, 1 cabinet or shelf"
+	auto furnitureText = []( const LevelStats& s )
+	{
+		static const char* one[6]  = { "other thing", "chair", "table", "cabinet or shelf", "sofa or bench", "stool or low box" };
+		static const char* many[6] = { "other things", "chairs", "tables", "cabinets or shelves", "sofas or benches", "stools or low boxes" };
+		QStringList parts;
+		for ( int kind : { 1, 2, 3, 4, 5, 0 } )
+			if ( s.kinds[kind] ) parts << QStringLiteral( "%1 %2" ).arg( s.kinds[kind] ).arg( s.kinds[kind] == 1 ? one[kind] : many[kind] );
+		return parts.join( ", " );
+	};
 	const bool findRooms = action.value( "rooms" ).toBool( true );
 	std::vector<std::vector<SurveyTools::PlanLine>> plans( wanted.size() );
 	ccHObject* firstShown = nullptr;
@@ -28179,6 +28273,53 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			if ( roomGroup->getChildrenNumber() > 0 ) levelGroup->addChild( roomGroup ); else delete roomGroup;
 		}
 
+		// the furniture: each piece standing on the floor inside, its rectangle drawn round it, named by
+		// what it probably is and its size - "Chair 3 (0.55 x 0.50 m, 0.92 m high)"
+		if ( work[k].furniture )
+		{
+			furnitureOf[k] = work[k].furniture->finish( plans[k] );
+			work[k].furniture.reset();
+			ccHObject* furnitureGroup = new ccHObject( "Furniture" );
+			int number = 0;
+			for ( const SurveyTools::PlanObject& o : furnitureOf[k] )
+			{
+				std::vector<CCVector3d> pts;
+				for ( size_t j = 0; j + 1 < o.outline.size(); j += 2 ) pts.emplace_back( o.outline[j], o.outline[j + 1], z );
+				QString kind = QString::fromLatin1( SurveyTools::PlanObjectName( o.kind ) );
+				kind[0] = kind[0].toUpper();
+				ccPolyline* poly = polyline3d( pts, cloud,
+				                               QStringLiteral( "%1 %2 (%3 x %4 m, %5 m high)" ).arg( kind ).arg( ++number )
+				                                   .arg( o.width, 0, 'f', 2 ).arg( o.depth, 0, 'f', 2 ).arg( o.height, 0, 'f', 2 ),
+				                               ccColor::Rgb( 255, 61, 242 ), 2 );
+				if ( !poly ) continue;
+				poly->setMetaData( "dxf_layer", QString( layerStem + "FURNITURE" ) );
+				furnitureGroup->addChild( poly );
+				++stats[k].kinds[std::max( 0, std::min( 5, o.kind ) )];
+			}
+			stats[k].furniture = static_cast<int>( furnitureGroup->getChildrenNumber() );
+			furnitureGroup->setName( QStringLiteral( "Furniture (%1: %2)" ).arg( stats[k].furniture ).arg( furnitureText( stats[k] ) ) );
+			if ( stats[k].furniture > 0 ) levelGroup->addChild( furnitureGroup ); else delete furnitureGroup;
+		}
+
+		// the floor's own points - its floor up to under its ceiling, the floors above and below cut away - shown with its
+		// plan, so the rooms and what is in them show from above, one floor at a time
+		if ( levelPoints && !work[k].levelIndex.empty() )
+		{
+			CCCoreLib::ReferenceCloud part( cloud );
+			if ( part.reserve( static_cast<unsigned>( work[k].levelIndex.size() ) ) )
+			{
+				for ( unsigned i : work[k].levelIndex ) part.addPointIndex( i );
+				if ( ccPointCloud* levelCloud = cloneShown( cloud, &part, nullptr, false ) )
+				{
+					stats[k].points = levelCloud->size();
+					levelCloud->setName( QStringLiteral( "%1 - its points (the floor to %2 m up; the floors above and below cut away)" )
+					                         .arg( levelName ).arg( ( work[k].p1 - wanted[k].z ) / scale, 0, 'f', 1 ) );
+					levelGroup->addChild( levelCloud );
+				}
+			}
+		}
+		std::vector<unsigned>().swap( work[k].levelIndex );
+
 		// the slice the walls were taken from, to check them against (hidden)
 		if ( keepCuts && !work[k].cutIndex.empty() )
 		{
@@ -28211,7 +28352,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		}
 		else
 		{
-			levelLines << QStringLiteral( "  %1: floor at %2 m%3 - %4 m of wall (%5 runs), %6 door(s), %7 window(s)%8" )
+			levelLines << QStringLiteral( "  %1: floor at %2 m%3 - %4 m of wall (%5 runs), %6 door(s), %7 window(s)%8%9" )
 			                  .arg( levelName )
 			                  .arg( realZ( wanted[k].z ), 0, 'f', 2 )
 			                  .arg( wanted[k].area > 0.0 ? QStringLiteral( ", %1 %2 of floor seen" ).arg( english.toString( wanted[k].area, 'f', 0 ) ).arg( squared() ) : QString() )
@@ -28221,7 +28362,10 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			                  .arg( stats[k].windows )
 			                  .arg( findRooms ? QStringLiteral( ", %1 room(s) closed all round (%2 %3)" ).arg( roomsOf[k].size() )
 			                                        .arg( english.toString( stats[k].roomArea, 'f', 0 ) ).arg( squared() )
-			                                  : QString() );
+			                                  : QString() )
+			                  .arg( !findFurniture ? QString()
+			                        : stats[k].furniture > 0 ? QStringLiteral( ", %1 piece(s) of furniture inside (%2)" ).arg( stats[k].furniture ).arg( furnitureText( stats[k] ) )
+			                                                 : QStringLiteral( ", no furniture seen inside (nothing scanned standing on this floor under its ceiling)" ) );
 		}
 	}
 	progress.close();
@@ -28304,7 +28448,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 					if ( ok )
 					{
 						QTextStream out( &file );
-						out << "level,floor_z,kind,number,length_m,area_m2,x0,y0,x1,y1\n";
+						out << "level,floor_z,kind,number,length_m,area_m2,x0,y0,x1,y1,height_m\n";
 						for ( size_t k = 0; k < wanted.size(); ++k )
 						{
 							int counts[3] = { 0, 0, 0 };
@@ -28334,6 +28478,15 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 								out << wanted[k].number << "," << QString::number( at.z, 'f', 3 ) << ",room," << ++number << ","
 								    << QString::number( perimeter / scale, 'f', 3 ) << "," << QString::number( room.area / ( scale * scale ), 'f', 2 ) << ","
 								    << QString::number( at.x, 'f', 3 ) << "," << QString::number( at.y, 'f', 3 ) << ",,\n";
+							}
+							// the furniture: its kind, its longer side as the length, the floor it covers, its centre and its height
+							int piece = 0;
+							for ( const SurveyTools::PlanObject& o : furnitureOf[k] )
+							{
+								const CCVector3d at = cloud->toGlobal3d( CCVector3d( o.cx, o.cy, wanted[k].z ) );
+								out << wanted[k].number << "," << QString::number( at.z, 'f', 3 ) << "," << SurveyTools::PlanObjectName( o.kind ) << "," << ++piece << ","
+								    << QString::number( o.width, 'f', 3 ) << "," << QString::number( o.area, 'f', 2 ) << ","
+								    << QString::number( at.x, 'f', 3 ) << "," << QString::number( at.y, 'f', 3 ) << ",,," << QString::number( o.height, 'f', 2 ) << "\n";
 							}
 						}
 						out.flush();
@@ -28376,12 +28529,25 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	              .arg( a + 90.0, 0, 'f', 1 )
 	              .arg( band * 100.0, 0, 'f', 0 )
 	              .arg( cut );
+	if ( findFurniture )
+	{
+		report << QStringLiteral( "  Furniture: anything standing 0.3 to 2.2 m tall on a floor under its ceiling, apart from the walls - each piece in magenta "
+		                          "as its rectangle, named by what it probably is from its size and height: "
+		                          "a chair is small and up to 1.3 m tall, a table flat on top at 0.6 to 0.95 m, a cabinet or shelf 1.3 m or taller. Things "
+		                          "touching each other come out as one piece (chairs pushed under a table); what stands outside under the sky (cars) is "
+		                          "left out. \"Without furniture\" leaves it out." );
+	}
 	report << QString();
+	const QString shownParts = QString( findFurniture ? QStringLiteral( ", magenta furniture" ) : QString() )
+	                           + ( levelPoints ? QStringLiteral( ", the level's own points (its floor to %1 m up: the floors above and below cut away, "
+	                                                             "the ceiling left off so the rooms show from above)" ).arg( seeInto, 0, 'f', 1 ) : QString() )
+	                           + ( keepCuts ? QStringLiteral( ", and the slice each level was cut from (hidden, to check against)" ) : QString() );
 	report << QStringLiteral( "\"%1\" is in the tree, one group per level: white walls, orange doors, blue windows, green rooms%2. %3 the scan is hidden "
 	                          "so the plan shows from the top (nothing is deleted)." )
 	              .arg( group->getName() )
-	              .arg( keepCuts ? QStringLiteral( ", and the slice each level was cut from (hidden, to check against)" ) : QString() )
-	              .arg( firstShown && wanted.size() > 1 ? QStringLiteral( "%1 is shown - tick the other levels to see them;" ).arg( firstShown->getName().section( " - ", 0, 0 ) )
+	              .arg( shownParts )
+	              .arg( firstShown && wanted.size() > 1 ? QStringLiteral( "%1 is shown, the others hidden - tick another level (and untick this one) to see it alone;" )
+	                                                          .arg( firstShown->getName().section( " - ", 0, 0 ) )
 	                                                    : QStringLiteral( "The plan is shown;" ) );
 	if ( !savedFiles.isEmpty() ) report << QStringLiteral( "Saved: %1" ).arg( savedFiles.join( ", " ) );
 	if ( !saveNotes.isEmpty() ) report << QStringLiteral( "Not saved: %1" ).arg( saveNotes.join( "; " ) );

@@ -211,6 +211,29 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   two pitched roofs joined at a corner -> one each; IGN 10's 4,400 m2 complex -> its two wings (0.931 -> 0.919 against
   the file's class 6, which counts the link: overall 0.92 -> 0.91); the rest of the public scans, Madison, kch_cbd.1,
   the made-up scenes unchanged.
+- **Floor by floor with the furniture (22 Oct)** - the user, on TSS_Indoor_OutDoor.bin: "segmented floor by floor cut it
+  one by one ... cut 1 and 2 floor and only ground floor left and then outline inside the building including chair ... do
+  the same for floor 1 and 2". `opFloorPlan` now:
+  - takes the floors of split_levels (`findLevelFloors`, the floors seen; `"floors": "surfaces"` for the old every-level-
+    surface way): TSS 40.08 / 43.98 / 46.73 like "split into levels" (it drew 6 "floors" - a 1.25 m raised part and the roof
+    among them); Office_TSS -0.24 / 3.66 / 6.91 (the roof's 10.21 and 11.81 gone; walls, doors, windows identical);
+  - cuts each level's own points out of the scan ("Level k - its points": its floor to 2.5 m up - `see_in_height` - so the
+    rooms show from above; `level_points: false` for none), shown with its plan, one level at a time;
+  - outlines the furniture (`SurveyTools::FurnitureFinder`, `furniture: false` leaves it out): per 5 cm cell its 10 cm
+    height bins; floor patches (smooth surfaces of 3 m2+ on 25 cm squares) give the floor under every spot (TSS: the
+    corridor 15 cm up and the raised part were "furniture" the size of rooms); what stands 0.3-2.2 m tall, off the wall
+    lines and not going on up, under a ceiling (a thin surface 2 m+ up over half of each metre square - not walls, not
+    tree crowns), pulled apart where lumps touch narrowly (twice: 10 and 20 cm); no thin strips (sills), no sparse
+    shapes, nothing reaching 2.05 m (plants), no 3 m2 lump over 1.3 m. Each piece its rectangle, named by a guess from
+    size and height ("Chair 3 (0.55 x 0.50 m, 0.92 m high)"), DXF layer Lk_FURNITURE, CSV rows with height_m.
+  - Requests: "outline inside the building including chairs", "cut it floor by floor and outline each floor", "only the
+    ground floor left" (level 1; "floor by floor" / "do the same for..." wins: all), "floor plan without furniture";
+    split_levels gives way when furniture / chairs / inside are asked. "table" no longer means CSV ("as a table" does).
+  TSS: ground floor 40 pieces (8 chairs, 16 cabinets or shelves, 6 sofas or benches, 10 other), floor 1 none, floor 2 one
+  (both only scanned from outside). Rough where the rooms were seen from the corridor: some boxes hold several things;
+  kinds are guesses. Office's ground floor is a street scan: its pieces are what stands under the walkway roof.
+  Picture: Documents\Leica Cloud Mapper\Test results\Floor by floor - TSS indoor outdoor.png. Scripts: level_views.py,
+  level_zoom.py, floors_picture.py (scratchpad).
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

@@ -106,6 +106,55 @@ namespace SurveyTools
 		bool   m_haveOrigin = false;
 	};
 
+	//! Something standing on a floor inside the building: a chair, a table, a cabinet...
+	struct PlanObject
+	{
+		std::vector<double> outline;  //!< x0 y0 x1 y1 ... (closed): its rectangle (the smallest, at any angle)
+		double width  = 0.0;          //!< m: the longer side of its rectangle
+		double depth  = 0.0;          //!< m: the shorter side
+		double height = 0.0;          //!< m: its top above the floor
+		double area   = 0.0;          //!< m2: the floor it covers, seen from above
+		double cx = 0.0, cy = 0.0;    //!< its centre (grid units)
+		int    kind   = 0;            //!< see PlanObjectName()
+	};
+	//! "object", "chair", "table", "cabinet", "sofa", "stool" (kind 0 to 5)
+	const char* PlanObjectName( int kind );
+
+	struct FurnitureParams
+	{
+		double unit      = 1.0;  //!< grid units per metre
+		double cell      = 0.05; //!< m: the raster (coarser on a very large floor)
+		double minHeight = 0.3;  //!< m: anything lower (a mat, a cable, bumps in the floor) is left out
+		double maxHeight = 2.2;  //!< m: the tallest furniture; what goes on up towards the ceiling is a wall, a column or a partition
+		double minArea   = 0.05; //!< m2
+		double maxArea   = 6.0;  //!< m2: a bigger piece is a lump of several things, a stage or a stair, not one piece of furniture
+		double wallGap   = 0.12; //!< m: what stands within this of a wall line belongs to the wall
+	};
+
+	//! The furniture of one floor - anything standing on it inside the building: the points of the storey (its floor up to
+	//! the next floor) seen from above, each spot measured from the floor under it (a storey's floor is not one height: a
+	//! raised part, a corridor a step up). What stands 0.3 to 2.2 m tall and is not wall (on the plan's wall lines, or going
+	//! on up towards the ceiling) is grouped into pieces, a lump of several pulled apart where they touch narrowly; a piece
+	//! not under a ceiling (a car, a bin in the yard, the facade seen from outside) is left out. Each piece gets its rectangle
+	//! and a kind from its size and height (a guess: a chair is small and up to 1.3 m tall, a table flat on top at 0.6 to
+	//! 0.95 m, a cabinet or shelf 1.3 m or taller...)
+	class FurnitureFinder
+	{
+	public:
+		//! 'floorZ' the floor, 'topZ' the next floor up (or the roof): grid units
+		FurnitureFinder( const FurnitureParams& params, double minX, double minY, double maxX, double maxY, double floorZ, double topZ );
+		void add( double x, double y, double z ); //!< any point of the storey (others are ignored)
+		//! The pieces, the largest first; 'walls' = the floor's plan (its walls are left out)
+		std::vector<PlanObject> finish( const std::vector<PlanLine>& walls ) const;
+
+	private:
+		FurnitureParams m_params;
+		double m_ox = 0.0, m_oy = 0.0, m_floor = 0.0, m_storey = 0.0, m_cs = 1.0, m_coarse = 1.0;
+		int    m_cols = 0, m_rows = 0, m_ccols = 0, m_crows = 0;
+		std::vector<float>    m_low;  //!< per cell: its lowest point (m from the level's floor), NaN: none
+		std::vector<uint64_t> m_bins; //!< per cell: which 10 cm height bins (from 1 m under the level's floor) have points
+	};
+
 	// ------------------------------------------------------------------
 	// Changes between two scans
 	// ------------------------------------------------------------------

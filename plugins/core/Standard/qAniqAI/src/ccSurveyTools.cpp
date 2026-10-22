@@ -819,6 +819,502 @@ namespace SurveyTools
 	}
 
 	// ==================================================================
+	// Furniture: what stands on a floor inside the building
+	// ==================================================================
+
+	const char* PlanObjectName( int kind )
+	{
+		switch ( kind )
+		{
+			case 1: return "chair";
+			case 2: return "table";
+			case 3: return "cabinet";
+			case 4: return "sofa";
+			case 5: return "stool";
+			default: return "object";
+		}
+	}
+
+	FurnitureFinder::FurnitureFinder( const FurnitureParams& params, double minX, double minY, double maxX, double maxY, double floorZ, double topZ )
+		: m_params( params )
+	{
+		const double u = m_params.unit > 0.0 ? m_params.unit : 1.0;
+		m_params.unit  = u;
+		const double w = std::max( 0.0, maxX - minX ) / u, h = std::max( 0.0, maxY - minY ) / u; // m
+		const double cell = std::max( m_params.cell, std::sqrt( w * h / 8.0e6 ) );           // (at most about 8 million cells)
+		m_cs     = cell * u;
+		m_coarse = std::max( 1.0 * u, 4.0 * m_cs ); // (the ceiling is judged on squares of a metre)
+		m_ox     = minX;
+		m_oy     = minY;
+		m_floor  = floorZ;
+		m_storey = std::max( 0.0, ( topZ - floorZ ) / u );
+		m_cols   = std::max( 1, static_cast<int>( ( maxX - minX ) / m_cs ) + 1 );
+		m_rows   = std::max( 1, static_cast<int>( ( maxY - minY ) / m_cs ) + 1 );
+		m_ccols  = std::max( 1, static_cast<int>( ( maxX - minX ) / m_coarse ) + 1 );
+		m_crows  = std::max( 1, static_cast<int>( ( maxY - minY ) / m_coarse ) + 1 );
+		m_low.assign( static_cast<size_t>( m_cols ) * m_rows, NaN );
+		m_bins.assign( m_low.size(), 0 );
+	}
+
+	// heights in 10 cm bins from 1 m under the floor to 5.4 m over it, one bit each
+	static const double kBinFrom = -1.0, kBin = 0.1;
+
+	void FurnitureFinder::add( double x, double y, double z )
+	{
+		const double hm = ( z - m_floor ) / m_params.unit; // metres above the floor found for the level
+		if ( hm < kBinFrom || hm >= kBinFrom + 64 * kBin || hm > m_storey + 0.5 ) return;
+		const int cx = static_cast<int>( ( x - m_ox ) / m_cs ), cy = static_cast<int>( ( y - m_oy ) / m_cs );
+		if ( cx < 0 || cy < 0 || cx >= m_cols || cy >= m_rows ) return;
+		const size_t c = static_cast<size_t>( cy ) * m_cols + cx;
+		float& low = m_low[c];
+		if ( std::isnan( low ) || hm < low ) low = static_cast<float>( hm );
+		m_bins[c] |= uint64_t( 1 ) << static_cast<int>( ( hm - kBinFrom ) / kBin );
+	}
+
+	std::vector<PlanObject> FurnitureFinder::finish( const std::vector<PlanLine>& walls ) const
+	{
+		std::vector<PlanObject> result;
+		const size_t n     = m_low.size();
+		const double u     = m_params.unit;
+		const double cellM = m_cs / u;
+		auto at = [&]( int x, int y ) { return static_cast<size_t>( y ) * m_cols + x; };
+		auto morph = [&]( const std::vector<unsigned char>& mask, bool grow )
+		{
+			std::vector<unsigned char> out( mask.size(), 0 );
+			for ( int y = 0; y < m_rows; ++y )
+			{
+				for ( int x = 0; x < m_cols; ++x )
+				{
+					bool any = false, all = true;
+					for ( int dy = -1; dy <= 1; ++dy )
+					{
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int  xx = x + dx, yy = y + dy;
+							const bool v  = xx >= 0 && yy >= 0 && xx < m_cols && yy < m_rows && mask[at( xx, yy )];
+							any = any || v;
+							all = all && v;
+						}
+					}
+					out[at( x, y )] = ( grow ? any : all ) ? 1 : 0;
+				}
+			}
+			return out;
+		};
+
+		// ---- the floor under every spot: one storey's floor is not one height (the TSS ground floor: its corridor 15 cm up,
+		// a raised part 1.25 m up - measured from one height, both came out as "furniture" the size of the room). On squares
+		// of 25 cm (a thinly scanned floor leaves the 5 cm cells half empty), each square's lowest point; floor patches are
+		// the smooth surfaces of 3 m2 or more (squares changing by under 5 cm from one to the next: a floor seen between
+		// chair legs belongs to it, a table top or a step does not); every other square takes the height of the nearest
+		// patch (a cabinet stands on the floor beside it)
+		const double fc = std::max( 0.25 * u, m_cs );
+		const int fcols = std::max( 1, static_cast<int>( m_cols * m_cs / fc ) + 1 ), frows = std::max( 1, static_cast<int>( m_rows * m_cs / fc ) + 1 );
+		auto squareFloorOf = [&]( size_t c )
+		{
+			const int x = static_cast<int>( c % m_cols ), y = static_cast<int>( c / m_cols );
+			const int gx = std::min( fcols - 1, static_cast<int>( ( x + 0.5 ) * m_cs / fc ) );
+			const int gy = std::min( frows - 1, static_cast<int>( ( y + 0.5 ) * m_cs / fc ) );
+			return static_cast<size_t>( gy ) * fcols + gx;
+		};
+		const size_t fn = static_cast<size_t>( fcols ) * frows;
+		std::vector<float> squareLow( fn, NaN );
+		for ( size_t c = 0; c < n; ++c )
+		{
+			if ( std::isnan( m_low[c] ) ) continue;
+			float& v = squareLow[squareFloorOf( c )];
+			if ( std::isnan( v ) || m_low[c] < v ) v = m_low[c];
+		}
+		std::vector<float> squareFloor( fn, 0.0f ); // metres from the level's floor
+		{
+			std::vector<int> patch( fn, 0 );
+			std::vector<size_t> queue, sizes( 1, 0 );
+			int count = 0;
+			for ( size_t s = 0; s < fn; ++s )
+			{
+				if ( std::isnan( squareLow[s] ) || patch[s] ) continue;
+				++count;
+				patch[s] = count;
+				queue.assign( 1, s );
+				for ( size_t head = 0; head < queue.size(); ++head )
+				{
+					const size_t c = queue[head];
+					const int x = static_cast<int>( c % fcols ), y = static_cast<int>( c / fcols );
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int xx = x + dx, yy = y + dy;
+							if ( xx < 0 || yy < 0 || xx >= fcols || yy >= frows ) continue;
+							const size_t q = static_cast<size_t>( yy ) * fcols + xx;
+							if ( patch[q] || std::isnan( squareLow[q] ) || std::fabs( squareLow[q] - squareLow[c] ) > 0.05f ) continue;
+							patch[q] = count;
+							queue.push_back( q );
+						}
+				}
+				sizes.push_back( queue.size() );
+			}
+			const double floorSquares = 3.0 * u * u / ( fc * fc );
+			std::vector<unsigned char> reached( fn, 0 );
+			queue.clear();
+			for ( size_t s = 0; s < fn; ++s )
+			{
+				if ( patch[s] && static_cast<double>( sizes[static_cast<size_t>( patch[s] )] ) >= floorSquares )
+				{
+					squareFloor[s] = squareLow[s];
+					reached[s] = 1;
+					queue.push_back( s );
+				}
+			}
+			for ( size_t head = 0; head < queue.size(); ++head )
+			{
+				const size_t c = queue[head];
+				const int x = static_cast<int>( c % fcols ), y = static_cast<int>( c / fcols );
+				for ( int dy = -1; dy <= 1; ++dy )
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int xx = x + dx, yy = y + dy;
+						if ( xx < 0 || yy < 0 || xx >= fcols || yy >= frows ) continue;
+						const size_t q = static_cast<size_t>( yy ) * fcols + xx;
+						if ( reached[q] ) continue;
+						reached[q] = 1;
+						squareFloor[q] = squareFloor[c];
+						queue.push_back( q );
+					}
+			}
+		}
+		std::vector<float> floorAt( n, 0.0f );
+		for ( size_t c = 0; c < n; ++c ) floorAt[c] = squareFloor[squareFloorOf( c )];
+
+		// ---- each spot, from the floor under it: the top of what stands there (up to the tallest furniture), something just
+		// above that (a wall or a column going on up), and a ceiling over it: the lowest thing 2 m or more up is a thin
+		// surface - at most 3 of the ten 10 cm bins from it a metre up have points (a tree's crown has leaves all through
+		// it, a wall goes on up; the TSS yard's plants under its trees came out as furniture "under a ceiling")
+		std::vector<float> top( n, NaN );
+		std::vector<unsigned char> tall( n, 0 ), high( n, 0 );
+		for ( size_t c = 0; c < n; ++c )
+		{
+			const uint64_t bins = m_bins[c];
+			if ( !bins ) continue;
+			const double f = floorAt[c];
+			int lowestHigh = -1;
+			for ( int b = 63; b >= 0; --b )
+			{
+				if ( !( bins & ( uint64_t( 1 ) << b ) ) ) continue;
+				const double from = kBinFrom + b * kBin - f; // the bin's bottom, above the floor here
+				if ( from >= 2.0 ) lowestHigh = b;
+				if ( from >= m_params.maxHeight && from < m_params.maxHeight + 0.3 ) tall[c] = 1;
+				if ( from >= 0.1 && from < m_params.maxHeight && std::isnan( top[c] ) ) top[c] = static_cast<float>( from + 0.5 * kBin );
+			}
+			if ( lowestHigh >= 0 )
+			{
+				int filled = 0;
+				for ( int b = lowestHigh; b < std::min( 64, lowestHigh + 10 ); ++b ) filled += ( bins >> b ) & 1u;
+				high[c] = filled <= 3 ? 1 : 0;
+			}
+		}
+
+		// the walls: what goes on up (and a cell round it), and what stands within 'wallGap' of the plan's wall lines
+		std::vector<unsigned char> blocked = morph( tall, true );
+		const double reach = m_params.wallGap * u + 0.5 * m_cs;
+		for ( const PlanLine& line : walls )
+		{
+			if ( line.kind != 0 ) continue;
+			const int x0 = std::max( 0, static_cast<int>( std::floor( ( std::min( line.x0, line.x1 ) - reach - m_ox ) / m_cs ) ) );
+			const int x1 = std::min( m_cols - 1, static_cast<int>( std::floor( ( std::max( line.x0, line.x1 ) + reach - m_ox ) / m_cs ) ) );
+			const int y0 = std::max( 0, static_cast<int>( std::floor( ( std::min( line.y0, line.y1 ) - reach - m_oy ) / m_cs ) ) );
+			const int y1 = std::min( m_rows - 1, static_cast<int>( std::floor( ( std::max( line.y0, line.y1 ) + reach - m_oy ) / m_cs ) ) );
+			const double dx = line.x1 - line.x0, dy = line.y1 - line.y0, l2 = dx * dx + dy * dy;
+			for ( int y = y0; y <= y1; ++y )
+			{
+				for ( int x = x0; x <= x1; ++x )
+				{
+					const double px = m_ox + ( x + 0.5 ) * m_cs, py = m_oy + ( y + 0.5 ) * m_cs;
+					const double t  = l2 > 0.0 ? std::max( 0.0, std::min( 1.0, ( ( px - line.x0 ) * dx + ( py - line.y0 ) * dy ) / l2 ) ) : 0.0;
+					if ( std::hypot( line.x0 + t * dx - px, line.y0 + t * dy - py ) <= reach ) blocked[at( x, y )] = 1;
+				}
+			}
+		}
+
+		// what stands on the floor (10 cm up or more) and is not wall, joined across a gap of a cell (a chair's legs, its seat)
+		std::vector<unsigned char> in( n, 0 );
+		for ( size_t c = 0; c < n; ++c ) in[c] = ( !std::isnan( top[c] ) && !blocked[c] ) ? 1 : 0;
+		std::vector<unsigned char> joined = morph( morph( in, true ), false );
+		for ( size_t c = 0; c < n; ++c ) if ( blocked[c] ) joined[c] = 0; // (never across a wall)
+
+		// the ceiling, on squares of a metre: covered when half of the square has a ceiling over it (a ceiling covers all of
+		// it; outside the building's walls nothing is under its ceiling)
+		std::vector<unsigned char> covered( static_cast<size_t>( m_ccols ) * m_crows, 0 );
+		auto squareOf = [&]( size_t c )
+		{
+			const int x = static_cast<int>( c % m_cols ), y = static_cast<int>( c / m_cols );
+			const int gx = std::min( m_ccols - 1, static_cast<int>( ( x + 0.5 ) * m_cs / m_coarse ) );
+			const int gy = std::min( m_crows - 1, static_cast<int>( ( y + 0.5 ) * m_cs / m_coarse ) );
+			return static_cast<size_t>( gy ) * m_ccols + gx;
+		};
+		{
+			std::vector<unsigned> highCells( covered.size(), 0 ), allCells( covered.size(), 0 );
+			for ( size_t c = 0; c < n; ++c )
+			{
+				const size_t g = squareOf( c );
+				++allCells[g];
+				if ( high[c] ) ++highCells[g];
+			}
+			for ( size_t g = 0; g < covered.size(); ++g ) covered[g] = ( allCells[g] > 0 && 2 * highCells[g] >= allCells[g] ) ? 1 : 0;
+		}
+
+		// one piece: its height, a ceiling over it, its rectangle, what it probably is
+		auto measure = [&]( const std::vector<size_t>& cells )
+		{
+			const double area = static_cast<double>( cells.size() ) * cellM * cellM;
+			if ( area < m_params.minArea || area > m_params.maxArea ) return;
+			std::vector<float> tops;
+			size_t coveredCells = 0;
+			std::map<int, std::pair<int, int>> rowSpan; // row -> first and last cell
+			for ( size_t c : cells )
+			{
+				const int x = static_cast<int>( c % m_cols ), y = static_cast<int>( c / m_cols );
+				if ( in[c] ) tops.push_back( top[c] );
+				auto span = rowSpan.find( y );
+				if ( span == rowSpan.end() ) rowSpan[y] = { x, x };
+				else { span->second.first = std::min( span->second.first, x ); span->second.second = std::max( span->second.second, x ); }
+				if ( covered[squareOf( c )] ) ++coveredCells;
+			}
+			if ( tops.size() < 3 ) return;
+			std::sort( tops.begin(), tops.end() );
+			// (the top of nine cells in ten: a stray point does not count)
+			const double height = tops[static_cast<size_t>( 0.9 * static_cast<double>( tops.size() - 1 ) )];
+			if ( height < m_params.minHeight ) return;
+			if ( 2 * coveredCells < cells.size() ) return; // under the open sky: a car, a bin in the yard, the facade from outside
+			size_t flat = 0; // its top: how much of it lies within 8 cm of its height (a table top, a cabinet's)
+			for ( float t : tops ) if ( std::fabs( t - height ) <= 0.08 ) ++flat;
+			const double flatShare = static_cast<double>( flat ) / static_cast<double>( tops.size() );
+
+			// round it: the convex hull of its cells (the outer corners of each row) and the smallest rectangle on it
+			std::vector<std::pair<double, double>> pts;
+			for ( const auto& row : rowSpan )
+			{
+				const double ya = m_oy + row.first * m_cs, yb = ya + m_cs;
+				const double xa = m_ox + row.second.first * m_cs, xb = m_ox + ( row.second.second + 1 ) * m_cs;
+				pts.push_back( { xa, ya } ); pts.push_back( { xa, yb } ); pts.push_back( { xb, ya } ); pts.push_back( { xb, yb } );
+			}
+			std::sort( pts.begin(), pts.end() );
+			pts.erase( std::unique( pts.begin(), pts.end() ), pts.end() );
+			auto cross = []( const std::pair<double, double>& o, const std::pair<double, double>& a, const std::pair<double, double>& b )
+			{ return ( a.first - o.first ) * ( b.second - o.second ) - ( a.second - o.second ) * ( b.first - o.first ); };
+			std::vector<std::pair<double, double>> hull( 2 * pts.size() );
+			size_t k = 0;
+			for ( size_t i = 0; i < pts.size(); ++i )
+			{
+				while ( k >= 2 && cross( hull[k - 2], hull[k - 1], pts[i] ) <= 0.0 ) --k;
+				hull[k++] = pts[i];
+			}
+			for ( size_t i = pts.size() - 1, t = k + 1; i > 0; --i )
+			{
+				while ( k >= t && cross( hull[k - 2], hull[k - 1], pts[i - 1] ) <= 0.0 ) --k;
+				hull[k++] = pts[i - 1];
+			}
+			hull.resize( k > 1 ? k - 1 : k );
+			if ( hull.size() < 3 ) return;
+			double bestArea = std::numeric_limits<double>::max(), bw = 0.0, bd = 0.0;
+			std::vector<double> rect;
+			for ( size_t i = 0; i < hull.size(); ++i )
+			{
+				const auto& a = hull[i];
+				const auto& b = hull[( i + 1 ) % hull.size()];
+				const double len = std::hypot( b.first - a.first, b.second - a.second );
+				if ( len <= 0.0 ) continue;
+				const double ux = ( b.first - a.first ) / len, uy = ( b.second - a.second ) / len;
+				double u0 = std::numeric_limits<double>::max(), u1 = -u0, v0 = u0, v1 = -u0;
+				for ( const auto& p : hull )
+				{
+					const double pu = p.first * ux + p.second * uy, pv = -p.first * uy + p.second * ux;
+					u0 = std::min( u0, pu ); u1 = std::max( u1, pu ); v0 = std::min( v0, pv ); v1 = std::max( v1, pv );
+				}
+				const double ra = ( u1 - u0 ) * ( v1 - v0 );
+				if ( ra < bestArea )
+				{
+					bestArea = ra;
+					bw = u1 - u0;
+					bd = v1 - v0;
+					rect.clear();
+					for ( const auto& uv : { std::make_pair( u0, v0 ), std::make_pair( u1, v0 ), std::make_pair( u1, v1 ), std::make_pair( u0, v1 ) } )
+					{
+						rect.push_back( uv.first * ux - uv.second * uy );
+						rect.push_back( uv.first * uy + uv.second * ux );
+					}
+				}
+			}
+			if ( rect.empty() || bestArea <= 0.0 ) return;
+			const double fill = area * u * u / bestArea;
+
+			PlanObject o;
+			o.width  = std::max( bw, bd ) / u;
+			o.depth  = std::min( bw, bd ) / u;
+			o.height = height;
+			o.area   = area;
+			o.cx     = 0.25 * ( rect[0] + rect[2] + rect[4] + rect[6] );
+			o.cy     = 0.25 * ( rect[1] + rect[3] + rect[5] + rect[7] );
+			// a strip along a wall (a window sill, a railing, the foot of a facade) or a scatter of points is not furniture
+			if ( o.depth < 0.2 && o.width >= 0.5 ) return;
+			if ( fill < 0.35 ) return;
+			// nor is what reaches the tallest furniture's height (a plant, a tree in a covered yard, a partition: they go on
+			// up - a wardrobe stops at about 2 m), nor a lump of 3 m2 standing taller than a table (the TSS ground floor:
+			// 3 x 3 m "cabinets" 2.2 m tall were the plants of its covered yard)
+			if ( height > m_params.maxHeight - 0.15 ) return;
+			if ( area > 3.0 && height > 1.3 ) return;
+			// its rectangle, as furniture is drawn on a plan (the outline round it came out as blobs: what the scanner saw of
+			// a chair or a desk from one side is a ragged part of it)
+			o.outline = rect;
+			// what it probably is, from its size and height
+			if ( height >= 1.3 )                                            o.kind = 3; // a cabinet, a shelf, a wardrobe
+			else if ( o.width <= 0.9 && height >= 0.6 )                     o.kind = flatShare >= 0.6 ? 2 : 1; // a small table (flat on top) or a chair
+			else if ( o.width <= 0.6 )                                      o.kind = 5; // a stool, a low box
+			else if ( height >= 0.6 && height <= 0.95 && flatShare >= 0.5 ) o.kind = 2; // a table, a desk
+			else if ( o.width >= 1.0 && height >= 0.35 && height < 1.1 )    o.kind = 4; // a sofa, a bench
+			else                                                            o.kind = 0;
+			result.push_back( std::move( o ) );
+		};
+
+		// a lump of 'fromArea' m2 or more (things standing against each other) is pulled apart where its parts touch
+		// narrowly: shrunk by 'shrink' m, what falls apart is grown back into it, each part a piece of its own (chairs at a
+		// table, boxes in a row)
+		auto split = [&]( const std::vector<size_t>& cells, std::vector<std::vector<size_t>>& parts, double shrink, double fromArea )
+		{
+			parts.clear();
+			if ( static_cast<double>( cells.size() ) * cellM * cellM < fromArea )
+			{
+				parts.push_back( cells );
+				return;
+			}
+			int bx0 = std::numeric_limits<int>::max(), by0 = bx0, bx1 = -1, by1 = -1;
+			for ( size_t c : cells )
+			{
+				const int x = static_cast<int>( c % m_cols ), y = static_cast<int>( c / m_cols );
+				bx0 = std::min( bx0, x ); bx1 = std::max( bx1, x ); by0 = std::min( by0, y ); by1 = std::max( by1, y );
+			}
+			const int w = bx1 - bx0 + 1, h = by1 - by0 + 1;
+			auto local = [&]( size_t c ) { return static_cast<size_t>( static_cast<int>( c / m_cols ) - by0 ) * w + ( static_cast<int>( c % m_cols ) - bx0 ); };
+			std::vector<unsigned char> mask( static_cast<size_t>( w ) * h, 0 );
+			for ( size_t c : cells ) mask[local( c )] = 1;
+			std::vector<unsigned char> core( mask );
+			const int r = std::max( 1, static_cast<int>( std::lround( shrink / cellM ) ) );
+			for ( int pass = 0; pass < r; ++pass )
+			{
+				std::vector<unsigned char> shrunk( core.size(), 0 );
+				for ( int y = 0; y < h; ++y )
+				{
+					for ( int x = 0; x < w; ++x )
+					{
+						bool all = true;
+						for ( int dy = -1; dy <= 1 && all; ++dy )
+							for ( int dx = -1; dx <= 1 && all; ++dx )
+							{
+								const int xx = x + dx, yy = y + dy;
+								all = xx >= 0 && yy >= 0 && xx < w && yy < h && core[static_cast<size_t>( yy ) * w + xx];
+							}
+						shrunk[static_cast<size_t>( y ) * w + x] = all ? 1 : 0;
+					}
+				}
+				core.swap( shrunk );
+			}
+			std::vector<int> part( core.size(), 0 );
+			std::vector<size_t> queue;
+			int count = 0;
+			for ( size_t s = 0; s < core.size(); ++s )
+			{
+				if ( !core[s] || part[s] ) continue;
+				++count;
+				part[s] = count;
+				queue.assign( 1, s );
+				for ( size_t head = 0; head < queue.size(); ++head )
+				{
+					const int x = static_cast<int>( queue[head] % w ), y = static_cast<int>( queue[head] / w );
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int xx = x + dx, yy = y + dy;
+							if ( xx < 0 || yy < 0 || xx >= w || yy >= h ) continue;
+							const size_t q = static_cast<size_t>( yy ) * w + xx;
+							if ( core[q] && !part[q] ) { part[q] = count; queue.push_back( q ); }
+						}
+				}
+			}
+			if ( count < 2 )
+			{
+				parts.push_back( cells );
+				return;
+			}
+			// grown back from every part at once, within the lump
+			queue.clear();
+			for ( size_t s = 0; s < part.size(); ++s ) if ( part[s] ) queue.push_back( s );
+			for ( size_t head = 0; head < queue.size(); ++head )
+			{
+				const int x = static_cast<int>( queue[head] % w ), y = static_cast<int>( queue[head] / w );
+				for ( int dy = -1; dy <= 1; ++dy )
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int xx = x + dx, yy = y + dy;
+						if ( xx < 0 || yy < 0 || xx >= w || yy >= h ) continue;
+						const size_t q = static_cast<size_t>( yy ) * w + xx;
+						if ( mask[q] && !part[q] ) { part[q] = part[queue[head]]; queue.push_back( q ); }
+					}
+			}
+			parts.assign( static_cast<size_t>( count ), {} );
+			for ( size_t c : cells )
+			{
+				const int p = part[local( c )];
+				if ( p > 0 ) parts[static_cast<size_t>( p ) - 1].push_back( c );
+			}
+		};
+
+		// each lump of what stands on the floor, pulled apart into its pieces
+		std::vector<int>    label( n, 0 );
+		std::vector<size_t> stack, members;
+		std::vector<std::vector<size_t>> parts;
+		int next = 0;
+		for ( size_t start = 0; start < n; ++start )
+		{
+			if ( !joined[start] || label[start] ) continue;
+			++next;
+			members.clear();
+			stack.assign( 1, start );
+			label[start] = next;
+			while ( !stack.empty() )
+			{
+				const size_t c = stack.back();
+				stack.pop_back();
+				members.push_back( c );
+				const int x = static_cast<int>( c % m_cols ), y = static_cast<int>( c / m_cols );
+				for ( int dy = -1; dy <= 1; ++dy )
+				{
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int xx = x + dx, yy = y + dy;
+						if ( xx < 0 || yy < 0 || xx >= m_cols || yy >= m_rows ) continue;
+						const size_t q = at( xx, yy );
+						if ( joined[q] && !label[q] )
+						{
+							label[q] = next;
+							stack.push_back( q );
+						}
+					}
+				}
+			}
+			if ( static_cast<double>( members.size() ) * cellM * cellM < m_params.minArea ) continue;
+			split( members, parts, 0.1, 1.5 );
+			for ( const std::vector<size_t>& piece : parts )
+			{
+				// (still a lump of 3 m2 or more: pulled apart again, harder)
+				std::vector<std::vector<size_t>> pieces;
+				split( piece, pieces, 0.2, 3.0 );
+				for ( const std::vector<size_t>& p : pieces ) measure( p );
+			}
+		}
+		std::sort( result.begin(), result.end(), []( const PlanObject& a, const PlanObject& b ) { return a.area > b.area; } );
+		return result;
+	}
+
+	// ==================================================================
 	// Changes between two scans
 	// ==================================================================
 
