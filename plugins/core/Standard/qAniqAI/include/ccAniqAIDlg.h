@@ -237,6 +237,11 @@ protected:
 	bool opSeeInside( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! "make a fly-around video": viewpoints round the scan and an MP4 of the camera going round
 	bool opFlyAround( const QJsonObject& action, QString& error );
+	//! "generate an image of the Kuching waterfront": a picture made by Gemini's picture model from the words (and from a
+	//! picture to start from: the one sent with the request, or the last one made), saved as a PNG and shown
+	bool opGeneratePicture( const QJsonObject& action, QString& error );
+	//! A picture made by the AI, large, in the conversation (a click on it opens it)
+	void appendPicture( const QString& path );
 	bool opFootprintLines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	bool opFootprintColour( const QJsonObject& action, QString& error );
 	bool opFootprintPolygons( const QJsonObject& action, QString& error );
@@ -296,6 +301,8 @@ protected:
 	QList<Attachment> m_attachments;           //!< ... those pictures
 	QList<Attachment> m_sending;               //!< the pictures of the message being sent to Gemini (cleared once sent)
 	int               m_imageCount  = 0;       //!< (names of the pictures shown in the conversation)
+	QList<QByteArray> m_lastAttached;          //!< the pictures of the last message that had some (JPEG): "make this photo look like night" starts from them
+	QString           m_lastPicture;           //!< the last picture the AI made (a file): "make it night instead" starts from it
 
 	QString m_apiKey;
 	QString m_model;

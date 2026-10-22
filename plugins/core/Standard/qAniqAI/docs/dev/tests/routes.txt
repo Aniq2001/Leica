@@ -402,3 +402,18 @@ make a 3d model for arcgis and save it as a geodatabase	make_model
 save the model as gdb	save
 export the 3d model to a file geodatabase	save
 put the model in a gdb	save
+# --- pictures made from words (generate_picture); pictures of the scan, the view or a result are other jobs
+generate me an image for kuching waterfront	generate_picture
+can you generate me an image of kuching waterfront at night?	generate_picture
+create a 3d image of a modern bungalow	generate_picture
+draw a modern house at sunset	generate_picture
+picture of a cat wearing a hard hat	generate_picture
+buat gambar rumah panjang	generate_picture
+design a poster for our survey company	generate_picture
+make a picture of a longhouse in the jungle, landscape format	generate_picture
+can you generate images?	GEMINI
+make a picture	GEMINI
+draw a line from the corner	GEMINI
+make an image of the dtm	dsm_to_dtm
+show me a picture of the floor plan	floor_plan
+cut off the roof and the ground and save a picture	see_inside

@@ -243,6 +243,28 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   rooms 12 -> 7 (the car "rooms" gone), 79 lines set aside; floors 1 and 2: facades kept, 5 and 3 stubs set aside.
   Office ground floor: 219 -> 93 runs, its 2 car "rooms" gone. A car under a tree keeps its box (the leaves go on up).
   "keep the cars" / "with the outside" = `keep_outside`. Script: plan_compare.py (before / after of one floor).
+- **glTF / GLB open in Leica (22 Oct)** - the user's "Untitled building.glb" gave "Can't guess file format: unhandled
+  file extension 'glb'". `GltfFilter` (ccGltfIO, registered by the plugin when it loads: File > Open, drag and drop, the
+  AI's "open") reads .glb and .gltf (+ .bin and pictures, or data: URIs): every mesh with its texture, vertex colours and
+  normals, point and line parts, each node's matrix / TRS; Y up turned to Z up; a GLB the AI saved goes back to its real
+  coordinates (asset.extras.offset_xyz); large coordinates get the global shift; Draco / meshopt refused in plain words.
+  The harness loads the plugin before --open (it adds readers). Commit 0c3d7c89.
+- **Pictures made from words (22 Oct)** - the user's screenshot: "generate me an image for kuching waterfront" -> "I
+  cannot generate images from text prompts". New job `generate_picture` (`opGeneratePicture`, ccPictureAI): the request
+  goes to Google's picture model - the models of the user's key are listed (ListModels) and the best picture model is
+  tried first (Gemini "...image..." models: newest version, Flash before Pro, released before preview; then Imagen
+  `:predict`); one the key cannot use (404 / 403 / 429 / not supported) passes to the next; the one that worked is kept
+  (setting qAniqAI/imageModel). The PNG goes to Documents\Leica Cloud Mapper\Pictures, shown large in the chat (a click
+  opens it) and on the step card. `start_from`: "attached" (the photo sent with the message: "make this photo look like
+  night"), "last" (the last picture made: "make it night instead"), or a file; `aspect` "16:9"... from "landscape format",
+  "square"... The local recogniser `localPictureAction` (first in recogniseRequest) takes generate / create / make / draw
+  / design + image / picture / photo / illustration / poster / render, "picture of ...", "draw a house", "buat gambar
+  ..."; not a picture of the scan, the view or a result (dtm, floor plan, screenshot, "the building"...), not "draw a
+  line / box", not a picture into a model, not "generate images?" (asked about). The system prompt tells Gemini it can
+  make pictures. A Cancel button on the wait; a cancelled job is "Cancelled", not sent to Gemini as a failure.
+  Tested offline only (the harness: LCM_HARNESS_REPLY_FILE is a stand-in answer, LCM_HARNESS_REQUEST_FILE what would be
+  sent; nothing went to Google): routes 386 of 386 (14 new); the picture saved, shown, card and file link; "last" sends
+  the last picture as a JPEG with the words. The live call with the user's key is not tested yet (the user tries it).
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

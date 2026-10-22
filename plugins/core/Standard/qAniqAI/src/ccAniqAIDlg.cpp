@@ -15,6 +15,7 @@
 #include "ccGdbWriter.h"
 #include "ccAiTheme.h"
 #include "ccSpellCheck.h"
+#include "ccPictureAI.h"
 
 //Qt
 #include <QColor>
@@ -230,7 +231,9 @@ static const char* SYSTEM_PROMPT =
     "sketch or a plan, a screenshot of this application or of an error. Look at them to answer. A picture is not "
     "measured: give sizes from it as estimates, and for a job on the scan work on the scan (a picture of a building "
     "the user wants outlined or modelled: the job on the selected cloud, as usual). A screenshot of an error: say what "
-    "went wrong and what to do, in plain words.\n"
+    "went wrong and what to do, in plain words. You can also MAKE pictures: generate_picture (below) draws one from "
+    "words with Google's picture model, or changes a picture the user sent (start_from \"attached\") or the last one "
+    "made (start_from \"last\"). Never say you cannot make or generate images.\n"
     "\n"
     "You answer in one of two ways.\n"
     "\n"
@@ -443,6 +446,15 @@ static const char* SYSTEM_PROMPT =
     "(viewpoints, 4) added to the tree as Viewport #1..., seconds (12), fps (25), elevation (35 degrees); saved as an "
     "MP4 in Documents\\Leica Cloud Mapper\\Videos and opened. Use it for a fly-around, an animation, a video going "
     "round the scan, an orbit or turntable video.\n"
+    "{\"operation\": \"generate_picture\", \"prompt\": \"the Kuching Waterfront at sunset, seen from the river\", \"subject\": \"Kuching Waterfront\"}\n"
+    "   Makes a PICTURE with Google's picture model (Gemini image / Imagen, chosen from the user's key): prompt is what it "
+    "should show, in the user's words with every detail they gave (place, style, 3D look, time of day, colours); subject "
+    "is a few words for its name; aspect \"16:9\", \"1:1\", \"9:16\", \"4:3\"... only when a shape is asked for; "
+    "start_from \"attached\" changes or restyles the picture the user sent with the message (\"make this photo look like "
+    "night\", \"turn this sketch into a 3D render\"), \"last\" the last picture made (\"make it night instead\", \"add "
+    "more trees\"). Saved as a PNG in Documents\\Leica Cloud Mapper\\Pictures and shown in the panel. Use it for "
+    "generate / create / make / draw / design an image, picture, photo, illustration, poster or render of anything that is "
+    "not the scan; a picture OF the scan or the view is another job (see_inside, rasterize, save).\n"
     "{\"operation\": \"floor_plan\", \"levels\": \"all\"}\n"
     "   Floor plan of an indoor scan (laser scanner or SLAM inside a building), floor by floor: finds the floors as "
     "split_levels does (floors: \"surfaces\" takes every level surface instead), cuts a 20 cm slice 1.2 m above each and "
@@ -946,6 +958,8 @@ see inside level 2 => {"operation": "see_inside", "level": 2}
 show me the inside of the ground floor => {"operation": "see_inside", "level": 1}
 make a fly-around video => {"operation": "fly_around"}
 make a 20 second video going round the scan => {"operation": "fly_around", "seconds": 20}
+generate me an image for kuching waterfront => {"operation": "generate_picture", "prompt": "generate me an image for kuching waterfront", "subject": "kuching waterfront"}
+draw a modern bungalow in 3d => {"operation": "generate_picture", "prompt": "draw a modern bungalow in 3d", "subject": "modern bungalow in 3d"}
 floor plan => {"operation": "floor_plan", "levels": "all"}
 make a floor plan of this scan => {"operation": "floor_plan", "levels": "all"}
 floor plan save as dxf => {"operation": "floor_plan", "levels": "all", "save_as": "dxf"}
@@ -1516,13 +1530,15 @@ QString ccAniqAIDlg::exportStepReportPng( const QString& path )
 
 bool ccAniqAIDlg::grabPanel( const QString& path, const QString& style )
 {
-	const QString was = m_chatStyle;
-	if ( !style.isEmpty() ) { m_chatStyle = style; applyChatStyle(); }
+	const QString was    = m_chatStyle;
+	const bool    bottom = style == "steps-bottom"; // (the newest steps)
+	if ( !style.isEmpty() ) { m_chatStyle = bottom ? QStringLiteral( "steps" ) : style; applyChatStyle(); }
 	if ( !isVisible() ) { resize( 480, 860 ); show(); }
 	for ( int k = 0; k < 10; ++k ) QCoreApplication::processEvents();
-	// from the top of the step list (the newest step is scrolled to as it is added)
+	// from the top of the step list (the newest step is scrolled to as it is added), or its end
 	if ( m_steps )
-		for ( QScrollArea* area : m_steps->findChildren<QScrollArea*>() ) area->verticalScrollBar()->setValue( 0 );
+		for ( QScrollArea* area : m_steps->findChildren<QScrollArea*>() )
+			area->verticalScrollBar()->setValue( bottom ? area->verticalScrollBar()->maximum() : 0 );
 	for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
 	const bool ok = grab().save( path );
 	if ( !style.isEmpty() ) { m_chatStyle = was; applyChatStyle(); }
@@ -3089,6 +3105,64 @@ static QJsonObject localFlyAroundAction( const QString& prompt )
 	if ( m.hasMatch() ) action["seconds"] = 60.0 * m.captured( 1 ).toDouble();
 	m = rx( "\\b(\\d+)\\s*(?:view ?points?|viewports?|views|sides)\\b" );
 	if ( m.hasMatch() ) action["viewpoints"] = m.captured( 1 ).toInt();
+	return action;
+}
+
+//! Recognises a picture to be made from words: "generate me an image for kuching waterfront", "create a 3d image of a
+//! bungalow", "draw a modern house at sunset", "picture of a longhouse", "buat gambar rumah panjang". Not a picture of
+//! the scan or the view ("save a picture of the view", "an image of the dtm": the jobs on the scan), nor a picture to
+//! turn into a model ("make a 3d model from this photo"), nor a change to a picture ("make this photo brighter": Gemini
+//! looks at it). 'typed' is what the user wrote (the picture model gets it as it is)
+static QJsonObject localPictureAction( const QString& prompt, const QString& typed )
+{
+	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
+	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	static const QString noun = QStringLiteral( "(?:image|picture|photo(?:graph)?|pic|illustration|drawing|painting|art ?work|poster|wallpaper|render(?:ing)?"
+	                                            "|sketch|visuali[sz]ation|concept art|gambar|lukisan|imej|foto)s?" );
+	static const QString adjectives = QStringLiteral( "(?:(?:new|ai|realistic|photo-?realistic|3d|3-d|2d|nice|beautiful|cool|simple|detailed|high[- ]quality|hd|4k|8k"
+	                                                  "|quick|cartoon|anime|artistic|aerial|isometric|colou?rful|watercolou?r|digital|futuristic|modern|vintage)\\s+)*" );
+	const QRegularExpressionMatch verbFirst = rx( "\\b(?:generate|create|make|draw|design|paint|produce|render|imagine|illustrate|sketch|buat(?:kan)?|lukis(?:kan)?"
+	                                              "|hasilkan|jana|give|get|show)\\s+(?:me\\s+|us\\s+)?(?:an?\\s+|some\\s+|one\\s+|another\\s+|\\d+\\s+)?"
+	                                              + adjectives + noun + "\\b(.*)$" );
+	const QRegularExpressionMatch nounFirst = rx( "^(?:an?\\s+)?" + adjectives + noun + "\\s+((?:of|for|about|showing|depicting|tentang|untuk)\\b.*)$" );
+	const QRegularExpressionMatch drawA     = rx( "^(?:draw|paint|sketch|illustrate|lukis(?:kan)?)\\s+(?:me\\s+)?an?\\s+(.+)$" );
+	QString rest;
+	if ( verbFirst.hasMatch() ) rest = verbFirst.captured( 1 );
+	else if ( nounFirst.hasMatch() ) rest = nounFirst.captured( 1 );
+	else if ( drawA.hasMatch() )
+	{
+		rest = drawA.captured( 1 );
+		// "draw a line", "draw a box 2 by 3": the drawing tools, not a picture
+		if ( rx( "\\b(?:lines?|polylines?|polygons?|box(?:es)?|spheres?|cylinders?|circles?|rectangles?|planes?|sections?|profiles?|contours?|boundar(?:y|ies)"
+		         "|outlines?|footprints?|points?)\\b" ).hasMatch() ) return QJsonObject();
+	}
+	else return QJsonObject();
+	// a picture of the scan, the view or a result; a picture into a model; a picture there is already
+	if ( rx( "\\b(?:screen ?shots?|snapshots?|screen ?grabs?|print ?screen)\\b"
+	         "|\\b(?:the|this|current|my|3d|top|side|front|plan) view\\b|\\b(?:the|this|my) plan\\b"
+	         "|\\b(?:scans?|point ?clouds?|the cloud|this cloud|las|laz|e57|dtm|dsm|dem|rasteri[sz]e|orthophotos?|ortho ?mosaics?|hillshade|contours?|footprints?"
+	         "|outlines?|cross ?sections?|floor ?plans?|pelan lantai|world file|geotiff|selected|selection|db tree)\\b"
+	         "|\\b(?:the|this|that|these|my)\\s+(?:building|model|mesh|site|picture|image|photo|pic)s?\\b"
+	         "|\\b(?:to|into|from)\\s+(?:an?\\s+)?(?:3d|las|laz|point ?cloud|model|mesh|cloud)\\b" ).hasMatch() ) return QJsonObject();
+	// what it shows ("make a picture" alone, "can you generate images?": asked about, answered in words)
+	QString subject = rest;
+	subject.remove( QRegularExpression( "^\\s*(?:of|for|about|showing|depicting|that shows|with|tentang|untuk)\\b", QRegularExpression::CaseInsensitiveOption ) );
+	subject.remove( QRegularExpression( "[\\s.!?]+$" ) );
+	subject = subject.trimmed();
+	subject.remove( QRegularExpression( "^(?:an?|the)\\s+", QRegularExpression::CaseInsensitiveOption ) ); // ("Picture: modern bungalow")
+	if ( subject.count( QRegularExpression( "[A-Za-z]" ) ) < 3 ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "generate_picture";
+	action["prompt"]    = typed.trimmed();
+	action["subject"]   = subject.left( 80 );
+	// its shape, when asked
+	QString aspect;
+	QRegularExpressionMatch m = rx( "\\b(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9)\\b" );
+	if ( m.hasMatch() ) aspect = m.captured( 1 );
+	else if ( rx( "\\b(?:landscape (?:format|orientation|mode)|widescreen|wide (?:format|picture|image|shot)|panorama|panoramic|banner)\\b" ).hasMatch() ) aspect = "16:9";
+	else if ( rx( "\\b(?:portrait (?:format|orientation|mode)|vertical|phone wallpaper)\\b" ).hasMatch() ) aspect = "9:16";
+	else if ( rx( "\\b(?:square|instagram post|profile picture)\\b" ).hasMatch() ) aspect = "1:1";
+	if ( !aspect.isEmpty() ) action["aspect"] = aspect;
 	return action;
 }
 
@@ -6934,12 +7008,13 @@ void ccAniqAIDlg::runPending()
 
 	if ( !ok )
 	{
-		if ( m_steps ) m_steps->failed( error == "Save cancelled." ? QStringLiteral( "The save dialog was cancelled." ) : error, error == "Save cancelled." );
+		const bool cancelledHere = error == "Save cancelled." || error == "Cancelled."; // (the save dialog, or a job's Cancel button)
+		if ( m_steps ) m_steps->failed( error == "Save cancelled." ? QStringLiteral( "The save dialog was cancelled." ) : error, cancelledHere );
 		// (the jobs asked for after this one in the same request are not started)
 		const QString notStarted = m_queuedRequests.isEmpty() ? QString()
 		                         : QStringLiteral( "Not started, as the job before did not finish: *%1*." ).arg( m_queuedRequests.join( QStringLiteral( "*, *" ) ) );
 		m_queuedRequests.clear();
-		if ( error == "Save cancelled." )
+		if ( cancelledHere )
 		{
 			appendBlock( "Action", "#f0a030", "Cancelled." );
 			if ( !notStarted.isEmpty() ) appendBlock( "Assistant", "#62c462", notStarted, true );
@@ -7179,7 +7254,8 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	const bool noKey = m_apiKey.isEmpty();
 	QJsonObject local;
 	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
-	local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
+	local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
+	if ( local.isEmpty() ) local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
 	if ( local.isEmpty() ) local = localFlyAroundAction( request );
 	if ( local.isEmpty() ) local = localSectionsAction( request ); // before the slice ("section at 20 m") and the batch ("every 20 m")
 	if ( local.isEmpty() ) local = localSplitLevelsAction( request ); // before the floor plan and the batch ("every level")
@@ -7357,6 +7433,8 @@ void ccAniqAIDlg::onAsk()
 			return;
 		}
 		m_sending = readable;
+		m_lastAttached.clear(); // ("make this photo look like night": the picture made starts from these)
+		for ( const Attachment& a : readable ) m_lastAttached << a.jpeg;
 		m_autoRun = isRunRequest( prompt );
 		QStringList sentNames;
 		for ( const Attachment& a : readable ) sentNames << a.name;
@@ -8646,6 +8724,16 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
 		return QStringLiteral( "About to make a %1 second fly-around video: the camera goes once round the scan through %2 viewpoints, saved as an MP4." )
 		    .arg( action.value( "seconds" ).toDouble( 12.0 ) ).arg( action.value( "viewpoints" ).toInt( 4 ) );
+	if ( op == "generate_picture" || op == "generate_image" || op == "make_picture" || op == "picture" )
+	{
+		QString what = action.value( "subject" ).toString().trimmed();
+		if ( what.isEmpty() ) what = action.value( "prompt" ).toString().trimmed().left( 120 );
+		const QString from = action.value( "start_from" ).toString().toLower();
+		return QStringLiteral( "About to make a picture%1 with Gemini's picture model: %2. It is saved as a PNG in Documents\\Leica Cloud Mapper\\Pictures." )
+		    .arg( from.startsWith( "attach" ) ? QStringLiteral( " from the picture you sent" )
+		          : from.startsWith( "last" ) ? QStringLiteral( " from the last picture made" ) : QString(),
+		          what );
+	}
 	if ( op == "floor_plan" || op == "floor_plans" || op == "floorplan" )
 	{
 		QString which = QStringLiteral( "every floor found" );
@@ -9607,6 +9695,10 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
 	{
 		return opFlyAround( action, error );
+	}
+	if ( op == "generate_picture" || op == "generate_image" || op == "make_picture" || op == "picture" )
+	{
+		return opGeneratePicture( action, error );
 	}
 	if ( op == "floor_plan" || op == "floor_plans" || op == "floorplan" )
 	{
@@ -36305,5 +36397,125 @@ bool ccAniqAIDlg::opFlyAround( const QJsonObject& action, QString& error )
 	                .arg( std::lround( elevation * 180.0 / M_PI ) )
 	                .arg( cancelled ? QStringLiteral( " (stopped early)" ) : QString() )
 	                .arg( QDir::toNativeSeparators( path ), group->getName() ).arg( points ) );
+	return true;
+}
+
+//! A picture file as a JPEG for Gemini (at most 2,048 pixels across); empty when it is no picture
+static QByteArray pictureForGemini( const QString& path )
+{
+	QImageReader reader( path );
+	reader.setAutoTransform( true );
+	QImage image = reader.read();
+	if ( image.isNull() ) return QByteArray();
+	if ( std::max( image.width(), image.height() ) > 2048 ) image = image.scaled( 2048, 2048, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+	QByteArray bytes;
+	QBuffer buffer( &bytes );
+	buffer.open( QIODevice::WriteOnly );
+	image.convertToFormat( QImage::Format_RGB888 ).save( &buffer, "JPEG", 92 );
+	return bytes;
+}
+
+void ccAniqAIDlg::appendPicture( const QString& path )
+{
+	QImageReader reader( path );
+	const QSize full = reader.size();
+	if ( full.isValid() ) reader.setScaledSize( full.scaled( QSize( 360, 360 ), Qt::KeepAspectRatio ).boundedTo( full ) );
+	const QImage preview = reader.read();
+	if ( preview.isNull() ) return;
+	const QUrl key( QStringLiteral( "lcm-picture://%1" ).arg( ++m_imageCount ) );
+	m_chat->document()->addResource( QTextDocument::ImageResource, key, preview );
+	QTextCursor cursor( m_chat->document() );
+	cursor.movePosition( QTextCursor::End );
+	cursor.insertBlock();
+	cursor.insertHtml( QStringLiteral( "<a href=\"%1\"><img src=\"%2\" width=\"%3\" height=\"%4\"></a>" )
+	                       .arg( QUrl::fromLocalFile( path ).toString(), key.toString() ).arg( preview.width() ).arg( preview.height() ) );
+	m_chat->verticalScrollBar()->setValue( m_chat->verticalScrollBar()->maximum() );
+}
+
+bool ccAniqAIDlg::opGeneratePicture( const QJsonObject& action, QString& error )
+{
+	QString description = action.value( "prompt" ).toString().trimmed();
+	if ( description.isEmpty() ) description = action.value( "description" ).toString().trimmed();
+	QString subject = action.value( "subject" ).toString().trimmed();
+	if ( description.isEmpty() ) description = subject;
+	if ( description.isEmpty() )
+	{
+		error = "Say what the picture should show, for example \"make a picture of the Kuching Waterfront at sunset\".";
+		return false;
+	}
+	if ( subject.isEmpty() ) subject = description;
+	if ( m_apiKey.isEmpty() )
+	{
+		error = "Making a picture needs the Gemini API key - add it in Settings (aistudio.google.com gives one).";
+		return false;
+	}
+	// the picture to start from: the one sent with the request, the last one made, or a file
+	QList<QByteArray> references;
+	const QString from      = action.value( "start_from" ).toString().trimmed();
+	const QString fromLower = from.toLower();
+	if ( fromLower.startsWith( "attach" ) || fromLower == "sent" || fromLower == "photo" )
+	{
+		references = m_lastAttached;
+		if ( references.isEmpty() )
+		{
+			error = "Add the picture to start from (the Image button, or drag it onto the panel) and ask again.";
+			return false;
+		}
+	}
+	else if ( fromLower.startsWith( "last" ) || fromLower == "previous" )
+	{
+		const QByteArray last = m_lastPicture.isEmpty() ? QByteArray() : pictureForGemini( m_lastPicture );
+		if ( last.isEmpty() )
+		{
+			error = "There is no picture made earlier to change - ask for a new one.";
+			return false;
+		}
+		references << last;
+	}
+	else if ( !from.isEmpty() && fromLower != "none" && fromLower != "new" )
+	{
+		const QByteArray file = pictureForGemini( from );
+		if ( file.isEmpty() )
+		{
+			error = QStringLiteral( "Cannot read the picture %1." ).arg( QDir::toNativeSeparators( from ) );
+			return false;
+		}
+		references << file;
+	}
+
+	QProgressDialog progress( QStringLiteral( "Making the picture..." ), QStringLiteral( "Cancel" ), 0, 0, this );
+	progress.setWindowTitle( QStringLiteral( "Picture" ) );
+	progress.setWindowModality( Qt::WindowModal );
+	progress.setMinimumDuration( 0 );
+	progress.show();
+	QCoreApplication::processEvents();
+	PictureAI::Picture picture;
+	const bool made = PictureAI::MakePicture( m_apiKey, description, references, action.value( "aspect" ).toString().trimmed(),
+	                                          [&progress]() { return progress.wasCanceled(); },
+	                                          [&progress]( const QString& text ) { progress.setLabelText( text ); },
+	                                          picture, error );
+	progress.close();
+	if ( !made ) return false;
+
+	// saved beside the other pictures the AI makes
+	const QString folder = m_batchOutputFolder.isEmpty()
+	                           ? QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Pictures"
+	                           : m_batchOutputFolder;
+	QDir().mkpath( folder );
+	QString name = subject.left( 60 );
+	name.replace( QRegularExpression( "[\\\\/:*?\"<>|\\r\\n\\t]+" ), " " );
+	name = name.simplified();
+	const QString path = QStringLiteral( "%1/Picture - %2 %3.png" ).arg( folder, name, QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" ) );
+	if ( !picture.image.save( path, "PNG" ) )
+	{
+		error = QStringLiteral( "The picture was made but could not be saved in %1." ).arg( QDir::toNativeSeparators( folder ) );
+		return false;
+	}
+	m_lastPicture = QDir::toNativeSeparators( path );
+	appendPicture( path );
+	m_lastReport = QStringLiteral( "Picture of %1 made by %2 (%3 x %4 pixels), saved as %5" )
+	                   .arg( name, picture.model ).arg( picture.image.width() ).arg( picture.image.height() ).arg( m_lastPicture );
+	if ( !picture.words.isEmpty() ) m_lastReport += QStringLiteral( "\nGemini: %1" ).arg( picture.words.simplified().left( 400 ) );
+	if ( m_app ) m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }

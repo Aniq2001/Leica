@@ -238,10 +238,13 @@ namespace StepReport
 		    { "sections", "Sections" }, { "split_tiles", "Split into tiles" }, { "batch", "Batch" }, { "save", "Save" },
 		    { "convert", "Convert files" }, { "display", "The view" }, { "make_model", "3D model" }, { "edit_dtm", "Touch up the DTM" },
 		    { "open_raster", "Open a raster" }, { "footprint_lines", "Footprint lines" }, { "footprint_polygons", "Footprint polygons" },
-		    { "footprint_3d", "3D buildings" }, { "polylines_to_polygons", "Polylines to polygons" }, { "color_by_height", "Colour by height" } };
+		    { "footprint_3d", "3D buildings" }, { "polylines_to_polygons", "Polylines to polygons" }, { "color_by_height", "Colour by height" },
+		    { "generate_picture", "Picture" } };
 		const QString op = action.value( "operation" ).toString();
 		QString title = names.value( op );
 		if ( op == "see_inside" && action.contains( "level" ) ) title = QStringLiteral( "See inside level %1" ).arg( action.value( "level" ).toInt() );
+		if ( op == "generate_picture" && !action.value( "subject" ).toString().trimmed().isEmpty() )
+			title = QStringLiteral( "Picture: %1" ).arg( action.value( "subject" ).toString().trimmed().left( 50 ) );
 		if ( op == "subsample" && action.contains( "count" ) )
 			title = QStringLiteral( "Subsample to %1" ).arg( points( static_cast<qint64>( action.value( "count" ).toDouble() ) ) );
 		if ( !title.isEmpty() ) return title;
@@ -835,16 +838,18 @@ namespace StepReport
 		{
 			// the result: the picture, the numbers
 			QWidget* result = new QWidget( body );
-			QHBoxLayout* h = new QHBoxLayout( result );
+			// (a picture the AI made is the result itself: larger, above its line - beside it the card would be wider than the panel)
+			const bool made = s.operation == "generate_picture";
+			QBoxLayout* h = made ? static_cast<QBoxLayout*>( new QVBoxLayout( result ) ) : static_cast<QBoxLayout*>( new QHBoxLayout( result ) );
 			h->setContentsMargins( 0, 0, 0, 0 );
 			h->setSpacing( 10 );
 			if ( !picture.isEmpty() )
 			{
 				QLabel* pic = new QLabel( result );
-				pic->setPixmap( thumbnail( picture, 150, 100 ) );
+				pic->setPixmap( made ? thumbnail( picture, 260, 200 ) : thumbnail( picture, 150, 100 ) );
 				pic->setStyleSheet( QStringLiteral( "border: 1px solid %1; background: white;" ).arg( kLine ) );
 				pic->setAlignment( Qt::AlignTop );
-				h->addWidget( pic, 0, Qt::AlignTop );
+				h->addWidget( pic, 0, made ? Qt::AlignLeft : Qt::AlignTop );
 			}
 			const QList<QPair<QString, QString>> rows = tableOf( s.report );
 			if ( !rows.isEmpty() )
