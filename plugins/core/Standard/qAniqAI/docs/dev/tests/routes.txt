@@ -428,3 +428,11 @@ make a 3d house 12 by 10 m with 2 storeys and a gable roof	building_from_photo
 create a building with 3 storeys and a hip roof	building_from_photo
 make the buildings 3d	footprint_3d
 make a 3d model of this building	make_model
+# --- files opened by their path (open_file; DSM / DTM rasters open_raster)
+open C:\data\city.gdb	open_file
+load C:\data\roads.geojson	open_file
+open C:\data\site.glb	open_file
+import C:\models\house.glb please	open_file
+buka C:\data\levels.gpkg	open_file
+open "C:\My scans\site 1.las" and C:\x\roads.kml	open_file
+open C:\data\dsm.tif	open_raster

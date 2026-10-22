@@ -7,6 +7,7 @@
 #include "qAniqAI.h"
 #include "ccAniqAIDlg.h"
 #include "ccGltfIO.h"
+#include "ccGisIO.h"
 
 //Qt
 #include <QAction>
@@ -32,6 +33,10 @@ qAniqAI::qAniqAI( QObject* parent )
 {
 	// glTF / GLB files open in Leica (File > Open, drag and drop, the AI's "open"): the AI saves GLB, and other programs do
 	FileIOFilter::Register( FileIOFilter::Shared( new GltfFilter ) );
+#ifdef LCM_WITH_GDAL
+	// GIS files (File Geodatabase, GeoPackage, GeoJSON, KML...) through the GDAL that saves GDB
+	FileIOFilter::Register( FileIOFilter::Shared( new GisFilter ) );
+#endif
 }
 
 void qAniqAI::onNewSelection( const ccHObject::Container& selectedEntities )

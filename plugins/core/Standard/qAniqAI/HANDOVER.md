@@ -284,6 +284,23 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   a round trip - a render of the gable house used as the photo, a stand-in Gemini answer with its corners: the model's
   front is the photo's front, straightened; 192,093 points at 5 cm. Routes 396 of 396 (10 new). Not tested with a real
   photo and the real Gemini yet; it is a simple box-and-roof model (one front from the photo, the rest drawn).
+- **GIS files open in Leica, and the AI opens files by path (22 Oct)** - the user: "WHY MY leica cant load glb gdb
+  extension", "i want everything can load inside my leica". `GisFilter` (ccGisIO, registered by the plugin when built
+  with GDAL - the same delay-loaded GDAL in the "gdal" folder that saves GDB; `GdbWriter::Available` loads it) reads
+  Esri File Geodatabase (.gdb - a folder: dropped on the 3D view, or any .gdbtable inside it chosen in File > Open),
+  GeoPackage, GeoJSON, KML / KMZ, GML, FlatGeobuf, MapInfo TAB / MIF, GPX, and a zip holding one of them (a .gdb folder
+  or a vector file found inside). Each layer a group: points one cloud (numeric attributes as scalar fields), lines and
+  flat polygons polylines (holes too; the attributes as the polyline's metadata, up to 40; at most 200,000 a layer),
+  features that stand up (multipatch walls, sloped roofs - with their flat roof and ground) one mesh (ear clipping in
+  each face's plane). Longitude / latitude goes to the UTM zone of the layer's middle (Kuching: 49N, the test points at
+  427,318 E / 172,328 N); large coordinates get the global shift. Curves linearised. New job `open_file`
+  (`opOpenFile`, `localOpenFileAction` first in recogniseRequest, on the text as typed so the path keeps its
+  backslashes): "open / load / import / buka <full path>", quoted or not, several; a path with spaces ends at the first
+  extension that makes a file that exists; tif / asc go to open_raster. FileIOFilter::LoadFromFile with auto shift, added
+  to the tree and zoomed to. Tested with files made by ogr2ogr in the scratchpad (gis\: a GDB of points / lines /
+  polygons with a hole, a multipatch GDB, GPKG, KML, GeoJSON in CRS84, a zip of the GDB); harness: a junction
+  h-img\gdal -> the installed gdal folder. Routes 403 of 403. Not done: GDB rasters, ECW / JP2 / IMG rasters (Leica's
+  own raster reader is off: OPTION_USE_GDAL OFF).
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

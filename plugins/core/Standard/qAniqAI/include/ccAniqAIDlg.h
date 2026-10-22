@@ -246,6 +246,8 @@ protected:
 	//! windows, colours; the front wall cut out of the photo, straightened, as the front's texture) - a textured model and
 	//! the same building as coloured points
 	bool opBuildingFromPhoto( const QJsonObject& action, QString& error );
+	//! "open C:\data\city.gdb": files opened with Leica's own readers (point clouds, models, GIS files), added to the tree
+	bool opOpenFile( const QJsonObject& action, QString& error );
 	bool opFootprintLines( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	bool opFootprintColour( const QJsonObject& action, QString& error );
 	bool opFootprintPolygons( const QJsonObject& action, QString& error );

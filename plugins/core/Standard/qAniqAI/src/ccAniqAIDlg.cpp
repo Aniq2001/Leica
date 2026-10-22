@@ -467,6 +467,11 @@ static const char* SYSTEM_PROMPT =
     "for photo / picture / image to 3D, to a model, to LAS or to a point cloud, and \"make a 3D model of this building\" "
     "with a photo attached. A model of a SCAN is make_model. The model is as good as the photo: one wall seen gives the "
     "front; the sizes are estimates.\n"
+    "{\"operation\": \"open_file\", \"files\": [\"C:/data/city.gdb\"]}\n"
+    "   Opens files in Leica by their full paths, with its own readers: point clouds (LAS, LAZ, E57, PLY, BIN, XYZ...), "
+    "models (OBJ, GLB / glTF, STL, PLY), GIS files (Esri File Geodatabase .gdb, GeoPackage, GeoJSON, KML / KMZ, GML, "
+    "shapefile, DXF, a zip of them; longitude / latitude goes to UTM metres). DSM / DTM rasters (tif, asc) are "
+    "open_raster. Use it for open / load / import <a path>.\n"
     "{\"operation\": \"floor_plan\", \"levels\": \"all\"}\n"
     "   Floor plan of an indoor scan (laser scanner or SLAM inside a building), floor by floor: finds the floors as "
     "split_levels does (floors: \"surfaces\" takes every level surface instead), cuts a 20 cm slice 1.2 m above each and "
@@ -3259,6 +3264,56 @@ static QJsonObject localEditDtmAction( const QString& prompt )
 		if ( m.hasMatch() ) action["level"] = m.captured( 1 ).toDouble();
 	}
 	else action["mode"] = "remove";
+	return action;
+}
+
+//! Recognises a file to open by its path: "open C:\data\city.gdb", "load "D:\scans\site.las" and C:\x\roads.geojson",
+//! "import C:\models\house.glb", "buka C:\data\site.e57". A DSM / DTM raster (tif, asc) goes to open_raster, any other
+//! file to open_file (Leica's own readers: point clouds, models, GIS files)
+static QJsonObject localOpenFileAction( const QString& prompt )
+{
+	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
+	if ( !rx( "^\\s*(?:please\\s+)?(?:open|load|import|bring in|add|read|buka|bukak|masukkan)\\b" ).hasMatch() ) return QJsonObject();
+	// the paths: quoted, or up to an extension (a path may have spaces: "C:\My scans\site 1.las" - the first end that
+	// makes a file that is there, else the first end)
+	static const QRegularExpression quoted( "[\"']([A-Za-z]:[\\\\/][^\"'<>|*?\\r\\n]+)[\"']" );
+	static const QRegularExpression start( "[A-Za-z]:[\\\\/]" );
+	static const QRegularExpression ending( "\\.[A-Za-z0-9]{2,8}(?=[\\s,;\"')]|$)" );
+	QStringList files;
+	QString rest = prompt;
+	QRegularExpressionMatchIterator it = quoted.globalMatch( prompt );
+	while ( it.hasNext() )
+	{
+		const QRegularExpressionMatch m = it.next();
+		files << m.captured( 1 ).trimmed();
+		rest.replace( m.captured( 0 ), QString( m.capturedLength( 0 ), QChar( ' ' ) ) );
+	}
+	for ( int from = 0;; )
+	{
+		const QRegularExpressionMatch s = start.match( rest, from );
+		if ( !s.hasMatch() ) break;
+		const int begin = static_cast<int>( s.capturedStart() );
+		const int nextStart = static_cast<int>( start.match( rest, begin + 3 ).capturedStart() ); // (-1: none)
+		QString chosen;
+		QRegularExpressionMatchIterator e = ending.globalMatch( rest, begin );
+		while ( e.hasNext() )
+		{
+			const QRegularExpressionMatch m = e.next();
+			if ( nextStart >= 0 && m.capturedStart() > nextStart ) break;
+			const QString candidate = rest.mid( begin, static_cast<int>( m.capturedEnd() ) - begin ).trimmed();
+			if ( chosen.isEmpty() ) chosen = candidate;
+			if ( QFileInfo::exists( candidate ) ) { chosen = candidate; break; }
+		}
+		if ( !chosen.isEmpty() ) files << chosen;
+		from = begin + std::max( 3, static_cast<int>( chosen.size() ) );
+	}
+	if ( files.isEmpty() ) return QJsonObject();
+	static const QRegularExpression raster( "\\.(?:tiff?|asc)$", QRegularExpression::CaseInsensitiveOption );
+	bool allRasters = true;
+	for ( const QString& f : files ) allRasters = allRasters && raster.match( f ).hasMatch();
+	QJsonObject action;
+	action["operation"] = allRasters ? "open_raster" : "open_file";
+	action["files"]     = QJsonArray::fromStringList( files );
 	return action;
 }
 
@@ -7324,7 +7379,8 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	const bool noKey = m_apiKey.isEmpty();
 	QJsonObject local;
 	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
-	local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
+	local = localOpenFileAction( typed ); // "open C:\data\city.gdb" (the path as typed: no word in it is a job)
+	if ( local.isEmpty() ) local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
 	if ( local.isEmpty() ) local = localPhotoModelAction( request, false ); // "image to 3d model" (before the scan's model)
 	if ( local.isEmpty() ) local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
 	if ( local.isEmpty() ) local = localFlyAroundAction( request );
@@ -8818,6 +8874,13 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		          : from.startsWith( "last" ) ? QStringLiteral( " from the last picture made" ) : QString(),
 		          what );
 	}
+	if ( op == "open_file" || op == "open" || op == "load_file" || op == "import_file" || op == "open_files" )
+	{
+		QStringList names;
+		for ( const QJsonValue& v : action.value( "files" ).toArray() ) names << QFileInfo( v.toString() ).fileName();
+		if ( action.value( "file" ).isString() ) names << QFileInfo( action.value( "file" ).toString() ).fileName();
+		return QStringLiteral( "About to open %1 in Leica." ).arg( names.isEmpty() ? QStringLiteral( "the file" ) : names.join( ", " ) );
+	}
 	if ( op == "building_from_photo" || op == "photo_to_3d" || op == "image_to_3d" || op == "model_from_photo" || op == "make_building" )
 	{
 		const QString photo = action.value( "photo" ).toString().toLower();
@@ -9797,6 +9860,10 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "generate_picture" || op == "generate_image" || op == "make_picture" || op == "picture" )
 	{
 		return opGeneratePicture( action, error );
+	}
+	if ( op == "open_file" || op == "open" || op == "load_file" || op == "import_file" || op == "open_files" )
+	{
+		return opOpenFile( action, error );
 	}
 	if ( op == "building_from_photo" || op == "photo_to_3d" || op == "image_to_3d" || op == "model_from_photo" || op == "make_building" )
 	{
@@ -36931,5 +36998,77 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	else report += QStringLiteral( "\nTo keep it: \"save the points as las\" (select the points) or \"save the model as obj\" / \"glb\"." );
 	m_lastReport = report;
 	m_app->dispToConsole( "[Gemini AI] " + QString( report ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	return true;
+}
+
+bool ccAniqAIDlg::opOpenFile( const QJsonObject& action, QString& error )
+{
+	if ( !m_app )
+	{
+		error = "The 3D view is not available.";
+		return false;
+	}
+	QStringList paths;
+	for ( const QJsonValue& v : action.value( "files" ).toArray() ) paths << v.toString().trimmed();
+	for ( const char* key : { "file", "path" } )
+		if ( action.value( key ).isString() ) paths << action.value( key ).toString().trimmed();
+	paths.removeAll( QString() );
+	if ( paths.isEmpty() )
+	{
+		error = "Say which file to open, with its full path (\"open C:\\data\\city.gdb\"), or use File > Open (or drag the file onto the 3D view).";
+		return false;
+	}
+	QStringList opened, failed;
+	for ( const QString& path : paths )
+	{
+		const QFileInfo info( path );
+		if ( !info.exists() )
+		{
+			failed << QStringLiteral( "%1: not found" ).arg( QDir::toNativeSeparators( path ) );
+			continue;
+		}
+		FileIOFilter::LoadParameters parameters;
+		parameters.alwaysDisplayLoadDialog = false;
+		parameters.shiftHandlingMode       = ccGlobalShiftManager::NO_DIALOG_AUTO_SHIFT;
+		parameters.parentWidget            = this;
+		CC_FILE_ERROR result = CC_FERR_NO_ERROR;
+		ccHObject* loaded = FileIOFilter::LoadFromFile( info.absoluteFilePath(), parameters, result );
+		if ( !loaded || ( loaded->getChildrenNumber() == 0 && !loaded->isKindOf( CC_TYPES::POINT_CLOUD ) && !loaded->isKindOf( CC_TYPES::MESH ) ) )
+		{
+			delete loaded;
+			failed << QStringLiteral( "%1: %2" ).arg( info.fileName(),
+			                                          result == CC_FERR_CONSOLE_ERROR ? QStringLiteral( "Leica cannot read this kind of file" )
+			                                                                          : QStringLiteral( "could not be read (see the Console)" ) );
+			continue;
+		}
+		// what is in it
+		ccHObject::Container clouds, meshes, lines;
+		loaded->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+		loaded->filterChildren( meshes, true, CC_TYPES::MESH, false );
+		loaded->filterChildren( lines, true, CC_TYPES::POLY_LINE, true );
+		qint64 points = 0;
+		int    shownClouds = 0;
+		for ( ccHObject* c : clouds )
+		{
+			const ccHObject* parent = c->getParent();
+			if ( parent && ( parent->isKindOf( CC_TYPES::MESH ) || parent->isKindOf( CC_TYPES::POLY_LINE ) ) ) continue; // (their vertices)
+			points += static_cast<ccPointCloud*>( c )->size();
+			++shownClouds;
+		}
+		QStringList parts;
+		if ( shownClouds > 0 ) parts << QStringLiteral( "%1 cloud%2 (%3 points)" ).arg( shownClouds ).arg( shownClouds > 1 ? "s" : "" ).arg( QLocale().toString( points ) );
+		if ( !meshes.empty() ) parts << QStringLiteral( "%1 mesh%2" ).arg( meshes.size() ).arg( meshes.size() > 1 ? "es" : "" );
+		if ( !lines.empty() ) parts << QStringLiteral( "%1 line%2" ).arg( lines.size() ).arg( lines.size() > 1 ? "s" : "" );
+		m_app->addToDB( loaded, true, true, false, true );
+		opened << QStringLiteral( "%1: %2" ).arg( info.fileName(), parts.isEmpty() ? QStringLiteral( "opened" ) : parts.join( ", " ) );
+	}
+	if ( opened.isEmpty() )
+	{
+		error = QStringLiteral( "Nothing opened - %1." ).arg( failed.join( "; " ) );
+		return false;
+	}
+	m_lastReport = QStringLiteral( "Opened %1" ).arg( opened.join( "\n" ) );
+	if ( !failed.isEmpty() ) m_lastReport += QStringLiteral( "\nNot opened: %1" ).arg( failed.join( "; " ) );
+	m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }

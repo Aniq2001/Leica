@@ -21,6 +21,7 @@ if( PLUGIN_STANDARD_QANIQAI )
 			${CMAKE_CURRENT_LIST_DIR}/include/ccSpellCheck.h
 			${CMAKE_CURRENT_LIST_DIR}/include/ccGltfIO.h
 			${CMAKE_CURRENT_LIST_DIR}/include/ccPictureAI.h
+			${CMAKE_CURRENT_LIST_DIR}/include/ccGisIO.h
 			${CMAKE_CURRENT_LIST_DIR}/src/qAniqAI.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccAniqAIDlg.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccBuildingOutlines.cpp
@@ -36,6 +37,7 @@ if( PLUGIN_STANDARD_QANIQAI )
 			${CMAKE_CURRENT_LIST_DIR}/src/ccGltfIO.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccPictureAI.cpp
 			${CMAKE_CURRENT_LIST_DIR}/src/ccBuildingModel.cpp
+			${CMAKE_CURRENT_LIST_DIR}/src/ccGisIO.cpp
 	)
 
 	target_include_directories( ${PROJECT_NAME}
