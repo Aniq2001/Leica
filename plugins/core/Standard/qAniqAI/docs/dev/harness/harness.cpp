@@ -431,6 +431,7 @@ int main( int argc, char** argv )
 		if ( arg == "--open" )
 		{
 			const QString file = next();
+			ensurePlugin(); // (the plugin adds readers - glTF / GLB - as Leica loads it at start)
 			QElapsedTimer clock;
 			clock.start();
 			ccHObject* loaded = stub.loadFile( file, true );

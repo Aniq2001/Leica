@@ -6,6 +6,7 @@
 
 #include "qAniqAI.h"
 #include "ccAniqAIDlg.h"
+#include "ccGltfIO.h"
 
 //Qt
 #include <QAction>
@@ -29,6 +30,8 @@ qAniqAI::qAniqAI( QObject* parent )
 	, ccStdPluginInterface( ":/CC/plugin/qAniqAI/info.json" )
 	, m_action( nullptr )
 {
+	// glTF / GLB files open in Leica (File > Open, drag and drop, the AI's "open"): the AI saves GLB, and other programs do
+	FileIOFilter::Register( FileIOFilter::Shared( new GltfFilter ) );
 }
 
 void qAniqAI::onNewSelection( const ccHObject::Container& selectedEntities )
