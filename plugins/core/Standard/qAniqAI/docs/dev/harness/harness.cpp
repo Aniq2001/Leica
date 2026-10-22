@@ -263,11 +263,22 @@ int main( int argc, char** argv )
 	{
 		// --with-key: a stand-in key, so the requests are recognised as in the app with a key (routes only: nothing
 		// is sent with it); without it, as with no key
-		bool withKey = false;
+		bool withKey = false, keyFromApp = false;
 		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--with-key" ) withKey = true;
+		// --key-from-app: Leica's own Gemini key and model (its settings), for a live test - the requests really go to
+		// Google (never printed)
+		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--key-from-app" ) keyFromApp = true;
+		QString key = withKey ? QStringLiteral( "harness-stand-in" ) : QString(), model;
+		if ( keyFromApp )
+		{
+			QSettings app( QStringLiteral( "CCCorp" ), QStringLiteral( "Leica Cloud Mapper" ) );
+			key   = app.value( "qAniqAI/apiKey" ).toString();
+			model = app.value( "qAniqAI/model" ).toString();
+		}
 		QSettings settings;
 		settings.beginGroup( "qAniqAI" );
-		settings.setValue( "apiKey", withKey ? QStringLiteral( "harness-stand-in" ) : QString() );
+		settings.setValue( "apiKey", key );
+		if ( !model.isEmpty() ) settings.setValue( "model", model );
 		settings.endGroup();
 	}
 	setvbuf( stdout, nullptr, _IOFBF, 1 << 16 );
@@ -412,7 +423,7 @@ int main( int argc, char** argv )
 	{
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
-		if ( arg == "--gui" || arg == "--with-key" || arg == "--progress" ) continue;
+		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--progress" ) continue;
 		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
 		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }
