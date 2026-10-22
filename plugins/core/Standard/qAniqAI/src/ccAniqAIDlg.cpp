@@ -3548,6 +3548,7 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	if ( fz.hasMatch() ) action["floor_z"] = fz.captured( 1 ).toDouble();
 	if ( wants( "\\b(walls? only|only (the )?walls|no (doors|windows|openings))\\b" ) ) action["openings"] = false;
 	if ( wants( "\\b(walls? only|only (the )?walls|(without|no|leave out|skip)( the)? (furniture|chairs?))\\b" ) ) action["furniture"] = false;
+	if ( wants( "\\b(keep|with|include|including|show)( the)? (outside|cars|vehicles|fences)\\b" ) ) action["keep_outside"] = true;
 	QJsonArray formats;
 	if ( wants( "\\b(dxf|autocad|cad|dwg)\\b" ) ) formats.append( "dxf" );
 	// (a "table" is furniture here: a list of the walls is asked for "as a table")
@@ -27352,6 +27353,7 @@ static size_t collectPolylinesForDxf( ccHObject* root, std::vector<DxfLine>& lin
 	size_t added = 0;
 	for ( ccHObject* obj : found )
 	{
+		if ( obj->getMetaData( "dxf_skip" ).toBool() ) continue; // (kept in the tree to check against, not drawn: a floor plan's "not a wall" lines)
 		// lines made to be drawn (floor plans, changes) are always taken, even in a hidden level
 		if ( shownOnly && obj->getMetaData( "dxf_layer" ).toString().isEmpty() )
 		{
@@ -28109,6 +28111,9 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	// the furniture on each floor (chairs, tables, cabinets...: "including the chairs"), and each floor's own points cut out
 	// of the scan - from its floor to 2.5 m up, under its ceiling, so the rooms show from above - one floor at a time
 	const bool   findFurniture = action.value( "furniture" ).toBool( true );
+	// what the cut went through outside that is no wall (parked cars, fences): left out unless "keep_outside"
+	const bool   keepOutside   = action.value( "keep_outside" ).toBool( false );
+	const bool   needGrid      = findFurniture || !keepOutside;
 	const bool   levelPoints   = action.value( "level_points" ).toBool( true );
 	const double seeInto       = std::max( 1.0, std::min( 3.0, action.value( "see_in_height" ).toDouble( 2.5 ) ) );
 
@@ -28137,7 +28142,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		work[k].p0   = wanted[k].z - 0.15 * scale; // (the floor's own surface goes with the storey standing on it)
 		work[k].p1   = std::min( wanted[k].z + seeInto * scale, wanted[k].top - 0.15 * scale );
 		work[k].plan = std::make_unique<SurveyTools::PlanBuilder>( prm );
-		if ( findFurniture )
+		if ( needGrid )
 			work[k].furniture = std::make_unique<SurveyTools::FurnitureFinder>( fprm, mn.x, mn.y, mx.x, mx.y, wanted[k].z, wanted[k].top );
 	}
 	double zLow = work.front().c0, zHigh = work.front().c1;
@@ -28145,7 +28150,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	{
 		zLow  = std::min( zLow, std::min( w.c0, w.l0 ) );
 		zHigh = std::max( zHigh, std::max( w.c1, w.l1 ) );
-		if ( findFurniture ) { zLow = std::min( zLow, w.f0 ); zHigh = std::max( zHigh, w.f1 ); }
+		if ( needGrid ) { zLow = std::min( zLow, w.f0 ); zHigh = std::max( zHigh, w.f1 ); }
 		if ( levelPoints )   { zLow = std::min( zLow, w.p0 ); zHigh = std::max( zHigh, w.p1 ); }
 	}
 	for ( unsigned i = 0; i < n; ++i )
@@ -28175,7 +28180,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	double angleUsed = 0.0, mostWall = 0.0;
 	struct LevelStats
 	{
-		int    walls = 0, doors = 0, windows = 0, furniture = 0;
+		int    walls = 0, doors = 0, windows = 0, furniture = 0, outside = 0;
 		int    kinds[6] = { 0, 0, 0, 0, 0, 0 }; // furniture by SurveyTools::PlanObjectName's kinds
 		double wallLength = 0.0, roomArea = 0.0;
 		size_t points = 0;                      // the floor's own points
@@ -28203,6 +28208,37 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		double angle = 0.0;
 		plans[k]     = work[k].plan->build( angle );
 		work[k].plan.reset();
+
+		// what the cut went through outside that is no wall of the building - a parked car, a fence, a planter: low and under
+		// the open sky (the TSS ground floor: a box with "doors" round every car, and "rooms" in them) - set aside, with the
+		// doors and windows between such lines
+		std::vector<SurveyTools::PlanLine> outsideLines;
+		if ( work[k].furniture && !keepOutside )
+		{
+			const std::vector<unsigned char> alone = work[k].furniture->standAlone( plans[k] );
+			const double near = 0.3 * scale;
+			auto endsAtWall = [&]( double x, double y, bool setAside )
+			{
+				for ( size_t j = 0; j < plans[k].size(); ++j )
+				{
+					const SurveyTools::PlanLine& w = plans[k][j];
+					if ( w.kind != 0 || ( alone[j] != 0 ) != setAside ) continue;
+					if ( std::hypot( w.x0 - x, w.y0 - y ) <= near || std::hypot( w.x1 - x, w.y1 - y ) <= near ) return true;
+				}
+				return false;
+			};
+			std::vector<SurveyTools::PlanLine> kept;
+			for ( size_t j = 0; j < plans[k].size(); ++j )
+			{
+				const SurveyTools::PlanLine& line = plans[k][j];
+				bool out = alone[j] != 0;
+				// (a door or a window is a gap in one wall: one that ends at a line set aside is none - on TSS a "window" ran
+				// from the facade to a parked car)
+				if ( line.kind != 0 ) out = endsAtWall( line.x0, line.y0, true ) || endsAtWall( line.x1, line.y1, true );
+				( out ? outsideLines : kept ).push_back( line );
+			}
+			plans[k].swap( kept );
+		}
 
 		ccHObject* levelGroup = new ccHObject( QStringLiteral( "%1 - floor at %2 m" ).arg( levelName ).arg( realZ( wanted[k].z ), 0, 'f', 2 ) );
 		ccHObject* walls   = new ccHObject( "Walls" );
@@ -28250,6 +28286,25 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		levelGroup->addChild( walls );
 		if ( doors->getChildrenNumber() > 0 ) levelGroup->addChild( doors ); else delete doors;
 		if ( windows->getChildrenNumber() > 0 ) levelGroup->addChild( windows ); else delete windows;
+		// what was set aside as no wall, to check against (hidden, not in the DXF)
+		if ( !outsideLines.empty() )
+		{
+			ccHObject* aside = new ccHObject( "Outside" );
+			for ( const SurveyTools::PlanLine& line : outsideLines )
+			{
+				const double length = std::hypot( line.x1 - line.x0, line.y1 - line.y0 ) / scale;
+				ccPolyline* poly = segmentPolyline( CCVector3d( line.x0, line.y0, z ), CCVector3d( line.x1, line.y1, z ), cloud,
+				                                    QStringLiteral( "Not a wall %1 (%2 m)" ).arg( aside->getChildrenNumber() + 1 ).arg( length, 0, 'f', 2 ),
+				                                    ccColor::Rgb( 120, 120, 120 ), 1, layerStem + "OUTSIDE" );
+				if ( !poly ) continue;
+				poly->setMetaData( "dxf_skip", true );
+				aside->addChild( poly );
+			}
+			stats[k].outside = static_cast<int>( aside->getChildrenNumber() );
+			aside->setName( QStringLiteral( "Left out: %1 line(s) round low things outside - parked cars, fences (no walls of the building)" ).arg( stats[k].outside ) );
+			aside->setEnabled( false );
+			levelGroup->addChild( aside );
+		}
 
 		// the rooms: spaces closed in all round by walls, doors and windows
 		if ( findRooms && stats[k].walls > 0 )
@@ -28275,7 +28330,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 
 		// the furniture: each piece standing on the floor inside, its rectangle drawn round it, named by
 		// what it probably is and its size - "Chair 3 (0.55 x 0.50 m, 0.92 m high)"
-		if ( work[k].furniture )
+		if ( work[k].furniture && findFurniture )
 		{
 			furnitureOf[k] = work[k].furniture->finish( plans[k] );
 			work[k].furniture.reset();
@@ -28367,6 +28422,9 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			                        : stats[k].furniture > 0 ? QStringLiteral( ", %1 piece(s) of furniture inside (%2)" ).arg( stats[k].furniture ).arg( furnitureText( stats[k] ) )
 			                                                 : QStringLiteral( ", no furniture seen inside (nothing scanned standing on this floor under its ceiling)" ) );
 		}
+		if ( stats[k].outside > 0 )
+			levelLines.last() += QStringLiteral( "; %1 line(s) the cut went through outside left out - parked cars, fences: low, under the open sky, no "
+			                                     "walls of the building (hidden in \"Left out\", not in the DXF; \"keep outside\" keeps them)" ).arg( stats[k].outside );
 	}
 	progress.close();
 

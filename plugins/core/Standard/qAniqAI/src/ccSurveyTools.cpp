@@ -871,37 +871,21 @@ namespace SurveyTools
 		m_bins[c] |= uint64_t( 1 ) << static_cast<int>( ( hm - kBinFrom ) / kBin );
 	}
 
-	std::vector<PlanObject> FurnitureFinder::finish( const std::vector<PlanLine>& walls ) const
+	size_t FurnitureFinder::squareOf( size_t c ) const
 	{
-		std::vector<PlanObject> result;
-		const size_t n     = m_low.size();
-		const double u     = m_params.unit;
-		const double cellM = m_cs / u;
-		auto at = [&]( int x, int y ) { return static_cast<size_t>( y ) * m_cols + x; };
-		auto morph = [&]( const std::vector<unsigned char>& mask, bool grow )
-		{
-			std::vector<unsigned char> out( mask.size(), 0 );
-			for ( int y = 0; y < m_rows; ++y )
-			{
-				for ( int x = 0; x < m_cols; ++x )
-				{
-					bool any = false, all = true;
-					for ( int dy = -1; dy <= 1; ++dy )
-					{
-						for ( int dx = -1; dx <= 1; ++dx )
-						{
-							const int  xx = x + dx, yy = y + dy;
-							const bool v  = xx >= 0 && yy >= 0 && xx < m_cols && yy < m_rows && mask[at( xx, yy )];
-							any = any || v;
-							all = all && v;
-						}
-					}
-					out[at( x, y )] = ( grow ? any : all ) ? 1 : 0;
-				}
-			}
-			return out;
-		};
+		const int x = static_cast<int>( c % m_cols ), y = static_cast<int>( c / m_cols );
+		const int gx = std::min( m_ccols - 1, static_cast<int>( ( x + 0.5 ) * m_cs / m_coarse ) );
+		const int gy = std::min( m_crows - 1, static_cast<int>( ( y + 0.5 ) * m_cs / m_coarse ) );
+		return static_cast<size_t>( gy ) * m_ccols + gx;
+	}
 
+	void FurnitureFinder::prepare()
+	{
+		if ( m_prepared ) return;
+		m_prepared = true;
+		const size_t n = m_low.size();
+		const double u = m_params.unit;
+		auto at = [&]( int x, int y ) { return static_cast<size_t>( y ) * m_cols + x; };
 		// ---- the floor under every spot: one storey's floor is not one height (the TSS ground floor: its corridor 15 cm up,
 		// a raised part 1.25 m up - measured from one height, both came out as "furniture" the size of the room). On squares
 		// of 25 cm (a thinly scanned floor leaves the 5 cm cells half empty), each square's lowest point; floor patches are
@@ -989,8 +973,12 @@ namespace SurveyTools
 		// above that (a wall or a column going on up), and a ceiling over it: the lowest thing 2 m or more up is a thin
 		// surface - at most 3 of the ten 10 cm bins from it a metre up have points (a tree's crown has leaves all through
 		// it, a wall goes on up; the TSS yard's plants under its trees came out as furniture "under a ceiling")
-		std::vector<float> top( n, NaN );
-		std::vector<unsigned char> tall( n, 0 ), high( n, 0 );
+		m_top.assign( n, NaN );
+		m_tall.assign( n, 0 );
+		m_upper.assign( n, 0 );
+		std::vector<float>& top = m_top;
+		std::vector<unsigned char>& tall = m_tall;
+		std::vector<unsigned char> high( n, 0 );
 		for ( size_t c = 0; c < n; ++c )
 		{
 			const uint64_t bins = m_bins[c];
@@ -1002,6 +990,7 @@ namespace SurveyTools
 				if ( !( bins & ( uint64_t( 1 ) << b ) ) ) continue;
 				const double from = kBinFrom + b * kBin - f; // the bin's bottom, above the floor here
 				if ( from >= 2.0 ) lowestHigh = b;
+				if ( from >= m_params.maxHeight ) m_upper[c] = 1; // (something past the tallest furniture: a wall going on up)
 				if ( from >= m_params.maxHeight && from < m_params.maxHeight + 0.3 ) tall[c] = 1;
 				if ( from >= 0.1 && from < m_params.maxHeight && std::isnan( top[c] ) ) top[c] = static_cast<float>( from + 0.5 * kBin );
 			}
@@ -1012,6 +1001,107 @@ namespace SurveyTools
 				high[c] = filled <= 3 ? 1 : 0;
 			}
 		}
+
+		// the ceiling, on squares of a metre: covered when half of the square has a ceiling over it (a ceiling covers all of
+		// it; outside the building's walls nothing is under its ceiling)
+		m_covered.assign( static_cast<size_t>( m_ccols ) * m_crows, 0 );
+		{
+			std::vector<unsigned> highCells( m_covered.size(), 0 ), allCells( m_covered.size(), 0 );
+			for ( size_t c = 0; c < n; ++c )
+			{
+				const size_t g = squareOf( c );
+				++allCells[g];
+				if ( high[c] ) ++highCells[g];
+			}
+			for ( size_t g = 0; g < m_covered.size(); ++g ) m_covered[g] = ( allCells[g] > 0 && 2 * highCells[g] >= allCells[g] ) ? 1 : 0;
+		}
+	}
+
+	std::vector<unsigned char> FurnitureFinder::standAlone( const std::vector<PlanLine>& lines )
+	{
+		prepare();
+		std::vector<unsigned char> result( lines.size(), 0 );
+		const double u = m_params.unit;
+		auto cellAt = [&]( double x, double y ) -> long long
+		{
+			const int cx = static_cast<int>( std::floor( ( x - m_ox ) / m_cs ) ), cy = static_cast<int>( std::floor( ( y - m_oy ) / m_cs ) );
+			if ( cx < 0 || cy < 0 || cx >= m_cols || cy >= m_rows ) return -1;
+			return static_cast<long long>( cy ) * m_cols + cx;
+		};
+		for ( size_t i = 0; i < lines.size(); ++i )
+		{
+			const PlanLine& l = lines[i];
+			if ( l.kind != 0 ) continue;
+			const double dx = l.x1 - l.x0, dy = l.y1 - l.y0, len = std::hypot( dx, dy );
+			if ( len <= 0.0 ) continue;
+			const double nx = -dy / len, ny = dx / len;
+			const int steps = std::max( 2, static_cast<int>( len / m_cs ) );
+			int samples = 0, up = 0, open = 0;
+			for ( int s = 0; s <= steps; ++s )
+			{
+				const double t = static_cast<double>( s ) / steps;
+				const double px = l.x0 + t * dx, py = l.y0 + t * dy;
+				// the wall itself (within 15 cm across it): does it go on up past the tallest furniture?
+				bool any = false, goesUp = false;
+				for ( double off : { -0.15, -0.075, 0.0, 0.075, 0.15 } )
+				{
+					const long long c = cellAt( px + off * u * nx, py + off * u * ny );
+					if ( c < 0 ) continue;
+					if ( m_bins[static_cast<size_t>( c )] ) any = true;
+					if ( m_upper[static_cast<size_t>( c )] ) goesUp = true;
+				}
+				if ( !any ) continue;
+				++samples;
+				if ( goesUp ) ++up;
+				// a ceiling a metre off on either side?
+				bool roofed = false;
+				for ( double off : { -1.0, 1.0 } )
+				{
+					const long long c = cellAt( px + off * u * nx, py + off * u * ny );
+					if ( c >= 0 && m_covered[squareOf( static_cast<size_t>( c ) )] ) roofed = true;
+				}
+				if ( !roofed ) ++open;
+			}
+			// low (under a third of it goes on up) and under the open sky on both sides (four places in five)
+			if ( samples >= 3 && 3 * up < samples && 5 * open >= 4 * samples ) result[i] = 1;
+		}
+		return result;
+	}
+
+	std::vector<PlanObject> FurnitureFinder::finish( const std::vector<PlanLine>& walls )
+	{
+		prepare();
+		std::vector<PlanObject> result;
+		const size_t n     = m_low.size();
+		const double u     = m_params.unit;
+		const double cellM = m_cs / u;
+		const std::vector<float>&         top     = m_top;
+		const std::vector<unsigned char>& tall    = m_tall;
+		const std::vector<unsigned char>& covered = m_covered;
+		auto at = [&]( int x, int y ) { return static_cast<size_t>( y ) * m_cols + x; };
+		auto morph = [&]( const std::vector<unsigned char>& mask, bool grow )
+		{
+			std::vector<unsigned char> out( mask.size(), 0 );
+			for ( int y = 0; y < m_rows; ++y )
+			{
+				for ( int x = 0; x < m_cols; ++x )
+				{
+					bool any = false, all = true;
+					for ( int dy = -1; dy <= 1; ++dy )
+					{
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int  xx = x + dx, yy = y + dy;
+							const bool v  = xx >= 0 && yy >= 0 && xx < m_cols && yy < m_rows && mask[at( xx, yy )];
+							any = any || v;
+							all = all && v;
+						}
+					}
+					out[at( x, y )] = ( grow ? any : all ) ? 1 : 0;
+				}
+			}
+			return out;
+		};
 
 		// the walls: what goes on up (and a cell round it), and what stands within 'wallGap' of the plan's wall lines
 		std::vector<unsigned char> blocked = morph( tall, true );
@@ -1040,27 +1130,6 @@ namespace SurveyTools
 		for ( size_t c = 0; c < n; ++c ) in[c] = ( !std::isnan( top[c] ) && !blocked[c] ) ? 1 : 0;
 		std::vector<unsigned char> joined = morph( morph( in, true ), false );
 		for ( size_t c = 0; c < n; ++c ) if ( blocked[c] ) joined[c] = 0; // (never across a wall)
-
-		// the ceiling, on squares of a metre: covered when half of the square has a ceiling over it (a ceiling covers all of
-		// it; outside the building's walls nothing is under its ceiling)
-		std::vector<unsigned char> covered( static_cast<size_t>( m_ccols ) * m_crows, 0 );
-		auto squareOf = [&]( size_t c )
-		{
-			const int x = static_cast<int>( c % m_cols ), y = static_cast<int>( c / m_cols );
-			const int gx = std::min( m_ccols - 1, static_cast<int>( ( x + 0.5 ) * m_cs / m_coarse ) );
-			const int gy = std::min( m_crows - 1, static_cast<int>( ( y + 0.5 ) * m_cs / m_coarse ) );
-			return static_cast<size_t>( gy ) * m_ccols + gx;
-		};
-		{
-			std::vector<unsigned> highCells( covered.size(), 0 ), allCells( covered.size(), 0 );
-			for ( size_t c = 0; c < n; ++c )
-			{
-				const size_t g = squareOf( c );
-				++allCells[g];
-				if ( high[c] ) ++highCells[g];
-			}
-			for ( size_t g = 0; g < covered.size(); ++g ) covered[g] = ( allCells[g] > 0 && 2 * highCells[g] >= allCells[g] ) ? 1 : 0;
-		}
 
 		// one piece: its height, a ceiling over it, its rectangle, what it probably is
 		auto measure = [&]( const std::vector<size_t>& cells )

@@ -234,6 +234,15 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   kinds are guesses. Office's ground floor is a street scan: its pieces are what stands under the walkway roof.
   Picture: Documents\Leica Cloud Mapper\Test results\Floor by floor - TSS indoor outdoor.png. Scripts: level_views.py,
   level_zoom.py, floors_picture.py (scratchpad).
+  Then (the user: "can you improve for the scan for floor plan"): the 1.2 m cut drew a box with "doors" round every
+  parked car, and "rooms" in them. `FurnitureFinder::standAlone` (the grid is now made once in `prepare()`) marks the wall
+  lines that are no walls of the building: under a third of the line goes on up past 2.2 m and four places in five have no
+  ceiling a metre off on either side (a facade goes on up; a partition inside has the ceiling over it; floors scanned from
+  outside keep their facades). They go to a hidden "Left out" group (dxf_skip: not in the DXF), with every door or window
+  that ends at one (a "window" ran from the facade to a car). TSS ground floor: walls 155 -> 88 runs, doors 12 -> 3,
+  rooms 12 -> 7 (the car "rooms" gone), 79 lines set aside; floors 1 and 2: facades kept, 5 and 3 stubs set aside.
+  Office ground floor: 219 -> 93 runs, its 2 car "rooms" gone. A car under a tree keeps its box (the leaves go on up).
+  "keep the cars" / "with the outside" = `keep_outside`. Script: plan_compare.py (before / after of one floor).
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

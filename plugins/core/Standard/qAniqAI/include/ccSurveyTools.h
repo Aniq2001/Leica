@@ -145,14 +145,26 @@ namespace SurveyTools
 		FurnitureFinder( const FurnitureParams& params, double minX, double minY, double maxX, double maxY, double floorZ, double topZ );
 		void add( double x, double y, double z ); //!< any point of the storey (others are ignored)
 		//! The pieces, the largest first; 'walls' = the floor's plan (its walls are left out)
-		std::vector<PlanObject> finish( const std::vector<PlanLine>& walls ) const;
+		std::vector<PlanObject> finish( const std::vector<PlanLine>& walls );
+		//! The plan's wall lines (kind 0) that are no walls of the building: low things under the open sky - a parked car,
+		//! a fence, a planter cut through 1.2 m up (1 for those: under a third of the line goes on up past the tallest
+		//! furniture, and four places in five along it have no ceiling a metre off on either side). A facade goes on up,
+		//! a partition inside has the ceiling over it
+		std::vector<unsigned char> standAlone( const std::vector<PlanLine>& lines );
 
 	private:
+		void   prepare();                 //!< the floor under every spot, what stands there, the ceiling (once)
+		size_t squareOf( size_t c ) const; //!< the metre square of a cell
 		FurnitureParams m_params;
 		double m_ox = 0.0, m_oy = 0.0, m_floor = 0.0, m_storey = 0.0, m_cs = 1.0, m_coarse = 1.0;
 		int    m_cols = 0, m_rows = 0, m_ccols = 0, m_crows = 0;
 		std::vector<float>    m_low;  //!< per cell: its lowest point (m from the level's floor), NaN: none
 		std::vector<uint64_t> m_bins; //!< per cell: which 10 cm height bins (from 1 m under the level's floor) have points
+		bool m_prepared = false;
+		std::vector<float>         m_top;     //!< per cell: the top of what stands there, from the floor under it (m), NaN: none
+		std::vector<unsigned char> m_tall;    //!< per cell: something just past the tallest furniture (a wall going on up)
+		std::vector<unsigned char> m_upper;   //!< per cell: anything past the tallest furniture (a wall, a column, a ceiling)
+		std::vector<unsigned char> m_covered; //!< per metre square: a ceiling over half of it
 	};
 
 	// ------------------------------------------------------------------
