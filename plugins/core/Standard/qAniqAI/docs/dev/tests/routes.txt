@@ -436,3 +436,5 @@ import C:\models\house.glb please	open_file
 buka C:\data\levels.gpkg	open_file
 open "C:\My scans\site 1.las" and C:\x\roads.kml	open_file
 open C:\data\dsm.tif	open_raster
+open C:\data\dem.img	open_raster
+load C:\data\srtm\N01E110.hgt	open_raster

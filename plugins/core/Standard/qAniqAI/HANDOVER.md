@@ -312,8 +312,18 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   extension that makes a file that exists; tif / asc go to open_raster. FileIOFilter::LoadFromFile with auto shift, added
   to the tree and zoomed to. Tested with files made by ogr2ogr in the scratchpad (gis\: a GDB of points / lines /
   polygons with a hole, a multipatch GDB, GPKG, KML, GeoJSON in CRS84, a zip of the GDB); harness: a junction
-  h-img\gdal -> the installed gdal folder. Routes 403 of 403. Not done: GDB rasters, ECW / JP2 / IMG rasters (Leica's
-  own raster reader is off: OPTION_USE_GDAL OFF).
+  h-img\gdal -> the installed gdal folder. Routes 403 of 403.
+- **Elevation rasters of every kind GDAL reads (22 Oct)** - the last gap of "everything can load". `RasterIO::Read` (the
+  own GeoTIFF / ASC reader) falls back on GDAL (`readGdal`: band 1, scale and offset, no-data to NaN, rows going north
+  turned over, the EPSG code, the driver's name as the kind) for any other raster and for a TIFF it cannot decompress
+  (JPEG, ZSTD, LERC...). `RasterCloud::Make` (ccRasterFilter, the conversion that was inside `opOpenRaster`) makes the
+  cloud; `RasterFilter` (registered with GDAL) opens .img .vrt .hgt .dem .bil .flt .sdat .grd .nc from File > Open and
+  drag and drop (not .tif / .asc: Leica's image and ASCII readers own those - the AI's "open the dsm" takes them). The AI's
+  open_raster file dialog, pictures dropped on the panel and "open <path>" take the same kinds. Not in Leica's GDAL:
+  JPEG 2000 and ECW (left out of the lists). Tested on a 200 x 200 hill made by gdal_translate as IMG, BIL, SAGA, VRT
+  (39,900 points each, the 100 no-data cells left out, in place at 427,000 / 172,000) and a JPEG-compressed GeoTIFF
+  (read by GDAL now; the own reader refused it). The harness's `--key-from-app` uses Leica's own Gemini key (never
+  printed) for live tests in the background.
 - **2.5D models for scans from the air** (the user, on the IGN tile's model: "can you see how ugly that is" - white gaps
   where the walls should be, roofs floating, ragged edges; I had called it correct after checking only that the colours
   landed in place - judge the picture, not just the numbers). `ModelTools::LookAtScan` (points per m2 of the ground

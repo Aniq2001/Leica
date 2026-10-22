@@ -10,7 +10,8 @@
 // Elevation rasters read without GDAL: GeoTIFF (and BigTIFF) as Pix4D, Agisoft Metashape, DJI Terra, QGIS,
 // ArcGIS, Global Mapper and this plugin write them - one band of heights, 8/16/32/64-bit integers or 32/64-bit
 // floats, strips or tiles, uncompressed, LZW, Deflate or PackBits, with or without a predictor - and Arc ASCII
-// grids (.asc).
+// grids (.asc). Any other raster - Erdas IMG, VRT, SRTM HGT, USGS DEM, BIL / FLT, SAGA, Surfer GRD, netCDF, and a
+// GeoTIFF compressed in a way the reader does not know - through GDAL (the one in the "gdal" folder), when built with it.
 
 #include <QString>
 
@@ -35,7 +36,7 @@ namespace RasterIO
 		float  minZ = 0.0f, maxZ = 0.0f;
 	};
 
-	//! Reads the first band of a GeoTIFF / BigTIFF (.tif, .tiff) or an Arc ASCII grid (.asc). maxCells: refused
+	//! Reads the first band of a GeoTIFF / BigTIFF (.tif, .tiff), an Arc ASCII grid (.asc) or (GDAL) any other raster. maxCells: refused
 	//! above this (error says so). Returns false with 'error' in plain words.
 	bool Read( const QString& path, Raster& out, QString& error, size_t maxCells = 400000000 );
 }

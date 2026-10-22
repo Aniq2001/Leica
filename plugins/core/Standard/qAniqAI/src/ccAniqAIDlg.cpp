@@ -10,6 +10,7 @@
 #include "ccSurveyTools.h"
 #include "ccTerrainTools.h"
 #include "ccRasterIO.h"
+#include "ccRasterFilter.h"
 #include "ccMediaTools.h"
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
@@ -3311,7 +3312,7 @@ static QJsonObject localOpenFileAction( const QString& prompt )
 		from = begin + std::max( 3, static_cast<int>( chosen.size() ) );
 	}
 	if ( files.isEmpty() ) return QJsonObject();
-	static const QRegularExpression raster( "\\.(?:tiff?|asc)$", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression raster( "\\.(?:tiff?|asc|img|vrt|hgt|dem|bil|flt|sdat|grd|nc)$", QRegularExpression::CaseInsensitiveOption );
 	bool allRasters = true;
 	for ( const QString& f : files ) allRasters = allRasters && raster.match( f ).hasMatch();
 	QJsonObject action;
@@ -6295,7 +6296,7 @@ static QStringList picturePaths( const QMimeData* mime )
 {
 	QStringList paths;
 	if ( !mime || !mime->hasUrls() ) return paths;
-	static const QStringList kinds = { "png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "asc" };
+	static const QStringList kinds = { "png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "asc", "img", "vrt", "hgt", "dem", "bil", "flt", "sdat", "grd" };
 	for ( const QUrl& url : mime->urls() )
 		if ( url.isLocalFile() && kinds.contains( QFileInfo( url.toLocalFile() ).suffix().toLower() ) ) paths << url.toLocalFile();
 	return paths;
@@ -6359,7 +6360,8 @@ bool ccAniqAIDlg::addAttachment( const QString& path, const QImage& pasted, cons
 	a.path = path;
 	a.name = path.isEmpty() ? name : QFileInfo( path ).fileName();
 	const QString suffix = QFileInfo( path ).suffix().toLower();
-	a.raster = ( suffix == "tif" || suffix == "tiff" || suffix == "asc" );
+	static const QStringList grids = { "tif", "tiff", "asc", "img", "vrt", "hgt", "dem", "bil", "flt", "sdat", "grd" };
+	a.raster = grids.contains( suffix );
 	QImage image = pasted;
 	if ( !path.isEmpty() && suffix != "asc" )
 	{
@@ -34962,7 +34964,8 @@ bool ccAniqAIDlg::opOpenRaster( const QJsonObject& action, QString& error )
 		settings.beginGroup( "qAniqAI" );
 		const QString lastDir = settings.value( "rasterDir", settings.value( "saveDir", QDir::homePath() ) ).toString();
 		paths = QFileDialog::getOpenFileNames( this, QStringLiteral( "Open DSM / DTM rasters" ), lastDir,
-		                                       QStringLiteral( "Elevation rasters (*.tif *.tiff *.asc);;GeoTIFF (*.tif *.tiff);;Arc ASCII grid (*.asc)" ) );
+		                                       QStringLiteral( "Elevation rasters (*.tif *.tiff *.asc *.img *.vrt *.hgt *.dem *.bil *.flt *.sdat *.grd *.nc);;"
+		                                                       "GeoTIFF (*.tif *.tiff);;Arc ASCII grid (*.asc);;Other rasters, read with GDAL (*.img *.vrt *.hgt *.dem *.bil *.flt *.sdat *.grd *.nc)" ) );
 		if ( !paths.isEmpty() ) settings.setValue( "rasterDir", QFileInfo( paths.front() ).absolutePath() );
 		settings.endGroup();
 		if ( paths.isEmpty() )
@@ -34994,56 +34997,17 @@ bool ccAniqAIDlg::opOpenRaster( const QJsonObject& action, QString& error )
 		}
 		if ( !r.georeferenced ) problems << QStringLiteral( "%1: no position in the file (not a GeoTIFF) - opened with cells of 1 at 0, 0" ).arg( name );
 		const bool degrees = ( r.epsg >= 4000 && r.epsg < 5000 ) || ( r.georeferenced && r.dx < 1.0e-3 );
-		// a point per cell; blocks of cells (their highest) when there would be too many points
-		int stride = 1;
-		while ( static_cast<double>( r.valid ) / ( static_cast<double>( stride ) * stride ) > maxPoints ) ++stride;
-		const int bc = ( r.cols + stride - 1 ) / stride, br = ( r.rows + stride - 1 ) / stride;
-		std::vector<float> block( static_cast<size_t>( bc ) * br, std::numeric_limits<float>::quiet_NaN() );
-		for ( int y = 0; y < r.rows; ++y )
-			for ( int x = 0; x < r.cols; ++x )
-			{
-				const float v = r.values[static_cast<size_t>( y ) * r.cols + x];
-				if ( std::isnan( v ) ) continue;
-				float& b = block[static_cast<size_t>( y / stride ) * bc + x / stride];
-				if ( std::isnan( b ) || v > b ) b = v;
-			}
-		size_t count = 0;
-		for ( float v : block ) count += std::isnan( v ) ? 0 : 1;
-		// shifted as Leica Cloud Mapper does with large coordinates (kept in the file's real coordinates)
-		const double cx = r.left + 0.5 * r.cols * r.dx, cy = r.top - 0.5 * r.rows * r.dy;
-		CCVector3d shift( 0.0, 0.0, 0.0 );
-		if ( std::fabs( cx ) > 1.0e4 || std::fabs( cy ) > 1.0e4 ) shift = CCVector3d( -std::round( cx / 1000.0 ) * 1000.0, -std::round( cy / 1000.0 ) * 1000.0, 0.0 );
-		if ( std::fabs( r.maxZ ) > 1.0e4 ) shift.z = -std::round( r.maxZ / 1000.0 ) * 1000.0;
-		ccPointCloud* cloud = new ccPointCloud( QFileInfo( path ).completeBaseName() );
-		ccScalarField* elevation = new ccScalarField( "Elevation" );
-		if ( !cloud->reserve( static_cast<unsigned>( count ) ) || !elevation->reserveSafe( static_cast<unsigned>( count ) ) )
+		RasterCloud::Made made;
+		QString makeError;
+		ccPointCloud* cloud = RasterCloud::Make( r, path, maxPoints, made, makeError );
+		if ( !cloud )
 		{
-			elevation->release();
-			delete cloud;
-			problems << QStringLiteral( "%1: not enough memory for %2 points" ).arg( name, english.toString( static_cast<qulonglong>( count ) ) );
+			problems << QStringLiteral( "%1: %2" ).arg( name, makeError );
 			continue;
 		}
-		const double bdx = r.dx * stride, bdy = r.dy * stride;
-		for ( int y = 0; y < br; ++y )
-			for ( int x = 0; x < bc; ++x )
-			{
-				const float v = block[static_cast<size_t>( y ) * bc + x];
-				if ( std::isnan( v ) ) continue;
-				const double gx = r.left + ( x + 0.5 ) * bdx, gy = r.top - ( y + 0.5 ) * bdy;
-				cloud->addPoint( CCVector3( static_cast<PointCoordinateType>( gx + shift.x ), static_cast<PointCoordinateType>( gy + shift.y ),
-				                            static_cast<PointCoordinateType>( v + shift.z ) ) );
-				elevation->addElement( static_cast<ScalarType>( v ) );
-			}
-		elevation->computeMinAndMax();
-		const int sf = cloud->addScalarField( elevation );
-		cloud->setCurrentDisplayedScalarField( sf );
-		cloud->showSF( true );
-		cloud->setGlobalShift( shift );
-		cloud->setGlobalScale( 1.0 );
-		// what the DSM to DTM needs to line its grid up with the raster's cells
-		cloud->setMetaData( "LCM.rasterCell", 0.5 * ( bdx + bdy ) );
-		cloud->setMetaData( "LCM.rasterPath", path );
-		if ( r.epsg > 0 ) cloud->setMetaData( "LCM.epsg", r.epsg );
+		const int    stride = made.stride;
+		const size_t count  = made.points;
+		const double bdx    = made.cell;
 		if ( m_app ) m_app->addToDB( cloud );
 		last = cloud;
 		report << QStringLiteral( "%1: %2 (%3), %4 x %5 cells of %6 m%7; heights %8 to %9 m; %10 points (%11)%12" )

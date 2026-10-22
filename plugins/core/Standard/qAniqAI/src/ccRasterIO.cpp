@@ -245,7 +245,7 @@ namespace
 
 namespace RasterIO
 {
-	bool Read( const QString& path, Raster& r, QString& error, size_t maxCells )
+	static bool readOwn( const QString& path, Raster& r, QString& error, size_t maxCells )
 	{
 		r = Raster();
 		const QString suffix = QFileInfo( path ).suffix().toLower();
@@ -484,6 +484,164 @@ namespace RasterIO
 			r.kind = t.bigTiff ? QStringLiteral( "BigTIFF" ) : QStringLiteral( "GeoTIFF" );
 			ok = true;
 		}
+		if ( !ok ) return false;
+		r.valid = 0;
+		r.minZ = std::numeric_limits<float>::max();
+		r.maxZ = -std::numeric_limits<float>::max();
+		for ( float v : r.values )
+		{
+			if ( std::isnan( v ) ) continue;
+			++r.valid;
+			r.minZ = std::min( r.minZ, v );
+			r.maxZ = std::max( r.maxZ, v );
+		}
+		if ( r.valid == 0 ) { error = "The raster has no values (every cell is no-data)."; return false; }
+		return true;
+	}
+}
+
+#ifdef LCM_WITH_GDAL
+#include "ccGdbWriter.h"
+
+#include <cpl_error.h>
+#include <gdal.h>
+#include <ogr_srs_api.h>
+
+namespace
+{
+	//! Any raster GDAL reads (Erdas IMG, VRT, SRTM HGT, USGS DEM, BIL / FLT, SAGA, Surfer GRD, netCDF, a GeoTIFF
+	//! the reader above cannot decompress...): its first band, scale and offset applied, north up
+	bool readGdal( const QString& path, RasterIO::Raster& r, QString& error, size_t maxCells )
+	{
+		r = RasterIO::Raster();
+		QString why;
+		if ( !GdbWriter::Available( why ) )
+		{
+			error = QStringLiteral( "This kind of raster needs the GDAL files in the \"gdal\" folder beside Leica Cloud Mapper, and they are not there." );
+			return false;
+		}
+		CPLErrorReset();
+		GDALDatasetH ds = GDALOpen( path.toUtf8().constData(), GA_ReadOnly );
+		if ( !ds )
+		{
+			const QString message = QString::fromUtf8( CPLGetLastErrorMsg() ).trimmed();
+			error = message.isEmpty() ? QStringLiteral( "Not a raster file Leica can read." ) : QStringLiteral( "Not a raster Leica can read: %1" ).arg( message );
+			return false;
+		}
+		r.cols = GDALGetRasterXSize( ds );
+		r.rows = GDALGetRasterYSize( ds );
+		r.bandsInFile = GDALGetRasterCount( ds );
+		if ( r.bandsInFile < 1 || r.cols <= 0 || r.rows <= 0 )
+		{
+			GDALClose( ds );
+			error = QStringLiteral( "The file has no raster band (a vector file? open it as a file: \"open <path>\")." );
+			return false;
+		}
+		if ( static_cast<size_t>( r.cols ) * static_cast<size_t>( r.rows ) > maxCells )
+		{
+			GDALClose( ds );
+			error = QStringLiteral( "The raster is too large to open whole (%1 x %2 cells)." ).arg( r.cols ).arg( r.rows );
+			return false;
+		}
+		double gt[6] = { 0, 1, 0, 0, 0, 1 };
+		bool flip = false;
+		if ( GDALGetGeoTransform( ds, gt ) == CE_None && !( gt[0] == 0.0 && gt[1] == 1.0 && gt[3] == 0.0 && std::fabs( gt[5] ) == 1.0 ) && gt[1] > 0.0 )
+		{
+			r.dx   = gt[1];
+			r.dy   = std::fabs( gt[5] );
+			r.left = gt[0];
+			flip   = gt[5] > 0.0; // (rows going north: turned over)
+			r.top  = flip ? gt[3] + r.rows * gt[5] : gt[3];
+			r.georeferenced = true;
+		}
+		GDALRasterBandH band = GDALGetRasterBand( ds, 1 );
+		int hasNoData = 0;
+		const double noData = GDALGetRasterNoDataValue( band, &hasNoData );
+		r.hasNoData = hasNoData != 0;
+		r.noData    = noData;
+		int hasScale = 0, hasOffset = 0;
+		const double scale = GDALGetRasterScale( band, &hasScale ), offset = GDALGetRasterOffset( band, &hasOffset );
+		try
+		{
+			r.values.resize( static_cast<size_t>( r.cols ) * r.rows );
+		}
+		catch ( const std::bad_alloc& )
+		{
+			GDALClose( ds );
+			error = QStringLiteral( "Not enough memory for the raster (%1 x %2 cells)." ).arg( r.cols ).arg( r.rows );
+			return false;
+		}
+		for ( int y0 = 0; y0 < r.rows; y0 += 256 )
+		{
+			const int n = std::min( 256, r.rows - y0 );
+			if ( GDALRasterIO( band, GF_Read, 0, y0, r.cols, n, &r.values[static_cast<size_t>( y0 ) * r.cols], r.cols, n, GDT_Float32, 0, 0 ) != CE_None )
+			{
+				const QString message = QString::fromUtf8( CPLGetLastErrorMsg() ).trimmed();
+				GDALClose( ds );
+				error = QStringLiteral( "The raster could not be read%1." ).arg( message.isEmpty() ? QString() : QStringLiteral( ": " ) + message );
+				return false;
+			}
+		}
+		const float kNaN = std::numeric_limits<float>::quiet_NaN();
+		const float nd   = static_cast<float>( noData );
+		for ( float& v : r.values )
+		{
+			if ( r.hasNoData && ( v == nd || ( std::isnan( noData ) && std::isnan( v ) ) ) ) { v = kNaN; continue; }
+			if ( hasScale && scale != 0.0 && scale != 1.0 ) v = static_cast<float>( v * scale );
+			if ( hasOffset && offset != 0.0 ) v = static_cast<float>( v + offset );
+		}
+		if ( flip )
+			for ( int y = 0; y < r.rows / 2; ++y )
+				std::swap_ranges( r.values.begin() + static_cast<std::ptrdiff_t>( y ) * r.cols, r.values.begin() + static_cast<std::ptrdiff_t>( y + 1 ) * r.cols,
+				                  r.values.begin() + static_cast<std::ptrdiff_t>( r.rows - 1 - y ) * r.cols );
+		// the coordinate system's EPSG code, when it has one
+		const char* wkt = GDALGetProjectionRef( ds );
+		if ( wkt && *wkt )
+		{
+			OGRSpatialReferenceH srs = OSRNewSpatialReference( wkt );
+			if ( srs )
+			{
+				OSRAutoIdentifyEPSG( srs );
+				const char* code = OSRGetAuthorityCode( srs, nullptr );
+				if ( code ) r.epsg = QString::fromLatin1( code ).toInt();
+				OSRDestroySpatialReference( srs );
+			}
+		}
+		r.kind = QString::fromUtf8( GDALGetDriverLongName( GDALGetDatasetDriver( ds ) ) );
+		const char* compression = GDALGetMetadataItem( ds, "COMPRESSION", "IMAGE_STRUCTURE" );
+		r.compression = compression ? QString::fromUtf8( compression ).toLower() : QStringLiteral( "read by GDAL" );
+		GDALClose( ds );
+		return true;
+	}
+}
+#endif
+
+namespace RasterIO
+{
+	bool Read( const QString& path, Raster& r, QString& error, size_t maxCells )
+	{
+		const QString suffix = QFileInfo( path ).suffix().toLower();
+		const bool own = suffix == "tif" || suffix == "tiff" || suffix == "asc";
+		bool ok = own && readOwn( path, r, error, maxCells );
+#ifdef LCM_WITH_GDAL
+		// anything else, and a TIFF the reader above cannot decompress (JPEG, ZSTD, LERC...): through GDAL
+		if ( !ok && suffix != "asc" )
+		{
+			QString gdalError;
+			Raster g;
+			if ( readGdal( path, g, gdalError, maxCells ) )
+			{
+				r  = std::move( g );
+				ok = true;
+			}
+			else if ( !own )
+			{
+				error = gdalError;
+			}
+		}
+#else
+		if ( !own ) error = QStringLiteral( "Only GeoTIFF (.tif) and Arc ASCII grids (.asc) can be opened in this build." );
+#endif
 		if ( !ok ) return false;
 		r.valid = 0;
 		r.minZ = std::numeric_limits<float>::max();

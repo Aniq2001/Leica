@@ -8,6 +8,7 @@
 #include "ccAniqAIDlg.h"
 #include "ccGltfIO.h"
 #include "ccGisIO.h"
+#include "ccRasterFilter.h"
 
 //Qt
 #include <QAction>
@@ -36,6 +37,8 @@ qAniqAI::qAniqAI( QObject* parent )
 #ifdef LCM_WITH_GDAL
 	// GIS files (File Geodatabase, GeoPackage, GeoJSON, KML...) through the GDAL that saves GDB
 	FileIOFilter::Register( FileIOFilter::Shared( new GisFilter ) );
+	// elevation rasters Leica has no reader for (IMG, VRT, HGT...): opened as clouds, as the AI's "open the dsm"
+	FileIOFilter::Register( FileIOFilter::Shared( new RasterFilter ) );
 #endif
 }
 
