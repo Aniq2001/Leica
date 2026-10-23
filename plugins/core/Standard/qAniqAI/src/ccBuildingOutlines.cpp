@@ -4837,9 +4837,11 @@ size_t SnapToWalls( Ring& ringIn, const std::vector<Point>& points, double unit,
 		if ( edgeSpacing > 0.0 )
 		{
 			// a roof's edge seen from above: every half metre along the edge, the outermost roof point (the second one
-			// out, so a single stray point does not count) plus half the scan's point spacing - the edge lies on
-			// average that far beyond the last point caught on it
+			// out, so a single stray point does not count) plus how far the second point out lies inside the edge on
+			// average - 1.5 spacing^2 / the half metre (measured on real roofs cut along known lines, 0.2-0.4 m
+			// spacings, within 4 cm; half a spacing, as before, put the edges of a 0.4 m scan 30 cm inside)
 			if ( near.size() < 20 ) return line;
+			const double beyond = std::min( 1.5 * edgeSpacing, 1.5 * edgeSpacing * edgeSpacing / step );
 			const int slices = std::max( 1, static_cast<int>( std::ceil( L / step ) ) );
 			std::vector<double> first( static_cast<size_t>( slices ), -1e30 ), second( static_cast<size_t>( slices ), -1e30 );
 			std::vector<unsigned> inSlice( static_cast<size_t>( slices ), 0 );
@@ -4856,10 +4858,9 @@ size_t SnapToWalls( Ring& ringIn, const std::vector<Point>& points, double unit,
 			for ( int k = 0; k < slices; ++k )
 			{
 				if ( inSlice[static_cast<size_t>( k )] < 3 || second[static_cast<size_t>( k )] < lo ) continue;
-				const double edge = second[static_cast<size_t>( k )] + 0.5 * edgeSpacing;
-				if ( edge >= hi - 0.25 * unit ) continue; // the roof (or something on it) runs on past the band: no edge seen here
+				if ( second[static_cast<size_t>( k )] + 0.5 * edgeSpacing >= hi - 0.25 * unit ) continue; // the roof (or something on it) runs on past the band: no edge seen here
 				us.push_back( std::min( L, ( k + 0.5 ) * step ) );
-				ds.push_back( edge );
+				ds.push_back( second[static_cast<size_t>( k )] + beyond );
 			}
 		}
 		if ( edgeSpacing <= 0.0 && near.size() < 100 ) return line;
