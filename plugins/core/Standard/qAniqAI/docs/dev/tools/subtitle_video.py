@@ -7,6 +7,8 @@ subs.json: {"input": "...mp4", "output": "...mp4", "start": 9.0, "end": 63.0, "w
 Several videos one after the other: {"output": ..., "width": 1280, "parts": [{"input": ..., "start", "end", "skip",
             "zoom", "crop", "subs", "fit"}, ...]} - each part's times are its own video's; "fit": true letterboxes a video
             of another shape (a video the AI made) instead of stretching it.
+Camera work on a recording: "zoom": [[t0, t1, x0, y0, x1, y1, ease s]] (a smooth zoom in and back out), "hold": [[t, s]]
+(stop on the frame at t for s seconds), "marks": [[t0, t1, x0, y0, x1, y1]] (a yellow box round what to look at).
 """
 import json
 import os
@@ -132,12 +134,24 @@ for part in parts:
         f += 1
         if any(a <= t < b for a, b in skips):
             continue
-        # a close-up: [t0, t1, x0, y0, x1, y1] in the input's pixels (same shape as the frame, or it is stretched)
+        # boxes drawn round what to look at: [t0, t1, x0, y0, x1, y1] in the input's pixels (they zoom with the frame)
+        for m in part.get("marks", []):
+            if m[0] <= t < m[1]:
+                cv2.rectangle(frame, (int(m[2]), int(m[3])), (int(m[4]), int(m[5])), (0, 212, 255), 2, cv2.LINE_AA)
+        # a close-up: [t0, t1, x0, y0, x1, y1] in the input's pixels (same shape as the frame, or it is stretched);
+        # a 7th value eases into it and back out over that many seconds (a camera zoom, not a cut)
         zoomed = False
         for z in part.get("zoom", []):
             if z[0] <= t < z[1]:
-                x0, y0, x1, y1 = (int(v) for v in z[2:6])
-                frame = frame[y0:y1, x0:x1]
+                x0, y0, x1, y1 = (float(v) for v in z[2:6])
+                ease = float(z[6]) if len(z) > 6 else 0.0
+                if ease > 0.0:
+                    k = min(1.0, (t - z[0]) / ease, (z[1] - t) / ease)
+                    k = k * k * (3.0 - 2.0 * k)  # smooth start and stop
+                    fx0, fy0, fx1, fy1 = pcl, pct, pw - pcr, ph - pcb
+                    x0, y0 = fx0 + (x0 - fx0) * k, fy0 + (y0 - fy0) * k
+                    x1, y1 = fx1 + (x1 - fx1) * k, fy1 + (y1 - fy1) * k
+                frame = frame[int(round(y0)):int(round(y1)), int(round(x0)):int(round(x1))]
                 zoomed = True
                 break
         if not zoomed and (pcl or pct or pcr or pcb):
@@ -149,8 +163,12 @@ for part in parts:
         for t0, t1, rgb, alpha in strips:
             if t0 <= t < t1:
                 burn(frame, rgb, alpha)
-        # as many output frames as this input frame lasts (the parts can have other frame rates)
+        # as many output frames as this input frame lasts (the parts can have other frame rates); "hold": [[t, seconds]]
+        # stops on the frame at t for that long (time to read what is zoomed in on)
         kept += 1.0 / pfps
+        for h in part.get("hold", []):
+            if t <= float(h[0]) < t + 1.0 / pfps:
+                kept += float(h[1])
         while part_frames < round(kept * fps):
             writer.write(frame)
             written += 1
