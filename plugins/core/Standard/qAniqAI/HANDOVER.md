@@ -109,6 +109,10 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   - "simpan laz", "save tif", "and export it dxf" (a save with the format right after the verb) went to Gemini; "buang
     semua pokok dan simpan laz" removed the trees without saving (`cloudSaveFormatIn` takes "... simpan laz" at the end);
     "klasifikasi dan simpan laz" and the DTM wordings take "simpan". Routes 426 of 426.
+  - "mark the noise and save as las" saved "x.las.las" (a cloud changed in place keeps its file's name, and the save
+    added the extension again): the known extension is taken off first, as opSave does.
+  - Before / after pictures of the day's fixes (this morning's build against now, the same requests on the same scans):
+    `Documents\Leica Cloud Mapper\Test results\What was fixed - 23 Oct 2026`.
 
 ## 20 Oct 2026: the 20-scan test again, and what it and the videos found
 

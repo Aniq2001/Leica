@@ -6958,6 +6958,15 @@ void ccAniqAIDlg::runPending()
 			{
 				QString savedPath, saveError;
 				QString name = shown.front()->getName();
+				// a cloud changed in place keeps its file's name: "x.las" saved as LAS is "x.las", not "x.las.las"
+				for ( const QString& known : knownFileFormats() )
+				{
+					if ( name.endsWith( "." + known, Qt::CaseInsensitive ) )
+					{
+						name.chop( known.size() + 1 );
+						break;
+					}
+				}
 				name.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
 				if ( saveOneEntity( this, shown.front(), format, name, savedPath, saveError ) ) line = QStringLiteral( "Saved: %1" ).arg( savedPath );
 				else if ( saveError != "Save cancelled." ) line = QStringLiteral( "Not saved: %1" ).arg( saveError );
