@@ -44,6 +44,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QBuffer>
 #include <QClipboard>
 #include <QDragEnterEvent>
@@ -702,7 +703,10 @@ static const char* SYSTEM_PROMPT =
     "floors: true looks for them in the points anyway, floors: false leaves them out. Use it when the user asks for "
     "outlines with the floors, levels or storeys, how many floors, or the floor levels.\n"
     "   save_as: \"dxf\" (AutoCAD), \"shp\" (shapefile with area and height columns, for GIS), \"geojson\", "
-    "\"csv\" (a table of buildings), a list such as [\"dxf\", \"shp\"], or \"all\". The user picks the folder. "
+    "\"gdb\" (Esri File Geodatabase), \"kmz\" (Google Earth: the buildings in 3D at their heights, with their footprints; "
+    "\"kml\" the same unzipped), \"csv\" (a table of buildings), a list such as [\"dxf\", \"shp\"], or \"all\"; epsg: the "
+    "scan's coordinate system when the user names it (a GDB / KMZ needs one: the scan's own is used when its file has it). "
+    "The user picks the folder. "
     "Leave it out to save nothing.\n"
     "   save_as works in both modes; a DXF carries the squared outlines and the true edges on separate "
     "layers. Use this operation for any request for building outlines, footprints, roof outlines, "
@@ -880,6 +884,9 @@ all the outlines of the building => {"operation": "building_outlines", "mode": "
 full building outline save as dxf => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true, "save_as": "dxf"}
 outline penuh bangunan => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 building outlines and save as gdb => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb"}
+building outlines for google earth => {"operation": "building_outlines", "mode": "buildings", "save_as": "kmz"}
+save the buildings as kmz, epsg 32649 => {"operation": "building_outlines", "mode": "buildings", "save_as": "kmz", "epsg": 32649}
+contours every 1 m as kmz => {"operation": "dsm_to_dtm", "contour_interval": 1.0, "save_as": "kmz"}
 make a light 3d model for the web and save as glb => {"operation": "make_model", "detail": "low", "web": true, "save_as": "glb"}
 3d model for arcgis pro with 200000 triangles => {"operation": "make_model", "detail": "low", "web": true, "triangles": 200000, "save_as": "glb"}
 make a 3d model and save as gdb => {"operation": "make_model", "save_as": "gdb"}
@@ -1219,6 +1226,9 @@ namespace
 	}
 }
 
+//! The application, for the KMZ save filter (File > Save has no assistant): the scan in the DB that covers what is saved
+static ccMainAppInterface* s_kmzApp = nullptr;
+
 ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	: QDialog( parent )
 	, m_app( app )
@@ -1234,7 +1244,8 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	, m_statusLabel( nullptr )
 	, m_network( new QNetworkAccessManager( this ) )
 {
-	// GLB in the program's save formats (File > Save too)
+	// GLB and KMZ in the program's save formats (File > Save too)
+	s_kmzApp = app;
 	registerGlbFilter();
 	// a panel that stays open beside the 3D view
 	setWindowTitle( "Gemini AI Assistant" );
@@ -1646,7 +1657,7 @@ static QString cloudSaveFormatIn( const QString& prompt )
 static const QStringList& knownFileFormats()
 {
 	static const QStringList known = { "e57", "las", "laz", "ply", "pts", "ptx", "xyz", "txt", "asc", "bin", "obj", "stl", "dxf", "shp",
-	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs" };
+	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs", "kmz", "kml" };
 	return known;
 }
 
@@ -1742,7 +1753,7 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		                                       "(?:it\\s+|this\\s+|that\\s+|the\\s+(?:file|result|cloud|scan)\\s+)?(?:an?\\s+)?\\.?([A-Za-z0-9]+)"
 		                                       "(?:\\s+(?:file|format|fail))?\\s*[.!]?\\s*$",
 		                                       QRegularExpression::CaseInsensitiveOption );
-		static const QStringList jobFiles = { "tif", "png", "jpg", "pdf", "gdb", "geojson", "kml", "gpkg", "shp", "dxf" };
+		static const QStringList jobFiles = { "tif", "png", "jpg", "pdf", "gdb", "geojson", "kml", "kmz", "gpkg", "shp", "dxf" };
 		const QRegularExpressionMatch m = right.match( prompt );
 		QString word = m.hasMatch() ? m.captured( 1 ).toLower() : QString();
 		if ( word == "geotiff" || word == "tiff" ) word = QStringLiteral( "tif" );
@@ -1762,6 +1773,11 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 	{
 		action["target"] = "all";
 	}
+	// where on Earth, for a KMZ or a GDB: "save as kmz, epsg 2154", "utm 49n"
+	static const QRegularExpression epsgAt( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b", QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch em = epsgAt.match( prompt );
+	if ( em.hasMatch() )
+		action["epsg"] = em.captured( 1 ).isEmpty() ? ( em.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + em.captured( 2 ).toInt() : em.captured( 1 ).toInt();
 	return action;
 }
 
@@ -2029,6 +2045,8 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	if ( wants( "\\b(dxf|autocad|cad|strata)\\b" ) )           formats.append( "dxf" ); // (a strata plan is drawn in CAD)
 	if ( wants( gdb ? "\\b(shp|shapefiles?)\\b" : "\\b(shp|shapefiles?|gis|arcgis|qgis)\\b" ) ) formats.append( "shp" );
 	if ( gdb )                                                 formats.append( "gdb" );
+	if ( wants( "\\b(kmz|google ?earth|google ?maps?|my ?maps)\\b" ) ) formats.append( "kmz" ); // (Google Earth's own)
+	else if ( wants( "\\bkml\\b" ) )                           formats.append( "kml" );
 	if ( wants( "\\bgeo ?json\\b" ) )                          formats.append( "geojson" );
 	if ( wants( "\\b(csv|excel|spreadsheet|table)\\b" ) )      formats.append( "csv" );
 	if ( !formats.isEmpty() )
@@ -3450,6 +3468,7 @@ static QJsonObject localDsmFilterAction( const QString& prompt )
 	else if ( rx( "\\b(save|export|simpan)\\b.*\\blaz\\b" ).hasMatch() ) action["save_as"] = "laz";
 	else if ( rx( "\\b(save|export|simpan)\\b.*\\blas\\b" ).hasMatch() ) action["save_as"] = "las";
 	else if ( rx( "\\b(dxf|autocad)\\b" ).hasMatch() ) action["save_as"] = "dxf"; // the contour lines (every metre unless given)
+	else if ( rx( "\\b(kmz|google ?earth)\\b" ).hasMatch() ) action["save_as"] = "kmz"; // ... for Google Earth
 	return action;
 }
 
@@ -3499,6 +3518,14 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	{
 		action["contour_interval"] = 1.0;
 	}
+	// the scan's coordinate system, for a KMZ or a GeoTIFF: "epsg 32649", "utm 49n"
+	static const QRegularExpression epsgAt( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b", QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch em = epsgAt.match( rest );
+	if ( em.hasMatch() )
+	{
+		action["epsg"] = em.captured( 1 ).isEmpty() ? ( em.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + em.captured( 2 ).toInt() : em.captured( 1 ).toInt();
+		rest.remove( em.capturedStart(), em.capturedLength() );
+	}
 	const QRegularExpressionMatch sm = cellAt.match( rest );
 	if ( sm.hasMatch() )
 	{
@@ -3519,6 +3546,8 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	else if ( wants( "\\b(save|export|simpan)\\b.*\\b(laz)\\b" ) )     action["save_as"] = "laz";
 	else if ( wants( "\\b(save|export|simpan)\\b.*\\b(las)\\b" ) )     action["save_as"] = "las";
 	else if ( wants( "\\b(dxf|autocad|dwg)\\b" ) )                     action["save_as"] = "dxf"; // the contour lines (every metre unless given)
+	else if ( wants( "\\b(kmz|google ?earth)\\b" ) )                   action["save_as"] = "kmz"; // ... for Google Earth
+	else if ( wants( "\\bkml\\b" ) )                                   action["save_as"] = "kml";
 	if ( wants( "\\bheights? above (?:the )?ground\\b|\\bnormali[sz]ed (?:heights?|dsm|z)\\b" ) ) action["height_above_ground"] = true;
 	return action;
 }
@@ -9418,6 +9447,109 @@ static double metresPerUnitInLasFile( const QString& path )
 	return 0.0;
 }
 
+//! The EPSG code of a LAS / LAZ file's coordinate system, from its GeoTIFF keys (ProjectedCSTypeGeoKey, else
+//! GeographicTypeGeoKey); 0 when it has none or a user-defined one. (Leica's LAS reader keeps only a WKT record:
+//! kch_cbd_1.las says EPSG 32649, WGS 84 / UTM 49N, in its keys - its GDB had no coordinate system)
+static int epsgInLasFile( const QString& path )
+{
+	QFile f( path );
+	if ( !f.open( QIODevice::ReadOnly ) ) return 0;
+	const QByteArray head = f.read( 375 );
+	if ( head.size() < 227 || !head.startsWith( "LASF" ) ) return 0;
+	auto u16 = []( const QByteArray& b, int at ) { return static_cast<int>( static_cast<uchar>( b[at] ) | ( static_cast<uchar>( b[at + 1] ) << 8 ) ); };
+	auto u32 = [&]( const QByteArray& b, int at ) { return static_cast<quint32>( u16( b, at ) ) | ( static_cast<quint32>( u16( b, at + 2 ) ) << 16 ); };
+	const int     headerSize = u16( head, 94 );
+	const quint32 records    = u32( head, 100 );
+	if ( !f.seek( headerSize ) ) return 0;
+	for ( quint32 r = 0; r < records && r < 1000; ++r )
+	{
+		const QByteArray record = f.read( 54 );
+		if ( record.size() < 54 ) break;
+		const int        id   = u16( record, 18 );
+		const QByteArray data = f.read( u16( record, 20 ) );
+		if ( !record.mid( 2, 16 ).startsWith( "LASF_Projection" ) || id != 34735 || data.size() < 8 ) continue;
+		int projected = 0, geographic = 0;
+		const int keys = u16( data, 6 );
+		for ( int k = 0; k < keys && 16 + 8 * k <= data.size(); ++k )
+		{
+			const int at = 8 + 8 * k;
+			if ( u16( data, at + 2 ) != 0 ) continue; // (a value kept elsewhere)
+			const int value = u16( data, at + 6 );
+			if ( u16( data, at ) == 3072 ) projected = value;
+			else if ( u16( data, at ) == 2048 ) geographic = value;
+		}
+		if ( projected > 0 && projected != 32767 ) return projected;
+		if ( geographic > 0 && geographic != 32767 ) return geographic;
+	}
+	return 0;
+}
+
+//! The scan's coordinate system as its LAS file carried it (a WKT record), else empty
+static QString scanCoordinateSystemWkt( const ccHObject* cloud )
+{
+	if ( !cloud ) return QString();
+	QString wkt = cloud->getMetaData( "LAS.projection" ).toString();
+	static const QString tag = QStringLiteral( "Coordinate System WKT: " );
+	if ( !wkt.startsWith( tag ) ) return QString();
+	wkt = wkt.mid( tag.size() ).trimmed();
+	return ( wkt.size() >= 20 && wkt.contains( '[' ) ) ? wkt : QString();
+}
+
+//! Where a scan (or what was made from it) is on Earth: an EPSG code, or the WKT of its LAS file
+struct ScanCrs
+{
+	int     epsg = 0;
+	QString wkt;
+	bool known() const { return epsg > 0 || !wkt.isEmpty(); }
+};
+
+//! The coordinate system of 'entity': its own or its parents' (the AI's "LCM.epsg", a LAS file's WKT record, the GeoTIFF
+//! keys of the LAS / LAZ file it was opened from), else - for what the AI made beside a scan (outlines, contours: groups of
+//! their own) - that of the scan in the DB that covers it ('app' given)
+static ScanCrs crsOf( const ccHObject* entity, ccMainAppInterface* app )
+{
+	ScanCrs crs;
+	static const QRegularExpression fileGroup( "^(.+\\.([A-Za-z0-9]+))\\s+\\((.+)\\)$" );
+	auto own = [&]( const ccHObject* start )
+	{
+		ScanCrs c;
+		for ( const ccHObject* o = start; o && !c.known(); o = o->getParent() )
+		{
+			if ( o->hasMetaData( "LCM.epsg" ) ) c.epsg = o->getMetaData( "LCM.epsg" ).toInt();
+			if ( c.epsg <= 0 ) c.wkt = scanCoordinateSystemWkt( o );
+			if ( c.known() ) break;
+			const QRegularExpressionMatch m = fileGroup.match( o->getName() );
+			if ( m.hasMatch() && ( m.captured( 2 ).compare( "las", Qt::CaseInsensitive ) == 0 || m.captured( 2 ).compare( "laz", Qt::CaseInsensitive ) == 0 ) )
+				c.epsg = epsgInLasFile( QDir( m.captured( 3 ) ).filePath( m.captured( 1 ) ) );
+		}
+		return c;
+	};
+	crs = own( entity );
+	if ( crs.known() || !entity || !app || !app->dbRootObject() ) return crs;
+	// a scan in the DB whose extent holds this one's middle
+	ccBBox box = const_cast<ccHObject*>( entity )->getBB_recursive();
+	if ( !box.isValid() ) return crs;
+	const ccShiftedObject* shifted = dynamic_cast<const ccShiftedObject*>( entity );
+	ccHObject::Container polylines;
+	if ( !shifted ) const_cast<ccHObject*>( entity )->filterChildren( polylines, true, CC_TYPES::POLY_LINE );
+	if ( !shifted && !polylines.empty() ) shifted = dynamic_cast<const ccShiftedObject*>( polylines.front() );
+	const CCVector3  centre = box.getCenter();
+	const CCVector3d middle = shifted ? shifted->toGlobal3d( centre ) : CCVector3d( centre.x, centre.y, centre.z );
+	ccHObject::Container clouds;
+	app->dbRootObject()->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD );
+	for ( ccHObject* c : clouds )
+	{
+		ccPointCloud* cloud = static_cast<ccPointCloud*>( c );
+		ccBBox cb = cloud->getOwnBB();
+		if ( !cb.isValid() ) continue;
+		const CCVector3d lo = cloud->toGlobal3d( cb.minCorner() ), hi = cloud->toGlobal3d( cb.maxCorner() );
+		if ( middle.x < lo.x || middle.x > hi.x || middle.y < lo.y || middle.y > hi.y ) continue;
+		const ScanCrs found = own( cloud );
+		if ( found.known() ) return found;
+	}
+	return crs;
+}
+
 //! Local units per metre: the cloud's global scale times its file's units per metre (3.2808 for a LAS in US survey
 //! feet, 1 for metres and for anything that does not say). Worked out once and kept in the cloud's metadata
 //! ("LCM.fileUnitsPerMetre"), which the clouds made from it inherit.
@@ -14060,8 +14192,9 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	const int    rigidness    = action.value( "rigidness" ).toInt( sceneRigidness );
 	const double fillDistance = action.value( "fill_distance" ).toDouble( 30.0 );
 	const bool   despike      = action.value( "despike" ).toBool( true );
-	// (a DTM as a DXF is its contour lines: every metre when no spacing is given)
-	const bool   contoursDxf  = action.value( "save_as" ).toString().toLower() == "dxf";
+	// (a DTM as a DXF or a KMZ is its contour lines: every metre when no spacing is given)
+	const QString contourFile = action.value( "save_as" ).toString().toLower();
+	const bool   contoursDxf  = contourFile == "dxf" || contourFile == "kmz" || contourFile == "kml";
 	const double contourStep  = action.value( "contour_interval" ).toDouble( contoursDxf ? 1.0 : 0.0 );
 	const bool   wantHeights  = action.value( "height_above_ground" ).toBool( false );
 	const bool   wantSurface  = action.value( "surface" ).toBool( true );
@@ -14154,9 +14287,9 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	}
 	if ( saveAs == "geotiff" || saveAs == "tiff" || saveAs == "geotif" ) saveAs = "tif";
 	if ( !saveAs.isEmpty() && saveAs != "asc" && saveAs != "las" && saveAs != "laz" && saveAs != "tif"
-	     && saveAs != "e57" && saveAs != "dxf" && saveAs != "both" && saveAs != "none" )
+	     && saveAs != "e57" && saveAs != "dxf" && saveAs != "kmz" && saveAs != "kml" && saveAs != "both" && saveAs != "none" )
 	{
-		error = "A DTM can be saved as GeoTIFF (tif), ASCII grid (asc), LAS, LAZ or E57, and its contour lines as DXF.";
+		error = "A DTM can be saved as GeoTIFF (tif), ASCII grid (asc), LAS, LAZ or E57, and its contour lines as DXF or KMZ (Google Earth).";
 		return false;
 	}
 
@@ -14323,6 +14456,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	QStringList       reportLines;
 	QStringList       savedFiles;
 	std::vector<ccHObject*> contourGroups; // each grid's contour lines (or null), for a DXF
+	QString           kmzProblem; // why the contours were not saved as KMZ, for the report
 
 	for ( double size : cellSizes )
 	{
@@ -14723,7 +14857,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		const bool wantAsc   = ( saveAs == "asc" || saveAs == "both" );
 		const bool wantTif   = ( saveAs == "tif" );
 		const bool wantDxf   = ( saveAs == "dxf" );
-		const bool wantCloud = ( saveAs != "asc" && saveAs != "tif" && !wantDxf );
+		const bool wantKmz   = ( saveAs == "kmz" || saveAs == "kml" );
+		const bool wantCloud = ( saveAs != "asc" && saveAs != "tif" && !wantDxf && !wantKmz );
 		int epsg = action.value( "epsg" ).toInt( 0 );
 		if ( epsg <= 0 && cloud->hasMetaData( "LCM.epsg" ) ) epsg = cloud->getMetaData( "LCM.epsg" ).toInt();
 		const QString cloudFormat = ( saveAs == "both" || saveAs == "none" ) ? QStringLiteral( "las" ) : saveAs;
@@ -14757,6 +14892,47 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 						savedFiles << QDir::toNativeSeparators( path );
 					else
 						m_app->dispToConsole( QStringLiteral( "The contour lines could not be saved as %1" ).arg( path ), ccMainAppInterface::ERR_CONSOLE_MESSAGE );
+				}
+				settings.endGroup();
+			}
+			// ... or as a KMZ for Google Earth (each contour laid on the ground, named by its height)
+			if ( wantKmz && index < contourGroups.size() && contourGroups[index] )
+			{
+				QSettings settings;
+				settings.beginGroup( "qAniqAI" );
+				const QString lastDir = settings.value( "dtmDir", QString() ).toString();
+				const QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the %1 m DTM's contour lines for Google Earth" ).arg( result.cellSize / unitScale ),
+				                                                   lastDir + "/" + base + "_contours." + saveAs,
+				                                                   saveAs == "kml" ? QStringLiteral( "Google Earth KML (*.kml)" ) : QStringLiteral( "Google Earth KMZ (*.kmz)" ) );
+				if ( path.isEmpty() ) s_saveCancelled = true;
+				else
+				{
+					settings.setValue( "dtmDir", QFileInfo( path ).absolutePath() );
+					std::vector<KmzWriter::Line> lines;
+					ccHObject::Container polylines;
+					contourGroups[index]->filterChildren( polylines, true, CC_TYPES::POLY_LINE );
+					for ( ccHObject* o : polylines )
+					{
+						ccPolyline* poly = static_cast<ccPolyline*>( o );
+						KmzWriter::Line line;
+						line.closed = poly->isClosed();
+						line.name   = poly->getName();
+						for ( unsigned k = 0; k < poly->size(); ++k )
+						{
+							const CCVector3d g = poly->toGlobal3d( *poly->getPoint( k ) );
+							line.points.push_back( { g.x, g.y, g.z } );
+						}
+						lines.push_back( std::move( line ) );
+					}
+					const ScanCrs crs = crsOf( cloud, m_app );
+					const int     epsgAsked = action.value( "epsg" ).toInt( 0 );
+					QStringList   notes;
+					QString       kmzError;
+					if ( KmzWriter::Write( path, cloud->getName() + QStringLiteral( " - %1 m contours" ).arg( contourStep ), {}, lines,
+					                       epsgAsked > 0 ? epsgAsked : crs.epsg, epsgAsked > 0 ? QString() : crs.wkt, notes, kmzError ) )
+						savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - for Google Earth: %1" ).arg( notes.join( "; " ) );
+					else
+						kmzProblem = kmzError;
 				}
 				settings.endGroup();
 			}
@@ -14967,6 +15143,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			report << "  " + file;
 		}
 	}
+	if ( !kmzProblem.isEmpty() ) report << QStringLiteral( "Not saved as KMZ: %1" ).arg( kmzProblem );
 
 	if ( !hiddenMaps.isEmpty() ) report << hiddenMapsNote( hiddenMaps );
 	showReport( report.join( "\n" ) );
@@ -16093,6 +16270,110 @@ namespace
 	};
 	QString GlbFilter::s_lastNote;
 	size_t  GlbFilter::s_maxPoints = 20000000;
+
+	//! "Save as" KMZ for Google Earth (File > Save, and the assistant's save) of lines and building outlines: a building's
+	//! outline ("Building 3 (462 m², 6.3 m high)") becomes a 3D block that high; its true edge, 3D frame and roof lines are
+	//! left out; other lines (contours, sections) are laid on the ground. Where on Earth: the coordinate system asked for,
+	//! else the scan's (crsOf), else the user is asked for its EPSG code (the last one given is offered)
+	class KmzFilter : public FileIOFilter
+	{
+	public:
+		KmzFilter()
+			: FileIOFilter( { "_Leica KMZ Filter", DEFAULT_PRIORITY, QStringList(), "kmz", QStringList(),
+			                  QStringList{ "Google Earth KMZ (*.kmz)", "Google Earth KML (*.kml)" }, Export } )
+		{
+		}
+		bool canSave( CC_CLASS_ENUM type, bool& multiple, bool& exclusive ) const override
+		{
+			multiple  = true;
+			exclusive = false;
+			return type == CC_TYPES::POLY_LINE || type == CC_TYPES::HIERARCHY_OBJECT; // (a group: the lines in it)
+		}
+		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
+		{
+			s_lastNote.clear();
+			s_lastError.clear();
+			ccHObject::Container polylines;
+			if ( entity && entity->isA( CC_TYPES::POLY_LINE ) ) polylines.push_back( entity );
+			if ( entity ) entity->filterChildren( polylines, true, CC_TYPES::POLY_LINE );
+			// the building outlines first: a block each, at the height in its name
+			static const QRegularExpression outline( "^(?:Building|Block|Footprint)\\s+(\\d+)\\s*\\(([\\d.,]+)\\s*m(?:²|2)?,\\s*([\\d.]+)\\s*m high",
+			                                         QRegularExpression::CaseInsensitiveOption );
+			std::vector<GdbWriter::Building> buildings;
+			for ( ccHObject* o : polylines )
+			{
+				ccPolyline* poly = static_cast<ccPolyline*>( o );
+				const QRegularExpressionMatch m = outline.match( poly->getName() );
+				if ( !m.hasMatch() || !poly->isClosed() || poly->size() < 3 ) continue;
+				GdbWriter::Building b;
+				b.id      = m.captured( 1 ).toInt();
+				b.area    = QString( m.captured( 2 ) ).remove( ',' ).toDouble();
+				b.heightM = m.captured( 3 ).toDouble();
+				std::vector<std::pair<double, double>> ring;
+				for ( unsigned k = 0; k < poly->size(); ++k )
+				{
+					const CCVector3d g = poly->toGlobal3d( *poly->getPoint( k ) );
+					ring.emplace_back( g.x, g.y );
+				}
+				b.rings.push_back( std::move( ring ) );
+				buildings.push_back( std::move( b ) );
+			}
+			std::vector<KmzWriter::Line> lines;
+			static const QRegularExpression buildingPart( "^(?:Building|Block|Footprint|Column)\\s+\\d+", QRegularExpression::CaseInsensitiveOption );
+			for ( ccHObject* o : polylines )
+			{
+				ccPolyline* poly = static_cast<ccPolyline*>( o );
+				if ( poly->size() < 2 || ( !buildings.empty() && buildingPart.match( poly->getName() ).hasMatch() ) ) continue;
+				KmzWriter::Line line;
+				line.closed = poly->isClosed();
+				line.name   = poly->getName();
+				for ( unsigned k = 0; k < poly->size(); ++k )
+				{
+					const CCVector3d g = poly->toGlobal3d( *poly->getPoint( k ) );
+					line.points.push_back( { g.x, g.y, g.z } );
+				}
+				lines.push_back( std::move( line ) );
+			}
+			// where on Earth
+			ScanCrs crs;
+			if ( s_epsg > 0 ) crs.epsg = s_epsg;
+			else crs = crsOf( entity, s_kmzApp );
+			QSettings settings;
+			settings.beginGroup( "qAniqAI" );
+			if ( !crs.known() && parameters.parentWidget )
+			{
+				bool ok = false;
+				const int asked = QInputDialog::getInt( parameters.parentWidget, QStringLiteral( "Where on Earth is the scan?" ),
+				                                        QStringLiteral( "The scan does not say which coordinate system it is in, so Google Earth cannot place it.\n"
+				                                                        "Its EPSG code (32649 = WGS 84 / UTM zone 49N: Kuching and most of Sarawak):" ),
+				                                        settings.value( "kmzEpsg", 32649 ).toInt(), 1024, 999999, 1, &ok );
+				if ( !ok )
+				{
+					s_lastError = QStringLiteral( "Save cancelled." );
+					return CC_FERR_CANCELED_BY_USER;
+				}
+				crs.epsg = asked;
+				settings.setValue( "kmzEpsg", asked );
+			}
+			settings.endGroup();
+			QStringList notes;
+			QString title = entity ? entity->getName() : QStringLiteral( "Leica Cloud Mapper" );
+			title.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) ); // (a file's group: "<name> (<its folder>)")
+			if ( !KmzWriter::Write( filename, title, buildings, lines, crs.epsg, crs.wkt, notes, s_lastError ) )
+			{
+				ccLog::Warning( QStringLiteral( "[KMZ] %1" ).arg( s_lastError ) );
+				return CC_FERR_WRITING;
+			}
+			s_lastNote = QStringLiteral( "For Google Earth: %1" ).arg( notes.join( "; " ) );
+			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+			return CC_FERR_NO_ERROR;
+		}
+		static QString             s_lastNote, s_lastError;
+		static int                 s_epsg; //!< asked for by the assistant ("save as kmz, epsg 32649"), for one save
+	};
+	QString             KmzFilter::s_lastNote;
+	QString             KmzFilter::s_lastError;
+	int                 KmzFilter::s_epsg = 0;
 }
 
 //! Adds "glTF binary (*.glb)" to the program's save formats (once)
@@ -16101,6 +16382,11 @@ void ccAniqAIDlg::registerGlbFilter()
 	static bool done = false;
 	if ( done ) return;
 	done = true;
+	// ... and "Google Earth KMZ (*.kmz)" (lines and building outlines)
+	bool haveKmz = false;
+	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
+		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.kmz", Qt::CaseInsensitive ) && f->exportSupported() ) haveKmz = true;
+	if ( !haveKmz ) FileIOFilter::Register( FileIOFilter::Shared( new KmzFilter ) );
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.glb", Qt::CaseInsensitive ) ) return; // the program has one already
 	FileIOFilter::Register( FileIOFilter::Shared( new GlbFilter ) );
@@ -16212,9 +16498,9 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		}
 		entities.push_back( m_app->dbRootObject() );
 	}
-	else if ( format == "bin" )
+	else if ( format == "bin" || format == "kmz" || format == "kml" )
 	{
-		entities = m_app->getSelectedEntities(); // BIN keeps groups and their contents as they are
+		entities = m_app->getSelectedEntities(); // BIN keeps groups and their contents as they are; a KMZ takes the lines in them
 	}
 	else
 	{
@@ -16284,6 +16570,10 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 
 	QString baseName = saveAll ? QStringLiteral( "project" ) : entities.front()->getName();
+	// a file's group is "<name> (<its folder>)": the name only (the folder went into the file name)
+	static const QRegularExpression fileGroup( "^(.+\\.[A-Za-z0-9]+)\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" );
+	const QRegularExpressionMatch fileName = fileGroup.match( baseName );
+	if ( fileName.hasMatch() ) baseName = fileName.captured( 1 );
 	// "kch_cbd_1.las" saved as E57 is "kch_cbd_1.e57", not "kch_cbd_1.las.e57"
 	for ( const QString& known : knownFileFormats() )
 	{
@@ -16350,8 +16640,21 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		GlbFilter::s_maxPoints = static_cast<size_t>( std::max( 0.0, action.value( "max_points" ).toDouble( 20.0e6 ) ) );
 		parameters.alwaysDisplaySaveDialog = false;
 	}
+	const bool kmz = ( format == "kmz" || format == "kml" );
+	if ( kmz )
+	{
+		KmzFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
+		parameters.alwaysDisplaySaveDialog = false;
+	}
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
+	KmzFilter::s_epsg = 0;
+	if ( kmz && result != CC_FERR_NO_ERROR && result != CC_FERR_CANCELED_BY_USER && !KmzFilter::s_lastError.isEmpty() )
+	{
+		if ( entities.size() > 1 ) group.detachAllChildren();
+		error = KmzFilter::s_lastError;
+		return false;
+	}
 
 	if ( entities.size() > 1 )
 	{
@@ -16372,6 +16675,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 
 	QString stlNote = stlPlacementNote( toSave, path );
 	if ( format == "glb" && !GlbFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + GlbFilter::s_lastNote;
+	if ( kmz && !KmzFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + KmzFilter::s_lastNote;
 	const QString colourNote = meshColourNote( toSave, path );
 	if ( !colourNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + colourNote;
 	showReport( QStringLiteral( "Saved %1 as %2:\n  %3%4" )
@@ -17459,16 +17763,6 @@ static bool writeOutlinesShp( const QString& path, const std::vector<OutlineReco
 	    && writeBinary( base + ".dbf", dbf, error );
 }
 
-//! The scan's coordinate system as its LAS file carried it (a WKT record), else empty
-static QString scanCoordinateSystemWkt( const ccHObject* cloud )
-{
-	if ( !cloud ) return QString();
-	QString wkt = cloud->getMetaData( "LAS.projection" ).toString();
-	static const QString tag = QStringLiteral( "Coordinate System WKT: " );
-	if ( !wkt.startsWith( tag ) ) return QString();
-	wkt = wkt.mid( tag.size() ).trimmed();
-	return ( wkt.size() >= 20 && wkt.contains( '[' ) ) ? wkt : QString();
-}
 
 //! The textured 3D model for an Esri File Geodatabase. A GDB keeps a model's texture only in ArcGIS's own textured
 //! multipatch, which no library outside ArcGIS writes (GDAL writes multipatch without textures), so ArcGIS Pro makes it:
@@ -17667,8 +17961,7 @@ pause
 
 //! Esri File Geodatabase (.gdb, a folder): a layer of footprints with the measurements and one of the buildings in 3D
 //! (ccGdbWriter, through GDAL). 'layers' and 'notes' are for the report
-static bool writeOutlinesGdb( const QString& path, const std::vector<OutlineRecord>& records, const ccHObject* cloud, int epsg, bool footprints,
-                              QStringList& layers, QStringList& notes, QString& error )
+static std::vector<GdbWriter::Building> gdbBuildingsOf( const std::vector<OutlineRecord>& records )
 {
 	std::vector<GdbWriter::Building> buildings;
 	buildings.reserve( records.size() );
@@ -17695,7 +17988,25 @@ static bool writeOutlinesGdb( const QString& path, const std::vector<OutlineReco
 		b.floorArea  = record.floorArea;
 		buildings.push_back( std::move( b ) );
 	}
-	return GdbWriter::Write( path, buildings, epsg, scanCoordinateSystemWkt( cloud ), footprints, layers, notes, error );
+	return buildings;
+}
+
+static bool writeOutlinesGdb( const QString& path, const std::vector<OutlineRecord>& records, const ccHObject* cloud, int epsg, bool footprints,
+                              QStringList& layers, QStringList& notes, QString& error )
+{
+	// the coordinate system asked for, else the scan's (its WKT, or the EPSG code in its LAS file's keys)
+	const ScanCrs crs = crsOf( cloud, nullptr );
+	return GdbWriter::Write( path, gdbBuildingsOf( records ), epsg > 0 ? epsg : crs.epsg, crs.wkt, footprints, layers, notes, error );
+}
+
+//! Google Earth's KMZ (or a plain KML): the buildings in 3D at their measured heights with their footprints (KmzWriter)
+static bool writeOutlinesKmz( const QString& path, const std::vector<OutlineRecord>& records, const ccHObject* cloud, int epsg, bool footprints,
+                              QStringList& notes, QString& error )
+{
+	const ScanCrs crs = crsOf( cloud, nullptr );
+	QString title = cloud ? cloud->getName() : QString();
+	title += footprints ? QStringLiteral( " - footprints" ) : QStringLiteral( " - buildings" );
+	return KmzWriter::Write( path, title, gdbBuildingsOf( records ), {}, epsg > 0 ? epsg : crs.epsg, epsg > 0 ? QString() : crs.wkt, notes, error );
 }
 
 //! GeoJSON feature collection (projected coordinates, as in the cloud)
@@ -18795,12 +19106,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( format == "shapefile" )                  format = "shp";
 			if ( format == "json" )                       format = "geojson";
 			if ( format == "geodatabase" || format == "filegdb" || format == "fgdb" || format == "file_geodatabase" ) format = "gdb";
+			if ( format == "google_earth" || format == "googleearth" ) format = "kmz";
 			if ( format == "none" )                       continue;
 			if ( format == "both" )                       { formats << "dxf" << "shp"; continue; }
 			if ( format == "all" )                        { formats << "dxf" << "shp" << "geojson" << "csv"; continue; }
-			if ( format != "dxf" && format != "shp" && format != "geojson" && format != "csv" && format != "gdb" )
+			if ( format != "dxf" && format != "shp" && format != "geojson" && format != "csv" && format != "gdb" && format != "kmz" && format != "kml" )
 			{
-				error = QStringLiteral( "Building outlines can be saved as DXF, SHP, GDB (Esri File Geodatabase), GeoJSON or CSV, not %1." ).arg( format.toUpper() );
+				error = QStringLiteral( "Building outlines can be saved as DXF, SHP, GDB (Esri File Geodatabase), KMZ (Google Earth), GeoJSON or CSV, not %1." ).arg( format.toUpper() );
 				return false;
 			}
 			formats << format;
@@ -22079,6 +22391,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// ---- 9. saving ----
 	QStringList savedFiles;
 	QString     gdbProblem; // why the GDB was not written (no GDAL...), for the report
+	QString     kmzProblem; // why the KMZ was not written (the scan does not say where it is...)
 	if ( !formats.isEmpty() )
 	{
 		const QString firstFormat = formats.front();
@@ -22087,6 +22400,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( format == "dxf" )     return QStringLiteral( "AutoCAD DXF (*.dxf)" );
 			if ( format == "shp" )     return QStringLiteral( "ESRI Shapefile (*.shp)" );
 			if ( format == "gdb" )     return QStringLiteral( "Esri File Geodatabase (*.gdb)" );
+			if ( format == "kmz" )     return QStringLiteral( "Google Earth KMZ (*.kmz)" );
+			if ( format == "kml" )     return QStringLiteral( "Google Earth KML (*.kml)" );
 			if ( format == "geojson" ) return QStringLiteral( "GeoJSON (*.geojson)" );
 			return QStringLiteral( "CSV table (*.csv)" );
 		};
@@ -22134,8 +22449,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					                                                               .arg( layers.join( ", " ), notes.join( "; " ) );
 					else      gdbProblem = writeError;
 				}
+				else if ( format == "kmz" || format == "kml" )
+				{
+					QStringList notes;
+					ok = writeOutlinesKmz( path, records, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
+					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - for Google Earth: %1" ).arg( notes.join( "; " ) );
+					else      kmzProblem = writeError;
+				}
 				else                            ok = writeOutlinesCsv( path, records, writeError );
-				if ( ok && format != "gdb" )
+				if ( ok && format != "gdb" && format != "kmz" && format != "kml" )
 				{
 					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? QStringLiteral( " (+ .shx, .dbf)" ) : QString() );
 				}
@@ -22540,6 +22862,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 	}
 	if ( !gdbProblem.isEmpty() ) report << QStringLiteral( "Not saved as GDB: %1" ).arg( gdbProblem );
+	if ( !kmzProblem.isEmpty() ) report << QStringLiteral( "Not saved as KMZ: %1" ).arg( kmzProblem );
 	if ( !gridFile.isEmpty() )
 	{
 		report << QStringLiteral( "Grid of this run (for checking): %1" ).arg( gridFile );

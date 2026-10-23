@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <array>
 #include <vector>
 
 namespace GdbWriter
@@ -39,4 +40,27 @@ namespace GdbWriter
 	//! names written with their feature counts, for the report.
 	bool Write( const QString& path, const std::vector<Building>& buildings, int epsg, const QString& srsWkt, bool footprints,
 	            QStringList& layers, QStringList& notes, QString& error );
+
+	//! The EPSG code a coordinate system's WKT names (its own AUTHORITY, or one PROJ recognises); 0 when none
+	int EpsgOfWkt( const QString& wkt );
+}
+
+// Google Earth's KMZ (a zipped KML) - through the same GDAL: the coordinates turned to longitude / latitude (WGS 84), the
+// KML zipped
+namespace KmzWriter
+{
+	//! A line to draw: real-world X Y Z (the file's units); closed: an outline (drawn as an area)
+	struct Line
+	{
+		std::vector<std::array<double, 3>> points;
+		bool    closed = false;
+		QString name;
+	};
+
+	//! Writes a KMZ (a .kml path: the KML itself) for Google Earth / Google Earth Pro / Google My Maps: 'buildings' as 3D
+	//! blocks standing their measured height on Google's ground (extruded) with their measurements, plus a folder of their
+	//! footprints; 'lines' (contours, sections, outlines) laid on the ground. X Y are in 'epsg' (or 'srsWkt'); without
+	//! either the file cannot be placed and nothing is written. 'notes' gets what the file holds, for the report.
+	bool Write( const QString& path, const QString& title, const std::vector<GdbWriter::Building>& buildings, const std::vector<Line>& lines,
+	            int epsg, const QString& srsWkt, QStringList& notes, QString& error );
 }

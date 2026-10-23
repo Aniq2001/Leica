@@ -2,7 +2,9 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QTextStream>
 
 #ifdef LCM_WITH_GDAL
 
@@ -14,6 +16,7 @@
 #include <cpl_conv.h>
 #include <cpl_error.h>
 #include <cpl_string.h>
+#include <cpl_vsi.h>
 #include <gdal.h>
 #include <ogr_api.h>
 #include <ogr_srs_api.h>
@@ -293,6 +296,230 @@ bool GdbWriter::Write( const QString& path, const std::vector<Building>& buildin
 	return ok;
 }
 
+int GdbWriter::EpsgOfWkt( const QString& wkt )
+{
+	if ( wkt.trimmed().isEmpty() || !load() ) return 0;
+	OGRSpatialReferenceH srs = OSRNewSpatialReference( nullptr );
+	const QByteArray text = wkt.toUtf8();
+	int epsg = 0;
+	if ( OSRSetFromUserInput( srs, text.constData() ) == OGRERR_NONE )
+	{
+		OSRAutoIdentifyEPSG( srs );
+		const char* key = OSRIsProjected( srs ) ? "PROJCS" : "GEOGCS";
+		const char* authority = OSRGetAuthorityName( srs, key );
+		const char* code = OSRGetAuthorityCode( srs, key );
+		if ( authority && code && QString::fromUtf8( authority ).compare( "EPSG", Qt::CaseInsensitive ) == 0 ) epsg = QString::fromUtf8( code ).toInt();
+	}
+	OSRDestroySpatialReference( srs );
+	return epsg;
+}
+
+namespace
+{
+	//! "lon,lat,alt" for a KML coordinates list
+	QString kmlPoint( double lon, double lat, double alt )
+	{
+		return QStringLiteral( "%1,%2,%3" ).arg( lon, 0, 'f', 8 ).arg( lat, 0, 'f', 8 ).arg( alt, 0, 'f', 2 );
+	}
+
+	QString xmlText( const QString& text )
+	{
+		return text.toHtmlEscaped();
+	}
+}
+
+bool KmzWriter::Write( const QString& path, const QString& title, const std::vector<GdbWriter::Building>& buildings, const std::vector<Line>& lines,
+                       int epsg, const QString& srsWkt, QStringList& notes, QString& error )
+{
+	if ( !load() )
+	{
+		error = s_why;
+		error.replace( QStringLiteral( "Saving a GDB (Esri File Geodatabase)" ), QStringLiteral( "Saving a KMZ (Google Earth)" ) );
+		return false;
+	}
+	if ( buildings.empty() && lines.empty() )
+	{
+		error = QStringLiteral( "Nothing to put in the KMZ: it holds building outlines and lines (contours, sections, outlines)." );
+		return false;
+	}
+	CPLErrorReset();
+	// ---- from the scan's coordinate system to longitude / latitude ----
+	OGRSpatialReferenceH from = OSRNewSpatialReference( nullptr );
+	bool known = epsg > 0 && OSRImportFromEPSG( from, epsg ) == OGRERR_NONE;
+	if ( !known && !srsWkt.isEmpty() )
+	{
+		const QByteArray wkt = srsWkt.toUtf8();
+		known = OSRSetFromUserInput( from, wkt.constData() ) == OGRERR_NONE;
+	}
+	if ( !known )
+	{
+		OSRDestroySpatialReference( from );
+		error = epsg > 0 ? QStringLiteral( "EPSG:%1 is not a coordinate system GDAL knows." ).arg( epsg )
+		                 : QStringLiteral( "The scan does not say where on Earth it is, so Google Earth could not place it. Ask again with its coordinate "
+		                                   "system, for example \"save as kmz, epsg 32649\" (WGS 84 / UTM zone 49N: Kuching and most of Sarawak)." );
+		return false;
+	}
+	OGRSpatialReferenceH wgs84 = OSRNewSpatialReference( nullptr );
+	OSRImportFromEPSG( wgs84, 4326 );
+	OSRSetAxisMappingStrategy( from, OAMS_TRADITIONAL_GIS_ORDER );
+	OSRSetAxisMappingStrategy( wgs84, OAMS_TRADITIONAL_GIS_ORDER ); // x = longitude, y = latitude
+	OGRCoordinateTransformationH toLonLat = OCTNewCoordinateTransformation( from, wgs84 );
+	const char* fromName = OSRGetName( from );
+	const QString systemName = fromName ? QString::fromUtf8( fromName ) : QStringLiteral( "the scan's coordinate system" );
+	OSRDestroySpatialReference( from );
+	OSRDestroySpatialReference( wgs84 );
+	if ( !toLonLat )
+	{
+		error = QStringLiteral( "Could not turn %1 into longitude / latitude: %2" ).arg( systemName, lastGdalError() );
+		return false;
+	}
+	bool transformed = true;
+	auto ring = [&]( const std::vector<std::pair<double, double>>& points, double alt ) -> QString
+	{
+		std::vector<double> x, y;
+		for ( const auto& p : points ) { x.push_back( p.first ); y.push_back( p.second ); }
+		if ( !points.empty() ) { x.push_back( points.front().first ); y.push_back( points.front().second ); } // (closed)
+		if ( !x.empty() && !OCTTransform( toLonLat, static_cast<int>( x.size() ), x.data(), y.data(), nullptr ) ) transformed = false;
+		QStringList coordinates;
+		for ( size_t k = 0; k < x.size(); ++k ) coordinates << kmlPoint( x[k], y[k], alt );
+		return coordinates.join( ' ' );
+	};
+
+	// ---- the KML ----
+	QString kml;
+	QTextStream out( &kml );
+	out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n"
+	    << "<name>" << xmlText( title ) << "</name>\n"
+	    << "<description>Made by Leica Cloud Mapper from " << xmlText( systemName ) << "</description>\n"
+	    // colours are aabbggrr: Leica red blocks, white edges; yellow footprints and lines
+	    << "<Style id=\"block\"><LineStyle><color>ffffffff</color><width>1.5</width></LineStyle><PolyStyle><color>d92a10d0</color></PolyStyle></Style>\n"
+	    << "<Style id=\"footprint\"><LineStyle><color>ff00d4ff</color><width>2</width></LineStyle><PolyStyle><color>4000d4ff</color></PolyStyle></Style>\n"
+	    << "<Style id=\"line\"><LineStyle><color>ff00d4ff</color><width>2</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>\n";
+	int blocks = 0, footprintCount = 0, lineCount = 0;
+	if ( !buildings.empty() )
+	{
+		auto polygon = [&]( const GdbWriter::Building& b, double alt, bool extruded ) -> QString
+		{
+			QString p = QStringLiteral( "<Polygon>" );
+			p += extruded ? QStringLiteral( "<extrude>1</extrude><altitudeMode>relativeToGround</altitudeMode>" )
+			              : QStringLiteral( "<tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode>" );
+			for ( size_t r = 0; r < b.rings.size(); ++r )
+			{
+				if ( b.rings[r].size() < 3 ) continue;
+				const char* boundary = r == 0 ? "outerBoundaryIs" : "innerBoundaryIs";
+				p += QStringLiteral( "<%1><LinearRing><coordinates>%2</coordinates></LinearRing></%1>" ).arg( boundary, ring( b.rings[r], alt ) );
+			}
+			return p + QStringLiteral( "</Polygon>" );
+		};
+		auto about = [&]( const GdbWriter::Building& b ) -> QString
+		{
+			QStringList rows;
+			rows << QStringLiteral( "<Data name=\"height_m\"><value>%1</value></Data>" ).arg( b.heightM, 0, 'f', 1 )
+			     << QStringLiteral( "<Data name=\"area_m2\"><value>%1</value></Data>" ).arg( b.area, 0, 'f', 1 )
+			     << QStringLiteral( "<Data name=\"perimeter_m\"><value>%1</value></Data>" ).arg( b.perimeter, 0, 'f', 1 );
+			if ( b.storeys > 0 ) rows << QStringLiteral( "<Data name=\"storeys\"><value>%1</value></Data>" ).arg( b.storeys );
+			if ( b.floorArea > 0.0 ) rows << QStringLiteral( "<Data name=\"floor_area_m2\"><value>%1</value></Data>" ).arg( b.floorArea, 0, 'f', 1 );
+			return QStringLiteral( "<ExtendedData>%1</ExtendedData>" ).arg( rows.join( QString() ) );
+		};
+		auto nameOf = [&]( const GdbWriter::Building& b )
+		{
+			return b.unit > 0 ? QStringLiteral( "Block %1 unit %2" ).arg( b.block ).arg( b.unit ) : QStringLiteral( "Building %1" ).arg( b.id );
+		};
+		out << "<Folder><name>Buildings in 3D</name>\n";
+		for ( const GdbWriter::Building& b : buildings )
+		{
+			if ( b.rings.empty() || b.rings.front().size() < 3 ) continue;
+			const double height = b.heightM > 0.5 ? b.heightM : 3.0; // (a building seen without its height: one storey)
+			out << "<Placemark><name>" << nameOf( b ) << "</name><styleUrl>#block</styleUrl>"
+			    << QStringLiteral( "<description>%1 m high, %2 m2%3</description>" ).arg( b.heightM, 0, 'f', 1 ).arg( b.area, 0, 'f', 0 )
+			           .arg( b.storeys > 0 ? QStringLiteral( ", %1 storey%2" ).arg( b.storeys ).arg( b.storeys > 1 ? "s" : "" ) : QString() )
+			    << about( b ) << polygon( b, height, true ) << "</Placemark>\n";
+			++blocks;
+		}
+		out << "</Folder>\n<Folder><name>Footprints</name><visibility>0</visibility>\n";
+		for ( const GdbWriter::Building& b : buildings )
+		{
+			if ( b.rings.empty() || b.rings.front().size() < 3 ) continue;
+			out << "<Placemark><name>" << nameOf( b ) << "</name><visibility>0</visibility><styleUrl>#footprint</styleUrl>" << about( b )
+			    << polygon( b, 0.0, false ) << "</Placemark>\n";
+			++footprintCount;
+		}
+		out << "</Folder>\n";
+	}
+	if ( !lines.empty() )
+	{
+		out << "<Folder><name>Lines</name>\n";
+		for ( const Line& l : lines )
+		{
+			if ( l.points.size() < 2 ) continue;
+			std::vector<std::pair<double, double>> xy;
+			for ( const auto& p : l.points ) xy.emplace_back( p[0], p[1] );
+			QString coordinates;
+			if ( l.closed )
+			{
+				coordinates = ring( xy, 0.0 );
+			}
+			else
+			{
+				std::vector<double> x, y;
+				for ( const auto& p : xy ) { x.push_back( p.first ); y.push_back( p.second ); }
+				if ( !OCTTransform( toLonLat, static_cast<int>( x.size() ), x.data(), y.data(), nullptr ) ) transformed = false;
+				QStringList c;
+				for ( size_t k = 0; k < x.size(); ++k ) c << kmlPoint( x[k], y[k], 0.0 );
+				coordinates = c.join( ' ' );
+			}
+			out << "<Placemark><name>" << xmlText( l.name.isEmpty() ? QStringLiteral( "Line %1" ).arg( lineCount + 1 ) : l.name ) << "</name><styleUrl>#line</styleUrl>";
+			if ( l.closed )
+				out << "<Polygon><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><outerBoundaryIs><LinearRing><coordinates>"
+				    << coordinates << "</coordinates></LinearRing></outerBoundaryIs></Polygon>";
+			else
+				out << "<LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>" << coordinates
+				    << "</coordinates></LineString>";
+			out << "</Placemark>\n";
+			++lineCount;
+		}
+		out << "</Folder>\n";
+	}
+	out << "</Document>\n</kml>\n";
+	out.flush();
+	OCTDestroyCoordinateTransformation( toLonLat );
+	if ( !transformed )
+	{
+		error = QStringLiteral( "Some points could not be turned into longitude / latitude from %1 - is that the scan's coordinate system?" ).arg( systemName );
+		return false;
+	}
+
+	// ---- written: the KML itself, or zipped as a KMZ (doc.kml inside) ----
+	const QByteArray bytes = kml.toUtf8();
+	QFile::remove( path );
+	if ( path.endsWith( QLatin1String( ".kml" ), Qt::CaseInsensitive ) )
+	{
+		QFile file( path );
+		if ( !file.open( QIODevice::WriteOnly | QIODevice::Truncate ) || file.write( bytes ) != bytes.size() )
+		{
+			error = QStringLiteral( "Could not write %1." ).arg( QDir::toNativeSeparators( path ) );
+			return false;
+		}
+	}
+	else
+	{
+		const QByteArray inside = ( QStringLiteral( "/vsizip/" ) + QDir::fromNativeSeparators( QFileInfo( path ).absoluteFilePath() ) + QStringLiteral( "/doc.kml" ) ).toUtf8();
+		VSILFILE* zipped = VSIFOpenL( inside.constData(), "wb" );
+		const bool written = zipped && VSIFWriteL( bytes.constData(), 1, static_cast<size_t>( bytes.size() ), zipped ) == static_cast<size_t>( bytes.size() );
+		if ( zipped ) VSIFCloseL( zipped );
+		if ( !written || !QFileInfo::exists( path ) )
+		{
+			error = QStringLiteral( "Could not write the KMZ %1: %2" ).arg( QDir::toNativeSeparators( path ), lastGdalError() );
+			return false;
+		}
+	}
+	if ( blocks ) notes << QStringLiteral( "%1 building%2 in 3D at their measured heights, with their footprints (a folder, off at first)" )
+	                         .arg( blocks ).arg( blocks > 1 ? "s" : "" );
+	if ( lineCount ) notes << QStringLiteral( "%1 line%2 on the ground" ).arg( lineCount ).arg( lineCount > 1 ? "s" : "" );
+	notes << QStringLiteral( "placed from %1" ).arg( systemName );
+	return true;
+}
+
 #else // no GDAL in this build
 
 bool GdbWriter::Available( QString& error )
@@ -305,6 +532,18 @@ bool GdbWriter::Available( QString& error )
 bool GdbWriter::Write( const QString&, const std::vector<Building>&, int, const QString&, bool, QStringList&, QStringList&, QString& error )
 {
 	return Available( error );
+}
+
+int GdbWriter::EpsgOfWkt( const QString& )
+{
+	return 0;
+}
+
+bool KmzWriter::Write( const QString&, const QString&, const std::vector<GdbWriter::Building>&, const std::vector<Line>&, int, const QString&, QStringList&,
+                       QString& error )
+{
+	error = QStringLiteral( "This version of Leica Cloud Mapper cannot save a KMZ (Google Earth)." );
+	return false;
 }
 
 #endif

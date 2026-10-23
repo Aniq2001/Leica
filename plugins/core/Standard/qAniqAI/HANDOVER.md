@@ -43,6 +43,32 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 23 Oct 2026: KMZ export for Google Earth ("can you add kmz export inside my leica")
+
+- **KmzWriter** (ccGdbWriter.h / .cpp, through the delay-loaded GDAL: OSR to WGS 84 longitude / latitude, the KML zipped
+  with `/vsizip/` as doc.kml; a .kml path writes the KML itself). Buildings: a 3D block each (extruded, relativeToGround,
+  at the measured height; courtyards as inner rings; height, area, perimeter, storeys, floor area as ExtendedData), plus
+  a "Footprints" folder (off at first, draped). Lines (contours, sections, outlines from a DXF): draped LineStrings /
+  polygons. Leica red blocks with white edges, yellow lines.
+- **Where it is on Earth** (`crsOf`): the epsg asked for ("save as kmz, epsg 2154", "utm 49n"), else the object's or its
+  parents' "LCM.epsg" / LAS WKT record, else the **GeoTIFF keys of the LAS / LAZ file** it was opened from
+  (`epsgInLasFile`, keys 3072 / 2048 - Leica's LAS reader keeps only WKT records; kch_cbd_1.las says EPSG 32649 in its
+  keys), else the scan in the DB that covers it. Without any: a plain error naming "epsg 32649" (UTM 49N, Kuching); in
+  File > Save a box asks for the EPSG code (the last one given is offered). **GDB now gets the same**: kch_cbd_1's GDB
+  had no coordinate system, it now says WGS 84 / UTM zone 49N (EPSG:32649).
+- Where: building_outlines save_as "kmz" / "kml" ("building outlines for google earth", "... and save as kmz", with gdb
+  and others); dsm_to_dtm save_as "kmz" (the contour lines, every metre unless given: "contours every 1 m for google
+  earth"); the save job and **File > Save As "Google Earth KMZ (*.kmz)"** (`KmzFilter`, registered with the GLB filter)
+  for selected lines and groups - an outline named "Building N (A m², H m high)" becomes a block H high, its true edge, 3D
+  frame and roof lines are left out. A selected group is saved as it is (not resolved to its clouds). "And save as kmz"
+  after the outlines makes them again with the KMZ (the follow-up rule for drawing jobs). A file's group name no longer
+  carries its folder into the suggested file name.
+- Checked: kch_cbd_1 - 22 buildings at 110.3435-110.3461 E, 1.5554-1.5575 N, laid over the scan turned to longitude /
+  latitude by an independent UTM formula: every outline on its building (`Documents\Leica Cloud Mapper\Test results\KMZ
+  - Kuching`); 154 contour lines; the hilly public scan placed from its own NAD83(CSRS) / MTM; the IGN tile (no CRS in
+  the copy) refused plainly, then placed in Lambert-93 with "epsg 2154". Routes 435 of 435 (a contour interval broken on
+  the way - an else moved off its if - caught by routing the wordings by hand).
+
 ## 23 Oct 2026: accuracy measured and raised ("make it 90% accurate")
 
 - **Building sizes measured on the photos** (photo to 3D, commit 81123eec): Gemini points at each wall's corners, the

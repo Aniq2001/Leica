@@ -300,6 +300,15 @@ remove points below the ground and save as las	clean_noise
 remove the outliers and save as laz	clean_noise
 mark the low points	clean_noise
 save the cloud without noise as las	save
+building outlines for google earth	building_outlines
+get the building outlines and save as kmz	building_outlines
+building outlines and save as kmz and gdb	building_outlines
+save as kmz	save
+save as kml, epsg 32649	save
+simpan kmz	save
+contours every 1 m for google earth	dsm_to_dtm
+make contours every 2 m and save as kmz	dsm_to_dtm
+contours every 2 m as kmz, epsg 32649	dsm_to_dtm
 simpan laz	save
 save tif	save
 export it dxf	save
