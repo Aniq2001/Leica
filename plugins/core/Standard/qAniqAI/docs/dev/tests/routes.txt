@@ -438,3 +438,11 @@ open "C:\My scans\site 1.las" and C:\x\roads.kml	open_file
 open C:\data\dsm.tif	open_raster
 open C:\data\dem.img	open_raster
 load C:\data\srtm\N01E110.hgt	open_raster
+# --- four views of a building from one picture (picture_views)
+generate me an image using this image and make it 4 angle	picture_views
+make it 4 angle	picture_views
+show all 4 sides of the picture	picture_views
+draw the front, back, left and right views	picture_views
+buat 4 sudut	picture_views
+make a 3d model from the 4 views	building_from_photo
+draw the other sides	picture_views

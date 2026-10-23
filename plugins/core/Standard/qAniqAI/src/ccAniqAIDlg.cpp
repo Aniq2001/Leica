@@ -471,6 +471,11 @@ static const char* SYSTEM_PROMPT =
     "sides): with fewer it asks for the others (\"anyway\": true builds from what there is, the rest drawn as guesses). A "
     "picture made with generate_picture shows one side: the picture model draws the other three from it first. The sizes "
     "are estimates.\n"
+    "{\"operation\": \"picture_views\"}\n"
+    "   FOUR VIEWS of a building from one picture: the picture model draws its back, its left and its right side from the "
+    "picture sent with the message (start_from \"attached\") or the last one made (\"last\"); the four are saved and shown "
+    "side by side, named. Use it for \"make it 4 angle\", \"show all 4 sides\", \"front, back, left and right views\", "
+    "\"draw the other sides\". building_from_photo right after it builds the model from the four.\n"
     "{\"operation\": \"open_file\", \"files\": [\"C:/data/city.gdb\"]}\n"
     "   Opens files in Leica by their full paths, with its own readers: point clouds (LAS, LAZ, E57, PLY, BIN, XYZ...), "
     "models (OBJ, GLB / glTF, STL, PLY), GIS files (Esri File Geodatabase .gdb, GeoPackage, GeoJSON, KML / KMZ, GML, "
@@ -981,6 +986,7 @@ make a fly-around video => {"operation": "fly_around"}
 make a 20 second video going round the scan => {"operation": "fly_around", "seconds": 20}
 generate me an image for kuching waterfront => {"operation": "generate_picture", "prompt": "generate me an image for kuching waterfront", "subject": "kuching waterfront"}
 draw a modern bungalow in 3d => {"operation": "generate_picture", "prompt": "draw a modern bungalow in 3d", "subject": "modern bungalow in 3d"}
+make it 4 angle => {"operation": "picture_views"}
 image to 3d model => {"operation": "building_from_photo"}
 turn the picture into a las file => {"operation": "building_from_photo", "save_as": ["las"]}
 make a 3d house 12 by 10 m with 2 storeys and a gable roof => {"operation": "building_from_photo", "photo": "none", "width": 12, "depth": 10, "storeys": 2, "roof": "gable"}
@@ -3190,6 +3196,28 @@ static QJsonObject localPictureAction( const QString& prompt, const QString& typ
 	return action;
 }
 
+//! Recognises four views of a building to be drawn from one picture: "make it 4 angle", "show the 4 sides of this
+//! building", "front, back, left and right views", "draw the other sides of the picture", "4 sudut". Not the scan's outline
+//! on all sides, nor a 3D model from four views (building_from_photo)
+static QJsonObject localViewsAction( const QString& prompt, bool attached )
+{
+	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
+	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	const bool four = rx( "\\b(?:4|four|empat)\\s*(?:angles?|views?|sides?|sudut|pandangan|belah)\\b" ).hasMatch()
+	                  || rx( "\\b(?:all|every|semua)\\s+(?:the\\s+)?(?:4\\s+|four\\s+)?(?:angles|views|sides)\\b" ).hasMatch()
+	                  || rx( "\\bfront\\b.*\\bback\\b.*\\bleft\\b.*\\bright\\b|\\bdepan\\b.*\\bbelakang\\b.*\\bkiri\\b.*\\bkanan\\b" ).hasMatch()
+	                  || rx( "\\b(?:other|remaining)\\s+(?:3\\s+|three\\s+)?(?:sides|angles|views)\\b" ).hasMatch();
+	if ( !four ) return QJsonObject();
+	if ( !attached && !rx( "\\b(?:image|picture|photo|pic|gambar|foto|imej|views?|angles?|sudut|it|this|that|draw|generate|create|lukis)\\b" ).hasMatch() )
+		return QJsonObject();
+	if ( rx( "\\b(?:outlines?|footprints?|floor ?plans?|sections?|scans?|point ?clouds?|dtm|dsm|levels?|3d|model|las|laz|mesh)\\b" ).hasMatch() )
+		return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "picture_views";
+	if ( attached ) action["start_from"] = "attached";
+	return action;
+}
+
 //! Recognises a building model to be made from a photo: "make a 3d model from this photo", "image to 3d model", "turn
 //! the picture into a las file", "make the picture 3d"; with a picture sent ('attached'), also "make a 3d model", "convert
 //! to las", "3d model of this building". And one from sizes alone: "make a 3d house 12 by 10 m with 2 storeys and a gable
@@ -3198,7 +3226,7 @@ static QJsonObject localPhotoModelAction( const QString& prompt, bool attached )
 {
 	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
-	static const QString pic   = QStringLiteral( "(?:photo(?:graph)?|picture|image|pic|gambar|foto|imej)s?" );
+	static const QString pic   = QStringLiteral( "(?:(?:4|four)\\s+)?(?:photo(?:graph)?|picture|image|pic|gambar|foto|imej|views?|angles?)s?" );
 	static const QString model = QStringLiteral( "(?:3d|3-d|three[- ]d|model|las|laz|point ?cloud|mesh|obj|glb)" );
 	bool fromPhoto = rx( "\\b" + pic + "\\b.*\\b(?:to|into|as|jadi)\\b.*\\b" + model + "\\b" ).hasMatch()
 	                 || rx( "\\b" + model + "\\b.*\\b(?:from|of|using|out of|based on|dari)\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|an?\\s+|last\\s+)?" + pic + "\\b" ).hasMatch()
@@ -6041,6 +6069,7 @@ void ccAniqAIDlg::onClear()
 	m_lastLocalOperation.clear();
 	m_waitingForSides = false;
 	m_buildingPhotos.clear();
+	m_viewsNewer      = false;
 	m_history       = QJsonArray();
 	m_pendingAction = QJsonObject();
 	m_answeredInWords.clear();
@@ -7389,6 +7418,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	QJsonObject local;
 	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
 	local = localOpenFileAction( typed ); // "open C:\data\city.gdb" (the path as typed: no word in it is a job)
+	if ( local.isEmpty() ) local = localViewsAction( request, false ); // "make it 4 angle" (the last picture's four sides)
 	if ( local.isEmpty() ) local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
 	if ( local.isEmpty() ) local = localPhotoModelAction( request, false ); // "image to 3d model" (before the scan's model)
 	if ( local.isEmpty() ) local = localSeeInsideAction( request ); // "see inside the building" (before the sections: "cut off the roof")
@@ -7587,6 +7617,7 @@ void ccAniqAIDlg::onAsk()
 		m_lastAttached.clear(); // ("make this photo look like night": the picture made starts from these)
 		for ( const Attachment& a : readable ) m_lastAttached << a.jpeg;
 		m_madeIsNewer = false;
+		m_viewsNewer  = false;
 		// the other sides of a building that were asked for: added to its photos; the model is made once all four are here
 		if ( m_waitingForSides )
 		{
@@ -7619,6 +7650,18 @@ void ccAniqAIDlg::onAsk()
 				return;
 			}
 			m_waitingForSides = false; // (a picture about something else)
+		}
+		// "make it 4 angle": its back and sides drawn, the four shown
+		{
+			const QJsonObject views = localViewsAction( prompt, true );
+			if ( !views.isEmpty() )
+			{
+				m_lastLocalRequest.clear();
+				m_lastLocalOperation.clear();
+				proposeLocally( views, QStringLiteral( "%1 [with the picture%2 %3]" ).arg( prompt, readable.size() > 1 ? QStringLiteral( "s" ) : QString(),
+				                                                                         pictureNames.join( ", " ) ) );
+				return;
+			}
 		}
 		// "make a 3d model of this building", "convert it to las": the building in the photo, as a model (Gemini reads it there)
 		{
@@ -8946,6 +8989,9 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		          : from.startsWith( "last" ) ? QStringLiteral( " from the last picture made" ) : QString(),
 		          what );
 	}
+	if ( op == "picture_views" || op == "four_views" || op == "views" || op == "building_views" )
+		return QStringLiteral( "About to draw the back, the left and the right side of the building in %1 with the picture model, and show the four views." )
+		    .arg( action.value( "start_from" ).toString().toLower().startsWith( "attach" ) ? QStringLiteral( "the picture you sent" ) : QStringLiteral( "the last picture" ) );
 	if ( op == "open_file" || op == "open" || op == "load_file" || op == "import_file" || op == "open_files" )
 	{
 		QStringList names;
@@ -9936,6 +9982,10 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "open_file" || op == "open" || op == "load_file" || op == "import_file" || op == "open_files" )
 	{
 		return opOpenFile( action, error );
+	}
+	if ( op == "picture_views" || op == "four_views" || op == "views" || op == "building_views" )
+	{
+		return opPictureViews( action, error );
 	}
 	if ( op == "building_from_photo" || op == "photo_to_3d" || op == "image_to_3d" || op == "model_from_photo" || op == "make_building" )
 	{
@@ -36717,6 +36767,7 @@ bool ccAniqAIDlg::opGeneratePicture( const QJsonObject& action, QString& error )
 	}
 	m_lastPicture = QDir::toNativeSeparators( path );
 	m_madeIsNewer = true;
+	m_viewsNewer  = false;
 	appendPicture( path );
 	m_lastReport = QStringLiteral( "Picture of %1 made by %2 (%3 x %4 pixels), saved as %5" )
 	                   .arg( name, picture.model ).arg( picture.image.width() ).arg( picture.image.height() ).arg( m_lastPicture );
@@ -36788,6 +36839,7 @@ bool ccAniqAIDlg::askForBuildingSides( const QJsonObject& action )
 	const QString from = action.value( "photo" ).toString().trimmed().toLower();
 	QList<QByteArray> photos;
 	if ( from.startsWith( "collect" ) ) photos = m_buildingPhotos;
+	else if ( from.isEmpty() && m_viewsNewer && m_lastViews.size() == 4 ) return false; // (the 4 views just made)
 	else if ( from.startsWith( "attach" ) || from == "sent" || ( from.isEmpty() && !m_madeIsNewer && !m_lastAttached.isEmpty() ) ) photos = m_lastAttached;
 	else return false; // (a picture the AI made: it draws the other sides itself; a file; the sizes alone)
 	if ( photos.size() >= 4 || photos.isEmpty() ) return false;
@@ -36832,6 +36884,8 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	QString from = action.value( "photo" ).toString().trimmed();
 	if ( from.isEmpty() ) from = action.value( "start_from" ).toString().trimmed();
 	QString fromLower = from.toLower();
+	if ( ( fromLower.isEmpty() || fromLower == "auto" || fromLower.startsWith( "last" ) ) && m_viewsNewer && m_lastViews.size() == 4 )
+		fromLower = "views"; // (the 4 views just made: front, back, left, right)
 	if ( fromLower.isEmpty() || fromLower == "auto" ) // (not said: the newer of the two)
 	{
 		if ( m_madeIsNewer && !m_lastPicture.isEmpty() ) fromLower = "last";
@@ -36857,7 +36911,12 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		return true;
 	};
 	const bool fromLast = fromLower.startsWith( "last" ) || fromLower == "previous";
-	if ( fromLower.startsWith( "collect" ) || fromLower.startsWith( "attach" ) || fromLower == "sent" )
+	if ( fromLower == "views" )
+	{
+		for ( int k = 0; k < m_lastViews.size() && k < 4; ++k ) addPhoto( m_lastViews[k], k );
+		photoName = QStringLiteral( "the 4 views" );
+	}
+	else if ( fromLower.startsWith( "collect" ) || fromLower.startsWith( "attach" ) || fromLower == "sent" )
 	{
 		const QList<QByteArray> sent = fromLower.startsWith( "collect" ) ? m_buildingPhotos : m_lastAttached;
 		for ( const QByteArray& b : sent ) addPhoto( b, -1 );
@@ -37252,5 +37311,141 @@ bool ccAniqAIDlg::opOpenFile( const QJsonObject& action, QString& error )
 	m_lastReport = QStringLiteral( "Opened %1" ).arg( opened.join( "\n" ) );
 	if ( !failed.isEmpty() ) m_lastReport += QStringLiteral( "\nNot opened: %1" ).arg( failed.join( "; " ) );
 	m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	return true;
+}
+
+bool ccAniqAIDlg::opPictureViews( const QJsonObject& action, QString& error )
+{
+	if ( m_apiKey.isEmpty() )
+	{
+		error = "Drawing the other sides needs the Gemini API key - add it in Settings (aistudio.google.com gives one).";
+		return false;
+	}
+	// ---- the picture to start from: the one sent with the request, or the last one made (the newer when not said) ----
+	QString from = action.value( "start_from" ).toString().trimmed().toLower();
+	if ( from.isEmpty() ) from = action.value( "photo" ).toString().trimmed().toLower();
+	if ( from.isEmpty() || from == "auto" ) from = ( m_madeIsNewer || m_lastAttached.isEmpty() ) ? QStringLiteral( "last" ) : QStringLiteral( "attached" );
+	QByteArray frontBytes;
+	QString    subject = action.value( "subject" ).toString().trimmed();
+	if ( from.startsWith( "attach" ) || from == "sent" )
+	{
+		if ( m_lastAttached.isEmpty() )
+		{
+			error = "Send the picture of the building with the Image button (or drag it onto the panel) and ask again.";
+			return false;
+		}
+		frontBytes = m_lastAttached.first();
+		if ( subject.isEmpty() ) subject = QStringLiteral( "the building" );
+	}
+	else
+	{
+		QFile file( m_lastPicture );
+		if ( m_lastPicture.isEmpty() || !file.open( QIODevice::ReadOnly ) )
+		{
+			error = "There is no picture to start from - send one with the Image button, or make one first (\"generate an image of a shophouse\").";
+			return false;
+		}
+		frontBytes = file.readAll();
+		if ( subject.isEmpty() )
+		{
+			subject = QFileInfo( m_lastPicture ).completeBaseName();
+			subject.remove( QRegularExpression( "^Picture - " ) ).remove( QRegularExpression( "\\s+\\d{4}-\\d{2}-\\d{2} \\d{6}$" ) );
+		}
+	}
+	QImage front = QImage::fromData( frontBytes );
+	if ( front.isNull() )
+	{
+		error = "The picture could not be read.";
+		return false;
+	}
+	front = front.convertToFormat( QImage::Format_RGB888 );
+	const QByteArray frontJpeg = jpegForGemini( front );
+
+	QProgressDialog progress( QStringLiteral( "Drawing the other sides..." ), QStringLiteral( "Cancel" ), 0, 0, this );
+	progress.setWindowTitle( QStringLiteral( "4 views" ) );
+	progress.setWindowModality( Qt::WindowModal );
+	progress.setMinimumDuration( 0 );
+	progress.show();
+	QCoreApplication::processEvents();
+
+	// ---- the back and the two sides, drawn by the picture model from the front ----
+	static const char* names[] = { "front", "back", "left side", "right side" };
+	static const char* views[] = { nullptr, "from the back (the rear wall), straight on",
+	                               "from its left side (the wall on the left when standing in front of it), straight on",
+	                               "from its right side (the wall on the right when standing in front of it), straight on" };
+	const QString folder = m_batchOutputFolder.isEmpty()
+	                           ? QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Pictures"
+	                           : m_batchOutputFolder;
+	QDir().mkpath( folder );
+	QString base = subject.left( 50 );
+	base.replace( QRegularExpression( "[\\\\/:*?\"<>|\\r\\n\\t]+" ), " " );
+	base = base.simplified();
+	const QString stamp = QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" );
+	QList<QImage> sides{ front };
+	QStringList   files;
+	QString       model;
+	for ( int side = 1; side < 4; ++side )
+	{
+		progress.setLabelText( QStringLiteral( "Drawing the %1 (%2 of 3)..." ).arg( QString::fromLatin1( names[side] ) ).arg( side ) );
+		PictureAI::Picture view;
+		const QString wish = QStringLiteral( "The same building as in this picture, seen %1: the whole wall from the ground to the roof in view, the same "
+		                                     "storeys, roof, colours and style, the same time of day. Only this building, nothing in front of it." )
+		                         .arg( QString::fromLatin1( views[side] ) );
+		if ( !PictureAI::MakePicture( m_apiKey, wish, { frontJpeg }, QString(), [&progress]() { return progress.wasCanceled(); }, nullptr, view, error ) )
+			return false; // (cancelled, no connection, no picture model: said in 'error')
+		model = view.model;
+		const QString path = QStringLiteral( "%1/Picture - %2 - %3 %4.png" ).arg( folder, base, QString::fromLatin1( names[side] ), stamp );
+		if ( view.image.save( path, "PNG" ) ) files << QDir::toNativeSeparators( path );
+		sides << view.image.convertToFormat( QImage::Format_RGB888 );
+	}
+	progress.close();
+
+	// ---- the four side by side, named ----
+	const int cellH = 480;
+	int cellW = 0;
+	for ( const QImage& v : sides ) cellW = std::max( cellW, static_cast<int>( std::lround( v.width() * static_cast<double>( cellH ) / std::max( 1, v.height() ) ) ) );
+	const int gap = 12, label = 44;
+	QImage sheet( 2 * cellW + 3 * gap, 2 * ( cellH + label ) + 3 * gap, QImage::Format_RGB888 );
+	sheet.fill( QColor( 245, 245, 245 ) );
+	{
+		QPainter painter( &sheet );
+		painter.setRenderHint( QPainter::SmoothPixmapTransform );
+		QFont font = painter.font();
+		font.setPixelSize( 26 );
+		font.setBold( true );
+		painter.setFont( font );
+		for ( int k = 0; k < 4; ++k )
+		{
+			const int x = gap + ( k % 2 ) * ( cellW + gap ), y = gap + ( k / 2 ) * ( cellH + label + gap );
+			painter.setPen( QColor( 40, 40, 40 ) );
+			QString title = QString::fromLatin1( names[k] );
+			title[0] = title[0].toUpper();
+			painter.drawText( QRect( x, y, cellW, label ), Qt::AlignLeft | Qt::AlignVCenter, title );
+			const QImage scaled = sides[k].scaled( cellW, cellH, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+			painter.drawImage( x + ( cellW - scaled.width() ) / 2, y + label + ( cellH - scaled.height() ) / 2, scaled );
+		}
+	}
+	const QString sheetPath = QStringLiteral( "%1/Picture - %2 - 4 views %3.png" ).arg( folder, base, stamp );
+	if ( !sheet.save( sheetPath, "PNG" ) )
+	{
+		error = QStringLiteral( "The views were made but could not be saved in %1." ).arg( QDir::toNativeSeparators( folder ) );
+		return false;
+	}
+	appendPicture( sheetPath );
+
+	// ("image to 3d model" next takes these four: front, back, left, right)
+	m_lastViews.clear();
+	for ( const QImage& v : sides ) m_lastViews << jpegForGemini( v );
+	m_viewsNewer = true;
+
+	// (two lines: no summary from Gemini is needed - the next request can follow at once)
+	QStringList drawn;
+	for ( int k = 0; k < files.size(); ++k ) drawn << QStringLiteral( "%1 %2" ).arg( QString::fromLatin1( names[k + 1] ), files[k] );
+	m_lastReport = QStringLiteral( "4 views of %1 (front, back, left side, right side), the other three drawn by %2 from the one picture (a guess at what "
+	                               "they look like): %3" )
+	                   .arg( subject, model.isEmpty() ? QStringLiteral( "the picture model" ) : model, QDir::toNativeSeparators( sheetPath ) );
+	// ("Next:" keeps it out of the card's table; the paths last, so the card lists every file)
+	m_lastReport += QStringLiteral( "\nNext: \"image to 3d model\" builds the building from these four views. The three drawn - %1" ).arg( drawn.join( ", " ) );
+	if ( m_app ) m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }

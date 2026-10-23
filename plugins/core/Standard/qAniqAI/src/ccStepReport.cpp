@@ -239,7 +239,7 @@ namespace StepReport
 		    { "convert", "Convert files" }, { "display", "The view" }, { "make_model", "3D model" }, { "edit_dtm", "Touch up the DTM" },
 		    { "open_raster", "Open a raster" }, { "footprint_lines", "Footprint lines" }, { "footprint_polygons", "Footprint polygons" },
 		    { "footprint_3d", "3D buildings" }, { "polylines_to_polygons", "Polylines to polygons" }, { "color_by_height", "Colour by height" },
-		    { "generate_picture", "Picture" }, { "building_from_photo", "3D building from a photo" }, { "open_file", "Open a file" } };
+		    { "generate_picture", "Picture" }, { "building_from_photo", "3D building from a photo" }, { "open_file", "Open a file" }, { "picture_views", "4 views" } };
 		const QString op = action.value( "operation" ).toString();
 		QString title = names.value( op );
 		if ( op == "see_inside" && action.contains( "level" ) ) title = QStringLiteral( "See inside level %1" ).arg( action.value( "level" ).toInt() );
@@ -839,7 +839,7 @@ namespace StepReport
 			// the result: the picture, the numbers
 			QWidget* result = new QWidget( body );
 			// (a picture the AI made is the result itself: larger, above its line - beside it the card would be wider than the panel)
-			const bool made = s.operation == "generate_picture";
+			const bool made = s.operation == "generate_picture" || s.operation == "picture_views";
 			QBoxLayout* h = made ? static_cast<QBoxLayout*>( new QVBoxLayout( result ) ) : static_cast<QBoxLayout*>( new QHBoxLayout( result ) );
 			h->setContentsMargins( 0, 0, 0, 0 );
 			h->setSpacing( 10 );

@@ -246,6 +246,9 @@ protected:
 	//! windows, colours; the front wall cut out of the photo, straightened, as the front's texture) - a textured model and
 	//! the same building as coloured points
 	bool opBuildingFromPhoto( const QJsonObject& action, QString& error );
+	//! "make it 4 angle": the back, left and right of the building in a picture (sent, or the last made) drawn by the picture
+	//! model, the four shown side by side; "image to 3d model" next builds from them
+	bool opPictureViews( const QJsonObject& action, QString& error );
 	//! A building from fewer than four photos of the user's: asks for the other sides first (front, back, left, right - for
 	//! an accurate model) and keeps the photos; true when it asked
 	bool askForBuildingSides( const QJsonObject& action );
@@ -316,6 +319,8 @@ protected:
 	QList<QByteArray> m_buildingPhotos;        //!< the photos of a building gathered so far (its four sides asked for)
 	QJsonObject       m_buildingAction;        //!< ... the job to run once they are all here
 	bool              m_waitingForSides = false; //!< the AI asked for the other sides of a building
+	QList<QByteArray> m_lastViews;             //!< the last 4 views made (front, back, left, right): "image to 3d model" takes them
+	bool              m_viewsNewer = false;    //!< ... and they are the newest pictures
 
 	QString m_apiKey;
 	QString m_model;

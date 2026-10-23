@@ -297,6 +297,16 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   asked for 3 more, then built with each wall on its photo (front photo 3, back 2, left 4, right 1). Live (before this
   change, with the user's key): "generate me an image for kuching waterfront" made a 1408 x 768 picture with
   gemini-3.1-flash-image in 12 s; a shophouse picture, then "image to 3d model": a 6.5 x 15 m two-storey shophouse.
+- **"Make it 4 angle": four views from one picture (23 Oct)** - the user had typed in Leica (22 Oct, 11:29, the old build)
+  "generate me an image using this image and make it 4 angle" and got a fly-around video. New job `picture_views`
+  (`opPictureViews`, `localViewsAction`: "4 angle(s) / views / sides", "all sides", "front back left right", "the other
+  sides", "4 sudut"; not with outline / scan / 3d words; first in recogniseRequest, and in onAsk for a picture sent): the
+  picture model draws the back, left and right from the front (the picture sent, or the last one made), each saved, and the
+  four side by side, named (a 2 x 2 sheet, shown in the chat and on the card). `m_lastViews` / `m_viewsNewer`: "image to 3d
+  model" right after builds from the four with their sides known (no second drawing, no request for photos). The report
+  is two lines (no Gemini summary to wait for); its second starts "Next:" and ends on the last path, so the card lists
+  every file (a path followed by "." was not found). Live, in the background (harness `--key-from-app`, the shophouse
+  front): the 4 views in 38 s, then a 12 x 14 m two-storey shophouse with a hip roof in 21 s, each wall on its view.
 - **GIS files open in Leica, and the AI opens files by path (22 Oct)** - the user: "WHY MY leica cant load glb gdb
   extension", "i want everything can load inside my leica". `GisFilter` (ccGisIO, registered by the plugin when built
   with GDAL - the same delay-loaded GDAL in the "gdal" folder that saves GDB; `GdbWriter::Available` loads it) reads
