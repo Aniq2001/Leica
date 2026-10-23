@@ -294,6 +294,12 @@ building outlines 4 m or more high	building_outlines
 change class 3 to class 1	set_class
 remove everything above 60 m	clean_noise
 mark the noise	clean_noise
+mark the points below the ground and save as las	clean_noise
+mark the noise and save as las	clean_noise
+remove points below the ground and save as las	clean_noise
+remove the outliers and save as laz	clean_noise
+mark the low points	clean_noise
+save the cloud without noise as las	save
 rasterize the intensity	rasterize
 rasterize at 1 m, fill every cell	rasterize
 floor plan with the floor at 12.3 m	floor_plan

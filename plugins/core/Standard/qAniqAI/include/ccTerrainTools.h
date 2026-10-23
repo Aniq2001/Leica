@@ -261,6 +261,11 @@ namespace PointClasses
 		double cellSize() const { return m_params.cellSize; }
 		size_t buildingCells() const { return m_buildingCells; }
 		double buildingArea() const; //!< m2 of building cells (before the one-cell margin)
+		//! After finish(), before the shape pass: the buildings another classifier found on the same points and grid with a
+		//! lower buildingMinHeight (low roofs: covered walkways, porches, annexes) added where these have none - so a
+		//! building found here stays one even where the lower height joins it to something else. Returns how many
+		//! buildings were added standing apart (one against a building found here is part of it; 0 when the grids differ).
+		size_t takeLowRoofs( const Classifier& low );
 		const std::vector<BuildingOutlines::Building>& buildings() const { return m_buildings; }
 		const std::vector<int>& labels() const { return m_labels; }
 
@@ -276,6 +281,7 @@ namespace PointClasses
 		std::vector<int>           m_rgbCount;
 		std::vector<unsigned char> m_groundSeen;
 		std::vector<unsigned char> m_building; //!< building cells, with a one-cell margin
+		std::vector<unsigned char> m_core;     //!< building cells, without it
 		std::vector<unsigned char> m_roof;     //!< cells whose top is a roof (flat or evenly sloped, not green)
 		std::vector<int>           m_labels;
 		std::vector<BuildingOutlines::Building> m_buildings;

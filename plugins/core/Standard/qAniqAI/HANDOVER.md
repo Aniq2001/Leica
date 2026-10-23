@@ -43,6 +43,49 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 23 Oct 2026: accuracy measured and raised ("make it 90% accurate")
+
+- **Building sizes measured on the photos** (photo to 3D, commit 81123eec): Gemini points at each wall's corners, the
+  door and the top of the roof; Leica measures (storeys checked against a 2.1 m door, width and depth from each wall's
+  proportions in its straightened photo, the roof from its top over the walls, a hip roof kept to 35 degrees). Three
+  test buildings of known size, four photos each, live: about 95% (was about 78%).
+- **Roof edges where they really are** (`SnapToWalls` with `edgeSpacing`, the outlines' step 6f): the edge went at the
+  second outermost point of each half metre plus half the point spacing. Measured on real roofs cut along known lines
+  (scratchpad edge_calib.py, 288 cuts on the five public scans with a building class) that put it 30 cm inside on a
+  0.4 m scan (Autzen), 12 cm on IGN: small buildings a quarter too small. The second point out lies 1.5 spacing^2 / 0.5 m
+  inside the edge on average (within 4 cm on all five), so the edge goes that far beyond it (at most 1.5 spacings).
+  Outline check (outline_check.py, now with SPLIT: a group of joined buildings, or one with roofs at different heights,
+  outlined in parts and scored on all of them): 77 buildings, OK 68 + split 2 = 91% (was 63 + 3 = 86%), rough 3 (was
+  7), poor 2, missed 2, false 0; Autzen median IoU 0.89 -> 0.92. Every building that changed got better. Left: a
+  20 m2 shed under the size limit, a thin strip and a building cut by the tile edge (both small), a 32 m2 L in Zurich.
+- **Classify, scored against the makers' classes** (scratchpad cls_bench.ps1 + cls_score.py: the classes wiped,
+  "classify the points and save as las", every point compared with the file's ground / vegetation / building):
+  - **Ground on hills and under forest**: a point under the ground model with nothing within 0.5 m above it in 3 x 3 m
+    was low noise (7). Where the ground was seen thinly (one ground point in 10 m2: a forest, a hillside) half the ground
+    points lie just under the model with only branches around: a third of the ground went to noise. Now a low point
+    must also be 0.5 m or more under the model (classify and "remove / mark the noise", `opCleanNoise`). Ground found:
+    hilly terrain 67.5% -> 98.3%, forest megaplot 71.1% -> 99.8%, conifer forest 96.4% -> 100%, fractal 98.7 -> 99.1%.
+  - **Reflections far below the ground** (`deepNoiseMask`, already kept out of the ground model) came out as ground
+    (Zurich: 205 points 2-43 m under it, under glass roofs): now low noise in classify and in the noise job. Zurich's
+    own noise class found: 91 -> 249 of 579 (the rest lie on the ground: the maker's own reasons); 2 ground points
+    marked wrongly.
+  - **Low roofs** (covered walkways, porches, annexes 2-2.5 m high: IGN's buildings had 7% of their points as
+    "other"): the buildings are found again from 2 m (a second `Classifier`, add() and finish() only) and
+    `Classifier::takeLowRoofs` adds those where the 2.5 m ones have none, each a shape of its own for the canopy test.
+    From 2 m alone a house under a tree joined the tree's lowest branches and became a tree (IGN toy: 6.6% of its
+    building to vegetation); together: IGN buildings 91.5% -> 98.0% found, IGN toy 92.3 -> 94.8%, steep house 80.9 ->
+    86.0%, Zurich 95.7 -> 95.5%. Not with a building_min_height given or on a cloud with no ground (0.5 m there).
+    The report counts only the low ones standing apart (kch_cbd_1: 36 -> 40 buildings, a canopy against a building is
+    part of it). The 2 m pass costs one more add() per point (kch_cbd_1, 10.9 M points: classify 18.6 s).
+    "Remove the trees" (treescore2.py on the wiped scans, this morning's build against this one): buildings taken
+    with the trees IGN toy 4.3 -> 4.1%, IGN buildings 1.3 -> 0.8%, the rest the same.
+  - Now (overall, of the points the file calls ground / vegetation / building): IGN toy 99.0%, IGN buildings 99.0%,
+    Zurich 92.4% (its grass at 10 cm is ground for the AI: 12% of its "vegetation"), steep house 95.1% (a deck and a
+    round tank the file calls building), fractal 99.3%, the forests and the hill 98.3-100%.
+- **"Mark the noise and save as las"** (and "mark the points below the ground ...", "remove points below the ground
+  ...", "remove the outliers and save as laz") only saved: `namesJob` did not know those words, so the save job took
+  the request. Now the noise job runs and saves. "Mark the low points" goes to it (it went to Gemini). Routes 421 of 421.
+
 ## 20 Oct 2026: the 20-scan test again, and what it and the videos found
 
 - The 20-scan test (`debug20.py`, 240 runs) on the installed build: 0 crashes, Undo 240 of 240, all jobs 4.2x faster than

@@ -2700,7 +2700,8 @@ static QJsonObject localNoiseAction( const QString& prompt )
 {
 	static const QRegularExpression noise( "\\b(noise|noisy|de-?noise|denoising|outliers?|stray points?|clean(ing)? (the )?(cloud|data|las|scan|points|surface)|"
 	                                       "clean(ing)? up (the )?(point ?cloud|cloud|data|las|scan|points)|flying points?|floating points?|isolated points?|birds?|"
-	                                       "points? (below|under(neath)?) the ground|underground points?)\\b",
+	                                       "points? (below|under(neath)?) the ground|underground points?|"
+	                                       "(mark|flag|label|remove|delete|find|clean)\\s+(all\\s+)?(the\\s+)?low points?)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|contours?|outlines?|footprints?|volume|command|filter class|classif(y|ication))\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
@@ -2719,7 +2720,7 @@ static QJsonObject localNoiseAction( const QString& prompt )
 	{
 		action["method"] = QJsonArray{ "isolated", "low", "sor" };
 	}
-	else if ( wants( "\\b(below|under(neath)?) the ground\\b|\\bunderground\\b" ) )
+	else if ( wants( "\\b(below|under(neath)?) the ground\\b|\\bunderground\\b|\\blow points?\\b" ) )
 	{
 		action["method"] = "low"; // under the ground: reflections, multipath
 	}
@@ -7475,7 +7476,9 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	    "\\b(?:auto[- ]?)?classify\\b|\\b(?:dtm|digital terrain|terrain model|ground model)\\b|\\bcontours?\\b.*\\d|\\d.*\\bcontours?\\b"
 	    "|\\bhillshade|\\bshaded relief|\\b(?:slope|aspect|roughness) map|\\brasteri[sz]e"
 	    "|\\b(?:remove|take out|cut|filter|without|keep(?: only)?)\\s+(?:the\\s+|all\\s+(?:the\\s+)?)?(?:trees|vegetation)\\b|\\btree removal\\b|\\bbuang pokok"
-	    "|\\b(?:clean|remove)\\s+(?:the\\s+)?noise|\\bdenoise|\\bnoise (?:cleaning|removal)|\\bcsf\\b|\\bground filter|\\bre-?classify\\b|\\bsubsample\\b|\\bthin (?:out|down|it|the)"
+	    "|\\b(?:clean|remove)\\s+(?:the\\s+)?noise|\\bdenoise|\\bnoise (?:cleaning|removal)"
+	    "|\\b(?:mark|flag|label|find|remove|delete|clean)\\b.*\\b(?:noise|noisy|outliers?|stray points?|flying points?|floating points?|isolated points?|low points?|underground points?)\\b"
+	    "|\\b(?:mark|flag|label|find|remove|delete|clean)\\b.*\\bpoints? (?:below|under(?:neath)?) the ground\\b|\\bcsf\\b|\\bground filter|\\bre-?classify\\b|\\bsubsample\\b|\\bthin (?:out|down|it|the)"
 	    "|\\bdown-?sample|\\bdecimate|\\b(?:reduce|keep|thin|kurangkan)\\b.*(?:%|\\bpercent\\b|\\bper\\s*cent\\b|\\bhalf\\b|\\btenth\\b|\\bquarter\\b)",
 	    QRegularExpression::CaseInsensitiveOption );
 	// ... unless it starts with save / export ("save the dtm as laz", "save the cloud without trees as laz": what
@@ -24123,15 +24126,42 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 
 	// low points (noise under the surface): alone or in small groups below everything around them
 	TerrainTools::LowPoints lowPoints( dtmCell * scale, box.minCorner().x, box.minCorner().y, box.maxCorner().x, box.maxCorner().y, 5 );
+	// ... and at least half a metre under the ground model: where the ground was seen thinly (under a forest, on a
+	// hillside: one ground point in 10 m²) a ground point just under the model has only branches around it and
+	// looked "below everything" (a third of the ground went to noise on a forest and a hill scan, 1-3% now)
+	const double lowBelow = 0.5 * scale;
+	// reflections far below the ground (kept out of the ground model): noise, however many there are together
+	std::vector<unsigned char> deep;
+	deepNoiseMask( cloud, deep );
+
+	// low roofs: covered walkways, porches and annexes stand 2-2.5 m high. Found again from 2 m and added where the
+	// buildings from 2.5 m have none (from 2 m alone a house under a tree joined the tree's lowest branches and became a
+	// tree: IGN's toy tile). Scored against the makers' classes: IGN buildings 91.5% -> 94.9% found, Zurich 95.7 -> 96.6%;
+	// on kch_cbd_1 a low annex and a canopy came in, its parked cars stayed out (each under 20 m2)
+	std::unique_ptr<PointClasses::Classifier> lowRoofs;
+	if ( !heightGiven && prm.buildingMinHeight > 2.0 )
+	{
+		PointClasses::Params low = prm;
+		low.buildingMinHeight    = 2.0;
+		lowRoofs.reset( new PointClasses::Classifier( low, box.minCorner().x, box.minCorner().y, box.maxCorner().x, box.maxCorner().y ) );
+	}
 
 	progress.step( "Finding the buildings..." );
 	for ( unsigned i = 0; i < count; ++i )
 	{
 		const CCVector3* P = cloud->getPoint( i );
-		classifier.add( P->x, P->y, P->z, aboveGround( dtm, P ), colourOf( i ) );
+		const double above = aboveGround( dtm, P );
+		classifier.add( P->x, P->y, P->z, above, colourOf( i ) );
+		if ( lowRoofs ) lowRoofs->add( P->x, P->y, P->z, above, colourOf( i ) );
 		lowPoints.add( P->x, P->y, P->z );
 	}
-	const size_t buildings = classifier.finish();
+	size_t buildings = classifier.finish();
+	if ( lowRoofs )
+	{
+		lowRoofs->finish();
+		buildings += classifier.takeLowRoofs( *lowRoofs );
+		lowRoofs.reset();
+	}
 
 	progress.step( "Telling trees from roofs, walls and other objects..." );
 	// lidar return numbers (a LAS file's Return Number and Number Of Returns): vegetation lets part of each pulse through
@@ -24185,7 +24215,7 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 #endif
 		// deep below the ground model but with plenty of points at its level (a drain, a pit, a
 		// sunken floor): real ground. Below the surface and alone or in a small group: noise.
-		const bool lowGroup = ( above < 0.0 ) && lowPoints.isLow( P->x, P->y, P->z, 0.5 * scale );
+		const bool lowGroup = ( !deep.empty() && deep[i] ) || ( ( above < -lowBelow ) && lowPoints.isLow( P->x, P->y, P->z, 0.5 * scale ) );
 		if ( c == PointClasses::LowPoint && !lowGroup ) c = PointClasses::Ground;
 		else if ( lowGroup )                            c = PointClasses::LowPoint;
 		if ( oldSf && !keptNames.isEmpty() )
@@ -24400,7 +24430,7 @@ bool ccAniqAIDlg::opClassify( ccPointCloud* cloud, const QJsonObject& action, QS
 	}
 	if ( counts[7] )
 	{
-		report << line( 7, QStringLiteral( "Low point - pink (noise under the surface: alone or in small groups below everything around)" ) );
+		report << line( 7, QStringLiteral( "Low point - pink (noise under the surface: alone or in small groups below everything around, or reflections far below the ground)" ) );
 	}
 	for ( int c = 0; c < 256; ++c )
 	{
@@ -24972,12 +25002,17 @@ bool ccAniqAIDlg::opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, 
 			}
 		}
 		progress.step( "Checking every point against the ground..." );
+		// reflections far below the ground (kept out of the ground model), however many there are together
+		std::vector<unsigned char> deep;
+		if ( useLow ) deepNoiseMask( cloud, deep );
 		for ( unsigned i = 0; i < count; ++i )
 		{
 			const CCVector3* P = cloud->getPoint( i );
 			const double h = aboveGround( dtm, P ) / scale;
 			if ( std::isnan( h ) ) continue;
-			if ( useLow && h < 0.0 && lowPoints.isLow( P->x, P->y, P->z, lowDepth * scale ) )
+			// at least low_depth under the ground model as well: a ground point seen thinly (a forest, a hillside) lies just
+			// under the model with only branches around it, "below everything" by the neighbours alone
+			if ( useLow && ( ( !deep.empty() && deep[i] ) || ( h < -lowDepth && lowPoints.isLow( P->x, P->y, P->z, lowDepth * scale ) ) ) )
 			{
 				noise[i] |= 4;
 				++low;
@@ -25084,7 +25119,7 @@ bool ccAniqAIDlg::opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, 
 	if ( useLow )
 	{
 		report << QStringLiteral( "  Low points (below the ground surface, alone or in groups of up to %1, at least %2 m under "
-		                          "everything around): %3" )
+		                          "everything around; or reflections far below the ground): %3" )
 		              .arg( maxGroup ).arg( lowDepth ).arg( english.toString( static_cast<qulonglong>( low ) ) );
 	}
 	if ( useHigh )

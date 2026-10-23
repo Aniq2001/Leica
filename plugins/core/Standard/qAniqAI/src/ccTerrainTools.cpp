@@ -730,10 +730,67 @@ namespace PointClasses
 				}
 			}
 		}
+		m_core.swap( core );
 		// the grids used on the way are no longer needed
 		std::vector<float>().swap( m_rgbSum );
 		std::vector<int>().swap( m_rgbCount );
 		return count;
+	}
+
+	size_t Classifier::takeLowRoofs( const Classifier& low )
+	{
+		const size_t n = m_core.size();
+		if ( low.m_cols != m_cols || low.m_rows != m_rows || low.m_core.size() != n || m_labels.size() != n || low.m_labels.size() != n
+		     || m_building.size() != n || m_topZ.size() != n || low.m_topZ.size() != n )
+		{
+			return 0;
+		}
+		// the low buildings that are not buildings here, each as a shape of its own (the canopy test of the shape pass
+		// judges it by its label: a smooth crown at 2 m is no roof)
+		int maxLabel = 0;
+		for ( int l : m_labels ) maxLabel = std::max( maxLabel, l );
+		if ( m_roof.size() != n ) m_roof.assign( n, 0 );
+		std::vector<unsigned char> added( n, 0 );
+		std::unordered_map<int, int> labelOf;
+		for ( size_t c = 0; c < n; ++c )
+		{
+			if ( !low.m_core[c] || m_core[c] || low.m_labels[c] <= 0 ) continue;
+			auto it = labelOf.find( low.m_labels[c] );
+			if ( it == labelOf.end() ) it = labelOf.emplace( low.m_labels[c], maxLabel + 1 + static_cast<int>( labelOf.size() ) ).first;
+			m_core[c]   = 1;
+			m_labels[c] = it->second;
+			if ( std::isnan( m_topZ[c] ) ) m_topZ[c] = low.m_topZ[c];
+			if ( low.m_roof.size() == n && low.m_roof[c] ) m_roof[c] = 1;
+			added[c] = 1;
+			++m_buildingCells;
+		}
+		// their one-cell margin; and which of them stand apart (a canopy or annex against a building is part of it, not
+		// one more building)
+		std::unordered_map<int, bool> joined;
+		for ( int y = 0; y < m_rows; ++y )
+		{
+			for ( int x = 0; x < m_cols; ++x )
+			{
+				const size_t c = static_cast<size_t>( y ) * m_cols + x;
+				if ( !added[c] ) continue;
+				bool& touches = joined[m_labels[c]];
+				for ( int dy = -1; dy <= 1; ++dy )
+				{
+					for ( int dx = -1; dx <= 1; ++dx )
+					{
+						const int nx = x + dx;
+						const int ny = y + dy;
+						if ( nx < 0 || ny < 0 || nx >= m_cols || ny >= m_rows ) continue;
+						const size_t k = static_cast<size_t>( ny ) * m_cols + nx;
+						m_building[k] = 1;
+						if ( m_core[k] && !added[k] ) touches = true;
+					}
+				}
+			}
+		}
+		size_t apart = 0;
+		for ( const auto& entry : joined ) apart += entry.second ? 0 : 1;
+		return apart;
 	}
 
 	bool Classifier::leafy( double x, double y, double z ) const
