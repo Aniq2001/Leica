@@ -151,7 +151,8 @@ namespace StepReport
 	{
 		QStringList files;
 		static const QRegularExpression start( "[A-Za-z]:[\\\\/]" );
-		static const QRegularExpression ending( "\\.(?:png|jpe?g|tiff?|asc|dxf|shp|las|laz|csv|pdf|mp4|obj|ply|glb|e57|bin|geojson|pgw|jgw|txt|xyz|stl)(?=[\\s,;)\"]|$)",
+		static const QRegularExpression ending( "\\.(?:png|jpe?g|tiff?|asc|dxf|shp|las|laz|csv|pdf|mp4|obj|ply|glb|e57|bin|geojson|pgw|jgw|txt|xyz|stl|gdb|gpkg|kml)"
+		                                        "(?=[\\s,;)\"]|$)",
 		                                        QRegularExpression::CaseInsensitiveOption );
 		for ( const QString& text : report.split( '\n' ) )
 		{
@@ -165,7 +166,8 @@ namespace StepReport
 				for ( int end : ends )
 				{
 					const QString p = QDir::toNativeSeparators( text.mid( from, end - from ).trimmed() );
-					if ( QFileInfo( p ).isFile() )
+					// (a file geodatabase is a folder: "x.gdb" was left off the card, the GLB and OBJ beside it listed)
+					if ( QFileInfo( p ).isFile() || ( p.endsWith( QLatin1String( ".gdb" ), Qt::CaseInsensitive ) && QFileInfo( p ).isDir() ) )
 					{
 						if ( !files.contains( p ) ) files << p;
 						break;
@@ -873,10 +875,16 @@ namespace StepReport
 				for ( const QString& f : s.files )
 				{
 					const QFileInfo fi( f );
-					const double mb = fi.size() / 1048576.0;
+					qint64 bytes = fi.size();
+					if ( fi.isDir() ) // a file geodatabase: the files inside it
+					{
+						bytes = 0;
+						for ( const QFileInfo& inside : QDir( f ).entryInfoList( QDir::Files ) ) bytes += inside.size();
+					}
+					const double mb = bytes / 1048576.0;
 					links << QStringLiteral( "<a style='color:" ) + T().link + QStringLiteral( "' href='%1'>%2</a> <span style='color:%3'>%4</span>" )
 					             .arg( QUrl::fromLocalFile( f ).toString(), fi.fileName().toHtmlEscaped(), kDim,
-					                   mb >= 0.1 ? QStringLiteral( "%1 MB" ).arg( mb, 0, 'f', 1 ) : QStringLiteral( "%1 KB" ).arg( std::max<qint64>( 1, fi.size() / 1024 ) ) );
+					                   mb >= 0.1 ? QStringLiteral( "%1 MB" ).arg( mb, 0, 'f', 1 ) : QStringLiteral( "%1 KB" ).arg( std::max<qint64>( 1, bytes / 1024 ) ) );
 				}
 				QLabel* files = label( links.join( "<br>" ), body );
 				files->setTextFormat( Qt::RichText );
