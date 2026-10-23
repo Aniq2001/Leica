@@ -7554,6 +7554,8 @@ static QJsonArray formatsNamed( const QString& text )
 	return save;
 }
 
+static bool savableAs( const ccHObject::Container& entities, const QString& format ); // (with opSave)
+
 void ccAniqAIDlg::onAsk()
 {
 	// (a picture sent with nothing typed: Gemini is asked what it shows)
@@ -7917,6 +7919,43 @@ void ccAniqAIDlg::onAsk()
 					             "edge is the top of the frame. A roof the scan did not see from above (a scan from the street) has none.",
 					             true );
 					return;
+				}
+			}
+		}
+	}
+	// "and save as png" after a hillshade (the job's picture), "and save as dxf" after sections: what is selected after the
+	// job (a cloud) cannot be saved so - the save alone answered "cannot be saved as PNG" - so the job is made again with
+	// its own file of that kind. (After "remove the trees", "and save as las" saves the cloud it left, as before.)
+	// The same after a job that draws or maps (outlines, sections, a DTM...) when a drawing or picture is asked for: after
+	// "get the building outlines" the scan stays selected, and "and save as dxf" saved its 116,147 points as a DXF
+	// ("and save as shp" after the outlines was even taken for footprint lines from the walls: a request that only saves is
+	// the job's file whatever else it matched)
+	if ( !followUp && !m_lastLocalRequest.isEmpty() && m_lastLocalOperation != "save" && m_app )
+	{
+		static const QRegularExpression andThen( "^\\s*(?:and|also|then|now|plus)\\b", QRegularExpression::CaseInsensitiveOption );
+		static const QRegularExpression saveOnly( "^\\s*(?:(?:and|also|then|now|plus)\\s*,?\\s+)?(?:save|export|write)\\b(?:\\s+(?:it|this|that|them|the\\s+result|the\\s+file))?"
+		                                          "\\s+(?:as|to|in|into)\\s+(?:an?\\s+)?\\.?([a-z0-9]+)(?:\\s+files?)?\\s*[.!]?\\s*$",
+		                                          QRegularExpression::CaseInsensitiveOption );
+		static const QStringList drawingJobs = { "building_outlines", "footprints", "sections", "long_section", "floor_plan", "dsm_to_dtm", "terrain",
+		                                         "rasterize", "compare", "volume" };
+		static const QStringList cloudFormats = { "las", "laz", "e57", "ply", "xyz", "txt", "pts", "bin", "pcd", "sbf" }; // (a CSV of sections is the job's)
+		const bool                    isSave = local.value( "operation" ).toString() == "save";
+		const QRegularExpressionMatch only   = saveOnly.match( prompt );
+		QString format = isSave ? local.value( "format" ).toString().trimmed().toLower().remove( '.' ) : only.captured( 1 ).toLower();
+		if ( format == "shapefile" ) format = QStringLiteral( "shp" );
+		const bool drawing = drawingJobs.contains( m_lastLocalOperation ) && !cloudFormats.contains( format ) && ( isSave || only.hasMatch() );
+		if ( !format.isEmpty() && format != "auto"
+		     && ( drawing || ( isSave && andThen.match( prompt ).hasMatch() && !savableAs( format == "bin" ? m_app->getSelectedEntities() : resolvedSelection(), format ) ) ) )
+		{
+			for ( const QString& both : { QString( m_lastLocalRequest + QStringLiteral( ", " ) + prompt ), QString( prompt + QStringLiteral( ", " ) + m_lastLocalRequest ) } )
+			{
+				const QJsonObject combined = recogniseRequest( both );
+				if ( combined.value( "operation" ).toString() == m_lastLocalOperation && combined.contains( "save_as" ) )
+				{
+					local        = combined;
+					recognisedAs = both;
+					followUp     = true;
+					break;
 				}
 			}
 		}
@@ -13892,6 +13931,17 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	{
 		QString format = action.value( "save_as" ).toString().toLower();
 		if ( format == "geotiff" || format == "tiff" ) format = "tif";
+		// contours asked with the DTM selected ("make a dtm", then "with contours every 1 m"): made again, with them, from
+		// the cloud it came from (it refused, the DTM being selected after the job)
+		if ( format != "tif" && format != "asc" && action.value( "contour_interval" ).toDouble( 0.0 ) > 0.0 && m_app && m_app->dbRootObject()
+		     && cloud->hasMetaData( "LCM.dtmSourceId" ) )
+		{
+			ccHObject* source = m_app->dbRootObject()->find( cloud->getMetaData( "LCM.dtmSourceId" ).toUInt() );
+			if ( source && source != cloud && source->isA( CC_TYPES::POINT_CLOUD ) && !source->hasMetaData( "LCM.dtmCell" ) )
+			{
+				return opDsmToDtm( static_cast<ccPointCloud*>( source ), action, error );
+			}
+		}
 		if ( format != "tif" && format != "asc" )
 		{
 			error = QStringLiteral( "\"%1\" is already a DTM. To make a DTM, select the cloud or DSM it was made from (\"%2\"); to save this one, "
@@ -14310,6 +14360,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			result.points->setMetaData( "LCM.dtmCols", result.cols );
 			result.points->setMetaData( "LCM.dtmRows", result.rows );
 			result.points->setMetaData( "LCM.dtmSource", cloud->getName() );
+			result.points->setMetaData( "LCM.dtmSourceId", cloud->getUniqueID() );
 			if ( contourStep > 0.0 ) result.points->setMetaData( "LCM.dtmContours", contourStep );
 			if ( cloud->hasMetaData( "LCM.epsg" ) ) result.points->setMetaData( "LCM.epsg", cloud->getMetaData( "LCM.epsg" ) );
 		}
@@ -16008,6 +16059,28 @@ static QStringList exportExtensions( const FileIOFilter::Shared& filter )
 		}
 	}
 	return extensions;
+}
+
+//! Whether one of the program's file filters saves every one of 'entities' in 'format' (the check opSave makes)
+static bool savableAs( const ccHObject::Container& entities, const QString& format )
+{
+	if ( entities.empty() ) return false;
+	for ( const FileIOFilter::Shared& filter : FileIOFilter::GetFilters() )
+	{
+		if ( !filter || !exportExtensions( filter ).contains( format ) ) continue;
+		bool all = true;
+		for ( ccHObject* entity : entities )
+		{
+			bool multiple = false, exclusive = true;
+			if ( !entity || !filter->canSave( entity->getClassID(), multiple, exclusive ) || ( entities.size() > 1 && !multiple ) )
+			{
+				all = false;
+				break;
+			}
+		}
+		if ( all ) return true;
+	}
+	return false;
 }
 
 QStringList ccAniqAIDlg::savableFormats()
@@ -35725,6 +35798,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 		r.points->setMetaData( "LCM.dtmCols", r.cols );
 		r.points->setMetaData( "LCM.dtmRows", r.rows );
 		r.points->setMetaData( "LCM.dtmSource", cloud->getName() );
+		r.points->setMetaData( "LCM.dtmSourceId", cloud->getUniqueID() );
 		level->addChild( r.points );
 		if ( r.surface ) level->addChild( r.surface );
 		level->setEnabled( false );

@@ -92,6 +92,16 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   in 3D (all sides, the roof lines on top); after a 3D one a local answer says where the roof is (the frame's top, the
   "roof lines" groups, none on a flat roof or one not seen from above). Harness: outlines, "include the windows also",
   "include roof also" (both), "and save it as dxf".
+- **Two-step conversations** (the harness, a job then a follow-up, on the IGN toy tile; 12 pairs, all right now):
+  - "get the building outlines" then "and save as dxf" saved the **scan's 116,147 points** as a DXF (the scan stays
+    selected after the outlines); "and save as shp" was taken for footprint lines from the walls ("no walls found").
+    After a job that draws or maps (outlines, sections, floor plan, DTM, terrain maps, rasters, compare, volume) a request
+    that only saves in a drawing / picture / grid format is now that job made again with its own file (`savableAs`, the
+    check opSave makes, also catches "and save as png" after a hillshade: "cannot be saved as PNG"). After "remove the
+    trees", "and save it as las" still saves the cloud it left.
+  - "make a dtm" then "with contours every 1 m" ran on the DTM just made ("is already a DTM"): a DTM made here now
+    carries its cloud's id (`LCM.dtmSourceId`) and contours asked of it are made from that cloud.
+  - Harness: `--save-dir` presses Save / Apply / OK on any format's options (the LAZ options waited for ever).
 
 ## 20 Oct 2026: the 20-scan test again, and what it and the videos found
 

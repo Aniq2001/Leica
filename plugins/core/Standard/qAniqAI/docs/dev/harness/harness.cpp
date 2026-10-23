@@ -50,6 +50,7 @@
 #include <QPluginLoader>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QTextBrowser>
 #include <QTextStream>
@@ -372,6 +373,21 @@ int main( int argc, char** argv )
 					return;
 				}
 			}
+			// (the LAZ options have their own buttons: the harness waited on them for ever)
+			QStringList seen;
+			for ( QPushButton* b : options->findChildren<QPushButton*>() )
+			{
+				const QString text = b->text().remove( '&' ).trimmed();
+				seen << text;
+				if ( b->isEnabled() && QRegularExpression( "^(ok|save|apply|write|yes)$", QRegularExpression::CaseInsensitiveOption ).match( text ).hasMatch() )
+				{
+					say( QStringLiteral( "DIALOG (%1 pressed): %2" ).arg( text, modal->windowTitle() ) );
+					b->click();
+					return;
+				}
+			}
+			say( QStringLiteral( "DIALOG (accepted, buttons %1): %2" ).arg( seen.join( "/" ), modal->windowTitle() ) );
+			options->accept();
 		}
 	} );
 	watchdog.start();
