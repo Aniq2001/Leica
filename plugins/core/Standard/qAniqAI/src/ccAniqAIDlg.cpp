@@ -3227,12 +3227,12 @@ static QJsonObject localPhotoModelAction( const QString& prompt, bool attached )
 	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
 	static const QString pic   = QStringLiteral( "(?:(?:4|four)\\s+)?(?:photo(?:graph)?|picture|image|pic|gambar|foto|imej|views?|angles?)s?" );
-	static const QString model = QStringLiteral( "(?:3d|3-d|three[- ]d|model|las|laz|point ?cloud|mesh|obj|glb)" );
+	static const QString model = QStringLiteral( "(?:3d|3-d|three[- ]d|model|las(?:\\s*files?)?|laz|point ?clouds?|mesh|obj|glb)" );
 	bool fromPhoto = rx( "\\b" + pic + "\\b.*\\b(?:to|into|as|jadi)\\b.*\\b" + model + "\\b" ).hasMatch()
 	                 || rx( "\\b" + model + "\\b.*\\b(?:from|of|using|out of|based on|dari)\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|an?\\s+|last\\s+)?" + pic + "\\b" ).hasMatch()
 	                 || rx( "\\bmake\\s+(?:the|this|that|it|my)\\s+(?:" + pic + "\\s+)?(?:into\\s+)?(?:an?\\s+)?3d\\b" ).hasMatch();
 	if ( !fromPhoto && attached )
-		fromPhoto = rx( "\\b(?:make|create|build|generate|turn|convert|change|buat|jadikan)\\b.*\\b" + model + "\\b" ).hasMatch()
+		fromPhoto = rx( "\\b(?:make|create|build|generate|turn|convert|change|do|buat|jadikan|tukar)\\b.*\\b" + model + "\\b" ).hasMatch()
 		            || rx( "^\\s*(?:to\\s+)?(?:an?\\s+)?" + model + "\\b" ).hasMatch();
 	// a building from its sizes: "a 3d house 12 by 10 m", "a building with 3 storeys and a hip roof"
 	const QRegularExpressionMatch size = rx( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:m|metres?|meters?)?\\s*(?:x|by)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:m|metres?|meters?)?\\b" );
@@ -3263,11 +3263,13 @@ static QJsonObject localPhotoModelAction( const QString& prompt, bool attached )
 	if ( rx( "\\bshop ?(?:front|house|lot)\\b|\\bkedai\\b" ).hasMatch() ) action["shopfront"] = true;
 	// what to save: the points (las, laz, e57, xyz) and / or the model (obj, glb, ply, stl, fbx)
 	QJsonArray save;
-	QRegularExpressionMatchIterator it = QRegularExpression( "\\b(las|laz|e57|xyz|obj|glb|gltf|ply|stl|fbx)\\b", QRegularExpression::CaseInsensitiveOption ).globalMatch( prompt );
+	QRegularExpressionMatchIterator it = QRegularExpression( "\\b(las|laz|e57|xyz|obj|glb|gltf|ply|stl|fbx|gdb|gd)(?:\\s*files?)?\\b", QRegularExpression::CaseInsensitiveOption ).globalMatch( prompt );
 	while ( it.hasNext() )
 	{
-		const QString f = it.next().captured( 1 ).toLower();
-		if ( !save.contains( f ) ) save.append( f == "gltf" ? QStringLiteral( "glb" ) : f );
+		QString f = it.next().captured( 1 ).toLower();
+		if ( f == "gltf" ) f = QStringLiteral( "glb" );
+		if ( f == "gd" ) f = QStringLiteral( "gdb" ); // ("save as glb, obj or gd")
+		if ( !save.contains( f ) ) save.append( f );
 	}
 	if ( !save.isEmpty() ) action["save_as"] = save;
 	return action;
@@ -7442,6 +7444,13 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	// "make the model lighter": the selected model made light; "make a 3D model and save it as OBJ" is a model job (saved at
 	// the end), not a save
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localOptimizeModelAction( request );
+	// "can you generate this as 3d model" with no scan selected, after a picture (sent or made): the building in the picture
+	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() && !firstSelectedCloud()
+	     && ( !m_lastAttached.isEmpty() || !m_lastPicture.isEmpty() || m_lastViews.size() == 4 ) )
+	{
+		local = localPhotoModelAction( request, true );
+		local.remove( "photo" ); // (the newest picture)
+	}
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
 	if ( local.isEmpty() )
 	{
@@ -7523,12 +7532,13 @@ QString ccAniqAIDlg::routeRequest( const QString& prompt )
 static QJsonArray formatsNamed( const QString& text )
 {
 	QJsonArray save;
-	static const QRegularExpression format( "\\b(las|laz|e57|xyz|obj|glb|gltf|ply|stl|fbx)\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression format( "\\b(las|laz|e57|xyz|obj|glb|gltf|ply|stl|fbx|gdb|gd)(?:\\s*files?)?\\b", QRegularExpression::CaseInsensitiveOption );
 	QRegularExpressionMatchIterator it = format.globalMatch( text );
 	while ( it.hasNext() )
 	{
 		QString f = it.next().captured( 1 ).toLower();
 		if ( f == "gltf" ) f = "glb";
+		if ( f == "gd" ) f = "gdb";
 		if ( !save.contains( f ) ) save.append( f );
 	}
 	return save;
@@ -9729,7 +9739,12 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "make_model" || op == "mesh" || op == "model" || op == "surface" )
 	{
 		ccPointCloud* cloud = firstSelectedCloud();
-		if ( !cloud ) { error = "Select the point cloud (or its file) to make a model of first."; return false; }
+		if ( !cloud )
+		{
+			error = "Select the point cloud (or its file) to make a model of first. For a 3D building from a picture instead, send the picture with "
+			        "the Image button and say \"make a 3d model of this building\".";
+			return false;
+		}
 		return opMakeModel( cloud, action, error );
 	}
 	if ( op == "optimize_model" || op == "optimise_model" || op == "simplify_mesh" || op == "decimate" )
@@ -10403,9 +10418,11 @@ bool ccAniqAIDlg::opSubsample( ccPointCloud* cloud, int count, QString& error )
 	}
 	if ( static_cast<unsigned>( count ) >= cloud->size() )
 	{
-		error = QStringLiteral( "The cloud has only %1 points - ask for fewer (or a share: \"subsample to 50%\")." )
-		            .arg( QLocale( QLocale::English ).toString( cloud->size() ) );
-		return false;
+		// (asked to keep more than there is: the cloud already has fewer - nothing to do)
+		showReport( QStringLiteral( "\"%1\" has %2 points - already no more than the %3 asked for, so nothing was taken out (the cloud is as it was). "
+		                            "For fewer points ask for a smaller number or a share: \"subsample to 50%\"." )
+		                .arg( cloud->getName(), QLocale( QLocale::English ).toString( cloud->size() ), QLocale( QLocale::English ).toString( count ) ) );
+		return true;
 	}
 
 	CCCoreLib::ReferenceCloud* ref =
@@ -28819,7 +28836,9 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		delete group;
 		error = QStringLiteral( "No walls were found %1 m above the floors (%2). A floor plan needs a scan made inside the building (a "
 		                        "terrestrial or handheld scanner): from the air or a drone the walls inside are not seen. With an indoor scan, "
-		                        "check that Z is up, or cut the walls at another height, for example \"floor plan cut at 1.5 m\"." )
+		                        "check that Z is up, or cut the walls at another height, for example \"floor plan cut at 1.5 m\". On a scan from the air or the "
+		                        "street: \"divide the building by floor\" gives each building's floors from outside, \"get the building outlines\" "
+		                        "its outlines." )
 		            .arg( cut )
 		            .arg( levelList().isEmpty() ? QStringLiteral( "at the height given" ) : QStringLiteral( "found: level %1" ).arg( levelList().replace( ", ", ", level " ) ) );
 		return false;
@@ -36850,8 +36869,8 @@ bool ccAniqAIDlg::askForBuildingSides( const QJsonObject& action )
 	const int n = static_cast<int>( photos.size() );
 	const QString text = QStringLiteral( "For an accurate 3D model I need **four photos** of the building: the **front**, the **back**, the **left** side and "
 	                                     "the **right** side. You sent %1 - send the other %2 with the **Image** button (together or one by one) and the "
-	                                     "model is made as soon as all four are here.\n\nOr say *build it anyway* to make it from %3 now (the sides not "
-	                                     "photographed are drawn as guesses)." )
+	                                     "model is made as soon as all four are here.\n\nOr say *draw the other sides* and the AI draws them from %3 "
+	                                     "(a guess at what they look like), or *build it anyway* to make it from %3 now." )
 	                         .arg( n ).arg( 4 - n ).arg( n == 1 ? QStringLiteral( "this photo" ) : QStringLiteral( "these photos" ) );
 	appendBlock( "Assistant", "#62c462", text, true );
 	if ( m_steps ) m_steps->assistant( text );
@@ -36870,6 +36889,34 @@ static QByteArray jpegForGemini( const QImage& picture )
 	buffer.open( QIODevice::WriteOnly );
 	small.convertToFormat( QImage::Format_RGB888 ).save( &buffer, "JPEG", 90 );
 	return jpeg;
+}
+
+//! An entity saved in a format (las, obj, glb...) at 'path', with no dialog (the format's defaults); false with 'error'
+static bool saveEntityTo( QWidget* parent, ccHObject* entity, const QString& format, const QString& path, QString& error )
+{
+	FileIOFilter::Shared chosen;
+	for ( const FileIOFilter::Shared& filter : FileIOFilter::GetFilters() )
+	{
+		bool multiple = false, exclusive = true;
+		if ( !filter || !filter->canSave( entity->getClassID(), multiple, exclusive ) ) continue;
+		for ( const QString& fileFilter : filter->getFileFilters( false ) )
+			if ( fileFilter.contains( "*." + format, Qt::CaseInsensitive ) ) { chosen = filter; break; }
+		if ( chosen ) break;
+	}
+	if ( !chosen )
+	{
+		error = QStringLiteral( "this build cannot save %1 files" ).arg( format.toUpper() );
+		return false;
+	}
+	FileIOFilter::SaveParameters parameters;
+	parameters.alwaysDisplaySaveDialog = false;
+	parameters.parentWidget            = parent;
+	if ( FileIOFilter::SaveToFile( entity, path, parameters, chosen ) != CC_FERR_NO_ERROR )
+	{
+		error = QStringLiteral( "saving %1 failed" ).arg( QDir::toNativeSeparators( path ) );
+		return false;
+	}
+	return true;
 }
 
 bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error )
@@ -37201,17 +37248,50 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	m_app->setSelectedInDB( showPoints ? static_cast<ccHObject*>( points ) : static_cast<ccHObject*>( mesh ), true );
 	m_app->zoomOnSelectedEntities();
 
-	// ---- saved as asked ----
+	// ---- saved as asked: in Documents\Leica Cloud Mapper\Models, no dialogs ----
 	QStringList saved;
 	// (no dot in the name: CloudCompare's OBJ writer cuts its material file's name at the first one)
 	const QString safeName = QStringLiteral( "3D building %1 x %2 m %3 storey%4" )
 	                             .arg( std::lround( spec.width ) ).arg( std::lround( spec.depth ) ).arg( spec.storeys ).arg( spec.storeys > 1 ? "s" : "" );
+	const QString modelsFolder = m_batchOutputFolder.isEmpty()
+	                                 ? QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Models"
+	                                 : m_batchOutputFolder;
+	if ( !formats.isEmpty() ) QDir().mkpath( modelsFolder );
+	QString stem = safeName;
+	for ( int n = 2; n < 100; ++n ) // (one name for all of this model's files, none already there)
+	{
+		bool taken = false;
+		for ( const QString& f : formats ) taken = taken || QFileInfo::exists( QStringLiteral( "%1/%2.%3" ).arg( modelsFolder, stem, f ) );
+		if ( !taken ) break;
+		stem = QStringLiteral( "%1 (%2)" ).arg( safeName ).arg( n );
+	}
 	for ( const QString& f : formats )
 	{
+		const QString path = QStringLiteral( "%1/%2.%3" ).arg( modelsFolder, stem, f );
+		QString saveError;
+		if ( f == "gdb" )
+		{
+			// an Esri File Geodatabase: the building in 3D (walls and roof, a multipatch) and its footprint, with its sizes
+			GdbWriter::Building b;
+			b.id      = 1;
+			b.rings   = { { { 0.0, 0.0 }, { spec.width, 0.0 }, { spec.width, spec.depth }, { 0.0, spec.depth } } };
+			b.baseZ   = 0.0;
+			b.roofZ   = spec.storeys * spec.storeyHeight + ( spec.roof != 0 ? spec.roofHeight : 0.0 );
+			b.heightM = b.roofZ;
+			b.area      = spec.width * spec.depth;
+			b.perimeter = 2.0 * ( spec.width + spec.depth );
+			b.storeys   = spec.storeys;
+			b.floorArea = b.area * spec.storeys;
+			QStringList layers, notes;
+			if ( GdbWriter::Write( path, { b }, 0, QString(), true, layers, notes, saveError ) )
+				saved << QStringLiteral( "Saved: %1 (%2)" ).arg( QDir::toNativeSeparators( path ), layers.join( ", " ) );
+			else
+				saved << QStringLiteral( "Not saved as GDB: %1" ).arg( saveError );
+			continue;
+		}
 		ccHObject* what = pointFormats.contains( f ) ? static_cast<ccHObject*>( points ) : static_cast<ccHObject*>( mesh );
-		QString savedPath, saveError;
-		if ( saveOneEntity( this, what, f, safeName.simplified(), savedPath, saveError ) ) saved << QStringLiteral( "Saved: %1" ).arg( savedPath );
-		else if ( saveError != "Save cancelled." ) saved << QStringLiteral( "Not saved as %1: %2" ).arg( f.toUpper(), saveError );
+		if ( saveEntityTo( this, what, f, path, saveError ) ) saved << QStringLiteral( "Saved: %1" ).arg( QDir::toNativeSeparators( path ) );
+		else saved << QStringLiteral( "Not saved as %1: %2" ).arg( f.toUpper(), saveError );
 	}
 
 	// ---- the report ----
