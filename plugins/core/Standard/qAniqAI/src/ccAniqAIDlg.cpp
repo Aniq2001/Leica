@@ -1931,12 +1931,19 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	                                             QRegularExpression::CaseInsensitiveOption );
 	const bool atGround = groundLevel.match( prompt ).hasMatch();
 	// "do outline for me" (typed six times on 16 Oct), "outline it", "get the outlines": the outline of the buildings
+	// ("full outline" by itself, typed on 21 Oct: the full outline - all sides and the windows)
 	static const QRegularExpression bareOutline( "^(?:(?:do|make|get|draw|create|give me|trace|show me|show|run)\\s+)?(?:the\\s+|an?\\s+|me\\s+(?:the\\s+|an?\\s+)?)?"
+	                                             "(?:(full|complete|whole|entire|detailed|penuh|lengkap)\\s+)?(?:building\\s+)?"
 	                                             "(?:outlines?|outlining)(?:\\s+(?:it|this|that|everything))?"
 	                                             "(?:\\s+(?:of|for|on)\\s+(?:it|this|that|everything|the\\s+(?:scan|cloud|site|area|las|file)))?\\s*[.!]*$",
 	                                             QRegularExpression::CaseInsensitiveOption );
-	if ( bareOutline.match( prompt.trimmed() ).hasMatch() )
+	const QRegularExpressionMatch bare = bareOutline.match( prompt.trimmed() );
+	if ( bare.hasMatch() )
+	{
+		if ( !bare.captured( 1 ).isEmpty() )
+			return QJsonObject{ { "operation", "building_outlines" }, { "mode", "buildings" }, { "all_sides", true }, { "windows", true } };
 		return QJsonObject{ { "operation", "building_outlines" }, { "mode", "buildings" } };
+	}
 	// "show me the windows and doors", "facade outline": parts of a building, a building job by themselves; "count the
 	// floors of each building", "how many storeys does the building have": the outlines with their floors
 	static const QRegularExpression buildingParts( "\\bwindows?\\s+(?:and|&|n)\\s+doors?\\b|\\bdoors?\\s+(?:and|&|n)\\s+windows?\\b|\\bfa(?:c|\\x{e7})ades?\\b",
@@ -36813,7 +36820,12 @@ static const char* BUILDING_QUESTION =
     "\"right\" (left and right as seen standing in front of the building, facing it) or \"other\" (a roof, an inside, "
     "something else), \"corners\": the four corners of that wall in that picture, from the ground up to the top of the "
     "wall (the eaves, not the roof's ridge), each [x, y] as shares of the picture's width and height from its top-left "
-    "corner, in the order bottom-left, bottom-right, top-right, top-left as seen in the picture - or null};\n"
+    "corner, in the order bottom-left, bottom-right, top-right, top-left as seen in the picture - or null; \"ridge\": "
+    "where the roof's ridge meets this wall's own plane straight above the wall's middle - on a gable end the very top of "
+    "the wall's triangle (not the far end of the ridge, which looks higher), on a long side the ridge just behind the "
+    "wall's top - [x, y] the same way, or null (a flat roof, or not seen); \"door\": the main "
+    "door of that wall when it has one, [left x, top y, right x, bottom y] the same way, or null - point at these "
+    "carefully: the building's size is measured from them};\n"
     "kind: a few words for what the building is (\"two-storey house\", \"shophouse\", \"office tower\").\n"
     "Judge the sizes from the floors (about 3 m each), doors (about 2.1 m high) and windows. JSON only, no other words.";
 
@@ -37126,6 +37138,8 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	double corners[4][8];
 	const double whole[8] = { 0, 1, 1, 1, 1, 0, 0, 0 };
 	for ( int w = 0; w < 4; ++w ) std::copy( whole, whole + 8, corners[w] );
+	double ridge[4][2] = {}, doorBox[4][4] = {}; // (the roof's top and the door in each wall's photo, shares of the picture)
+	bool   hasRidge[4] = { false, false, false, false }, hasDoor[4] = { false, false, false, false };
 	const QJsonArray read = seen.value( "photos" ).toArray();
 	for ( int k = 0; k < read.size(); ++k )
 	{
@@ -37152,10 +37166,121 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			if ( ok ) cornersOf[w] = true;
 			else std::copy( whole, whole + 8, corners[w] );
 		}
+		// where the roof's top and the door are
+		auto share = [&]( const QJsonValue& v, bool vertical )
+		{
+			const double t = v.toDouble();
+			return t > 1.5 ? t / ( vertical ? photos[i].height() : photos[i].width() ) : t;
+		};
+		const QJsonArray r = entry.value( "ridge" ).toArray();
+		if ( r.size() >= 2 && r.at( 0 ).isDouble() && r.at( 1 ).isDouble() )
+		{
+			ridge[w][0] = share( r.at( 0 ), false );
+			ridge[w][1] = share( r.at( 1 ), true );
+			hasRidge[w] = true;
+		}
+		const QJsonArray d = entry.value( "door" ).toArray();
+		if ( d.size() >= 4 && d.at( 0 ).isDouble() && d.at( 1 ).isDouble() && d.at( 2 ).isDouble() && d.at( 3 ).isDouble() )
+		{
+			for ( int j = 0; j < 4; ++j ) doorBox[w][j] = share( d.at( j ), j % 2 == 1 );
+			hasDoor[w] = true;
+		}
 	}
 	for ( int i = 0; i < knownSide.size(); ++i ) // (the AI's own views, when Gemini did not place them)
 		if ( knownSide[i] >= 0 && photoOf[knownSide[i]] < 0 ) photoOf[knownSide[i]] = i;
 	if ( read.isEmpty() && !photos.isEmpty() && photoOf[0] < 0 ) photoOf[0] = 0; // (nothing read: the first photo is the front)
+
+	// ---- the sizes measured on the photos: Gemini places things well and guesses metres badly (the test house of
+	// 12 x 10 m, walls 6.4 m, roof 3.3 m was read as 8.8 x 7.6 m, 5.8 m, 2.3 m). The walls' height: the storeys, checked
+	// against the door (about 2.1 m); the width and the depth: that height times the walls' proportions in their photos;
+	// the roof: how far its top stands above the walls ----
+	QString measured;
+	{
+		auto pixel = [&]( int w, int j )
+		{
+			const QImage& im = photos[photoOf[w]];
+			return QPointF( corners[w][2 * j] * im.width(), corners[w][2 * j + 1] * im.height() );
+		};
+		auto length = []( const QPointF& a, const QPointF& b ) { return std::hypot( a.x() - b.x(), a.y() - b.y() ); };
+		double aspect[4] = { 0, 0, 0, 0 }, wallPx[4] = { 0, 0, 0, 0 };
+		for ( int w = 0; w < 4; ++w )
+		{
+			if ( photoOf[w] < 0 || !cornersOf[w] ) continue;
+			const QPointF bl = pixel( w, 0 ), br = pixel( w, 1 ), tr = pixel( w, 2 ), tl = pixel( w, 3 );
+			const double bottom = length( bl, br ), top = length( tl, tr ), left = length( bl, tl ), right = length( br, tr );
+			if ( bottom <= 0.0 || top <= 0.0 || left <= 0.0 || right <= 0.0 ) continue;
+			// (a photo taken from well off to one side: its proportions are not the wall's)
+			if ( top / bottom < 0.75 || top / bottom > 1.33 || left / right < 0.75 || left / right > 1.33 ) continue;
+			aspect[w] = ( bottom + top ) / ( left + right );
+			wallPx[w] = 0.5 * ( left + right );
+		}
+		QStringList by;
+		// the walls' height: the storeys at the storey height read, and the door
+		std::vector<double> fromDoors;
+		for ( int w = 0; w < 4; ++w )
+		{
+			if ( !hasDoor[w] || wallPx[w] <= 0.0 ) continue;
+			const double doorPx = std::fabs( doorBox[w][3] - doorBox[w][1] ) * photos[photoOf[w]].height();
+			if ( doorPx > 0.05 * wallPx[w] ) fromDoors.push_back( 2.1 * wallPx[w] / doorPx );
+		}
+		if ( !fromDoors.empty() && !action.value( "storey_height" ).isDouble() )
+		{
+			std::sort( fromDoors.begin(), fromDoors.end() );
+			const double fromDoor = fromDoors[fromDoors.size() / 2];
+			const double fromStoreys = spec.storeys * spec.storeyHeight;
+			if ( fromDoor > 0.5 * fromStoreys && fromDoor < 2.0 * fromStoreys )
+			{
+				spec.storeyHeight = std::max( 2.4, std::min( 8.0, 0.5 * ( fromStoreys + fromDoor ) / spec.storeys ) );
+				by << QStringLiteral( "the door" );
+			}
+		}
+		const double height = spec.storeys * spec.storeyHeight;
+		auto both = []( double a, double b ) { return ( a > 0.0 && b > 0.0 ) ? 0.5 * ( a + b ) : std::max( a, b ); };
+		const double across = both( aspect[0], aspect[1] ), along = both( aspect[2], aspect[3] );
+		if ( across > 0.0 && !action.value( "width" ).isDouble() )
+		{
+			spec.width = std::max( 2.0, std::min( 300.0, height * across ) );
+			by << QStringLiteral( "the front's proportions" );
+		}
+		if ( along > 0.0 && !action.value( "depth" ).isDouble() )
+		{
+			spec.depth = std::max( 2.0, std::min( 300.0, height * along ) );
+			by << QStringLiteral( "the sides' proportions" );
+		}
+		// the roof: its top above the walls' top, from a photo of an end first (it shows the roof's full height)
+		if ( spec.roof != 0 && !action.value( "roof_height" ).isDouble() )
+		{
+			double rise    = 0.0;
+			bool   fromEnd = false;
+			for ( int w : { 2, 3, 0, 1 } )
+			{
+				if ( !hasRidge[w] || wallPx[w] <= 0.0 ) continue;
+				const double imageH = photos[photoOf[w]].height();
+				const double eaveY  = 0.5 * ( corners[w][5] + corners[w][7] ) * imageH; // (the wall's top corners)
+				const double r      = ( eaveY - ridge[w][1] * imageH ) / wallPx[w] * height;
+				if ( r > 0.1 && r < 2.0 * height ) rise = std::max( rise, r );
+				if ( rise > 0.0 && w >= 2 )
+				{
+					fromEnd = true;
+					break;
+				}
+			}
+			// only a gable or a single slope seen from its end is in the wall's own plane; a hip roof's top, or a ridge seen
+			// over a long side, stands back from the wall and the angle of the photo moves it (the test hip roof of 3.0 m was
+			// measured 4.2 to 5.0 m): there it is kept to a 35 degree pitch at most, as nearly every roof is
+			if ( rise > 0.0 && ( spec.roof == 2 || !fromEnd ) )
+			{
+				const double halfSpan = spec.roof == 3 ? spec.depth : 0.5 * ( spec.roof == 2 ? std::min( spec.width, spec.depth ) : spec.depth );
+				rise = std::min( rise, std::tan( 35.0 * M_PI / 180.0 ) * halfSpan );
+			}
+			if ( rise > 0.0 )
+			{
+				spec.roofHeight = rise;
+				by << QStringLiteral( "the roof's top" );
+			}
+		}
+		if ( !by.isEmpty() ) measured = by.join( ", " );
+	}
 	const double eaves = spec.storeys * spec.storeyHeight;
 	QStringList used, missing;
 	for ( int w = 0; w < 4; ++w )
@@ -37303,7 +37428,11 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	                     .arg( spec.frontWindows ).arg( spec.frontWindows == 1 ? "" : "s" ).arg( spec.sideWindows )
 	                     .arg( spec.door == 0 ? QString() : spec.door == 2 ? QStringLiteral( ", the door at the left" ) : spec.door == 3 ? QStringLiteral( ", the door at the right" ) : QStringLiteral( ", the door in the middle" ) )
 	                     .arg( spec.shopfront ? QStringLiteral( ", a shop front" ) : QString() );
-	if ( !seen.isEmpty() ) report += QStringLiteral( "\nRead off the photos by Gemini (the sizes are estimates: say \"make it 15 m wide\" or \"3 storeys\" to change them)." );
+	if ( !seen.isEmpty() )
+		report += measured.isEmpty()
+		              ? QStringLiteral( "\nRead off the photos by Gemini (the sizes are estimates: say \"make it 15 m wide\" or \"3 storeys\" to change them)." )
+		              : QStringLiteral( "\nSizes measured on the photos (%1); the kind of roof, the windows and the door read off them by Gemini. Give a "
+		                                "size you know to make it exact: \"make it 15 m wide\", \"3 storeys\"." ).arg( measured );
 	report += QStringLiteral( "\nModel: %1 triangles with a %2 x %3 texture (%4); points: %5, one every %6 cm, coloured from the model - %7 shown." )
 	              .arg( model.triangleCount() ).arg( texture.width ).arg( texture.height )
 	              .arg( frontNote.isEmpty() ? QStringLiteral( "walls, windows and roof drawn from the sizes" ) : frontNote )

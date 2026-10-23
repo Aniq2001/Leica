@@ -447,3 +447,5 @@ buat 4 sudut	picture_views
 make a 3d model from the 4 views	building_from_photo
 draw the other sides	picture_views
 image to 3d model and save it as glb, obj and gdb	building_from_photo
+full outline	building_outlines
+do full outline	building_outlines
