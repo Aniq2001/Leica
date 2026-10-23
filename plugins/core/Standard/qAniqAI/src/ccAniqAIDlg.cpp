@@ -7765,6 +7765,12 @@ void ccAniqAIDlg::onAsk()
 				{
 					appendBlock( "Assistant", "#62c462", QStringLiteral( "From your teaching file: *%1*" ).arg( example.first ), true );
 				}
+				// remembered as any request run here, so "include the windows also" / "include roof also" after it adds to it
+				// (after "get the building outlines", a built-in example, follow-ups went to Gemini)
+				const ccPointCloud* selected = firstSelectedCloud();
+				m_lastLocalCloud     = selected ? selected->getUniqueID() : 0;
+				m_lastLocalRequest   = prompt;
+				m_lastLocalOperation = example.second.value( "operation" ).toString();
 				proposeLocally( example.second, prompt );
 				return;
 			}
@@ -7888,6 +7894,29 @@ void ccAniqAIDlg::onAsk()
 					recognisedAs = both;
 					followUp     = true;
 					break;
+				}
+			}
+			// "include roof also" after the building outlines (the user, 21 Oct: it went to Gemini): the roof is part of
+			// the 3D outline - a flat outline is made again in 3D, with the roof lines on top; a 3D one has it already
+			static const QRegularExpression roofWord( "\\b(roofs?|rooftops?|bumbung)\\b", QRegularExpression::CaseInsensitiveOption );
+			if ( !followUp && m_lastLocalOperation == "building_outlines" && roofWord.match( prompt ).hasMatch() )
+			{
+				if ( !before.value( "all_sides" ).toBool() )
+				{
+					local              = before;
+					local["all_sides"] = true;
+					recognisedAs       = m_lastLocalRequest + QStringLiteral( ", 3d outline" );
+					followUp           = true;
+				}
+				else
+				{
+					appendBlock( "Assistant", "#62c462",
+					             "The roof is already in the 3D outline you have: each building's frame stands up to its main roof, and the "
+					             "roof's own lines - ridges, hips, valleys and steps - are in its **roof lines** group (the report's "
+					             "\"Roof lines\" line says how many were found). A flat roof at one height has no lines of its own: its "
+					             "edge is the top of the frame. A roof the scan did not see from above (a scan from the street) has none.",
+					             true );
+					return;
 				}
 			}
 		}

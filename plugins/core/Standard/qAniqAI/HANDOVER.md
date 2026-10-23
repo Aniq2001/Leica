@@ -85,6 +85,13 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **"Mark the noise and save as las"** (and "mark the points below the ground ...", "remove points below the ground
   ...", "remove the outliers and save as laz") only saved: `namesJob` did not know those words, so the save job took
   the request. Now the noise job runs and saves. "Mark the low points" goes to it (it went to Gemini). Routes 421 of 421.
+- **Follow-ups after a built-in example**: a request matching one of the plugin's own examples word for word ("get the
+  building outlines", the most used) ran without being remembered, so "include the windows also" after it went to
+  Gemini. Now remembered like any request run here. **"Include roof also"** (the user, 21 Oct, after "do outline for me
+  includes window, and poles"; it changed nothing, so it went to Gemini): after a flat outline the outline is made again
+  in 3D (all sides, the roof lines on top); after a 3D one a local answer says where the roof is (the frame's top, the
+  "roof lines" groups, none on a flat roof or one not seen from above). Harness: outlines, "include the windows also",
+  "include roof also" (both), "and save it as dxf".
 
 ## 20 Oct 2026: the 20-scan test again, and what it and the videos found
 
