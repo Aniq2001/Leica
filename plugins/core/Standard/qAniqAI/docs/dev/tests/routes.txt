@@ -300,6 +300,11 @@ remove points below the ground and save as las	clean_noise
 remove the outliers and save as laz	clean_noise
 mark the low points	clean_noise
 save the cloud without noise as las	save
+simpan laz	save
+save tif	save
+export it dxf	save
+make contours every 2 m and save as dxf	dsm_to_dtm
+contours every 1 m for autocad	dsm_to_dtm
 rasterize the intensity	rasterize
 rasterize at 1 m, fill every cell	rasterize
 floor plan with the floor at 12.3 m	floor_plan

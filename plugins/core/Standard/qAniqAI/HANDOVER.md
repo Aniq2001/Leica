@@ -102,6 +102,13 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   - "make a dtm" then "with contours every 1 m" ran on the DTM just made ("is already a DTM"): a DTM made here now
     carries its cloud's id (`LCM.dtmSourceId`) and contours asked of it are made from that cloud.
   - Harness: `--save-dir` presses Save / Apply / OK on any format's options (the LAZ options waited for ever).
+  - **Contour lines as DXF**: the DTM job could not write them (a DXF after "make contours" saved the DTM's grid
+    points). save_as "dxf" on dsm_to_dtm now writes each grid's contour group as a DXF (3D polylines at their heights,
+    real coordinates; 1 m contours when no spacing is given): "contours every 1 m for autocad", "make contours every 2 m
+    and save as dxf", "make a dtm" then "and save as dxf".
+  - "simpan laz", "save tif", "and export it dxf" (a save with the format right after the verb) went to Gemini; "buang
+    semua pokok dan simpan laz" removed the trees without saving (`cloudSaveFormatIn` takes "... simpan laz" at the end);
+    "klasifikasi dan simpan laz" and the DTM wordings take "simpan". Routes 426 of 426.
 
 ## 20 Oct 2026: the 20-scan test again, and what it and the videos found
 

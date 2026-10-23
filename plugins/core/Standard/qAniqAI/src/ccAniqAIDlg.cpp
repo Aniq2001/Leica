@@ -1633,7 +1633,12 @@ static QString cloudSaveFormatIn( const QString& prompt )
 	                                        "(las|laz|ply|bin|e57|xyz|txt|pts|csv)\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch m = saveAs.match( prompt );
-	return m.hasMatch() ? m.captured( 1 ).toLower() : QString();
+	if ( m.hasMatch() ) return m.captured( 1 ).toLower();
+	// ... or right after the verb at the end: "buang semua pokok dan simpan laz", "remove the trees and save laz"
+	static const QRegularExpression atEnd( "\\b(?:save|export|write|simpan)\\s+(?:it\\s+|this\\s+|them\\s+)?\\.?(las|laz|ply|bin|e57|xyz|txt|pts|csv)\\s*[.!]?\\s*$",
+	                                       QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch e = atEnd.match( prompt );
+	return e.hasMatch() ? e.captured( 1 ).toLower() : QString();
 }
 
 //! The point cloud, mesh and drawing formats people ask for by name - also those this installation may not write
@@ -1728,6 +1733,20 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		{
 			format = word;
 		}
+	}
+	if ( format.isEmpty() )
+	{
+		// a request that only saves, the format right after the verb: "simpan laz", "save tif", "and export it dxf" (they went
+		// to Gemini). ("buang semua pokok dan simpan laz" is the trees job's: cloudSaveFormatIn)
+		static const QRegularExpression right( "^\\s*(?:(?:and|also|then|now|please|ok|okay|so|dan|lepas tu)\\s*,?\\s+)*(?:save|export|write|simpan)\\s+"
+		                                       "(?:it\\s+|this\\s+|that\\s+|the\\s+(?:file|result|cloud|scan)\\s+)?(?:an?\\s+)?\\.?([A-Za-z0-9]+)"
+		                                       "(?:\\s+(?:file|format|fail))?\\s*[.!]?\\s*$",
+		                                       QRegularExpression::CaseInsensitiveOption );
+		static const QStringList jobFiles = { "tif", "png", "jpg", "pdf", "gdb", "geojson", "kml", "gpkg", "shp", "dxf" };
+		const QRegularExpressionMatch m = right.match( prompt );
+		QString word = m.hasMatch() ? m.captured( 1 ).toLower() : QString();
+		if ( word == "geotiff" || word == "tiff" ) word = QStringLiteral( "tif" );
+		if ( !word.isEmpty() && ( formats.contains( word ) || knownFileFormats().contains( word ) || jobFiles.contains( word ) ) ) format = word;
 	}
 	if ( format.isEmpty() )
 	{
@@ -2688,8 +2707,8 @@ static QJsonObject localClassifyAction( const QString& prompt )
 	QJsonObject action;
 	action["operation"] = "classify";
 	if ( wants( "\\b(layers?|separate (clouds?|layers?)|split|each class|per class)\\b" ) ) action["split"] = true;
-	if ( wants( "\\b(save|export)\\b.*\\blaz\\b" ) )                                   action["save_as"] = "laz";
-	else if ( wants( "\\b(save|export)\\b.*\\blas\\b" ) )                              action["save_as"] = "las";
+	if ( wants( "\\b(save|export|simpan)\\b.*\\blaz\\b" ) )                            action["save_as"] = "laz";
+	else if ( wants( "\\b(save|export|simpan)\\b.*\\blas\\b" ) )                       action["save_as"] = "las";
 	if ( wants( "\\b(forest|steep|hilly|hills?|slopes?|quarry)\\b" ) )                     action["rigidness"] = 1;
 	else if ( wants( "\\b(flat|urban|city|town|cbd)\\b" ) )                                action["rigidness"] = 3;
 	return action;
@@ -3427,9 +3446,10 @@ static QJsonObject localDsmFilterAction( const QString& prompt )
 	if ( rx( "\\b(and|with|plus|also)\\s+(?:the\\s+|a\\s+)?(?:clean\\s+)?dsm\\b|\\bdsm\\s+(?:and|&)\\s+dtm\\b|\\bdtm\\s+(?:and|&)\\s+dsm\\b" ).hasMatch() ) action["dsm"] = true;
 	if ( rx( "\\bndsm\\b|\\bheight above ground\\b|\\bnormali[sz]ed dsm\\b" ).hasMatch() ) action["ndsm"] = true;
 	if ( rx( "\\b(geo ?tiff?|tiff?)\\b" ).hasMatch() ) action["save_as"] = "tif";
-	else if ( rx( "\\b(save|export)\\b.*\\b(asc|ascii)\\b" ).hasMatch() ) action["save_as"] = "asc";
-	else if ( rx( "\\b(save|export)\\b.*\\blaz\\b" ).hasMatch() ) action["save_as"] = "laz";
-	else if ( rx( "\\b(save|export)\\b.*\\blas\\b" ).hasMatch() ) action["save_as"] = "las";
+	else if ( rx( "\\b(save|export|simpan)\\b.*\\b(asc|ascii)\\b" ).hasMatch() ) action["save_as"] = "asc";
+	else if ( rx( "\\b(save|export|simpan)\\b.*\\blaz\\b" ).hasMatch() ) action["save_as"] = "laz";
+	else if ( rx( "\\b(save|export|simpan)\\b.*\\blas\\b" ).hasMatch() ) action["save_as"] = "las";
+	else if ( rx( "\\b(dxf|autocad)\\b" ).hasMatch() ) action["save_as"] = "dxf"; // the contour lines (every metre unless given)
 	return action;
 }
 
@@ -3495,9 +3515,10 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	else if ( wants( "\\b(forest|jungle|trees|hutan|hill|hilly|steep|slope)\\b" ) )      action["scene"] = "forest";
 	else if ( wants( "\\b(buildings?|urban|city|town|bangunan|flat)\\b" ) )                 action["scene"] = "building";
 	else if ( wants( "\\b(mobile|mls|street|road|ips ?3|ground scan|car)\\b" ) )            action["scene"] = "mobile";
-	if ( wants( "\\b(save|export)\\b.*\\b(asc|ascii|grid)\\b" ) )      action["save_as"] = "asc";
-	else if ( wants( "\\b(save|export)\\b.*\\b(laz)\\b" ) )            action["save_as"] = "laz";
-	else if ( wants( "\\b(save|export)\\b.*\\b(las)\\b" ) )            action["save_as"] = "las";
+	if ( wants( "\\b(save|export|simpan)\\b.*\\b(asc|ascii|grid)\\b" ) ) action["save_as"] = "asc";
+	else if ( wants( "\\b(save|export|simpan)\\b.*\\b(laz)\\b" ) )     action["save_as"] = "laz";
+	else if ( wants( "\\b(save|export|simpan)\\b.*\\b(las)\\b" ) )     action["save_as"] = "las";
+	else if ( wants( "\\b(dxf|autocad|dwg)\\b" ) )                     action["save_as"] = "dxf"; // the contour lines (every metre unless given)
 	if ( wants( "\\bheights? above (?:the )?ground\\b|\\bnormali[sz]ed (?:heights?|dsm|z)\\b" ) ) action["height_above_ground"] = true;
 	return action;
 }
@@ -14030,7 +14051,9 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	const int    rigidness    = action.value( "rigidness" ).toInt( sceneRigidness );
 	const double fillDistance = action.value( "fill_distance" ).toDouble( 30.0 );
 	const bool   despike      = action.value( "despike" ).toBool( true );
-	const double contourStep  = action.value( "contour_interval" ).toDouble( 0.0 );
+	// (a DTM as a DXF is its contour lines: every metre when no spacing is given)
+	const bool   contoursDxf  = action.value( "save_as" ).toString().toLower() == "dxf";
+	const double contourStep  = action.value( "contour_interval" ).toDouble( contoursDxf ? 1.0 : 0.0 );
 	const bool   wantHeights  = action.value( "height_above_ground" ).toBool( false );
 	const bool   wantSurface  = action.value( "surface" ).toBool( true );
 	const bool   cleanEdges   = action.value( "clean_edges" ).toBool( true );
@@ -14122,9 +14145,9 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	}
 	if ( saveAs == "geotiff" || saveAs == "tiff" || saveAs == "geotif" ) saveAs = "tif";
 	if ( !saveAs.isEmpty() && saveAs != "asc" && saveAs != "las" && saveAs != "laz" && saveAs != "tif"
-	     && saveAs != "e57" && saveAs != "both" && saveAs != "none" )
+	     && saveAs != "e57" && saveAs != "dxf" && saveAs != "both" && saveAs != "none" )
 	{
-		error = "A DTM can be saved as GeoTIFF (tif), ASCII grid (asc), LAS, LAZ or E57.";
+		error = "A DTM can be saved as GeoTIFF (tif), ASCII grid (asc), LAS, LAZ or E57, and its contour lines as DXF.";
 		return false;
 	}
 
@@ -14290,10 +14313,12 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	std::vector<std::vector<unsigned char>> filterRemoved; // what it took out
 	QStringList       reportLines;
 	QStringList       savedFiles;
+	std::vector<ccHObject*> contourGroups; // each grid's contour lines (or null), for a DXF
 
 	for ( double size : cellSizes )
 	{
 		step( QStringLiteral( "Building the %1 m DTM..." ).arg( size ) );
+		contourGroups.push_back( nullptr );
 
 		DtmGrid result;
 		const double tolerance = action.contains( "spike_tolerance" )
@@ -14347,6 +14372,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				return false;
 			}
 			reportLines << QStringLiteral( "  %1 m grid skipped: %2" ).arg( size ).arg( gridError );
+			contourGroups.pop_back(); // (one a grid in results)
 			continue;
 		}
 
@@ -14382,6 +14408,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			if ( contours )
 			{
 				level->addChild( contours );
+				contourGroups.back() = contours;
 				drawUnderContours( result.surface, size );
 				reportLines << QStringLiteral( "  %1 m DTM: %2 contour lines every %3 m" )
 				                   .arg( size ).arg( lines ).arg( contourStep );
@@ -14686,7 +14713,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	{
 		const bool wantAsc   = ( saveAs == "asc" || saveAs == "both" );
 		const bool wantTif   = ( saveAs == "tif" );
-		const bool wantCloud = ( saveAs != "asc" && saveAs != "tif" );
+		const bool wantDxf   = ( saveAs == "dxf" );
+		const bool wantCloud = ( saveAs != "asc" && saveAs != "tif" && !wantDxf );
 		int epsg = action.value( "epsg" ).toInt( 0 );
 		if ( epsg <= 0 && cloud->hasMetaData( "LCM.epsg" ) ) epsg = cloud->getMetaData( "LCM.epsg" ).toInt();
 		const QString cloudFormat = ( saveAs == "both" || saveAs == "none" ) ? QStringLiteral( "las" ) : saveAs;
@@ -14696,6 +14724,33 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			const QString base = QStringLiteral( "%1_DTM_%2m" )
 			                         .arg( cloud->getName() )
 			                         .arg( result.cellSize );
+
+			// the contour lines as a DXF (each a 3D polyline at its height, for CAD)
+			const size_t index = static_cast<size_t>( &result - &results.front() );
+			if ( wantDxf && index < contourGroups.size() && contourGroups[index] )
+			{
+				QSettings settings;
+				settings.beginGroup( "qAniqAI" );
+				const QString lastDir = settings.value( "dtmDir", QString() ).toString();
+				const QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the %1 m DTM's contour lines as DXF" ).arg( result.cellSize / unitScale ),
+				                                                   lastDir + "/" + base + "_contours.dxf", "AutoCAD DXF (*.dxf)" );
+				if ( path.isEmpty() ) s_saveCancelled = true;
+				else
+				{
+					settings.setValue( "dtmDir", QFileInfo( path ).absolutePath() );
+					FileIOFilter::Shared dxf;
+					for ( const FileIOFilter::Shared& filter : FileIOFilter::GetFilters() )
+						if ( filter && filter->getFileFilters( false ).join( ";" ).contains( "*.dxf", Qt::CaseInsensitive ) ) { dxf = filter; break; }
+					FileIOFilter::SaveParameters parameters;
+					parameters.alwaysDisplaySaveDialog = false;
+					parameters.parentWidget            = this;
+					if ( dxf && FileIOFilter::SaveToFile( contourGroups[index], path, parameters, dxf ) == CC_FERR_NO_ERROR )
+						savedFiles << QDir::toNativeSeparators( path );
+					else
+						m_app->dispToConsole( QStringLiteral( "The contour lines could not be saved as %1" ).arg( path ), ccMainAppInterface::ERR_CONSOLE_MESSAGE );
+				}
+				settings.endGroup();
+			}
 
 			if ( wantAsc )
 			{
