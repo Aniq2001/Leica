@@ -683,8 +683,8 @@ static const char* SYSTEM_PROMPT =
     "building seen square-on to that wall, standing on it, roof line on top and a straight ground line. Use it when the user asks for the "
     "outline on all sides, every side, each side, the surfaces of the building, top and bottom, the "
     "elevations, a 3D outline, a box or wireframe of the building. Buildings mode only.\n"
-    "   roof_lines: true draws each roof's own lines in 3D - ridges and hips (magenta), valleys (violet) and the steps where "
-    "one part stands higher (white): the roof truss or roof plan as seen from above. On with all_sides; set it alone when the "
+    "   roof_lines: true draws each roof's own lines in 3D, in the outline's colour - ridges, hips, valleys and the steps where "
+    "one part stands higher: the roof truss or roof plan as seen from above. On with all_sides; set it alone when the "
     "user asks for the roof truss, roof lines, roof plan, roof structure, the ridges and valleys of the roofs. Buildings mode only.\n"
     "   windows: true also finds the windows and doors in every scanned wall (dark, recessed or empty patches of "
     "window size on the wall) and draws each on its wall: windows light blue, doors orange, named with their size. "
@@ -17423,7 +17423,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( 11 + levelLayers ) );
 	const QString layers[11][2] = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
 	                                { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
-	                                { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", "6" }, { mainLayer + "_COLUMNS", "30" },
+	                                { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", "3" }, { mainLayer + "_COLUMNS", "30" },
 	                                { mainLayer + "_3D", "3" } };
 	for ( const auto& layer : layers )
 	{
@@ -21376,6 +21376,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			                                     edgeRgb, std::max( 1, lineWidth - 1 ) );
 			if ( other )
 			{
+				// with the roof lines it starts hidden: one colour for the outline and its roof lines (24 Oct, the user)
+				if ( !footprints && action.value( "roof_lines" ).toBool( allSides ) ) other->setEnabled( false );
 				line->addChild( other );
 			}
 		}
@@ -21527,8 +21529,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			const BuildingOutlines::Building& b = *buildingOf[k];
 			OutlineRecord& record = records[k];
-			// the roof's own lines, from all its points (up to a million): ridges and hips (magenta), valleys (violet) and
-			// the steps where one part of the roof stands higher than the next (white) - with the top, the bottom and the
+			// the roof's own lines, from all its points (up to a million): ridges, hips, valleys and the steps where one
+			// part of the roof stands higher than the next, in the outline's colour - with the top, the bottom and the
 			// side views, the building's 3D wireframe. Not for a building seen only as walls: its roof was not scanned
 			if ( wantRoofLines && !roofUnscanned( b.label ) && roofPointsOf[k].size() >= 200 )
 			{
@@ -21595,13 +21597,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					{
 						const int kind = std::max( 1, std::min( 4, rl.kind ) );
 						const char* names[5] = { "", "ridge", "hip", "valley", "step" };
-						const ccColor::Rgb colours[5] = { ccColor::Rgb( 255, 255, 255 ), ccColor::Rgb( 255, 0, 255 ), ccColor::Rgb( 255, 0, 255 ),
-						                                  ccColor::Rgb( 150, 90, 255 ), ccColor::Rgb( 255, 255, 255 ) };
+						// all in the outline's colour (24 Oct: "use only 1 colour for outline" - magenta, violet and white
+						// lines over the green outline were too many colours); their names say which is which
 						std::vector<CCVector3d> local = { CCVector3d( rl.x0, rl.y0, rl.z0 ), CCVector3d( rl.x1, rl.y1, rl.z1 ) };
 						std::vector<CCVector3d> global = { cloud->toGlobal3d( local[0] ), cloud->toGlobal3d( local[1] ) };
 						const double len = std::hypot( rl.x1 - rl.x0, rl.y1 - rl.y0 ) / scale;
 						ccPolyline* l3 = polyline3d( local, cloud, QStringLiteral( "%1 %2 (%3 m)" ).arg( names[kind] ).arg( ++counter[kind] ).arg( len, 0, 'f', 1 ),
-						                             colours[kind], lineWidth );
+						                             white, lineWidth );
 						if ( l3 ) roofGroup->addChild( l3 );
 						record.roofLines.push_back( global );
 					}
@@ -22807,8 +22809,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			{
 				report << ( roofLineBuildings
 				                ? QStringLiteral( "  Roof lines:      %1 building%2 with the lines of their roofs (the roof truss as seen from above), from their "
-				                                  "roof points (%3 points, up to a million a building): %4 ridge%5 and %6 hip%7 (magenta), %8 valley%9 (violet), "
-				                                  "%10 step%11 where one part stands higher (white) - each line runs where the roof folds (15 degrees or more) "
+				                                  "roof points (%3 points, up to a million a building): %4 ridge%5, %6 hip%7, %8 valley%9 and "
+				                                  "%10 step%11 where one part stands higher, in the outline's colour - each line runs where the roof folds (15 degrees or more) "
 				                                  "or jumps in height, in 3D at the roof's height. In a DXF they go on the BUILDINGS_ROOF_LINES layer. "
 				                                  "\"Without roof lines\" leaves them out" )
 				                      .arg( roofLineBuildings ).arg( roofLineBuildings == 1 ? "" : "s" ).arg( english.toString( static_cast<qulonglong>( roofPointsUsed ) ) )
