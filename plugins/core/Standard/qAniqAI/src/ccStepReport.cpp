@@ -397,7 +397,27 @@ namespace StepReport
 		// an early tile as current for the rest of the job)
 		if ( s->stages.size() >= 60 ) s->stages.last() = t;
 		else                          s->stages << t;
-		rebuild();
+		// only the running card changes: rebuilding every card of the day for each stage took 0.3 s a stage after 240 steps
+		// (kch_cbd_1's 175 levels, divided by floor: 96 s, of which 55 s redrawing the panel)
+		if ( !m_lastCard )
+		{
+			rebuild();
+			return;
+		}
+		QWidget* c = card( static_cast<int>( m_steps.size() ) - 1 );
+		c->setParent( m_cards );
+		QLayoutItem* old = m_list->replaceWidget( m_lastCard, c );
+		if ( !old )
+		{
+			delete c;
+			rebuild();
+			return;
+		}
+		delete old;
+		m_lastCard->hide();
+		m_lastCard->deleteLater();
+		m_lastCard = c;
+		QTimer::singleShot( 0, this, [this, c]() { m_scroll->ensureWidgetVisible( c, 0, 40 ); } );
 	}
 
 	void View::finished( const QString& report, const QList<unsigned>& results, const QString& undoLabel )
@@ -1071,6 +1091,7 @@ namespace StepReport
 			}
 		}
 		m_list->addStretch( 1 );
+		m_lastCard = last;
 		if ( last )
 		{
 			QWidget* target = last;

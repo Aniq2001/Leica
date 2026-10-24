@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QPixmap>
+#include <QPointer>
 #include <QStringList>
 #include <QWidget>
 
@@ -132,6 +133,7 @@ namespace StepReport
 		QScrollArea* m_scroll  = nullptr;
 		QWidget*     m_cards   = nullptr;
 		QVBoxLayout* m_list    = nullptr;
+		QPointer<QWidget> m_lastCard; //!< the last step's card: a running job's next stage redraws only it
 	};
 
 	//! Today's prompts in the AI's log (Documents\Leica Cloud Mapper\AI prompts.csv): typed in Leica, single tests,

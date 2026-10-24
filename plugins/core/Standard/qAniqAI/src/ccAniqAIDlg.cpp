@@ -18212,9 +18212,22 @@ namespace
 		std::vector<bool> paired; // the upper of two: the slab's top already
 		for ( const SurveyTools::FloorLevel& f : all )
 			if ( f.area >= 10.0 * scale * scale ) surfaces.push_back( f );
+		if ( qEnvironmentVariableIsSet( "LCM_LEVELS_DEBUG" ) )
+			for ( const SurveyTools::FloorLevel& f : surfaces )
+				fprintf( stderr, "LEVELS surface z %.2f area %.0f under %zu over %zu\n", cloud->toGlobal3d( CCVector3d( 0, 0, f.z ) ).z, f.area / ( scale * scale ),
+				         between( f.z - 1.8 * scale, f.z - 0.3 * scale ), between( f.z + 0.3 * scale, f.z + 1.8 * scale ) );
 		for ( size_t k = 0; k < surfaces.size(); ++k )
 		{
-			if ( k + 1 < surfaces.size() && surfaces[k + 1].z - surfaces[k].z < 1.0 * scale && surfaces[k + 1].area >= 0.4 * surfaces[k].area ) continue;
+			// (... unless nothing is under the lower one: then it is no ceiling, and the upper one is the floor only when it is
+			// nearly as big - the inside floor over the ground round the building, Sample-Layout's 598 m2 at -1.12 m over 624
+			// m2 at -1.47 m; a small raised part is not - Sample-filterByTime's 19 m2 at -0.21 m over its 46 m2 floor at
+			// -0.96 m, where the floor plan had lost the floor and its walls)
+			if ( k + 1 < surfaces.size() && surfaces[k + 1].z - surfaces[k].z < 1.0 * scale && surfaces[k + 1].area >= 0.4 * surfaces[k].area )
+			{
+				const bool nothingUnder = between( surfaces[k].z - 1.8 * scale, surfaces[k].z - 0.3 * scale )
+				                          < 0.05 * between( surfaces[k].z + 0.3 * scale, surfaces[k].z + 1.8 * scale );
+				if ( !nothingUnder || surfaces[k + 1].area >= 0.8 * surfaces[k].area ) continue;
+			}
 			levels.push_back( surfaces[k] );
 			paired.push_back( k > 0 && surfaces[k].z - surfaces[k - 1].z < 1.0 * scale && surfaces[k].area >= 0.4 * surfaces[k - 1].area );
 		}
@@ -18855,6 +18868,10 @@ namespace
 	BuildingLevels levelsOf( const ccPointCloud* cloud, const std::vector<unsigned>& indices, const LevelSplit& split, double scale,
 	                         const BuildingOutlines::Ring& outline, bool traceRings = true )
 	{
+		// a level whose floor is estimated (not seen) is drawn with the building's outline when there is one, so its own is
+		// not traced (kch_cbd_1's 79 m tower: 22 estimated storeys traced one by one for nothing)
+		const size_t traced = outline.size() < 3 ? split.floors.size() : split.estimated ? 0 : std::min( split.seen, split.floors.size() );
+		if ( traced == 0 ) traceRings = false;
 		BuildingLevels levels;
 		const size_t n = split.floors.size();
 		levels.points.resize( n );
@@ -18874,7 +18891,7 @@ namespace
 		                            : outline.size() >= 3      ? building
 		                            : n > 1                    ? upperFootprint( cloud, indices, split.floors[1], scale )
 		                                                       : FootprintMask();
-		for ( size_t k = 0; k < n; ++k )
+		for ( size_t k = 0; k < std::min( n, traced ); ++k )
 		{
 			if ( k == 1 || levels.points[k].empty() ) continue;
 			levels.rings[k] = levelOutline( cloud, levels.points[k], split.floors[k], scale, k == 0 ? upper : building );
