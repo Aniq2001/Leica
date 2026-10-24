@@ -5837,296 +5837,677 @@ std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const
 	auto cx = [&]( size_t i ) { return x0 + ( static_cast<int>( i % W ) + 0.5 ) * cell; };
 	auto cy = [&]( size_t i ) { return y0 + ( static_cast<int>( i / W ) + 0.5 ) * cell; };
 
-	// ---- a plane through every cell's neighbourhood (5 x 5 cells, or about a metre and a half), and how well it fits ----
-	struct Fit { double a = 0.0, b = 0.0, c = 0.0, rms = 1e30; };
-	auto fitCells = [&]( const std::vector<size_t>& cells, Fit& f ) -> bool
+	// a sparse scan (cells over 30 cm: a few points a square metre - airborne lidar): the roof planes grown over the
+	// whole roof and the lines where they meet. Its cells are too few and too rough for the folds below (Autzen: 454
+	// lines that way, 10 by the folds)
+	if ( cell > 0.3 * m )
 	{
-		// z = a (x - mx) + b (y - my) + c, least squares
-		if ( cells.size() < 6 ) return false;
-		double mx = 0, my = 0, mz = 0;
-		for ( size_t i : cells ) { mx += cx( i ); my += cy( i ); mz += z[i]; }
-		const double k = static_cast<double>( cells.size() );
-		mx /= k; my /= k; mz /= k;
-		double sxx = 0, sxy = 0, syy = 0, sxz = 0, syz = 0;
-		for ( size_t i : cells )
+		// ---- a plane through every cell's neighbourhood (5 x 5 cells, or about a metre and a half), and how well it fits ----
+		struct Fit { double a = 0.0, b = 0.0, c = 0.0, rms = 1e30; };
+		auto fitCells = [&]( const std::vector<size_t>& cells, Fit& f ) -> bool
 		{
-			const double dx = cx( i ) - mx, dy = cy( i ) - my, dz = z[i] - mz;
-			sxx += dx * dx; sxy += dx * dy; syy += dy * dy; sxz += dx * dz; syz += dy * dz;
+			// z = a (x - mx) + b (y - my) + c, least squares
+			if ( cells.size() < 6 ) return false;
+			double mx = 0, my = 0, mz = 0;
+			for ( size_t i : cells ) { mx += cx( i ); my += cy( i ); mz += z[i]; }
+			const double k = static_cast<double>( cells.size() );
+			mx /= k; my /= k; mz /= k;
+			double sxx = 0, sxy = 0, syy = 0, sxz = 0, syz = 0;
+			for ( size_t i : cells )
+			{
+				const double dx = cx( i ) - mx, dy = cy( i ) - my, dz = z[i] - mz;
+				sxx += dx * dx; sxy += dx * dy; syy += dy * dy; sxz += dx * dz; syz += dy * dz;
+			}
+			const double det = sxx * syy - sxy * sxy;
+			if ( std::fabs( det ) < 1e-12 ) return false;
+			f.a = ( sxz * syy - syz * sxy ) / det;
+			f.b = ( syz * sxx - sxz * sxy ) / det;
+			f.c = mz - f.a * mx - f.b * my;
+			double r = 0.0;
+			for ( size_t i : cells ) { const double e = z[i] - ( f.a * cx( i ) + f.b * cy( i ) + f.c ); r += e * e; }
+			f.rms = std::sqrt( r / k );
+			return true;
+		};
+		const int rad = std::max( 1, static_cast<int>( std::lround( 0.75 * m / cell ) ) );
+		std::vector<Fit> local( n );
+		std::vector<size_t> nb;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			if ( std::isnan( z[i] ) ) continue;
+			const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+			nb.clear();
+			for ( int dy = -rad; dy <= rad; ++dy )
+				for ( int dx = -rad; dx <= rad; ++dx )
+				{
+					const int xx = x + dx, yy = y + dy;
+					if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+					const size_t j = static_cast<size_t>( yy ) * W + xx;
+					if ( !std::isnan( z[j] ) ) nb.push_back( j );
+				}
+			if ( nb.size() * 2 < static_cast<size_t>( ( 2 * rad + 1 ) * ( 2 * rad + 1 ) ) ) continue;
+			fitCells( nb, local[i] );
 		}
-		const double det = sxx * syy - sxy * sxy;
-		if ( std::fabs( det ) < 1e-12 ) return false;
-		f.a = ( sxz * syy - syz * sxy ) / det;
-		f.b = ( syz * sxx - sxz * sxy ) / det;
-		f.c = mz - f.a * mx - f.b * my;
-		double r = 0.0;
-		for ( size_t i : cells ) { const double e = z[i] - ( f.a * cx( i ) + f.b * cy( i ) + f.c ); r += e * e; }
-		f.rms = std::sqrt( r / k );
-		return true;
+
+		// ---- the planes, grown from the smoothest cells: a neighbour joins when it lies on the plane (within 12 cm) and,
+		// where its own neighbourhood is smooth, faces the same way (within 12 degrees) ----
+		const double smooth = 0.06 * m, onPlane = 0.12 * m, cosTurn = std::cos( 12.0 * 3.14159265358979323846 / 180.0 );
+		std::vector<int> region( n, -1 );
+		std::vector<Fit> planes;
+		std::vector<size_t> order;
+		for ( size_t i = 0; i < n; ++i ) if ( local[i].rms <= smooth ) order.push_back( i );
+		std::sort( order.begin(), order.end(), [&]( size_t a, size_t b ) { return local[a].rms < local[b].rms; } );
+		const size_t minCells = static_cast<size_t>( std::ceil( 3.0 * m * m / ( cell * cell ) ) ); // a plane of 3 m2 or more
+		auto cosBetween = []( const Fit& p, const Fit& q )
+		{
+			const double d = p.a * q.a + p.b * q.b + 1.0;
+			return d / std::sqrt( ( p.a * p.a + p.b * p.b + 1.0 ) * ( q.a * q.a + q.b * q.b + 1.0 ) );
+		};
+		std::vector<size_t> members, stack;
+		for ( size_t seed : order )
+		{
+			if ( region[seed] >= 0 ) continue;
+			const int id = static_cast<int>( planes.size() );
+			Fit plane = local[seed];
+			members.assign( 1, seed );
+			region[seed] = id;
+			stack.assign( 1, seed );
+			size_t refitAt = 16;
+			while ( !stack.empty() )
+			{
+				const size_t i = stack.back();
+				stack.pop_back();
+				const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+				const int dxs[4] = { 1, -1, 0, 0 }, dys[4] = { 0, 0, 1, -1 };
+				for ( int q = 0; q < 4; ++q )
+				{
+					const int xx = x + dxs[q], yy = y + dys[q];
+					if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+					const size_t j = static_cast<size_t>( yy ) * W + xx;
+					if ( region[j] >= 0 || std::isnan( z[j] ) ) continue;
+					if ( std::fabs( z[j] - ( plane.a * cx( j ) + plane.b * cy( j ) + plane.c ) ) > onPlane ) continue;
+					if ( local[j].rms <= 2.0 * smooth && cosBetween( local[j], plane ) < cosTurn ) continue;
+					region[j] = id;
+					members.push_back( j );
+					stack.push_back( j );
+				}
+				if ( members.size() >= refitAt )
+				{
+					Fit f;
+					if ( fitCells( members, f ) ) plane = f;
+					refitAt = members.size() * 2;
+				}
+			}
+			Fit f;
+			if ( members.size() >= minCells && fitCells( members, f ) && f.rms <= 2.0 * smooth )
+			{
+				planes.push_back( f );
+			}
+			else
+			{
+				for ( size_t i : members ) region[i] = -2; // tried: not a plane (left for the borders)
+			}
+		}
+		if ( planes.empty() ) return lines;
+		// the cells left between the planes (the ridge itself, a gutter) go to the plane they lie on, two cells at most
+		for ( int pass = 0; pass < 2; ++pass )
+		{
+			std::vector<int> next = region;
+			for ( size_t i = 0; i < n; ++i )
+			{
+				if ( region[i] >= 0 || std::isnan( z[i] ) ) continue;
+				const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+				double best = 0.25 * m;
+				int who = -1;
+				const int dxs[4] = { 1, -1, 0, 0 }, dys[4] = { 0, 0, 1, -1 };
+				for ( int q = 0; q < 4; ++q )
+				{
+					const int xx = x + dxs[q], yy = y + dys[q];
+					if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+					const int r = region[static_cast<size_t>( yy ) * W + xx];
+					if ( r < 0 ) continue;
+					const Fit& p = planes[static_cast<size_t>( r )];
+					const double e = std::fabs( z[i] - ( p.a * cx( i ) + p.b * cy( i ) + p.c ) );
+					if ( e < best ) { best = e; who = r; }
+				}
+				if ( who >= 0 ) next[i] = who;
+			}
+			region.swap( next );
+		}
+		std::vector<size_t> areaOf( planes.size(), 0 );
+		for ( size_t i = 0; i < n; ++i ) if ( region[i] >= 0 ) ++areaOf[static_cast<size_t>( region[i] )];
+
+		// ---- where two planes meet: the cells of one with a cell of the other within two cells ----
+		std::map<std::pair<int, int>, std::vector<std::pair<double, double>>> border;
+		const int reach = 2;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const int r = region[i];
+			if ( r < 0 ) continue;
+			const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+			for ( int dy = 0; dy <= reach; ++dy )
+				for ( int dx = -reach; dx <= reach; ++dx )
+				{
+					if ( dy == 0 && dx <= 0 ) continue;
+					const int xx = x + dx, yy = y + dy;
+					if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+					const size_t j = static_cast<size_t>( yy ) * W + xx;
+					const int s = region[j];
+					if ( s < 0 || s == r ) continue;
+					border[{ std::min( r, s ), std::max( r, s ) }].push_back( { 0.5 * ( cx( i ) + cx( j ) ), 0.5 * ( cy( i ) + cy( j ) ) } );
+				}
+		}
+		const double pi = 3.14159265358979323846;
+		auto planeZ = [&]( const Fit& p, double x, double y ) { return p.a * x + p.b * y + p.c; };
+		auto quantile = []( std::vector<double> v, double q )
+		{
+			if ( v.empty() ) return 0.0;
+			const size_t k = static_cast<size_t>( q * ( v.size() - 1 ) );
+			std::nth_element( v.begin(), v.begin() + static_cast<long>( k ), v.end() );
+			return v[k];
+		};
+		// a border can meet in more than one place (two planes on either side of a dormer): each stretch on its own, split
+		// where the border breaks off for more than a metre along its length
+		std::vector<std::pair<std::pair<int, int>, std::vector<std::pair<double, double>>>> runs;
+		for ( const auto& kv : border )
+		{
+			const std::vector<std::pair<double, double>>& s = kv.second;
+			if ( s.size() < 4 ) continue;
+			double bx = 0, by = 0;
+			for ( const auto& p : s ) { bx += p.first; by += p.second; }
+			bx /= s.size(); by /= s.size();
+			double sxx = 0, sxy = 0, syy = 0;
+			for ( const auto& p : s ) { const double dx = p.first - bx, dy = p.second - by; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+			const double ang = 0.5 * std::atan2( 2.0 * sxy, sxx - syy );
+			const double ux = std::cos( ang ), uy = std::sin( ang );
+			std::vector<std::pair<double, size_t>> along;
+			for ( size_t k = 0; k < s.size(); ++k ) along.push_back( { ( s[k].first - bx ) * ux + ( s[k].second - by ) * uy, k } );
+			std::sort( along.begin(), along.end() );
+			std::vector<std::pair<double, double>> run;
+			for ( size_t k = 0; k < along.size(); ++k )
+			{
+				if ( k > 0 && along[k].first - along[k - 1].first > 1.0 * m )
+				{
+					runs.push_back( { kv.first, run } );
+					run.clear();
+				}
+				run.push_back( s[along[k].second] );
+			}
+			runs.push_back( { kv.first, run } );
+		}
+		for ( const auto& kv : runs )
+		{
+			const std::vector<std::pair<double, double>>& s = kv.second;
+			if ( s.size() < 4 ) continue;
+			// the border as it lies on the ground: at least a metre and a half long
+			double bx = 0, by = 0;
+			for ( const auto& p : s ) { bx += p.first; by += p.second; }
+			bx /= s.size(); by /= s.size();
+			double sxx = 0, sxy = 0, syy = 0;
+			for ( const auto& p : s ) { const double dx = p.first - bx, dy = p.second - by; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+			const double ang = 0.5 * std::atan2( 2.0 * sxy, sxx - syy );
+			double ux = std::cos( ang ), uy = std::sin( ang );
+			std::vector<double> ts;
+			for ( const auto& p : s ) ts.push_back( ( p.first - bx ) * ux + ( p.second - by ) * uy );
+			const double t0 = quantile( ts, 0.03 ), t1 = quantile( ts, 0.97 );
+			if ( t1 - t0 < 1.5 * m ) continue;
+			const Fit& A = planes[static_cast<size_t>( kv.first.first )];
+			const Fit& B = planes[static_cast<size_t>( kv.first.second )];
+			std::vector<double> gaps;
+			for ( const auto& p : s ) gaps.push_back( std::fabs( planeZ( A, p.first, p.second ) - planeZ( B, p.first, p.second ) ) );
+			const double gap = quantile( gaps, 0.5 );
+			const double turn = std::acos( std::max( -1.0, std::min( 1.0, cosBetween( A, B ) ) ) ) * 180.0 / pi;
+			RoofLine L;
+			if ( gap <= 0.3 * m && turn >= 8.0 )
+			{
+				// the planes cut each other along the border: (aA - aB) x + (bA - bB) y + (cA - cB) = 0
+				const double da = A.a - B.a, db = A.b - B.b, dc = A.c - B.c, len = std::hypot( da, db );
+				if ( len < 1e-9 ) continue;
+				// the line's direction and a point on it nearest the border's middle
+				const double lx = -db / len, ly = da / len;
+				const double off = ( da * bx + db * by + dc ) / ( len * len );
+				const double px = bx - da * off, py = by - db * off;
+				std::vector<double> tl, dist;
+				for ( const auto& p : s )
+				{
+					tl.push_back( ( p.first - px ) * lx + ( p.second - py ) * ly );
+					dist.push_back( std::fabs( ( p.first - px ) * ( -ly ) + ( p.second - py ) * lx ) );
+				}
+				if ( quantile( dist, 0.5 ) > 1.0 * m ) continue; // the border does not run along where the planes cut: not a ridge
+				const double a0 = quantile( tl, 0.03 ) - 0.5 * cell, a1 = quantile( tl, 0.97 ) + 0.5 * cell;
+				L.x0 = px + lx * a0; L.y0 = py + ly * a0; L.z0 = planeZ( A, L.x0, L.y0 );
+				L.x1 = px + lx * a1; L.y1 = py + ly * a1; L.z1 = planeZ( A, L.x1, L.y1 );
+				// a ridge or a hip: on its own side each plane is the lower one (the roof falls away from the line); a valley: the higher
+				double ax = 0, ay = 0;
+				size_t na = 0;
+				for ( size_t i = 0; i < n; ++i )
+					if ( region[i] == kv.first.first ) { ax += cx( i ); ay += cy( i ); ++na; }
+				if ( !na ) continue;
+				ax /= na; ay /= na;
+				const bool convex = planeZ( A, ax, ay ) < planeZ( B, ax, ay );
+				// the roof itself has to be at the line's height along it (within 25 cm, at half of it or more): two planes can
+				// cut each other a metre off where their cells actually meet (a curved or a broken roof)
+				{
+					const double len2 = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
+					const int steps = std::max( 2, static_cast<int>( len2 / cell ) );
+					int seen = 0, onIt = 0;
+					for ( int k = 0; k <= steps; ++k )
+					{
+						const double t = static_cast<double>( k ) / steps;
+						const double qx = L.x0 + t * ( L.x1 - L.x0 ), qy = L.y0 + t * ( L.y1 - L.y0 ), qz = L.z0 + t * ( L.z1 - L.z0 );
+						const int gx = static_cast<int>( ( qx - x0 ) / cell ), gy = static_cast<int>( ( qy - y0 ) / cell );
+						double best = std::numeric_limits<double>::max();
+						for ( int dy = -1; dy <= 1; ++dy )
+							for ( int dx = -1; dx <= 1; ++dx )
+							{
+								const int xx = gx + dx, yy = gy + dy;
+								if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+								const float zz = z[static_cast<size_t>( yy ) * W + xx];
+								if ( !std::isnan( zz ) ) best = std::min( best, std::fabs( zz - qz ) );
+							}
+						if ( best == std::numeric_limits<double>::max() ) continue;
+						++seen;
+						onIt += best <= 0.25 * m ? 1 : 0;
+					}
+					if ( seen < 3 || onIt * 2 < seen ) continue;
+				}
+				const double slope = std::fabs( L.z1 - L.z0 ) / std::max( 1e-9, std::hypot( L.x1 - L.x0, L.y1 - L.y0 ) );
+				L.kind = !convex ? RoofLine::Valley : ( slope < std::tan( 6.0 * pi / 180.0 ) ? RoofLine::Ridge : RoofLine::Hip );
+			}
+			else if ( gap >= 0.5 * m && quantile( gaps, 0.2 ) >= 0.35 * m && t1 - t0 >= 2.5 * m
+			          && std::min( areaOf[static_cast<size_t>( kv.first.first )], areaOf[static_cast<size_t>( kv.first.second )] ) * cell * cell >= 5.0 * m * m )
+			{
+				// a jump in height: the border, drawn along the top of the higher plane
+				L.kind = RoofLine::Step;
+				L.x0 = bx + ux * t0; L.y0 = by + uy * t0;
+				L.x1 = bx + ux * t1; L.y1 = by + uy * t1;
+				L.z0 = std::max( planeZ( A, L.x0, L.y0 ), planeZ( B, L.x0, L.y0 ) );
+				L.z1 = std::max( planeZ( A, L.x1, L.y1 ), planeZ( B, L.x1, L.y1 ) );
+				// the border has to be a line, not a ragged patch (a chimney, a tank on a flat roof)
+				std::vector<double> off;
+				for ( const auto& p : s ) off.push_back( std::fabs( ( p.first - bx ) * ( -uy ) + ( p.second - by ) * ux ) );
+				if ( quantile( off, 0.5 ) > 0.5 * m ) continue;
+			}
+			else
+			{
+				continue; // the same roof, split by noise
+			}
+			lines.push_back( L );
+			if ( stats )
+			{
+				switch ( L.kind )
+				{
+					case RoofLine::Ridge: ++stats->ridges; break;
+					case RoofLine::Hip: ++stats->hips; break;
+					case RoofLine::Valley: ++stats->valleys; break;
+					default: ++stats->steps; break;
+				}
+			}
+		}
+		if ( stats )
+		{
+			stats->planes = planes.size();
+			for ( size_t a : areaOf ) stats->planeArea += a * cell * cell / ( m * m );
+		}
+		return lines;
+	}
+
+	// ---- the roof's folds and steps. A plane through every cell's neighbourhood (half a metre round it); across each cell,
+	// in eight directions, the planes a little way to either side of it: a fold where they face apart (15 degrees or more,
+	// both sides smooth), a step where they are 35 cm or more apart in height there. (Planes grown over the whole roof, as
+	// before, missed the folds of a pleated roof: the Sarawak assembly hall's 36 folds turn about 7 degrees each from the
+	// next facet - too little to part the planes - and its long thin facets came out as scraps, 16 hips and 10 valleys.)
+	const double pi = 3.14159265358979323846;
+	const int rf = std::max( 1, static_cast<int>( std::lround( 0.5 * m / cell ) ) );
+	const int windowCells = ( 2 * rf + 1 ) * ( 2 * rf + 1 );
+	struct Fit
+	{
+		double a = 0.0, b = 0.0, c = 0.0; // z = a dx + b dy + c, dx and dy from the cell's centre
+		bool smooth = false;
 	};
-	const int rad = std::max( 1, static_cast<int>( std::lround( 0.75 * m / cell ) ) );
 	std::vector<Fit> local( n );
-	std::vector<size_t> nb;
 	for ( size_t i = 0; i < n; ++i )
 	{
 		if ( std::isnan( z[i] ) ) continue;
 		const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
-		nb.clear();
-		for ( int dy = -rad; dy <= rad; ++dy )
-			for ( int dx = -rad; dx <= rad; ++dx )
+		double s = 0, sx = 0, sy = 0, sz = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0, szz = 0;
+		for ( int dy = -rf; dy <= rf; ++dy )
+			for ( int dx = -rf; dx <= rf; ++dx )
 			{
 				const int xx = x + dx, yy = y + dy;
 				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
-				const size_t j = static_cast<size_t>( yy ) * W + xx;
-				if ( !std::isnan( z[j] ) ) nb.push_back( j );
+				const float zz = z[static_cast<size_t>( yy ) * W + xx];
+				if ( std::isnan( zz ) ) continue;
+				const double X = dx * cell, Y = dy * cell, Z = zz - z[i];
+				s += 1.0; sx += X; sy += Y; sz += Z; sxx += X * X; syy += Y * Y; sxy += X * Y; sxz += X * Z; syz += Y * Z; szz += Z * Z;
 			}
-		if ( nb.size() * 2 < static_cast<size_t>( ( 2 * rad + 1 ) * ( 2 * rad + 1 ) ) ) continue;
-		fitCells( nb, local[i] );
+		if ( s < 0.7 * windowCells ) continue;
+		const double mx = sx / s, my = sy / s, mz = sz / s;
+		const double vxx = sxx / s - mx * mx, vyy = syy / s - my * my, vxy = sxy / s - mx * my;
+		const double vxz = sxz / s - mx * mz, vyz = syz / s - my * mz, vzz = szz / s - mz * mz;
+		const double det = vxx * vyy - vxy * vxy;
+		if ( std::fabs( det ) < 1e-12 ) continue;
+		Fit& f = local[i];
+		f.a = ( vxz * vyy - vyz * vxy ) / det;
+		f.b = ( vyz * vxx - vxz * vxy ) / det;
+		f.c = z[i] + mz - f.a * mx - f.b * my;
+		f.smooth = std::sqrt( std::max( 0.0, vzz - f.a * vxz - f.b * vyz ) ) <= 0.06 * m;
 	}
-
-	// ---- the planes, grown from the smoothest cells: a neighbour joins when it lies on the plane (within 12 cm) and,
-	// where its own neighbourhood is smooth, faces the same way (within 12 degrees) ----
-	const double smooth = 0.06 * m, onPlane = 0.12 * m, cosTurn = std::cos( 12.0 * 3.14159265358979323846 / 180.0 );
-	std::vector<int> region( n, -1 );
-	std::vector<Fit> planes;
-	std::vector<size_t> order;
-	for ( size_t i = 0; i < n; ++i ) if ( local[i].rms <= smooth ) order.push_back( i );
-	std::sort( order.begin(), order.end(), [&]( size_t a, size_t b ) { return local[a].rms < local[b].rms; } );
-	const size_t minCells = static_cast<size_t>( std::ceil( 3.0 * m * m / ( cell * cell ) ) ); // a plane of 3 m2 or more
-	auto cosBetween = []( const Fit& p, const Fit& q )
+	const int r = rf + 1; // each side's plane from cells clear of the cell itself
+	int ox[8], oy[8], ux[8], uy[8];
+	for ( int k = 0; k < 8; ++k )
 	{
-		const double d = p.a * q.a + p.b * q.b + 1.0;
-		return d / std::sqrt( ( p.a * p.a + p.b * p.b + 1.0 ) * ( q.a * q.a + q.b * q.b + 1.0 ) );
-	};
-	std::vector<size_t> members, stack;
-	for ( size_t seed : order )
-	{
-		if ( region[seed] >= 0 ) continue;
-		const int id = static_cast<int>( planes.size() );
-		Fit plane = local[seed];
-		members.assign( 1, seed );
-		region[seed] = id;
-		stack.assign( 1, seed );
-		size_t refitAt = 16;
-		while ( !stack.empty() )
-		{
-			const size_t i = stack.back();
-			stack.pop_back();
-			const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
-			const int dxs[4] = { 1, -1, 0, 0 }, dys[4] = { 0, 0, 1, -1 };
-			for ( int q = 0; q < 4; ++q )
-			{
-				const int xx = x + dxs[q], yy = y + dys[q];
-				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
-				const size_t j = static_cast<size_t>( yy ) * W + xx;
-				if ( region[j] >= 0 || std::isnan( z[j] ) ) continue;
-				if ( std::fabs( z[j] - ( plane.a * cx( j ) + plane.b * cy( j ) + plane.c ) ) > onPlane ) continue;
-				if ( local[j].rms <= 2.0 * smooth && cosBetween( local[j], plane ) < cosTurn ) continue;
-				region[j] = id;
-				members.push_back( j );
-				stack.push_back( j );
-			}
-			if ( members.size() >= refitAt )
-			{
-				Fit f;
-				if ( fitCells( members, f ) ) plane = f;
-				refitAt = members.size() * 2;
-			}
-		}
-		Fit f;
-		if ( members.size() >= minCells && fitCells( members, f ) && f.rms <= 2.0 * smooth )
-		{
-			planes.push_back( f );
-		}
-		else
-		{
-			for ( size_t i : members ) region[i] = -2; // tried: not a plane (left for the borders)
-		}
+		const double t = k * pi / 8.0;
+		ox[k] = static_cast<int>( std::lround( std::cos( t ) * r ) );
+		oy[k] = static_cast<int>( std::lround( std::sin( t ) * r ) );
+		ux[k] = static_cast<int>( std::lround( std::cos( t ) ) );
+		uy[k] = static_cast<int>( std::lround( std::sin( t ) ) );
 	}
-	if ( planes.empty() ) return lines;
-	// the cells left between the planes (the ridge itself, a gutter) go to the plane they lie on, two cells at most
-	for ( int pass = 0; pass < 2; ++pass )
-	{
-		std::vector<int> next = region;
-		for ( size_t i = 0; i < n; ++i )
-		{
-			if ( region[i] >= 0 || std::isnan( z[i] ) ) continue;
-			const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
-			double best = 0.25 * m;
-			int who = -1;
-			const int dxs[4] = { 1, -1, 0, 0 }, dys[4] = { 0, 0, 1, -1 };
-			for ( int q = 0; q < 4; ++q )
-			{
-				const int xx = x + dxs[q], yy = y + dys[q];
-				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
-				const int r = region[static_cast<size_t>( yy ) * W + xx];
-				if ( r < 0 ) continue;
-				const Fit& p = planes[static_cast<size_t>( r )];
-				const double e = std::fabs( z[i] - ( p.a * cx( i ) + p.b * cy( i ) + p.c ) );
-				if ( e < best ) { best = e; who = r; }
-			}
-			if ( who >= 0 ) next[i] = who;
-		}
-		region.swap( next );
-	}
-	std::vector<size_t> areaOf( planes.size(), 0 );
-	for ( size_t i = 0; i < n; ++i ) if ( region[i] >= 0 ) ++areaOf[static_cast<size_t>( region[i] )];
-
-	// ---- where two planes meet: the cells of one with a cell of the other within two cells ----
-	std::map<std::pair<int, int>, std::vector<std::pair<double, double>>> border;
-	const int reach = 2;
+	std::vector<float> fold( n, 0.0f ), jump( n, 0.0f );
+	std::vector<unsigned char> foldDir( n, 0 ), convex( n, 0 );
 	for ( size_t i = 0; i < n; ++i )
 	{
-		const int r = region[i];
-		if ( r < 0 ) continue;
+		if ( std::isnan( z[i] ) ) continue;
 		const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
-		for ( int dy = 0; dy <= reach; ++dy )
-			for ( int dx = -reach; dx <= reach; ++dx )
+		for ( int k = 0; k < 8; ++k )
+		{
+			const int xa = x + ox[k], ya = y + oy[k], xb = x - ox[k], yb = y - oy[k];
+			if ( xa < 0 || ya < 0 || xa >= W || ya >= H || xb < 0 || yb < 0 || xb >= W || yb >= H ) continue;
+			const Fit& A = local[static_cast<size_t>( ya ) * W + xa];
+			const Fit& B = local[static_cast<size_t>( yb ) * W + xb];
+			if ( !A.smooth && !B.smooth ) continue;
+			// each side's plane carried to this cell (a rough side: its own height)
+			const float rawA = z[static_cast<size_t>( ya ) * W + xa], rawB = z[static_cast<size_t>( yb ) * W + xb];
+			const double za = A.smooth ? A.c - ( A.a * ox[k] + A.b * oy[k] ) * cell : rawA;
+			const double zb = B.smooth ? B.c + ( B.a * ox[k] + B.b * oy[k] ) * cell : rawB;
+			if ( std::isnan( za ) || std::isnan( zb ) ) continue;
+			const double gap = std::fabs( za - zb );
+			if ( gap > 0.35 * m )
 			{
-				if ( dy == 0 && dx <= 0 ) continue;
-				const int xx = x + dx, yy = y + dy;
-				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
-				const size_t j = static_cast<size_t>( yy ) * W + xx;
-				const int s = region[j];
-				if ( s < 0 || s == r ) continue;
-				border[{ std::min( r, s ), std::max( r, s ) }].push_back( { 0.5 * ( cx( i ) + cx( j ) ), 0.5 * ( cy( i ) + cy( j ) ) } );
+				// a step: the higher side smooth - a roof standing over whatever is below it (the Sarawak assembly hall's
+				// golden roof over the louvred ring round it); a rough thing standing on a roof is no step of the roof
+				if ( za > zb ? A.smooth : B.smooth ) jump[i] = std::max( jump[i], static_cast<float>( gap ) );
+				continue;
 			}
+			if ( !A.smooth || !B.smooth ) continue;
+			const double dot = ( A.a * B.a + A.b * B.b + 1.0 ) / std::sqrt( ( A.a * A.a + A.b * A.b + 1.0 ) * ( B.a * B.a + B.b * B.b + 1.0 ) );
+			const double angle = std::acos( std::max( -1.0, std::min( 1.0, dot ) ) ) * 180.0 / pi;
+			if ( angle > fold[i] )
+			{
+				fold[i]    = static_cast<float>( angle );
+				foldDir[i] = static_cast<unsigned char>( k );
+				// a ridge or a hip when the roof falls away more steeply past it (the slope along the way across drops)
+				convex[i] = ( A.a * ox[k] + A.b * oy[k] ) < ( B.a * ox[k] + B.b * oy[k] ) ? 1 : 0;
+			}
+		}
 	}
-	const double pi = 3.14159265358979323846;
-	auto planeZ = [&]( const Fit& p, double x, double y ) { return p.a * x + p.b * y + p.c; };
-	auto quantile = []( std::vector<double> v, double q )
+	// ---- the line cells: a fold's strongest cell across it; a step's top edge (the higher cell where the next one is
+	// lower by most of the step - from the planes, not the cells, the step is the same for a metre either side of it)
+	struct Cand
 	{
-		if ( v.empty() ) return 0.0;
-		const size_t k = static_cast<size_t>( q * ( v.size() - 1 ) );
-		std::nth_element( v.begin(), v.begin() + static_cast<long>( k ), v.end() );
-		return v[k];
+		double x = 0.0, y = 0.0, strength = 0.0;
+		int kind = 0; // 0 valley, 1 ridge or hip, 2 step
 	};
-	// a border can meet in more than one place (two planes on either side of a dormer): each stretch on its own, split
-	// where the border breaks off for more than a metre along its length
-	std::vector<std::pair<std::pair<int, int>, std::vector<std::pair<double, double>>>> runs;
-	for ( const auto& kv : border )
+	std::vector<Cand> cands;
+	std::vector<int> candAt( n, -1 );
+	const double minFold = 15.0, minJump = 0.5 * m;
+	auto foldAt = [&]( int xx, int yy ) { return ( xx < 0 || yy < 0 || xx >= W || yy >= H ) ? 0.0f : fold[static_cast<size_t>( yy ) * W + xx]; };
+	for ( size_t i = 0; i < n; ++i )
 	{
-		const std::vector<std::pair<double, double>>& s = kv.second;
-		if ( s.size() < 4 ) continue;
-		double bx = 0, by = 0;
-		for ( const auto& p : s ) { bx += p.first; by += p.second; }
-		bx /= s.size(); by /= s.size();
-		double sxx = 0, sxy = 0, syy = 0;
-		for ( const auto& p : s ) { const double dx = p.first - bx, dy = p.second - by; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
-		const double ang = 0.5 * std::atan2( 2.0 * sxy, sxx - syy );
-		const double ux = std::cos( ang ), uy = std::sin( ang );
-		std::vector<std::pair<double, size_t>> along;
-		for ( size_t k = 0; k < s.size(); ++k ) along.push_back( { ( s[k].first - bx ) * ux + ( s[k].second - by ) * uy, k } );
-		std::sort( along.begin(), along.end() );
-		std::vector<std::pair<double, double>> run;
-		for ( size_t k = 0; k < along.size(); ++k )
+		if ( !inside[i] || std::isnan( z[i] ) ) continue;
+		const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
+		if ( fold[i] >= minFold )
 		{
-			if ( k > 0 && along[k].first - along[k - 1].first > 1.0 * m )
+			const int k = foldDir[i];
+			if ( fold[i] >= foldAt( x + ux[k], y + uy[k] ) && fold[i] >= foldAt( x - ux[k], y - uy[k] ) )
 			{
-				runs.push_back( { kv.first, run } );
-				run.clear();
+				candAt[i] = static_cast<int>( cands.size() );
+				cands.push_back( { cx( i ), cy( i ), fold[i] / minFold, convex[i] ? 1 : 0 } );
+				continue;
 			}
-			run.push_back( s[along[k].second] );
 		}
-		runs.push_back( { kv.first, run } );
+		if ( jump[i] >= minJump )
+		{
+			double drop = 0.0;
+			const int dxs[4] = { 1, -1, 0, 0 }, dys[4] = { 0, 0, 1, -1 };
+			for ( int q = 0; q < 4; ++q )
+			{
+				const int xx = x + dxs[q], yy = y + dys[q];
+				if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+				const float zz = z[static_cast<size_t>( yy ) * W + xx];
+				if ( !std::isnan( zz ) ) drop = std::max( drop, static_cast<double>( z[i] - zz ) );
+			}
+			if ( drop >= 0.5 * jump[i] )
+			{
+				candAt[i] = static_cast<int>( cands.size() );
+				cands.push_back( { cx( i ), cy( i ), jump[i] / minJump, 2 } );
+			}
+		}
 	}
-	for ( const auto& kv : runs )
+	const bool roofDebug = std::getenv( "LCM_ROOF_DEBUG" ) != nullptr;
+	if ( roofDebug )
 	{
-		const std::vector<std::pair<double, double>>& s = kv.second;
-		if ( s.size() < 4 ) continue;
-		// the border as it lies on the ground: at least a metre and a half long
-		double bx = 0, by = 0;
-		for ( const auto& p : s ) { bx += p.first; by += p.second; }
-		bx /= s.size(); by /= s.size();
-		double sxx = 0, sxy = 0, syy = 0;
-		for ( const auto& p : s ) { const double dx = p.first - bx, dy = p.second - by; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
-		const double ang = 0.5 * std::atan2( 2.0 * sxy, sxx - syy );
-		double ux = std::cos( ang ), uy = std::sin( ang );
-		std::vector<double> ts;
-		for ( const auto& p : s ) ts.push_back( ( p.first - bx ) * ux + ( p.second - by ) * uy );
-		const double t0 = quantile( ts, 0.03 ), t1 = quantile( ts, 0.97 );
-		if ( t1 - t0 < 1.5 * m ) continue;
-		const Fit& A = planes[static_cast<size_t>( kv.first.first )];
-		const Fit& B = planes[static_cast<size_t>( kv.first.second )];
-		std::vector<double> gaps;
-		for ( const auto& p : s ) gaps.push_back( std::fabs( planeZ( A, p.first, p.second ) - planeZ( B, p.first, p.second ) ) );
-		const double gap = quantile( gaps, 0.5 );
-		const double turn = std::acos( std::max( -1.0, std::min( 1.0, cosBetween( A, B ) ) ) ) * 180.0 / pi;
-		RoofLine L;
-		if ( gap <= 0.3 * m && turn >= 8.0 )
+		size_t smoothCells = 0, foldCells = 0, steps = 0;
+		for ( size_t i = 0; i < n; ++i ) { smoothCells += local[i].smooth ? 1 : 0; foldCells += fold[i] >= minFold ? 1 : 0; }
+		for ( const Cand& c : cands ) steps += c.kind == 2 ? 1 : 0;
+		std::fprintf( stderr, "ROOF %d x %d cells of %.3f, %zu with a height, %zu smooth, %zu folded, %zu line cells (%zu steps), %zu points\n", W, H, cell,
+		              filled, smoothCells, foldCells, cands.size(), steps, points.size() );
+		char path[512];
+		std::snprintf( path, sizeof( path ), "%s/roofz_%dx%d.f32", std::getenv( "LCM_ROOF_DEBUG" ), W, H );
+		if ( FILE* f = std::fopen( path, "wb" ) )
 		{
-			// the planes cut each other along the border: (aA - aB) x + (bA - bB) y + (cA - cB) = 0
-			const double da = A.a - B.a, db = A.b - B.b, dc = A.c - B.c, len = std::hypot( da, db );
-			if ( len < 1e-9 ) continue;
-			// the line's direction and a point on it nearest the border's middle
-			const double lx = -db / len, ly = da / len;
-			const double off = ( da * bx + db * by + dc ) / ( len * len );
-			const double px = bx - da * off, py = by - db * off;
-			std::vector<double> tl, dist;
-			for ( const auto& p : s )
+			std::fwrite( z.data(), sizeof( float ), z.size(), f );
+			std::fclose( f );
+		}
+	}
+	if ( cands.size() < 4 ) return lines;
+
+	// ---- the line cells into straight lines: from the strongest, along its direction (the cells of its kind within a
+	// metre), every cell of the same kind within 30 cm of the line with no gap over 80 cm; refitted and walked again
+	const double corridor = std::max( 0.3 * m, 1.0 * cell ), gapMax = std::max( 0.8 * m, 2.5 * cell ), minLen = 1.5 * m;
+	std::vector<unsigned char> used( cands.size(), 0 );
+	std::vector<unsigned> stampOf( cands.size(), 0 );
+	unsigned stamp = 0;
+	auto cellIndex = [&]( double qx, double qy ) -> long long
+	{
+		const int gx = static_cast<int>( std::floor( ( qx - x0 ) / cell ) ), gy = static_cast<int>( std::floor( ( qy - y0 ) / cell ) );
+		if ( gx < 0 || gy < 0 || gx >= W || gy >= H ) return -1;
+		return static_cast<long long>( gy ) * W + gx;
+	};
+	// the candidates within 'width' of the line through (px, py) along (dx, dy), walked both ways while they keep coming
+	// (kind < 0: any kind, and the whole length from tFrom to tTo instead)
+	auto walk = [&]( double px, double py, double dx, double dy, int kind, double width, std::vector<size_t>& out, double tFrom = 0.0, double tTo = 0.0 )
+	{
+		out.clear();
+		++stamp;
+		const double stepLen = 0.5 * cell;
+		for ( int sgn = -1; sgn <= 1; sgn += 2 )
+		{
+			double lastHit = 0.0;
+			for ( double t = 0.0;; t += stepLen )
 			{
-				tl.push_back( ( p.first - px ) * lx + ( p.second - py ) * ly );
-				dist.push_back( std::fabs( ( p.first - px ) * ( -ly ) + ( p.second - py ) * lx ) );
-			}
-			if ( quantile( dist, 0.5 ) > 1.0 * m ) continue; // the border does not run along where the planes cut: not a ridge
-			const double a0 = quantile( tl, 0.03 ) - 0.5 * cell, a1 = quantile( tl, 0.97 ) + 0.5 * cell;
-			L.x0 = px + lx * a0; L.y0 = py + ly * a0; L.z0 = planeZ( A, L.x0, L.y0 );
-			L.x1 = px + lx * a1; L.y1 = py + ly * a1; L.z1 = planeZ( A, L.x1, L.y1 );
-			// a ridge or a hip: on its own side each plane is the lower one (the roof falls away from the line); a valley: the higher
-			double ax = 0, ay = 0;
-			size_t na = 0;
-			for ( size_t i = 0; i < n; ++i )
-				if ( region[i] == kv.first.first ) { ax += cx( i ); ay += cy( i ); ++na; }
-			if ( !na ) continue;
-			ax /= na; ay /= na;
-			const bool convex = planeZ( A, ax, ay ) < planeZ( B, ax, ay );
-			// the roof itself has to be at the line's height along it (within 25 cm, at half of it or more): two planes can
-			// cut each other a metre off where their cells actually meet (a curved or a broken roof)
-			{
-				const double len2 = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
-				const int steps = std::max( 2, static_cast<int>( len2 / cell ) );
-				int seen = 0, onIt = 0;
-				for ( int k = 0; k <= steps; ++k )
+				if ( kind >= 0 ? t - lastHit > gapMax : ( sgn > 0 ? t > tTo : -t < tFrom ) ) break;
+				if ( t > 20000.0 * cell ) break;
+				const double qx = px + sgn * t * dx, qy = py + sgn * t * dy;
+				for ( double w = -width; w <= width + 1e-9; w += stepLen )
 				{
-					const double t = static_cast<double>( k ) / steps;
-					const double qx = L.x0 + t * ( L.x1 - L.x0 ), qy = L.y0 + t * ( L.y1 - L.y0 ), qz = L.z0 + t * ( L.z1 - L.z0 );
-					const int gx = static_cast<int>( ( qx - x0 ) / cell ), gy = static_cast<int>( ( qy - y0 ) / cell );
-					double best = std::numeric_limits<double>::max();
-					for ( int dy = -1; dy <= 1; ++dy )
-						for ( int dx = -1; dx <= 1; ++dx )
-						{
-							const int xx = gx + dx, yy = gy + dy;
-							if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
-							const float zz = z[static_cast<size_t>( yy ) * W + xx];
-							if ( !std::isnan( zz ) ) best = std::min( best, std::fabs( zz - qz ) );
-						}
-					if ( best == std::numeric_limits<double>::max() ) continue;
-					++seen;
-					onIt += best <= 0.25 * m ? 1 : 0;
+					const long long ci = cellIndex( qx - w * dy, qy + w * dx );
+					if ( ci < 0 ) continue;
+					const int c = candAt[static_cast<size_t>( ci )];
+					if ( c < 0 || used[static_cast<size_t>( c )] || stampOf[static_cast<size_t>( c )] == stamp ) continue;
+					if ( kind >= 0 && cands[static_cast<size_t>( c )].kind != kind ) continue;
+					const double off = std::fabs( ( cands[static_cast<size_t>( c )].x - px ) * ( -dy ) + ( cands[static_cast<size_t>( c )].y - py ) * dx );
+					if ( off > width ) continue;
+					stampOf[static_cast<size_t>( c )] = stamp;
+					out.push_back( static_cast<size_t>( c ) );
+					lastHit = t;
 				}
-				if ( seen < 3 || onIt * 2 < seen ) continue;
 			}
-			const double slope = std::fabs( L.z1 - L.z0 ) / std::max( 1e-9, std::hypot( L.x1 - L.x0, L.y1 - L.y0 ) );
-			L.kind = !convex ? RoofLine::Valley : ( slope < std::tan( 6.0 * pi / 180.0 ) ? RoofLine::Ridge : RoofLine::Hip );
 		}
-		else if ( gap >= 0.5 * m && quantile( gaps, 0.2 ) >= 0.35 * m && t1 - t0 >= 2.5 * m
-		          && std::min( areaOf[static_cast<size_t>( kv.first.first )], areaOf[static_cast<size_t>( kv.first.second )] ) * cell * cell >= 5.0 * m * m )
+	};
+	// the principal direction and centre of a set of candidates
+	auto axis = [&]( const std::vector<size_t>& set, double& px, double& py, double& dx, double& dy )
+	{
+		px = 0.0; py = 0.0;
+		for ( size_t c : set ) { px += cands[c].x; py += cands[c].y; }
+		px /= set.size(); py /= set.size();
+		double sxx = 0, sxy = 0, syy = 0;
+		for ( size_t c : set ) { const double ex = cands[c].x - px, ey = cands[c].y - py; sxx += ex * ex; sxy += ex * ey; syy += ey * ey; }
+		const double ang = 0.5 * std::atan2( 2.0 * sxy, sxx - syy );
+		dx = std::cos( ang ); dy = std::sin( ang );
+	};
+	auto zNear = [&]( double qx, double qy, int mode ) -> double // mode > 0: the highest cell next to it, < 0: the lowest
+	{
+		const int gx = static_cast<int>( std::floor( ( qx - x0 ) / cell ) ), gy = static_cast<int>( std::floor( ( qy - y0 ) / cell ) );
+		for ( int rr = 1; rr <= 3; ++rr )
 		{
-			// a jump in height: the border, drawn along the top of the higher plane
-			L.kind = RoofLine::Step;
-			L.x0 = bx + ux * t0; L.y0 = by + uy * t0;
-			L.x1 = bx + ux * t1; L.y1 = by + uy * t1;
-			L.z0 = std::max( planeZ( A, L.x0, L.y0 ), planeZ( B, L.x0, L.y0 ) );
-			L.z1 = std::max( planeZ( A, L.x1, L.y1 ), planeZ( B, L.x1, L.y1 ) );
-			// the border has to be a line, not a ragged patch (a chimney, a tank on a flat roof)
-			std::vector<double> off;
-			for ( const auto& p : s ) off.push_back( std::fabs( ( p.first - bx ) * ( -uy ) + ( p.second - by ) * ux ) );
-			if ( quantile( off, 0.5 ) > 0.5 * m ) continue;
+			double best = std::numeric_limits<double>::quiet_NaN();
+			for ( int dy = -rr; dy <= rr; ++dy )
+				for ( int dx = -rr; dx <= rr; ++dx )
+				{
+					const int xx = gx + dx, yy = gy + dy;
+					if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+					const float zz = z[static_cast<size_t>( yy ) * W + xx];
+					if ( std::isnan( zz ) ) continue;
+					if ( std::isnan( best ) || ( mode > 0 ? zz > best : zz < best ) ) best = zz;
+				}
+			if ( !std::isnan( best ) ) return best;
 		}
-		else
+		return std::numeric_limits<double>::quiet_NaN();
+	};
+	std::vector<size_t> seeds( cands.size() );
+	for ( size_t i = 0; i < seeds.size(); ++i ) seeds[i] = i;
+	std::sort( seeds.begin(), seeds.end(), [&]( size_t a, size_t b ) { return cands[a].strength > cands[b].strength; } );
+	std::vector<size_t> nearby, run;
+	for ( size_t s : seeds )
+	{
+		if ( used[s] ) continue;
+		const Cand& S = cands[s];
+		// its direction: its kind's cells within a metre
+		nearby.clear();
 		{
-			continue; // the same roof, split by noise
+			const int reachCells = static_cast<int>( std::ceil( 1.0 * m / cell ) );
+			const int gx = static_cast<int>( std::floor( ( S.x - x0 ) / cell ) ), gy = static_cast<int>( std::floor( ( S.y - y0 ) / cell ) );
+			for ( int dy = -reachCells; dy <= reachCells; ++dy )
+				for ( int dx = -reachCells; dx <= reachCells; ++dx )
+				{
+					const int xx = gx + dx, yy = gy + dy;
+					if ( xx < 0 || yy < 0 || xx >= W || yy >= H ) continue;
+					const int c = candAt[static_cast<size_t>( yy ) * W + xx];
+					if ( c < 0 || used[static_cast<size_t>( c )] || cands[static_cast<size_t>( c )].kind != S.kind ) continue;
+					if ( std::hypot( cands[static_cast<size_t>( c )].x - S.x, cands[static_cast<size_t>( c )].y - S.y ) <= 1.0 * m ) nearby.push_back( static_cast<size_t>( c ) );
+				}
 		}
+		if ( nearby.size() < 4 ) { used[s] = 1; continue; }
+		double px, py, dx, dy;
+		axis( nearby, px, py, dx, dy );
+		px = S.x; py = S.y;
+		run.clear();
+		for ( int pass = 0; pass < 3; ++pass )
+		{
+			walk( px, py, dx, dy, S.kind, corridor, run );
+			if ( run.size() < 4 ) break;
+			axis( run, px, py, dx, dy );
+		}
+		if ( run.size() < 4 ) { used[s] = 1; continue; }
+		double t0 = std::numeric_limits<double>::max(), t1 = -t0;
+		for ( size_t c : run )
+		{
+			const double t = ( cands[c].x - px ) * dx + ( cands[c].y - py ) * dy;
+			t0 = std::min( t0, t ); t1 = std::max( t1, t );
+		}
+		const double len = t1 - t0;
+		// (a step 2.5 m long or more: shorter ones were bits of a roof's slope worn by the scan - a ring of them round the
+		// Sarawak assembly hall's spire - not a part of the roof standing higher)
+		if ( len < ( S.kind == 2 ? 2.5 * m : minLen ) || run.size() < 0.5 * len / cell ) { used[s] = 1; continue; }
+		// the cells along it (of any kind, within 45 cm) are this line's
+		{
+			std::vector<size_t> along;
+			walk( px, py, dx, dy, -1, std::max( 0.45 * m, 1.5 * cell ), along, t0 - 0.3 * m, t1 + 0.3 * m );
+			for ( size_t c : along ) used[c] = 1;
+			for ( size_t c : run ) used[c] = 1;
+			used[s] = 1;
+		}
+		if ( S.kind == 2 )
+		{
+			// a step runs its whole length with the roof higher on one side: looked at across it in nine places, 6 of them
+			// 40 cm or more higher on the same side (round the Sarawak assembly hall's spire, where its folds crowd together,
+			// bits of slope passed as steps)
+			const double d = std::max( 0.5 * m, 2.0 * cell );
+			auto zAt = [&]( double qx, double qy )
+			{
+				const long long ci = cellIndex( qx, qy );
+				return ci < 0 ? std::numeric_limits<double>::quiet_NaN() : static_cast<double>( z[static_cast<size_t>( ci )] );
+			};
+			int up = 0, down = 0;
+			for ( int q = 0; q < 9; ++q )
+			{
+				const double t = t0 + ( t1 - t0 ) * ( q + 0.5 ) / 9.0;
+				const double qx = px + dx * t, qy = py + dy * t;
+				const double za = zAt( qx - dy * d, qy + dx * d ), zb = zAt( qx + dy * d, qy - dx * d );
+				if ( std::isnan( za ) || std::isnan( zb ) ) continue;
+				if ( za - zb >= 0.4 * m ) ++up;
+				else if ( zb - za >= 0.4 * m ) ++down;
+			}
+			if ( std::max( up, down ) < 6 ) continue;
+		}
+		RoofLine L;
+		L.x0 = px + dx * t0; L.y0 = py + dy * t0;
+		L.x1 = px + dx * t1; L.y1 = py + dy * t1;
+		const int mode = S.kind == 0 ? -1 : 1;
+		L.z0 = zNear( L.x0, L.y0, mode );
+		L.z1 = zNear( L.x1, L.y1, mode );
+		if ( std::isnan( L.z0 ) || std::isnan( L.z1 ) ) continue;
+		L.kind = S.kind == 2 ? RoofLine::Step : S.kind == 0 ? RoofLine::Valley : RoofLine::Ridge; // (ridge or hip: below)
 		lines.push_back( L );
+	}
+	// ---- a line broken by a gap (a patch of points under the roof, a fold worn flat for a metre) is one line: two of the
+	// same kind running on the same line within 5 degrees and 30 cm, under 3 m apart, are joined end to end
+	const double sin5 = std::sin( 5.0 * pi / 180.0 );
+	for ( bool joined = true; joined; )
+	{
+		joined = false;
+		for ( size_t i = 0; i < lines.size() && !joined; ++i )
+		{
+			RoofLine& A = lines[i];
+			const double la = std::hypot( A.x1 - A.x0, A.y1 - A.y0 );
+			if ( la <= 0.0 ) continue;
+			const double ax = ( A.x1 - A.x0 ) / la, ay = ( A.y1 - A.y0 ) / la;
+			for ( size_t j = i + 1; j < lines.size() && !joined; ++j )
+			{
+				const RoofLine& B = lines[j];
+				if ( B.kind != A.kind ) continue;
+				const double lb = std::hypot( B.x1 - B.x0, B.y1 - B.y0 );
+				if ( lb <= 0.0 ) continue;
+				const double bx = ( B.x1 - B.x0 ) / lb, by = ( B.y1 - B.y0 ) / lb;
+				if ( std::fabs( ax * by - ay * bx ) > sin5 ) continue;
+				const double off0 = std::fabs( ( B.x0 - A.x0 ) * ( -ay ) + ( B.y0 - A.y0 ) * ax );
+				const double off1 = std::fabs( ( B.x1 - A.x0 ) * ( -ay ) + ( B.y1 - A.y0 ) * ax );
+				if ( off0 > 0.3 * m || off1 > 0.3 * m ) continue;
+				const double tb0 = ( B.x0 - A.x0 ) * ax + ( B.y0 - A.y0 ) * ay, tb1 = ( B.x1 - A.x0 ) * ax + ( B.y1 - A.y0 ) * ay;
+				const double gap = std::max( std::min( tb0, tb1 ) - la, -std::max( tb0, tb1 ) );
+				if ( gap > 3.0 * m ) continue;
+				// the ends furthest apart along it
+				struct End { double t, x, y, z; };
+				const End ends[4] = { { 0.0, A.x0, A.y0, A.z0 }, { la, A.x1, A.y1, A.z1 }, { tb0, B.x0, B.y0, B.z0 }, { tb1, B.x1, B.y1, B.z1 } };
+				const End* lo = &ends[0];
+				const End* hi = &ends[0];
+				for ( const End& e : ends ) { if ( e.t < lo->t ) lo = &e; if ( e.t > hi->t ) hi = &e; }
+				RoofLine J = A;
+				J.x0 = lo->x; J.y0 = lo->y; J.z0 = lo->z;
+				J.x1 = hi->x; J.y1 = hi->y; J.z1 = hi->z;
+				A = J;
+				lines.erase( lines.begin() + static_cast<long>( j ) );
+				joined = true;
+			}
+		}
+	}
+	for ( RoofLine& L : lines )
+	{
+		if ( L.kind == RoofLine::Ridge || L.kind == RoofLine::Hip )
+		{
+			const double slope = std::fabs( L.z1 - L.z0 ) / std::max( 1e-9, std::hypot( L.x1 - L.x0, L.y1 - L.y0 ) );
+			L.kind = slope < std::tan( 6.0 * pi / 180.0 ) ? RoofLine::Ridge : RoofLine::Hip;
+		}
 		if ( stats )
 		{
 			switch ( L.kind )
@@ -6137,11 +6518,6 @@ std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const
 				default: ++stats->steps; break;
 			}
 		}
-	}
-	if ( stats )
-	{
-		stats->planes = planes.size();
-		for ( size_t a : areaOf ) stats->planeArea += a * cell * cell / ( m * m );
 	}
 	return lines;
 }

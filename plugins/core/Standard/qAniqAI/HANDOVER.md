@@ -43,6 +43,34 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 24 Oct 2026: roof truss, faster long jobs, floor plan on split floors
+
+- **"Outline the roof truss"** (the user's words, after "make it like real roof outline" and a photo of the Sarawak
+  DUN building): `RoofWireframe` finds a dense scan's roof lines by its **folds and steps** - a plane through every
+  cell's half-metre neighbourhood; across each cell, in 8 directions, the planes either side: a fold where they face
+  15 deg or more apart (both smooth: rms 6 cm), a step where they are 35 cm+ apart (higher side smooth). Fold cells
+  thinned across the line, step cells at the top edge, then grown into straight lines (30 cm corridor, gaps under
+  80 cm, 1.5 m+, steps 2.5 m+ and higher on one side in 6 of 9 places across), and broken pieces joined (same kind,
+  5 deg, 30 cm, gap under 3 m). Ridge vs valley by the slope across dropping or rising. **Sparse scans (cells over
+  30 cm) keep the old plane growing** (Autzen 454 lines that way, 10 by folds). The DUN (cut from kch_cbd_0.las, 14.5 M
+  points round 427470, 172635): 36 folds of the pleated golden roof, its star edge, the pyramids' hips - 124 lines,
+  16 hips + 10 valleys before. Pictures: `Documents\Leica Cloud Mapper\Test results\DUN Kuching - roof truss - 2026-10-24.png`.
+  - The roof points: every point on the building's cells (the tree test took parts of the DUN roof for crowns), the
+    **top layer only** (within 30 cm of the top of each 12.5 cm cell) before thinning to a million: the DUN's
+    photogrammetry has as many points under its roof as on it, and every 5th point left 1 cell in 8 without roof.
+  - Words: "roof truss", "roof lines", "roof plan", "roof structure", "ridges and valleys" (with a building word),
+    "kekuda bumbung", "rangka bumbung" -> `roof_lines: true` **without all sides** (no side views); the per-building
+    loop does the roof lines first, then `if ( !allSides ) continue;`. Gemini's instructions have `roof_lines`.
+  - Debug: `LCM_ROOF_DEBUG=<folder>` prints each roof's cell counts and writes its height grid (`roofz_WxH.f32`);
+    `LCM_OUTLINE_DEBUG=1` prints every building's outline after each outline step (6-traced ... 6g) and its final number.
+- **Long jobs no longer slowed by the step panel** (commit 817c344f): each stage of a running job rebuilt every card of
+  the day - 0.3 s a stage after 240 steps. Now only the running card. kch "divide by floor" 97 -> 25 s.
+- **Floor plan on a room with two floor heights** (Sample-Filterbytime): main floor -0.96 m again (findLevelFloors).
+- Found, not fixed yet (kch_cbd_1 outlines against the roofs, `scratchpad roof\kch_a/b/c.png`): building 2 a skewed
+  4-sided shape off its true edge; 17 a rectangle over a stepped roof (envelope); 18 takes in the tree crowns beside
+  it; 19 a long slant where a tree hangs over a corner; the DUN's golden roof is not outlined as its own level (the
+  height split joins it to the podium through the louvred ring - the roof lines show its edge as steps).
+
 ## 23 Oct 2026: KMZ export for Google Earth ("can you add kmz export inside my leica")
 
 - **KmzWriter** (ccGdbWriter.h / .cpp, through the delay-loaded GDAL: OSR to WGS 84 longitude / latitude, the KML zipped

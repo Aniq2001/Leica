@@ -683,6 +683,9 @@ static const char* SYSTEM_PROMPT =
     "building seen square-on to that wall, standing on it, roof line on top and a straight ground line. Use it when the user asks for the "
     "outline on all sides, every side, each side, the surfaces of the building, top and bottom, the "
     "elevations, a 3D outline, a box or wireframe of the building. Buildings mode only.\n"
+    "   roof_lines: true draws each roof's own lines in 3D - ridges and hips (magenta), valleys (violet) and the steps where "
+    "one part stands higher (white): the roof truss or roof plan as seen from above. On with all_sides; set it alone when the "
+    "user asks for the roof truss, roof lines, roof plan, roof structure, the ridges and valleys of the roofs. Buildings mode only.\n"
     "   windows: true also finds the windows and doors in every scanned wall (dark, recessed or empty patches of "
     "window size on the wall) and draws each on its wall: windows light blue, doors orange, named with their size. "
     "Use it when the user asks for windows, doors, openings, or the outline of the windows on the building; "
@@ -2003,6 +2006,14 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	const bool fullWanted  = fullOutline.match( prompt ).hasMatch() && building.match( prompt ).hasMatch();
 	const bool wantWindows = openingWords.match( prompt ).hasMatch() || fullWanted;
 	const bool allSides = everySide.match( prompt ).hasMatch() || wantWindows;
+	// "outline the roof truss" (typed on 24 Oct), "roof lines", "roof plan", "the ridges and valleys": the outlines with each
+	// roof's own lines (ridges, hips, valleys and steps), without the side views
+	// ("ridges" or "valleys" alone only with a building or a roof named: a hill has ridges and valleys too)
+	static const QRegularExpression roofLineWords( "\\b(roof ?truss(es)?|truss(es)?|roof ?lines?|roof ?plans?|roof (structure|frames?|skeleton|wire ?frames?|folds?)|"
+	                                               "kekuda( bumbung)?|rangka bumbung|garis bumbung|pelan bumbung)\\b",
+	                                               QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression ridgeWords( "\\b(ridges?( lines?)?|hips? and valleys?|ridges? and valleys?|valleys? and ridges?)\\b", QRegularExpression::CaseInsensitiveOption );
+	const bool roofLinesAsked = roofLineWords.match( prompt ).hasMatch() || ( ridgeWords.match( prompt ).hasMatch() && building.match( prompt ).hasMatch() );
 	// "segmented contour", "building contour", "layout plan": the building outlines, as the
 	// PostTerra tools call them. Plain "contours" or "contour lines" are terrain contours (DTM).
 	static const QRegularExpression contourOutline( "\\b(segment(ed)?\\s+contours?|contours? (of|for|around|from) (the |each |every )?(buildings?|houses?|blocks?|"
@@ -2015,7 +2026,7 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		return QJsonObject(); // terrain contour lines: the DTM operation
 	}
-	if ( ( !footprintAlone && !contourOutlines && !allSides && ( !building.match( prompt ).hasMatch() || !outlineWord ) )
+	if ( ( !footprintAlone && !contourOutlines && !allSides && !roofLinesAsked && ( !building.match( prompt ).hasMatch() || !outlineWord ) )
 	     || other.match( prompt ).hasMatch() )
 	{
 		return QJsonObject();
@@ -2064,7 +2075,7 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	// its own (or "footprints of everything") is the outline around everything above the ground.
 	const bool everything    = !fullWanted && wants( "\\b(everything|all shapes|all objects|trees too|with (the )?trees|whole site|the site)\\b" );
 	const bool buildingsOnly = wants( "\\b(buildings? only|only (the )?buildings?|roofs? only|only (the )?roofs?|without (the )?trees|no trees)\\b" )
-	                           || ( ( building.match( prompt ).hasMatch() || contourOutlines || atGround || allSides ) && !everything );
+	                           || ( ( building.match( prompt ).hasMatch() || contourOutlines || atGround || allSides || roofLinesAsked ) && !everything );
 	if ( buildingsOnly )
 	{
 		action["mode"] = "buildings";
@@ -2098,6 +2109,8 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 		action["restore_corners"] = false;
 	if ( buildingsOnly && wants( "\\b(without|no|leave out|skip)( the)? roof ?lines\\b" ) )
 		action["roof_lines"] = false;
+	else if ( buildingsOnly && roofLinesAsked )
+		action["roof_lines"] = true;
 	if ( buildingsOnly && wants( "\\b(without|no|leave out|skip)( the)? (3 ?d )?(frames?|wire ?frames?)\\b|\\bflat outlines? only\\b" ) )
 		action["frame"] = false;
 	if ( buildingsOnly && wants( "\\bboth lines\\b|\\bwith the true edges?\\b" ) )
@@ -19852,6 +19865,24 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 	std::vector<BuildingOutlines::Building> buildings =
 	    BuildingOutlines::Extract( occupancy, topZ, cols, rows, originX, originY, params, labels, stats, groundSeen, tallAbove );
+	// LCM_OUTLINE_DEBUG: each building's outline after each step (real X Y), to see which step changed it
+	const bool outlineDebug = qEnvironmentVariableIsSet( "LCM_OUTLINE_DEBUG" );
+	auto debugOutlines = [&]( const char* stage )
+	{
+		if ( !outlineDebug ) return;
+		for ( const BuildingOutlines::Building& b : buildings )
+		{
+			fprintf( stderr, "OUTLINE %s label %d: %zu corners, %.0f m2,%s%s |", stage, b.label, b.outer.size(),
+			         std::fabs( BuildingOutlines::SignedArea( b.outer ) ) / ( scale * scale ), b.rightAngled ? "" : " not square", b.squared ? " squared" : "" );
+			for ( const BuildingOutlines::Point& p : b.outer )
+			{
+				const CCVector3d G = cloud->toGlobal3d( CCVector3d( p.x, p.y, 0.0 ) );
+				fprintf( stderr, " %.2f %.2f,", G.x, G.y );
+			}
+			fprintf( stderr, "\n" );
+		}
+	};
+	debugOutlines( "6-traced" );
 
 	// the grids this run worked from, for checking a result away from the app
 	// (Documents\Leica Cloud Mapper\AI runs\outline grid <date>.bin: header, top height per cell,
@@ -20348,6 +20379,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 	}
 
+	debugOutlines( "6a-trees" );
+
 	// ---- 6b. envelopes: each building outlined the way the contour tool outlines a segmented
 	// building - around its upper walls and roof, unscanned corners closed with a straight line,
 	// awnings and steps left out. Where the envelope would take in open ground (a yard, the
@@ -20491,6 +20524,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		buildings.swap( kept );
 	}
 
+	debugOutlines( "6b-envelopes" );
+
 	// ---- 6c. sparse scans (cells of half a metre or more: a few points a square metre): a house
 	// comes out jagged or with rounded corners, so small buildings that nearly fill a rectangle are
 	// drawn as that rectangle, turned the way the buildings around them run ----
@@ -20597,6 +20632,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( !changed ) break;
 		}
 	}
+
+	debugOutlines( "6d-overlaps" );
 
 	// ---- 6e. the walls of a building seen only as walls (a ground or mobile scan). Its outline comes from cells
 	// that a wall cut edge-on only partly fills, and its envelope reaches out to the poles and trees against
@@ -20812,6 +20849,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 	}
+	debugOutlines( "6e-walls" );
+
 	// ---- 6f. the roof's edge at full detail (a scan from above): the outline was squared through the edge of grid cells
 	// (25 cm to 1 m); each of its sides is now moved onto the roof's edge as the points show it - every half metre along
 	// the side the outermost roof points (up to a million a building), a straight line fitted through them, the corners
@@ -20964,6 +21003,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 	}
+	debugOutlines( "6f-roof-edge" );
+
 	// ---- 6g. corners cut off at 45 degrees ----
 	// the metre grid squares a building's outline but cuts a corner off where its corner cell is under half filled (a
 	// corner the scan rounded or saw thinly). Fitted to its walls, the walls told (above); otherwise, where the building's
@@ -20996,6 +21037,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			return nestedHost[static_cast<size_t>( label )];
 		return label;
 	};
+
+	debugOutlines( "6g-corners" );
 
 	// ---- 7. heights: ground beside the building, and the roof ----
 	step( "Measuring building heights..." );
@@ -21259,6 +21302,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 
 		OutlineRecord record;
 		record.id        = static_cast<int>( records.size() + 1 );
+		if ( outlineDebug ) fprintf( stderr, "OUTLINE label %d is Building %d\n", b.label, record.id );
 		record.area      = b.area / ( scale * scale );
 		record.perimeter = b.perimeter / scale;
 		record.baseZ     = cloud->toGlobal3d( CCVector3d( 0, 0, baseLocal ) ).z;
@@ -21381,10 +21425,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// ---- 8b. all sides: the bottom where the walls stand, and a side view on every wall ----
 	size_t bottomsFromWalls = 0;
 	size_t roofRidges = 0, roofHips = 0, roofValleys = 0, roofSteps = 0, roofLineBuildings = 0, roofPointsUsed = 0;
-	const bool wantRoofLines = allSides && action.value( "roof_lines" ).toBool( true );
-	if ( allSides && !records.empty() )
+	// the roof lines come with all sides, or alone ("the roof truss", "roof lines": the outlines and the roofs' lines, no
+	// side views)
+	const bool wantRoofLines = !footprints && action.value( "roof_lines" ).toBool( allSides );
+	if ( ( allSides || wantRoofLines ) && !records.empty() )
 	{
-		step( "Tracing the bottom and the sides of every building..." );
+		step( allSides ? "Tracing the bottom and the sides of every building..." : "Finding the lines of every roof..." );
 		const size_t n = records.size();
 		std::vector<std::vector<unsigned>> facePointsOf( n ); // each building's own points, for its wall faces
 		std::vector<unsigned char> band( cells, 0 ); // cells with a point in the wall-base band
@@ -21451,12 +21497,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const float r = rgb.r, g = rgb.g, b = rgb.b;
 				green = ( 2.0f * g - r - b ) / ( r + g + b + 1.0f ) > 0.08f; // a plant
 			}
-			if ( wantLow[k] && !green && h >= 1.0 * scale && h <= 2.8 * scale ) lowPointsOf[k].push_back( i );
+			if ( allSides && wantLow[k] && !green && h >= 1.0 * scale && h <= 2.8 * scale ) lowPointsOf[k].push_back( i );
+			// the roof lines take every point on the building's own cells, the tree test's too: it took parts of the Sarawak
+			// assembly hall's pleated roof for crowns, and the cells left had only the points under the roof - speckled,
+			// the roof's folds lost in it. (A tree over a roof is rough: no line is drawn through it.)
+			if ( wantRoofLines && own && !green && h >= 1.5 * scale ) roofPointsOf[k].push_back( i );
 			if ( !candidate[i] ) continue;
 			if ( !own && P->z > topOf[k] + 0.3 * scale ) continue; // a tree beside it, taller than the building
 			if ( green ) continue;
-			facePointsOf[k].push_back( i );
-			if ( wantRoofLines && own && h >= 1.5 * scale ) roofPointsOf[k].push_back( i );
+			if ( allSides ) facePointsOf[k].push_back( i );
 		}
 		const ccColor::Rgb cyan( 0, 220, 255 );
 		const ccColor::Rgb yellow( 255, 220, 0 );
@@ -21478,6 +21527,91 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			const BuildingOutlines::Building& b = *buildingOf[k];
 			OutlineRecord& record = records[k];
+			// the roof's own lines, from all its points (up to a million): ridges and hips (magenta), valleys (violet) and
+			// the steps where one part of the roof stands higher than the next (white) - with the top, the bottom and the
+			// side views, the building's 3D wireframe. Not for a building seen only as walls: its roof was not scanned
+			if ( wantRoofLines && !roofUnscanned( b.label ) && roofPointsOf[k].size() >= 200 )
+			{
+				// the roof's surface only, then every n-th of those (a million at most): a scan can have more points under its
+				// roofs than on them - the Sarawak assembly hall (photogrammetry): 4.5 million in its outline, and every fifth of
+				// them left one cell in eight with no point of the roof in it, its folds lost in the holes. The top of every
+				// 12.5 cm cell first, then the points within 30 cm of it
+				std::vector<unsigned>& own = roofPointsOf[k];
+				if ( own.size() > 1000000 )
+				{
+					double bx0 = std::numeric_limits<double>::max(), by0 = bx0, bx1 = -bx0, by1 = -bx0;
+					for ( unsigned i : own )
+					{
+						const CCVector3* P = cloud->getPoint( i );
+						bx0 = std::min( bx0, static_cast<double>( P->x ) ); by0 = std::min( by0, static_cast<double>( P->y ) );
+						bx1 = std::max( bx1, static_cast<double>( P->x ) ); by1 = std::max( by1, static_cast<double>( P->y ) );
+					}
+					const double fine = std::max( 0.125 * scale, std::sqrt( ( bx1 - bx0 ) * ( by1 - by0 ) / 16.0e6 ) );
+					const int fw = static_cast<int>( ( bx1 - bx0 ) / fine ) + 1, fh = static_cast<int>( ( by1 - by0 ) / fine ) + 1;
+					std::vector<float> fineTop( static_cast<size_t>( fw ) * fh, -std::numeric_limits<float>::max() );
+					auto fineCell = [&]( const CCVector3* P )
+					{
+						return static_cast<size_t>( std::min( fh - 1, static_cast<int>( ( P->y - by0 ) / fine ) ) ) * fw
+						       + static_cast<size_t>( std::min( fw - 1, static_cast<int>( ( P->x - bx0 ) / fine ) ) );
+					};
+					for ( unsigned i : own )
+					{
+						const CCVector3* P = cloud->getPoint( i );
+						float& t = fineTop[fineCell( P )];
+						t = std::max( t, P->z );
+					}
+					size_t kept = 0;
+					for ( unsigned i : own )
+					{
+						const CCVector3* P = cloud->getPoint( i );
+						if ( P->z >= fineTop[fineCell( P )] - 0.3 * scale ) own[kept++] = i;
+					}
+					own.resize( kept );
+				}
+				const size_t total  = own.size();
+				const size_t stride = std::max<size_t>( 1, ( total + 999999 ) / 1000000 );
+				std::vector<BuildingOutlines::RoofPoint> rp;
+				rp.reserve( total / stride + 1 );
+				for ( size_t j = 0; j < total; j += stride )
+				{
+					const CCVector3* P = cloud->getPoint( own[j] );
+					rp.push_back( { P->x, P->y, P->z } );
+				}
+				std::vector<unsigned>().swap( own );
+				// cells of about four points each, 25 cm to 1 m
+				double roofArea = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
+				const double density = roofArea > 0.0 ? static_cast<double>( rp.size() ) / roofArea : 0.0; // points per square unit
+				const double roofCell = std::min( 1.0 * scale, std::max( 0.25 * scale, density > 0.0 ? std::sqrt( 4.0 / density ) : 1.0 * scale ) );
+				BuildingOutlines::RoofStats rs;
+				const std::vector<BuildingOutlines::RoofLine> roofLines = BuildingOutlines::RoofWireframe( rp, b.outer, scale, roofCell, &rs );
+				roofPointsUsed += rp.size();
+				if ( !roofLines.empty() )
+				{
+					ccHObject* roofGroup = new ccHObject( QStringLiteral( "Building %1 roof lines (%2 ridge%3, %4 hip%5, %6 valley%7, %8 step%9)" )
+					                                          .arg( record.id ).arg( rs.ridges ).arg( rs.ridges == 1 ? "" : "s" ).arg( rs.hips ).arg( rs.hips == 1 ? "" : "s" )
+					                                          .arg( rs.valleys ).arg( rs.valleys == 1 ? "" : "s" ).arg( rs.steps ).arg( rs.steps == 1 ? "" : "s" ) );
+					int counter[5] = { 0, 0, 0, 0, 0 };
+					for ( const BuildingOutlines::RoofLine& rl : roofLines )
+					{
+						const int kind = std::max( 1, std::min( 4, rl.kind ) );
+						const char* names[5] = { "", "ridge", "hip", "valley", "step" };
+						const ccColor::Rgb colours[5] = { ccColor::Rgb( 255, 255, 255 ), ccColor::Rgb( 255, 0, 255 ), ccColor::Rgb( 255, 0, 255 ),
+						                                  ccColor::Rgb( 150, 90, 255 ), ccColor::Rgb( 255, 255, 255 ) };
+						std::vector<CCVector3d> local = { CCVector3d( rl.x0, rl.y0, rl.z0 ), CCVector3d( rl.x1, rl.y1, rl.z1 ) };
+						std::vector<CCVector3d> global = { cloud->toGlobal3d( local[0] ), cloud->toGlobal3d( local[1] ) };
+						const double len = std::hypot( rl.x1 - rl.x0, rl.y1 - rl.y0 ) / scale;
+						ccPolyline* l3 = polyline3d( local, cloud, QStringLiteral( "%1 %2 (%3 m)" ).arg( names[kind] ).arg( ++counter[kind] ).arg( len, 0, 'f', 1 ),
+						                             colours[kind], lineWidth );
+						if ( l3 ) roofGroup->addChild( l3 );
+						record.roofLines.push_back( global );
+					}
+					lineOf[k]->addChild( roofGroup );
+					roofRidges += rs.ridges; roofHips += rs.hips; roofValleys += rs.valleys; roofSteps += rs.steps;
+					++roofLineBuildings;
+				}
+			}
+			if ( !allSides ) continue; // (the roof lines alone)
+
 			// the bottom: the wall-base cells, plus the roof's inside shrunk by the usual overhang (1 m)
 			// where the walls were not seen; closed, filled and squared like the top
 			BuildingOutlines::Ring bottomRing = b.outer;
@@ -21682,54 +21816,6 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					                                       .arg( record.id ).arg( ++faceNumber ).arg( facing ).arg( wallLength / scale, 0, 'f', 1 ),
 					                                   yellow, lineWidth );
 					if ( sideLine ) lineOf[k]->addChild( sideLine );
-				}
-			}
-
-			// the roof's own lines, from all its points (up to a million): ridges and hips (magenta), valleys (violet) and
-			// the steps where one part of the roof stands higher than the next (white) - with the top, the bottom and the
-			// side views, the building's 3D wireframe. Not for a building seen only as walls: its roof was not scanned
-			if ( wantRoofLines && !roofUnscanned( b.label ) && roofPointsOf[k].size() >= 200 )
-			{
-				const size_t total  = roofPointsOf[k].size();
-				const size_t stride = std::max<size_t>( 1, ( total + 999999 ) / 1000000 );
-				std::vector<BuildingOutlines::RoofPoint> rp;
-				rp.reserve( total / stride + 1 );
-				for ( size_t j = 0; j < total; j += stride )
-				{
-					const CCVector3* P = cloud->getPoint( roofPointsOf[k][j] );
-					rp.push_back( { P->x, P->y, P->z } );
-				}
-				std::vector<unsigned>().swap( roofPointsOf[k] );
-				// cells of about four points each, 25 cm to 1 m
-				double roofArea = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
-				const double density = roofArea > 0.0 ? static_cast<double>( rp.size() ) / roofArea : 0.0; // points per square unit
-				const double roofCell = std::min( 1.0 * scale, std::max( 0.25 * scale, density > 0.0 ? std::sqrt( 4.0 / density ) : 1.0 * scale ) );
-				BuildingOutlines::RoofStats rs;
-				const std::vector<BuildingOutlines::RoofLine> roofLines = BuildingOutlines::RoofWireframe( rp, b.outer, scale, roofCell, &rs );
-				roofPointsUsed += rp.size();
-				if ( !roofLines.empty() )
-				{
-					ccHObject* roofGroup = new ccHObject( QStringLiteral( "Building %1 roof lines (%2 ridge%3, %4 hip%5, %6 valley%7, %8 step%9; %10 roof planes)" )
-					                                          .arg( record.id ).arg( rs.ridges ).arg( rs.ridges == 1 ? "" : "s" ).arg( rs.hips ).arg( rs.hips == 1 ? "" : "s" )
-					                                          .arg( rs.valleys ).arg( rs.valleys == 1 ? "" : "s" ).arg( rs.steps ).arg( rs.steps == 1 ? "" : "s" ).arg( rs.planes ) );
-					int counter[5] = { 0, 0, 0, 0, 0 };
-					for ( const BuildingOutlines::RoofLine& rl : roofLines )
-					{
-						const int kind = std::max( 1, std::min( 4, rl.kind ) );
-						const char* names[5] = { "", "ridge", "hip", "valley", "step" };
-						const ccColor::Rgb colours[5] = { ccColor::Rgb( 255, 255, 255 ), ccColor::Rgb( 255, 0, 255 ), ccColor::Rgb( 255, 0, 255 ),
-						                                  ccColor::Rgb( 150, 90, 255 ), ccColor::Rgb( 255, 255, 255 ) };
-						std::vector<CCVector3d> local = { CCVector3d( rl.x0, rl.y0, rl.z0 ), CCVector3d( rl.x1, rl.y1, rl.z1 ) };
-						std::vector<CCVector3d> global = { cloud->toGlobal3d( local[0] ), cloud->toGlobal3d( local[1] ) };
-						const double len = std::hypot( rl.x1 - rl.x0, rl.y1 - rl.y0 ) / scale;
-						ccPolyline* l3 = polyline3d( local, cloud, QStringLiteral( "%1 %2 (%3 m)" ).arg( names[kind] ).arg( ++counter[kind] ).arg( len, 0, 'f', 1 ),
-						                             colours[kind], lineWidth );
-						if ( l3 ) roofGroup->addChild( l3 );
-						record.roofLines.push_back( global );
-					}
-					lineOf[k]->addChild( roofGroup );
-					roofRidges += rs.ridges; roofHips += rs.hips; roofValleys += rs.valleys; roofSteps += rs.steps;
-					++roofLineBuildings;
 				}
 			}
 		}
@@ -22716,18 +22802,19 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                          "on that wall - the roof line on top, a straight ground line below, plants left out. In a DXF "
 				                          "they go on the BUILDINGS_ON_GROUND and BUILDINGS_SIDES layers (SHP and GeoJSON only take the top)." )
 				              .arg( bottomsFromWalls ).arg( records.size() );
-				if ( wantRoofLines )
-				{
-					report << ( roofLineBuildings
-					                ? QStringLiteral( "  Roof lines:      %1 building%2 with the lines of their roofs, from all their roof points (%3 points, up to a "
-					                                  "million a building): %4 ridge%5 and %6 hip%7 (magenta), %8 valley%9 (violet), %10 step%11 where one part "
-					                                  "stands higher (white) - the roof planes are grown from the points and each line is where two of them meet. "
-					                                  "In a DXF they go on the BUILDINGS_ROOF_LINES layer. \"Without roof lines\" leaves them out" )
-					                      .arg( roofLineBuildings ).arg( roofLineBuildings == 1 ? "" : "s" ).arg( english.toString( static_cast<qulonglong>( roofPointsUsed ) ) )
-					                      .arg( roofRidges ).arg( roofRidges == 1 ? "" : "s" ).arg( roofHips ).arg( roofHips == 1 ? "" : "s" )
-					                      .arg( roofValleys ).arg( roofValleys == 1 ? "" : "s" ).arg( roofSteps ).arg( roofSteps == 1 ? "" : "s" )
-					                : QStringLiteral( "  Roof lines:      none found (flat roofs at one height, or roofs not scanned from above)" ) );
-				}
+			}
+			if ( wantRoofLines )
+			{
+				report << ( roofLineBuildings
+				                ? QStringLiteral( "  Roof lines:      %1 building%2 with the lines of their roofs (the roof truss as seen from above), from their "
+				                                  "roof points (%3 points, up to a million a building): %4 ridge%5 and %6 hip%7 (magenta), %8 valley%9 (violet), "
+				                                  "%10 step%11 where one part stands higher (white) - each line runs where the roof folds (15 degrees or more) "
+				                                  "or jumps in height, in 3D at the roof's height. In a DXF they go on the BUILDINGS_ROOF_LINES layer. "
+				                                  "\"Without roof lines\" leaves them out" )
+				                      .arg( roofLineBuildings ).arg( roofLineBuildings == 1 ? "" : "s" ).arg( english.toString( static_cast<qulonglong>( roofPointsUsed ) ) )
+				                      .arg( roofRidges ).arg( roofRidges == 1 ? "" : "s" ).arg( roofHips ).arg( roofHips == 1 ? "" : "s" )
+				                      .arg( roofValleys ).arg( roofValleys == 1 ? "" : "s" ).arg( roofSteps ).arg( roofSteps == 1 ? "" : "s" )
+				                : QStringLiteral( "  Roof lines:      none found (flat roofs at one height, or roofs not scanned from above)" ) );
 			}
 			if ( wantColumns )
 			{

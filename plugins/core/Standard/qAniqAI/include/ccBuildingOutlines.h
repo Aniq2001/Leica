@@ -270,12 +270,13 @@ namespace BuildingOutlines
 		double planeArea = 0.0; //!< m2 of roof on the planes found (out of the outline's area)
 	};
 
-	//! The lines of a roof: its points (the top surface of one building, as dense as the scan - up to a million) are
-	//! put on a height grid of 'cell' (grid units) inside 'outline', the roof planes are grown from the smoothest
-	//! cells, and where two planes meet along their shared border the line where they cut each other is a ridge
-	//! (level, the roof falling away on both sides), a hip (sloping) or a valley (the roof rising on both sides); where
-	//! two planes meet at a jump in height (a wing or a storey higher) the border is a step. Each line is clipped to
-	//! where the two planes actually meet. Flat roofs give no lines but their steps.
+	//! The lines of a roof (its "truss" as seen from above): its points (the top surface of one building, as dense as
+	//! the scan - up to a million) are put on a height grid of 'cell' (grid units) inside 'outline'. Across each cell
+	//! the roof a little way to either side is compared: where it folds (15 degrees or more) the cell is on a ridge (level,
+	//! the roof falling away on both sides), a hip (sloping) or a valley (the roof rising on both sides); where it jumps in
+	//! height (35 cm or more: a wing or a storey higher) on a step. Those cells are grown into straight lines of 1.5 m or
+	//! more. A sparse scan (cells over 30 cm) has its roof planes grown instead, and the lines drawn where two of them
+	//! meet. Flat roofs give no lines but their steps.
 	std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const Ring& outline, double unit, double cell,
 	                                     RoofStats* stats = nullptr );
 

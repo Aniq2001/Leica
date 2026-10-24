@@ -469,3 +469,12 @@ draw the other sides	picture_views
 image to 3d model and save it as glb, obj and gdb	building_from_photo
 full outline	building_outlines
 do full outline	building_outlines
+# --- roof lines (the roof truss)
+outline the roof truss	building_outlines
+i want outline the roof truss	building_outlines
+show me the roof lines	building_outlines
+roof plan of the building	building_outlines
+get the ridges and valleys of the roofs	building_outlines
+draw the roof truss and save as dxf	building_outlines
+kekuda bumbung	building_outlines
+find the ridges of the hill	GEMINI
