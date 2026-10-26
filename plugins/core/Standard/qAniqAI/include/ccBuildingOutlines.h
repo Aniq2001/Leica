@@ -277,7 +277,8 @@ namespace BuildingOutlines
 	//! the roof falling away on both sides), a hip (sloping) or a valley (the roof rising on both sides); where it jumps in
 	//! height (35 cm or more: a wing or a storey higher) on a step. Those cells are grown into straight lines of 1.5 m or
 	//! more. A sparse scan (cells over 30 cm) has its roof planes grown instead, and the lines drawn where two of them
-	//! meet. Flat roofs give no lines but their steps.
+	//! meet. Either way, a roof made of planes is then drawn as its roof plan (roofPlan: one closed frame, node to node);
+	//! a cone or bell roof (folds meeting at its top) keeps its folds. Flat roofs give no lines but their steps.
 	std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const Ring& outline, double unit, double cell,
 	                                     RoofStats* stats = nullptr );
 

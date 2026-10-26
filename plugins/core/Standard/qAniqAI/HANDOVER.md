@@ -74,6 +74,21 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     spire to 138 m); each fold is laid on the roof (`RoofLine::path`: x y z every 0.5 m, highest cell on a ridge,
     lowest in a valley, median of 5, kept where it bends 5 cm+); steps along the pleats are dropped. DUN: 36 pleats,
     one every 10 deg, all to the top at 126 m. All roof lines take the outline's colour (the user: "use only 1 colour").
+  - **Roof plan** (26 Oct; the user, with a picture of kch_cbd_1's long hall in loose pieces: "the result not satisfied
+    my taste - fix it"): `roofPlan()` cuts the roof grid into planes (grown from cells with a 0.5 m plane of rms <= 5 cm:
+    12 cm, 12 deg; planes 2 m2+, rms <= 8 cm, not steeper than 55 deg), merges neighbours one plane fits (within 10 deg,
+    rms <= 8 cm and <= 2 cm worse - a drone scan's flat roof waves), gives every cell to the plane it lies on (25 cm) or
+    the nearest, folds planes under 3 m2 into a neighbour and smooths the borders. Nodes = grid corners with 3+ labels
+    (outside counts), clustered within 80 cm, placed where their planes meet (least squares of the planes agreeing in
+    height within 40 cm) or at the outline's corner. Each border stretch between two planes: a fold (median gap <= 30
+    cm) is a straight line node to node; a step is the border (chained, Douglas-Peucker 30 cm) at the top of the plane
+    higher on most of it. Heights kept within the two planes' measured cells within 1 m (next to kch_cbd_1's 20 m tower a
+    step rose 7 m otherwise). Used unless: under 70 % of the cells within 25 cm of a plane, over a third of the folds
+    rounded (the roof 15 cm+ under where the planes meet - a curved roof in facets), 60+ planes, or 8+ folds meet at a top
+    (a cone: the folds stay). The tree test's points stay out of the roof points again (crowns made roof faces).
+    `LCM_ROOF_DEBUG` prints `PLAN` lines (cells, planes, covered, folds / weak).
+  - `tidyRoofLines()` (one line per fold, ends carried to the line or outline they nearly reach, corners, meeting
+    points, loose pieces under 3 m dropped) is used where the plan is not.
 - **Long jobs no longer slowed by the step panel** (commit 817c344f): each stage of a running job rebuilt every card of
   the day - 0.3 s a stage after 240 steps. Now only the running card. kch "divide by floor" 97 -> 25 s.
 - **Floor plan on a room with two floor heights** (Sample-Filterbytime): main floor -0.96 m again (findLevelFloors).

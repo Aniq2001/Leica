@@ -21500,14 +21500,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				green = ( 2.0f * g - r - b ) / ( r + g + b + 1.0f ) > 0.08f; // a plant
 			}
 			if ( allSides && wantLow[k] && !green && h >= 1.0 * scale && h <= 2.8 * scale ) lowPointsOf[k].push_back( i );
-			// the roof lines take every point on the building's own cells, the tree test's too: it took parts of the Sarawak
-			// assembly hall's pleated roof for crowns, and the cells left had only the points under the roof - speckled,
-			// the roof's folds lost in it. (A tree over a roof is rough: no line is drawn through it.)
-			if ( wantRoofLines && own && !green && h >= 1.5 * scale ) roofPointsOf[k].push_back( i );
 			if ( !candidate[i] ) continue;
 			if ( !own && P->z > topOf[k] + 0.3 * scale ) continue; // a tree beside it, taller than the building
 			if ( green ) continue;
 			if ( allSides ) facePointsOf[k].push_back( i );
+			// (the tree test's points stay out: crowns hanging over kch_cbd_1's long hall came out as roof faces 10 m above
+			// it. What spoilt the Sarawak assembly hall's roof was the points under it - the top layer is taken below)
+			if ( wantRoofLines && own && h >= 1.5 * scale ) roofPointsOf[k].push_back( i );
 		}
 		const ccColor::Rgb cyan( 0, 220, 255 );
 		const ccColor::Rgb yellow( 255, 220, 0 );
@@ -22816,8 +22815,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				report << ( roofLineBuildings
 				                ? QStringLiteral( "  Roof lines:      %1 building%2 with the lines of their roofs (the roof truss as seen from above), from their "
 				                                  "roof points (%3 points, up to a million a building): %4 ridge%5, %6 hip%7, %8 valley%9 and "
-				                                  "%10 step%11 where one part stands higher, in the outline's colour - each line runs where the roof folds (15 degrees or more) "
-				                                  "or jumps in height, in 3D at the roof's height. In a DXF they go on the BUILDINGS_ROOF_LINES layer. "
+				                                  "%10 step%11 where one part stands higher, in the outline's colour - drawn like a roof plan: the roof cut into its "
+				                                  "flat faces, a straight line where two meet, the lines joined where three meet or at the outline's corners "
+				                                  "(a cone or bell roof: each of its folds to the top), in 3D at the roof's height. In a DXF they go on the BUILDINGS_ROOF_LINES layer. "
 				                                  "\"Without roof lines\" leaves them out" )
 				                      .arg( roofLineBuildings ).arg( roofLineBuildings == 1 ? "" : "s" ).arg( english.toString( static_cast<qulonglong>( roofPointsUsed ) ) )
 				                      .arg( roofRidges ).arg( roofRidges == 1 ? "" : "s" ).arg( roofHips ).arg( roofHips == 1 ? "" : "s" )
