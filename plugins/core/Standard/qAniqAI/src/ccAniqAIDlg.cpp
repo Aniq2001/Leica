@@ -613,17 +613,19 @@ static const char* SYSTEM_PROMPT =
     "roof, nothing inside) are found by filling the area their walls close in.\n"
     "   mode \"footprints\" (the default when the user says footprint of everything, or footprints without "
     "mentioning buildings): an outline around everything that stands above the ground - buildings, walls, "
-    "trees - on a grid of cell_size metres (1 by default), drawn in white over the cloud as footprint 1, 2, "
-    "3... in a \"Footprints [step 1]\" group, then the view goes to the top; shapes that are buildings also "
-    "carry a green squared line. ground: \"auto\" (the default) leaves the ground out (class 2, or CSF when "
+    "trees - on a grid of cell_size metres (0 by default: from the point density, 0.5 m at the finest), drawn "
+    "in white over the cloud as footprint 1, 2, 3... in a \"Footprints [step 1]\" group, then the view goes to "
+    "the top; one line each: buildings with square corners, trees and the rest as traced. Thin strips (kerbs, "
+    "fences, low walls, under 1.5 m wide) go to a hidden group; drop_thin: false draws them. ground: \"auto\" "
+    "(the default) leaves the ground out (class 2, or CSF when "
     "there is no class) unless the cloud is already off-ground points; \"keep\" traces every point; "
     "\"remove\" always removes the ground. min_height (0.5 m) is how high above the ground counts; min_area "
-    "(2 m2) drops specks; min_points per cell (1). Use cell_size 0.5 for more detail, 2 for simpler shapes. "
+    "(10 m2) drops specks; min_points per cell (1). Use cell_size 0.5 for more detail, 2 for simpler shapes. "
     "On a dense ground scan of a town, footprints join everything (fences, cars, bushes) into one blob: "
     "use mode buildings there.\n"
-    "   edges: \"straight\" (the default) turns the grid steps into straight lines, gives square shapes "
-    "square corners and makes walls straight bars; \"smooth\" rounds trees and bushes but keeps buildings "
-    "and walls square; \"grid\" keeps the raw cell steps. When the user asks to smooth, straighten or tidy "
+    "   edges: \"smooth\" (the default) rounds trees and bushes but keeps buildings and walls square; "
+    "\"straight\" turns the grid steps into straight lines everywhere, gives square shapes square corners "
+    "and makes walls straight bars; \"grid\" keeps the raw cell steps. When the user asks to smooth, straighten or tidy "
     "the footprint lines, run this operation again with edges set, same cell_size as before.\n"
     "   smoothing: 0 to 3 (2 by default) irons out ragged, zigzag edges from sparse points before the "
     "lines are drawn; it works in both modes. Use 3 when the user says the lines are still jagged, zigzag "
@@ -631,12 +633,13 @@ static const char* SYSTEM_PROMPT =
     "   join_gaps: breaks up to this many metres are closed so walls and buildings come out as one "
     "continuous outline (1 by default for footprints; 0 = follow the points exactly). On a dense site "
     "a large value merges everything into one blob, so keep it small there. Use 4 to 6 when the "
-    "user says the lines are broken, in pieces or not complete. min_area (5 m2 for footprints) drops small "
+    "user says the lines are broken, in pieces or not complete. min_area (10 m2 for footprints) drops small "
     "bits; raise it to 10 or 20 when there are too many small outlines.\n"
     "   line_width: 1 to 6 (2 by default). colour: the main line colour, e.g. \"white\", \"yellow\", "
     "\"black\" (white for footprints, green for buildings by default); edge_colour: the second line "
-    "(green squared line for footprints, white true edge for buildings). both_lines: false draws the main "
-    "line only. Use a thicker line or another colour when the user says the lines are hard to see.\n"
+    "(green: the shape as traced under a squared footprint; white true edge for buildings). both_lines: false "
+    "draws the main line only (the default for footprints; true adds the second line). Use a thicker line or "
+    "another colour when the user says the lines are hard to see.\n"
     "   These parameters apply to mode buildings:\n"
     "   source: \"auto\" (the default) uses the LAS building class when the file has one, otherwise it finds "
     "buildings as flat or evenly sloped roofs standing min_height metres or more above the ground (ground from "
@@ -2103,6 +2106,12 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	// linked blocks together" (two blocks joined by a walkway as one building)
 	if ( buildingsOnly && wants( "\\b(keep|include|show|list|with) (the )?(walls? and fences?|fences? and walls?|fences?|garden walls?|boundary walls?)\\b" ) )
 		action["drop_thin"] = false;
+	// (footprints: the thin strips set aside - kerbs, fences, low walls)
+	if ( !buildingsOnly && wants( "\\b(keep|include|show|draw|list|with) (the |all )?(thin strips?|strips?|kerbs?|curbs?|fences?|walls?|hedges?|"
+	                              "walls? and fences?|fences? and walls?|kerbs? and fences?)\\b" ) )
+		action["drop_thin"] = false;
+	if ( !buildingsOnly && wants( "\\bboth lines\\b|\\b(with|and) the (traced|true) (shapes?|edges?|lines?)\\b" ) )
+		action["both_lines"] = true;
 	if ( buildingsOnly && wants( "\\bstraight (walls?|sides?|outlines?|lines?)\\b|\\b(no|without)( the)? (wall )?steps\\b" ) )
 		action["wall_steps"] = false;
 	if ( buildingsOnly && wants( "\\b(the )?grid'?s outlines?\\b|\\boutlines? (on|from) the grid\\b|\\b(don'?t|do not|without) fit(ting)? (to )?the roofs?'? edges?\\b" ) )
@@ -8730,21 +8739,22 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	if ( ( op == "building_outlines" || op == "footprints" ) && action.value( "mode" ).toString( "footprints" ).toLower() != "buildings" )
 	{
 		QStringList steps;
-		const QString edgeStyle = action.value( "edges" ).toString( "straight" ).toLower();
-		steps << QStringLiteral( "About to trace the footprints of the selected cloud on a %1 m grid: an outline around "
+		const QString edgeStyle = action.value( "edges" ).toString( "smooth" ).toLower();
+		const double cell = action.value( "cell_size" ).toDouble( 0.0 );
+		steps << QStringLiteral( "About to trace the footprints of the selected cloud on %1: an outline around "
 		                         "everything above the ground (buildings, walls, trees), shown over the cloud from above." )
-		             .arg( action.value( "cell_size" ).toDouble( 1.0 ) );
+		             .arg( cell > 0.0 ? QStringLiteral( "a %1 m grid" ).arg( cell ) : QStringLiteral( "a grid sized to the point density (0.5 m at the finest)" ) );
 		steps << QStringLiteral( "- ragged edges ironed out (smoothing %1 of 3)" ).arg( action.value( "smoothing" ).toInt( 2 ) );
-		const double join = action.value( "join_gaps" ).toDouble( 2.0 );
-		if ( join > 0.0 )
-		{
-			steps << QStringLiteral( "- breaks up to %1 m joined, bits under %2 m%3 left out" )
-			             .arg( join ).arg( action.value( "min_area" ).toDouble( 5.0 ) ).arg( QChar( 0x00B2 ) );
-		}
-		steps << ( edgeStyle == "smooth" ? QStringLiteral( "- smooth lines: trees rounded, buildings and walls kept square" )
+		const double join = action.value( "join_gaps" ).toDouble( 1.0 );
+		steps << QStringLiteral( "- %1bits under %2 m%3 left out" )
+		             .arg( join > 0.0 ? QStringLiteral( "breaks up to %1 m joined, " ).arg( join ) : QString() )
+		             .arg( action.value( "min_area" ).toDouble( 10.0 ) ).arg( QChar( 0x00B2 ) );
+		steps << ( edgeStyle == "smooth" ? QStringLiteral( "- buildings with square corners, trees and bushes as smooth round shapes" )
 		         : ( edgeStyle == "grid" || edgeStyle == "steps" || edgeStyle == "blocky" )
 		               ? QStringLiteral( "- lines follow the grid steps exactly" )
-		               : QStringLiteral( "- straight lines: steps straightened, square shapes squared, walls as straight bars" ) );
+		               : QStringLiteral( "- straight lines: buildings with square corners, trees and the rest as traced in straight runs" ) );
+		if ( action.value( "drop_thin" ).toBool( true ) )
+			steps << QStringLiteral( "- thin strips (kerbs, fences, low walls under 1.5 m wide) left out" );
 		const QString ground = action.value( "ground" ).toString( "auto" ).toLower();
 		if ( ground == "keep" ) steps << QStringLiteral( "- every point is traced (the ground is kept)" );
 		QStringList formats;
@@ -19087,7 +19097,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// 0 = from the point density (footprints: half a metre at the finest - on a 1 m grid kch_cbd_1's buildings, trees and
 	// parked cars ran together into one footprint of 28,000 m2)
 	double        cellSize      = action.value( "cell_size" ).toDouble( 0.0 );
-	const double  minArea       = action.value( "min_area" ).toDouble( footprints ? 5.0 : 20.0 );
+	// (footprints: 10 m2 - from 5, the parked cars, bins and bushes came out as specks all over kch_cbd_1, 26 Oct)
+	const double  minArea       = action.value( "min_area" ).toDouble( footprints ? 10.0 : 20.0 );
 	// breaks in walls and outlines up to this many metres are closed (the scanner misses bits
 	// behind trees, cars and people). Footprints: 2 m by default; buildings: one cell.
 	const double  joinGaps      = std::max( 0.0, std::min( 20.0, action.value( "join_gaps" ).toDouble( footprints ? 1.0 : 0.5 ) ) );
@@ -19098,8 +19109,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	const bool    split         = action.value( "split_by_height" ).toBool( true );
 	const double  heightStep    = action.value( "height_step" ).toDouble( 2.5 );
 	const bool    square        = action.value( "square" ).toBool( true );
-	// footprints: how the grid steps are drawn - straight lines (default), smooth curves, or the raw grid
-	QString edgeStyle = action.value( "edges" ).toString( "straight" ).toLower();
+	// footprints: how the grid steps are drawn - smooth curves (the default: trees and bushes round, buildings square;
+	// straight lines zigzagged round every tree crown - 26 Oct, "make it better"), straight lines, or the raw grid
+	QString edgeStyle = action.value( "edges" ).toString( "smooth" ).toLower();
 	if ( edgeStyle == "curves" || edgeStyle == "curved" || edgeStyle == "round" || edgeStyle == "rounded" ) edgeStyle = "smooth";
 	if ( edgeStyle == "steps" || edgeStyle == "blocky" || edgeStyle == "raw" || edgeStyle == "cells" ) edgeStyle = "grid";
 	if ( edgeStyle != "straight" && edgeStyle != "smooth" && edgeStyle != "grid" )
@@ -19160,7 +19172,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 	const ccColor::Rgb roofRgb( static_cast<unsigned char>( roofColour.red() ), static_cast<unsigned char>( roofColour.green() ),
 	                            static_cast<unsigned char>( roofColour.blue() ) );
-	const bool bothLines = action.value( "both_lines" ).toBool( true );
+	// (footprints: one line each by default - a building's squared outline, or the shape as traced)
+	const bool bothLines = action.value( "both_lines" ).toBool( !footprints );
 	// the outline on every side of each building: the top, the bottom (where the walls stand)
 	// and a side view on every wall, as one 3D wireframe
 	const bool allSides  = !footprints && ( action.value( "all_sides" ).toBool( false ) || action.value( "sides" ).toBool( false )
@@ -19776,6 +19789,76 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( std::isnan( lowZ[c] ) || P->z < lowZ[c] ) lowZ[c] = static_cast<float>( P->z );
 		}
 	}
+	// footprints: the ground model's cloth sags over a step in the ground (a terrace or a retaining wall above a road, an
+	// embankment), so along the top of the step the ground stands 0.5 m or more above it - long footprints ran along every
+	// terrace edge and bank (kch_cbd_1: a 200 m line along its upper road, its terrace 2.4 m above the road). The ground is
+	// carried on from the ground cells over cells whose top runs on from it (within 0.3 m of the neighbour's: up to 30
+	// degrees on cells of half a metre), that are one flat surface (their points within 0.3 m) and at most 3 m above the
+	// ground model. A car, a wall, a hedge, a tree or a roof stands up from the ground at its edge and is not reached
+	size_t groundStepCells = 0;
+	if ( footprints && needDtm && haveDtm && !groundless && action.value( "ground_steps" ).toBool( true ) )
+	{
+		std::vector<float> lowCand( cells, NaN );
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			if ( !candidate[i] ) continue;
+			const CCVector3* P  = cloud->getPoint( i );
+			float&           lo = lowCand[cellOf( P )];
+			if ( std::isnan( lo ) || P->z < lo ) lo = static_cast<float>( P->z );
+		}
+		const double runOn = 0.3 * scale, flat = 0.3 * scale, maxUp = 3.0 * scale;
+		std::vector<unsigned char> groundCell( cells, 0 ); // 1: ground, 2: carried on
+		std::vector<float>         surface( cells, NaN );
+		std::vector<size_t>        frontier;
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( !std::isnan( topZ[c] ) || std::isnan( lowZ[c] ) ) continue;
+			groundCell[c] = 1;
+			surface[c]    = lowZ[c];
+			frontier.push_back( c );
+		}
+		while ( !frontier.empty() )
+		{
+			std::vector<size_t> next;
+			for ( size_t c : frontier )
+			{
+				const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+				const size_t nb[4] = { x > 0 ? c - 1 : c, x + 1 < cols ? c + 1 : c, y > 0 ? c - cols : c, y + 1 < rows ? c + cols : c };
+				for ( size_t n : nb )
+				{
+					if ( n == c || groundCell[n] || std::isnan( topZ[n] ) ) continue;
+					if ( std::fabs( topZ[n] - surface[c] ) > runOn ) continue;
+					const double lowest = std::isnan( lowZ[n] ) ? lowCand[n] : std::min( lowZ[n], lowCand[n] );
+					if ( topZ[n] - lowest > flat ) continue;
+					const int nx = static_cast<int>( n % cols ), ny = static_cast<int>( n / cols );
+					const double g = groundAt( originX + ( nx + 0.5 ) * csLocal, originY + ( ny + 0.5 ) * csLocal );
+					if ( g == DTM_NODATA || topZ[n] - g > maxUp ) continue;
+					groundCell[n] = 2;
+					surface[n]    = topZ[n];
+					next.push_back( n );
+				}
+			}
+			frontier.swap( next );
+		}
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			if ( !candidate[i] ) continue;
+			const size_t c = cellOf( cloud->getPoint( i ) );
+			if ( groundCell[c] != 2 ) continue;
+			candidate[i] = 0;
+			--candidates;
+			if ( !perCell.empty() && perCell[c] > 0 ) --perCell[c];
+		}
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( groundCell[c] != 2 ) continue;
+			lowZ[c]       = std::isnan( lowZ[c] ) ? lowCand[c] : std::min( lowZ[c], lowCand[c] );
+			topZ[c]       = NaN;
+			lowAbove[c]   = NaN;
+			groundSeen[c] = 1;
+			++groundStepCells;
+		}
+	}
 	if ( candidates < 20 )
 	{
 		progress.close();
@@ -19789,6 +19872,31 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	size_t roughCells = 0;
 	size_t greenCells = 0;
 	std::vector<float> green; // excess green of each cell's top (colour scans), for the crown test too
+	if ( !useClass && !footprints ) step( "Telling roofs from trees..." );
+	// (footprints too: only for the crown test, which keeps the trees' footprints from being squared like buildings)
+	if ( !useClass && excludeGreen && hasScanColours( cloud ) )
+	{
+		std::vector<float> sums( cells * 3, 0.0f );
+		std::vector<int>   n( cells, 0 );
+		const double top = 0.5 * scale;
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			if ( !candidate[i] ) continue;
+			const CCVector3* P = cloud->getPoint( i );
+			const size_t c = cellOf( P );
+			if ( P->z < topZ[c] - top ) continue; // only the top surface
+			const ccColor::Rgba& rgb = cloud->getPointColor( i );
+			sums[3 * c] += rgb.r; sums[3 * c + 1] += rgb.g; sums[3 * c + 2] += rgb.b;
+			++n[c];
+		}
+		green.assign( cells, NaN );
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( n[c] == 0 ) continue;
+			const float r = sums[3 * c], g = sums[3 * c + 1], b = sums[3 * c + 2];
+			green[c] = ( 2.0f * g - r - b ) / ( r + g + b + 1.0f ); // excess green
+		}
+	}
 	if ( useClass || footprints )
 	{
 		// every cell with enough points counts: no telling roofs from trees
@@ -19800,30 +19908,6 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 	else
 	{
-		step( "Telling roofs from trees..." );
-		if ( excludeGreen && hasScanColours( cloud ) )
-		{
-			std::vector<float> sums( cells * 3, 0.0f );
-			std::vector<int>   n( cells, 0 );
-			const double top = 0.5 * scale;
-			for ( unsigned i = 0; i < count; ++i )
-			{
-				if ( !candidate[i] ) continue;
-				const CCVector3* P = cloud->getPoint( i );
-				const size_t c = cellOf( P );
-				if ( P->z < topZ[c] - top ) continue; // only the top surface
-				const ccColor::Rgba& rgb = cloud->getPointColor( i );
-				sums[3 * c] += rgb.r; sums[3 * c + 1] += rgb.g; sums[3 * c + 2] += rgb.b;
-				++n[c];
-			}
-			green.assign( cells, NaN );
-			for ( size_t c = 0; c < cells; ++c )
-			{
-				if ( n[c] == 0 ) continue;
-				const float r = sums[3 * c], g = sums[3 * c + 1], b = sums[3 * c + 2];
-				green[c] = ( 2.0f * g - r - b ) / ( r + g + b + 1.0f ); // excess green
-			}
-		}
 		// roughness in metres, whatever the cloud's scale
 		std::vector<float> topMetres( topZ );
 		if ( scale != 1.0 )
@@ -19896,7 +19980,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	params.cellSize      = csLocal;
 	params.closeCells    = !joinGiven ? 1
 	                     : ( joinGaps <= 0.0 ? 0 : std::max( 1, static_cast<int>( std::ceil( joinGaps / ( 2.0 * cellSize ) - 1e-9 ) ) ) );
-	params.openCells     = footprints ? 0 : 1;
+	// footprints: parts under 1.5 m wide (three cells of 0.5 m) cut off - kerbs, railings, fences, the strip along the
+	// edge of a road joined to a building (kch_cbd_1: a 200 m kerb ran into the hall's footprint; trees' ragged twigs).
+	// On coarser grids they are thin enough already; "keep the thin strips" (drop_thin false) keeps them
+	const bool cutThin   = footprints && action.value( "drop_thin" ).toBool( true ) && cellSize <= 0.75;
+	params.openCells     = footprints ? ( cutThin ? 1 : 0 ) : 1;
 	params.minArea       = minArea * scale * scale;
 	params.holeArea      = courtyardArea * scale * scale;
 	params.splitByHeight = split;
@@ -20047,7 +20135,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// (also on a cut-out with almost no ground - a building segmented out of a scan: without the test, a building that
 	// cannot be squared - a star, a dome, a ring of cone roofs - went with the trees, and the user's segment of one came
 	// out as four small bits of its porches)
-	const bool crownTest = !useClass && !footprints && haveDtm && params.square && params.rightAngles
+	// (footprints too: a tree crown's footprint that came out square enough is drawn as traced, not squared like a building)
+	const bool crownTest = !useClass && haveDtm && params.square && params.rightAngles
 	                       && action.value( "crown_test" ).toBool( true );
 	// a building of its own shape (not square, kept because its top is roof, not crown): straight sides fitted through
 	// its edge as traced, at any angle - the fewest that keep within 2 m of the edge (a fifteenth of a smaller building's
@@ -20428,6 +20517,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			fprintf( stderr, "CROWN building label %d: area %.0f m2, crown share %.2f, green share %.2f, walls-only %.2f, coverage %.2f, top %.1f m, not-last %.2f -> %s\n", b.label, areaM, share, gShare,
 			         b.wallsOnlyShare, coverage, heightM, nlShare, canopy ? "canopy" : "building" );
 #endif
+			if ( footprints )
+			{
+				if ( canopy && !b.regular.empty() )
+				{
+					b.regular.clear();
+					++canopyCount;
+				}
+				continue;
+			}
 			if ( b.rightAngled && canopy )
 			{
 				b.rightAngled = false;
@@ -21097,6 +21195,27 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 	debugOutlines( "6f-roof-edge" );
 
+	// ---- footprints: one line each. A building's footprint is its squared outline (square corners on its main
+	// direction); everything else - trees, bushes, cars - keeps its traced shape in straight runs. Until 26 Oct every
+	// shape was drawn as traced, with a green squared line beside it on the buildings: two lines side by side on each
+	// building ("can you fix this footprint make it better"). The traced shape stays as the other line, for both_lines
+	size_t footprintsSquared = 0;
+	if ( footprints )
+	{
+		for ( BuildingOutlines::Building& b : buildings )
+		{
+			if ( b.regular.size() < 3 ) continue;
+			std::swap( b.outer, b.regular );
+			b.squared = true;
+			b.area = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
+			for ( const BuildingOutlines::Ring& h : b.holes ) b.area -= std::fabs( BuildingOutlines::SignedArea( h ) );
+			b.perimeter = 0.0;
+			for ( size_t v = 0; v < b.outer.size(); ++v )
+				b.perimeter += std::hypot( b.outer[( v + 1 ) % b.outer.size()].x - b.outer[v].x, b.outer[( v + 1 ) % b.outer.size()].y - b.outer[v].y );
+			++footprintsSquared;
+		}
+	}
+
 	// ---- 6g. corners cut off at 45 degrees ----
 	// the metre grid squares a building's outline but cuts a corner off where its corner cell is under half filled (a
 	// corner the scan rounded or saw thinly). Fitted to its walls, the walls told (above); otherwise, where the building's
@@ -21234,9 +21353,33 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	const bool setAsideThin = setAsideIrregular && action.value( "drop_thin" ).toBool( true );
 	ccHObject* thinGroup = nullptr;
 	size_t     thinCount = 0;
+	// footprints: strips under 1.5 m wide on average and six times as long - kerbs, fences, low walls, hedge rows, the
+	// edge of the scan - are set aside in a hidden group (kch_cbd_1: long wiggly lines along its roads and kerbs, round
+	// its edge). Not a building drawn squared. "drop_thin": false keeps them
+	const bool setAsideStrips = footprints && action.value( "drop_thin" ).toBool( true );
 	for ( const BuildingOutlines::Building& b : buildings )
 	{
 		const int l = b.label;
+		if ( setAsideStrips && b.regular.empty() && b.perimeter > 0.0 && b.outer.size() >= 3 )
+		{
+			const double widthM  = 2.0 * b.area / b.perimeter / scale; // (a strip's width; a car's comes out 1.3 m)
+			const double lengthM = 0.5 * b.perimeter / scale;
+			if ( widthM < 1.5 && lengthM >= 6.0 * widthM )
+			{
+				if ( !thinGroup )
+				{
+					thinGroup = new ccHObject( "Kerbs, fences and low walls (thin strips)" );
+					thinGroup->setEnabled( false );
+				}
+				double shapeZ = percentile( roofSamples[l], 0.95 );
+				if ( !std::isfinite( shapeZ ) ) shapeZ = box.maxCorner().z;
+				ccPolyline* shape = outlinePolyline( b.outer, shapeZ, cloud,
+				                                     QStringLiteral( "strip %1 (%2 m long, %3 m wide)" ).arg( ++thinCount ).arg( lengthM, 0, 'f', 0 ).arg( widthM, 0, 'f', 1 ),
+				                                     ccColor::Rgb( 150, 150, 150 ), 1 );
+				if ( shape ) thinGroup->addChild( shape );
+				continue;
+			}
+		}
 		if ( setAsideIrregular && !b.rightAngled )
 		{
 			// not square: most likely a tree or bush. Kept for reference, hidden, not saved.
@@ -21463,7 +21606,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			                            static_cast<unsigned char>( edgeColour.green() ),
 			                            static_cast<unsigned char>( edgeColour.blue() ) );
 			ccPolyline* other = outlinePolyline( secondRing, lineLocal, cloud,
-			                                     footprints ? QStringLiteral( "footprint %1 squared" ).arg( record.id )
+			                                     footprints ? QStringLiteral( "footprint %1 as traced" ).arg( record.id )
 			                                                : QStringLiteral( "Building %1 true edge" ).arg( record.id ),
 			                                     edgeRgb, std::max( 1, lineWidth - 1 ) );
 			if ( other )
@@ -21923,14 +22066,17 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 	}
-	if ( !footprints && records.empty() && ( irregularCount || vehicleCount || thinCount ) )
+	if ( records.empty() && ( irregularCount || vehicleCount || thinCount ) )
 	{
 		progress.close();
 		delete group;
 		delete irregularGroup;
 		delete vehicleGroup;
 		delete thinGroup;
-		error = irregularCount
+		error = footprints
+		      ? QStringLiteral( "Found %1 shape%2, all thin strips (kerbs, fences, low walls, under 1.5 m wide). Ask \"footprints, keep "
+		                        "the thin strips\" to draw them." ).arg( thinCount ).arg( thinCount == 1 ? "" : "s" )
+		      : irregularCount
 		      ? QStringLiteral( "Found %1 shape%2, but none of them can be squared into a building outline (they look like trees, "
 		                        "or the scan does not show the roofs). Try \"get the footprints\" instead, or ask with "
 		                        "\"keep irregular shapes\"." ).arg( irregularCount ).arg( irregularCount == 1 ? "" : "s" )
@@ -22788,6 +22934,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		report << QStringLiteral( "  Traced:   everything %1" )
 		              .arg( needDtm ? QStringLiteral( "%1 m or more above the ground (ground from %2)" ).arg( minHeight ).arg( groundSource )
 		                            : QStringLiteral( "in the cloud; ground: %1" ).arg( groundSource.isEmpty() ? QStringLiteral( "kept" ) : groundSource ) );
+		if ( groundStepCells )
+			report << QStringLiteral( "  Terraces: %1 m%2 of ground at the top of banks and retaining walls (where the ground model runs below it) "
+			                          "counted as ground, not as footprints" )
+			              .arg( english.toString( groundStepCells * csLocal * csLocal / ( scale * scale ), 'f', 0 ) ).arg( QChar( 0x00B2 ) );
 		if ( split )
 			report << QStringLiteral( "  Split:    by height (a step of %1 m between touching parts makes two footprints: a building, the trees "
 			                          "against it and the cars along it each get their own). \"Footprints, don't split by height\" keeps them as one" )
@@ -22797,6 +22947,19 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			report << QStringLiteral( "  Skipped:  %1 speck%2 under %3 m%4" )
 			              .arg( stats.tooSmall ).arg( stats.tooSmall == 1 ? "" : "s" ).arg( minArea ).arg( QChar( 0x00B2 ) );
 		}
+		if ( footprintsSquared )
+			report << QStringLiteral( "  Squared:  %1 building%2 drawn with square corners on %3 main direction%4; the rest (trees, bushes, cars) as traced%5" )
+			              .arg( footprintsSquared ).arg( footprintsSquared == 1 ? "" : "s" ).arg( footprintsSquared == 1 ? "its" : "their" )
+			              .arg( footprintsSquared == 1 ? "" : "s" )
+			              .arg( canopyCount ? QStringLiteral( " (%1 tree crown%2 square enough to pass kept round)" ).arg( canopyCount ).arg( canopyCount == 1 ? "" : "s" )
+			                                : QString() );
+		if ( cutThin || thinCount )
+			report << QStringLiteral( "  Strips:   %1%2. Ask \"footprints, keep the thin strips\" to draw them" )
+			              .arg( cutThin ? QStringLiteral( "parts under 1.5 m wide (kerbs, railings, fences) cut off" ) : QString() )
+			              .arg( thinCount ? QStringLiteral( "%1%2 thin strip%3 (kerbs, fences, low walls) in the hidden group \"%4\"" )
+			                                    .arg( cutThin ? "; " : "" ).arg( thinCount ).arg( thinCount == 1 ? "" : "s" )
+			                                    .arg( thinGroup ? thinGroup->getName() : QString() )
+			                              : QString() );
 		report << QStringLiteral( "  Largest:" );
 		for ( size_t k = 0; k < std::min<size_t>( order.size(), 5 ); ++k )
 		{
@@ -22811,7 +22974,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		                          "square building outlines only." )
 		              .arg( group->getName() ).arg( records.size() )
 		              .arg( topView ? QStringLiteral( " (top view)" ) : QString() )
-		              .arg( bothLines ? QStringLiteral( "; the square shapes also carry a green squared-up line" ) : QString() );
+		              .arg( bothLines ? QStringLiteral( "; each one also carries its other line (green): the shape as traced under a squared building" ) : QString() );
 	}
 	else
 	{

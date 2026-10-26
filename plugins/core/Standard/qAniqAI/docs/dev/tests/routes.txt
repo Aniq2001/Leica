@@ -482,3 +482,6 @@ outline the roof truss in red	building_outlines
 red roof truss	building_outlines
 outline the roof truss on every building	building_outlines
 roof lines orange	building_outlines
+footprints, keep the thin strips	building_outlines
+get the footprints with the kerbs and fences	building_outlines
+footprints with both lines	building_outlines
