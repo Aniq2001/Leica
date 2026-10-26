@@ -21599,8 +21599,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						const char* names[5] = { "", "ridge", "hip", "valley", "step" };
 						// all in the outline's colour (24 Oct: "use only 1 colour for outline" - magenta, violet and white
 						// lines over the green outline were too many colours); their names say which is which
-						std::vector<CCVector3d> local = { CCVector3d( rl.x0, rl.y0, rl.z0 ), CCVector3d( rl.x1, rl.y1, rl.z1 ) };
-						std::vector<CCVector3d> global = { cloud->toGlobal3d( local[0] ), cloud->toGlobal3d( local[1] ) };
+						// (laid on the roof: a fold of a curved roof curves with it)
+						std::vector<CCVector3d> local;
+						if ( rl.path.size() >= 6 )
+							for ( size_t q = 0; q + 2 < rl.path.size(); q += 3 ) local.emplace_back( rl.path[q], rl.path[q + 1], rl.path[q + 2] );
+						else
+							local = { CCVector3d( rl.x0, rl.y0, rl.z0 ), CCVector3d( rl.x1, rl.y1, rl.z1 ) };
+						std::vector<CCVector3d> global;
+						for ( const CCVector3d& p : local ) global.push_back( cloud->toGlobal3d( p ) );
 						const double len = std::hypot( rl.x1 - rl.x0, rl.y1 - rl.y0 ) / scale;
 						ccPolyline* l3 = polyline3d( local, cloud, QStringLiteral( "%1 %2 (%3 m)" ).arg( names[kind] ).arg( ++counter[kind] ).arg( len, 0, 'f', 1 ),
 						                             white, lineWidth );

@@ -261,6 +261,7 @@ namespace BuildingOutlines
 		enum Kind { Ridge = 1, Hip = 2, Valley = 3, Step = 4 };
 		int kind = Ridge;
 		double x0 = 0.0, y0 = 0.0, z0 = 0.0, x1 = 0.0, y1 = 0.0, z1 = 0.0;
+		std::vector<double> path; //!< x, y, z, x, y, z... along the roof from the first end to the second (empty: the straight line)
 	};
 
 	//! What RoofWireframe() found

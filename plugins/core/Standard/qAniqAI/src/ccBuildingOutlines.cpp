@@ -6249,16 +6249,20 @@ std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const
 	};
 	std::vector<Cand> cands;
 	std::vector<int> candAt( n, -1 );
-	const double minFold = 15.0, minJump = 0.5 * m;
+	// (folds of 9 to 15 degrees too: they carry a fold on where it flattens, and make up a fold of its own only 3 m long or
+	// more - the Sarawak assembly hall's pleats came out half-drawn at 15. A weak one has to stand out across it: a roof
+	// curved evenly - a dome, a barrel vault - folds as much in every cell)
+	const double minFold = 15.0, weakFold = 9.0, minJump = 0.5 * m;
 	auto foldAt = [&]( int xx, int yy ) { return ( xx < 0 || yy < 0 || xx >= W || yy >= H ) ? 0.0f : fold[static_cast<size_t>( yy ) * W + xx]; };
 	for ( size_t i = 0; i < n; ++i )
 	{
 		if ( !inside[i] || std::isnan( z[i] ) ) continue;
 		const int x = static_cast<int>( i % W ), y = static_cast<int>( i / W );
-		if ( fold[i] >= minFold )
+		if ( fold[i] >= weakFold )
 		{
 			const int k = foldDir[i];
-			if ( fold[i] >= foldAt( x + ux[k], y + uy[k] ) && fold[i] >= foldAt( x - ux[k], y - uy[k] ) )
+			const float f1 = foldAt( x + ux[k], y + uy[k] ), f2 = foldAt( x - ux[k], y - uy[k] );
+			if ( fold[i] >= f1 && fold[i] >= f2 && ( fold[i] >= minFold || fold[i] >= std::min( f1, f2 ) + 1.5f ) )
 			{
 				candAt[i] = static_cast<int>( cands.size() );
 				cands.push_back( { cx( i ), cy( i ), fold[i] / minFold, convex[i] ? 1 : 0 } );
@@ -6418,7 +6422,9 @@ std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const
 		const double len = t1 - t0;
 		// (a step 2.5 m long or more: shorter ones were bits of a roof's slope worn by the scan - a ring of them round the
 		// Sarawak assembly hall's spire - not a part of the roof standing higher)
-		if ( len < ( S.kind == 2 ? 2.5 * m : minLen ) || run.size() < 0.5 * len / cell ) { used[s] = 1; continue; }
+		// (a fold of weak cells only: 3 m or more, and dense along it)
+		const bool weakSeed = S.kind != 2 && S.strength < 1.0;
+		if ( len < ( S.kind == 2 ? 2.5 * m : weakSeed ? 3.0 * m : minLen ) || run.size() < ( weakSeed ? 0.6 : 0.5 ) * len / cell ) { used[s] = 1; continue; }
 		// the cells along it (of any kind, within 45 cm) are this line's
 		{
 			std::vector<size_t> along;
@@ -6460,6 +6466,102 @@ std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const
 		L.kind = S.kind == 2 ? RoofLine::Step : S.kind == 0 ? RoofLine::Valley : RoofLine::Ridge; // (ridge or hip: below)
 		lines.push_back( L );
 	}
+	// ---- each fold carried on, both ways, to where the roof stops folding along it: looked at across the line (35 cm
+	// either side, three places 25 cm apart along it, the best of the cell either side), a ridge stands over its sides by
+	// half as much as where it was found (4 cm at least), a valley as far under them; gaps up to 60 cm are crossed, and
+	// half of the last metre must show it. The planes either side need half a metre of even
+	// roof, so a fold was lost where the facets narrow - towards the spire of the Sarawak assembly hall, where its 36
+	// pleats meet - and where the roof's edge is near ("not fully line the roof - I want it completed", 24 Oct)
+	{
+		const double d = std::max( 0.35 * m, 1.5 * cell ), stepLen = 0.5 * cell, gapMax = 0.6 * m, rise = 0.04 * m;
+		auto zCell = [&]( double qx, double qy ) -> double
+		{
+			const long long ci = cellIndex( qx, qy );
+			if ( ci < 0 || !inside[static_cast<size_t>( ci )] ) return std::numeric_limits<double>::quiet_NaN();
+			return z[static_cast<size_t>( ci )];
+		};
+		// how far the fold at (qx, qy) along (ax, ay) stands out of its sides (valleys: sinks), NaN off the roof
+		auto crest = [&]( double qx, double qy, double ax, double ay, int sgn ) -> double
+		{
+			double best = std::numeric_limits<double>::quiet_NaN();
+			for ( double w : { -cell, 0.0, cell } )
+			{
+				double sum = 0.0;
+				int k = 0;
+				for ( double a : { -0.25 * m, 0.0, 0.25 * m } )
+				{
+					const double bx = qx + ax * a - ay * w, by = qy + ay * a + ax * w;
+					const double zc = zCell( bx, by ), zl = zCell( bx - ay * d, by + ax * d ), zr = zCell( bx + ay * d, by - ax * d );
+					if ( std::isnan( zc ) || std::isnan( zl ) || std::isnan( zr ) ) continue;
+					sum += sgn * ( zc - 0.5 * ( zl + zr ) );
+					++k;
+				}
+				if ( k >= 2 && ( std::isnan( best ) || sum / k > best ) ) best = sum / k;
+			}
+			return best;
+		};
+		for ( RoofLine& L : lines )
+		{
+			if ( L.kind == RoofLine::Step ) continue;
+			const double len = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
+			if ( len <= 0.0 ) continue;
+			const double ax = ( L.x1 - L.x0 ) / len, ay = ( L.y1 - L.y0 ) / len;
+			const int sgn = L.kind == RoofLine::Valley ? -1 : 1;
+			// how far the fold stands out where it was found: it is followed only as strong as half of that, and not at
+			// all when that is under 8 cm (a drone scan's noise on a flat roof stands 4 cm out here and there - kch_cbd_1's
+			// hips were carried right across its roofs)
+			double ownCrest = 0.0;
+			{
+				std::vector<double> cs;
+				for ( double t = 0.0; t <= len; t += stepLen )
+				{
+					const double c = crest( L.x0 + ax * t, L.y0 + ay * t, ax, ay, sgn );
+					if ( !std::isnan( c ) ) cs.push_back( c );
+				}
+				if ( !cs.empty() )
+				{
+					std::nth_element( cs.begin(), cs.begin() + static_cast<long>( cs.size() / 2 ), cs.end() );
+					ownCrest = cs[cs.size() / 2];
+				}
+			}
+			if ( ownCrest < 2.0 * rise ) continue;
+			const double need = std::max( rise, 0.5 * ownCrest );
+			const int window = std::max( 2, static_cast<int>( std::ceil( 1.0 * m / stepLen ) ) );
+			for ( int end = 0; end < 2; ++end )
+			{
+				const double ex = end ? L.x1 : L.x0, ey = end ? L.y1 : L.y0, e = end ? 1.0 : -1.0;
+				double reached = 0.0;
+				double lastZ = zNear( ex, ey, sgn );
+				std::vector<unsigned char> recent; // the last metre: where the fold was seen
+				// (never more than its own length again)
+				for ( double t = stepLen; t < std::min( 40.0 * m, len ); t += stepLen )
+				{
+					const double qx = ex + e * ax * t, qy = ey + e * ay * t;
+					const double c = crest( qx, qy, ax, ay, sgn );
+					if ( std::isnan( c ) ) break; // off the roof
+					// the roof's edge: it drops away (or something stands up) by 50 cm from one step to the next
+					const double qz = zNear( qx, qy, sgn );
+					if ( !std::isnan( qz ) && !std::isnan( lastZ ) && std::fabs( qz - lastZ ) > 0.5 * m ) break;
+					if ( !std::isnan( qz ) ) lastZ = qz;
+					recent.push_back( c >= need ? 1 : 0 );
+					if ( c >= need ) reached = t;
+					else if ( t - reached > gapMax ) break;
+					if ( static_cast<int>( recent.size() ) >= window )
+					{
+						int seen = 0;
+						for ( size_t q = recent.size() - static_cast<size_t>( window ); q < recent.size(); ++q ) seen += recent[q];
+						if ( 2 * seen < window ) break;
+					}
+				}
+				if ( reached <= 0.0 ) continue;
+				const double nx = ex + e * ax * reached, ny = ey + e * ay * reached;
+				const double nz = zNear( nx, ny, sgn );
+				if ( std::isnan( nz ) ) continue;
+				if ( end ) { L.x1 = nx; L.y1 = ny; L.z1 = nz; }
+				else       { L.x0 = nx; L.y0 = ny; L.z0 = nz; }
+			}
+		}
+	}
 	// ---- a line broken by a gap (a patch of points under the roof, a fold worn flat for a metre) is one line: two of the
 	// same kind running on the same line within 5 degrees and 30 cm, under 3 m apart, are joined end to end
 	const double sin5 = std::sin( 5.0 * pi / 180.0 );
@@ -6499,6 +6601,304 @@ std::vector<RoofLine> RoofWireframe( const std::vector<RoofPoint>& points, const
 				lines.erase( lines.begin() + static_cast<long>( j ) );
 				joined = true;
 			}
+		}
+	}
+	// ---- one line a fold: the same fold found twice (two lines of a kind within 4 degrees, the middle of the shorter
+	// within 40 cm of the longer, alongside it) keeps the longer
+	{
+		const double sin4 = std::sin( 4.0 * pi / 180.0 );
+		std::vector<unsigned char> drop( lines.size(), 0 );
+		for ( size_t i = 0; i < lines.size(); ++i )
+		{
+			for ( size_t j = 0; j < lines.size(); ++j )
+			{
+				if ( i == j || drop[i] || drop[j] || lines[i].kind != lines[j].kind || lines[i].kind == RoofLine::Step ) continue;
+				const RoofLine& A = lines[i];
+				const RoofLine& B = lines[j];
+				const double la = std::hypot( A.x1 - A.x0, A.y1 - A.y0 ), lb = std::hypot( B.x1 - B.x0, B.y1 - B.y0 );
+				if ( la < lb || la <= 0.0 || lb <= 0.0 ) continue; // (A the longer)
+				const double ax = ( A.x1 - A.x0 ) / la, ay = ( A.y1 - A.y0 ) / la;
+				if ( std::fabs( ax * ( B.y1 - B.y0 ) - ay * ( B.x1 - B.x0 ) ) / lb > sin4 ) continue;
+				const double mx = 0.5 * ( B.x0 + B.x1 ) - A.x0, my = 0.5 * ( B.y0 + B.y1 ) - A.y0;
+				const double t = mx * ax + my * ay;
+				if ( t < 0.0 || t > la || std::fabs( mx * ( -ay ) + my * ax ) > 0.4 * m ) continue;
+				drop[j] = 1;
+			}
+		}
+		size_t kept = 0;
+		for ( size_t i = 0; i < lines.size(); ++i ) if ( !drop[i] ) lines[kept++] = lines[i];
+		lines.resize( kept );
+	}
+	// ---- folds that all run to one point - the pleats of a cone, a tent or a bell roof, a pyramid's hips - meet there,
+	// at the roof's top (the point nearest all of them; 8 lines or more within a metre of it, all round it)
+	std::vector<unsigned char> atApex( lines.size(), 0 ); // 1: the line's first end is the top, 2: its second
+	std::vector<double> foldEnd( lines.size(), 0.0 );     // how far from the top the fold itself was seen to end
+	{
+		std::vector<size_t> use;
+		for ( size_t i = 0; i < lines.size(); ++i )
+			if ( lines[i].kind != RoofLine::Step && std::hypot( lines[i].x1 - lines[i].x0, lines[i].y1 - lines[i].y0 ) >= 3.0 * m ) use.push_back( i );
+		auto nearest = [&]( const std::vector<size_t>& set, double& px, double& py ) -> bool
+		{
+			double a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
+			for ( size_t i : set )
+			{
+				const RoofLine& L = lines[i];
+				const double len = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
+				const double nx = -( L.y1 - L.y0 ) / len, ny = ( L.x1 - L.x0 ) / len;
+				const double c = nx * L.x0 + ny * L.y0;
+				a11 += nx * nx; a12 += nx * ny; a22 += ny * ny; b1 += nx * c; b2 += ny * c;
+			}
+			const double det = a11 * a22 - a12 * a12;
+			if ( det <= 1e-6 * std::max( 1.0, a11 * a22 ) ) return false;
+			px = ( b1 * a22 - b2 * a12 ) / det;
+			py = ( b2 * a11 - b1 * a12 ) / det;
+			return true;
+		};
+		auto offLine = [&]( const RoofLine& L, double px, double py )
+		{
+			const double len = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
+			return std::fabs( ( px - L.x0 ) * ( L.y1 - L.y0 ) - ( py - L.y0 ) * ( L.x1 - L.x0 ) ) / len;
+		};
+		double px = 0.0, py = 0.0;
+		std::vector<size_t> meet = use;
+		bool found = use.size() >= 8;
+		for ( int pass = 0; pass < 3 && found; ++pass )
+		{
+			found = nearest( meet, px, py );
+			if ( !found ) break;
+			std::vector<size_t> next;
+			for ( size_t i : use ) if ( offLine( lines[i], px, py ) <= 1.0 * m ) next.push_back( i );
+			meet.swap( next );
+			found = meet.size() >= 8;
+		}
+		if ( found )
+		{
+			// all round it (the far ends' directions do not cancel out), and on the roof
+			double sx = 0.0, sy = 0.0;
+			for ( size_t i : meet )
+			{
+				const RoofLine& L = lines[i];
+				const bool firstNear = std::hypot( L.x0 - px, L.y0 - py ) < std::hypot( L.x1 - px, L.y1 - py );
+				const double fx = ( firstNear ? L.x1 : L.x0 ) - px, fy = ( firstNear ? L.y1 : L.y0 ) - py, fl = std::hypot( fx, fy );
+				if ( fl > 0.0 ) { sx += fx / fl; sy += fy / fl; }
+			}
+			const long long ci = cellIndex( px, py );
+			found = std::hypot( sx, sy ) < 0.5 * meet.size() && ci >= 0 && inside[static_cast<size_t>( ci )];
+		}
+		if ( found )
+		{
+			for ( size_t i : meet )
+			{
+				RoofLine& L = lines[i];
+				const double d0 = std::hypot( L.x0 - px, L.y0 - py ), d1 = std::hypot( L.x1 - px, L.y1 - py );
+				const double nearD = std::min( d0, d1 ), farD = std::max( d0, d1 );
+				if ( nearD > std::max( 3.0 * m, 0.5 * farD ) ) continue; // (a fold out on the roof's edge, short of the top)
+				foldEnd[i] = nearD;
+				if ( d0 <= d1 ) { L.x0 = px; L.y0 = py; atApex[i] = 1; }
+				else            { L.x1 = px; L.y1 = py; atApex[i] = 2; }
+			}
+			// two of a kind leaving the top within 4 degrees of each other are one fold (the DUN's 36 pleats came out as 38)
+			std::vector<unsigned char> drop( lines.size(), 0 );
+			auto heading = [&]( size_t i )
+			{
+				const RoofLine& L = lines[i];
+				return atApex[i] == 1 ? std::atan2( L.y1 - L.y0, L.x1 - L.x0 ) : std::atan2( L.y0 - L.y1, L.x0 - L.x1 );
+			};
+			for ( size_t i = 0; i < lines.size(); ++i )
+				for ( size_t j = i + 1; j < lines.size() && !drop[i]; ++j )
+				{
+					if ( !atApex[i] || !atApex[j] || drop[j] || lines[i].kind != lines[j].kind ) continue;
+					if ( std::fabs( std::remainder( heading( i ) - heading( j ), 2.0 * pi ) ) > 4.0 * pi / 180.0 ) continue;
+					const double li = std::hypot( lines[i].x1 - lines[i].x0, lines[i].y1 - lines[i].y0 );
+					const double lj = std::hypot( lines[j].x1 - lines[j].x0, lines[j].y1 - lines[j].y0 );
+					drop[li >= lj ? j : i] = 1;
+				}
+			// a piece of a fold that points at the top (within a metre) but did not reach it, lying on a fold already drawn to
+			// the top (both its ends within 60 cm of it, alongside it), is that fold again (the pyramids round the DUN's star
+			// point at the top too, off its folds: they stay)
+			auto offSegment = [&]( const RoofLine& S, double qx, double qy )
+			{
+				const double vx = S.x1 - S.x0, vy = S.y1 - S.y0, l2 = vx * vx + vy * vy;
+				const double t = l2 > 0.0 ? ( ( qx - S.x0 ) * vx + ( qy - S.y0 ) * vy ) / l2 : -1.0;
+				if ( t < 0.0 || t > 1.0 ) return std::numeric_limits<double>::max();
+				return std::fabs( ( qx - S.x0 ) * vy - ( qy - S.y0 ) * vx ) / std::sqrt( l2 );
+			};
+			// a "step" running along the folds (within 20 degrees of the way to the top), where they reach, is the side of a
+			// deep pleat (six of them on the DUN's golden roof)
+			{
+				std::vector<double> reach;
+				for ( size_t j = 0; j < lines.size(); ++j )
+					if ( atApex[j] ) reach.push_back( std::hypot( lines[j].x1 - lines[j].x0, lines[j].y1 - lines[j].y0 ) );
+				std::nth_element( reach.begin(), reach.begin() + static_cast<long>( reach.size() / 2 ), reach.end() );
+				const double folded = reach.empty() ? 0.0 : 0.9 * reach[reach.size() / 2];
+				for ( size_t i = 0; i < lines.size(); ++i )
+				{
+					const RoofLine& L = lines[i];
+					if ( L.kind != RoofLine::Step ) continue;
+					const double mx = 0.5 * ( L.x0 + L.x1 ) - px, my = 0.5 * ( L.y0 + L.y1 ) - py;
+					const double r = std::hypot( mx, my ), len = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
+					if ( r <= 0.0 || len <= 0.0 || r > folded ) continue;
+					const double c = std::fabs( ( L.x1 - L.x0 ) * mx + ( L.y1 - L.y0 ) * my ) / ( len * r );
+					if ( c >= std::cos( 20.0 * pi / 180.0 ) ) drop[i] = 1;
+				}
+			}
+			for ( size_t i = 0; i < lines.size(); ++i )
+			{
+				if ( atApex[i] || drop[i] || lines[i].kind == RoofLine::Step ) continue;
+				const RoofLine& L = lines[i];
+				if ( offLine( L, px, py ) > 1.0 * m ) continue;
+				for ( size_t j = 0; j < lines.size() && !drop[i]; ++j )
+					if ( atApex[j] && !drop[j] && offSegment( lines[j], L.x0, L.y0 ) <= 0.6 * m && offSegment( lines[j], L.x1, L.y1 ) <= 0.6 * m )
+						drop[i] = 1;
+			}
+			size_t kept = 0;
+			for ( size_t i = 0; i < lines.size(); ++i )
+			{
+				if ( drop[i] ) continue;
+				lines[kept] = lines[i];
+				atApex[kept] = atApex[i];
+				foldEnd[kept] = foldEnd[i];
+				++kept;
+			}
+			lines.resize( kept );
+			atApex.resize( kept );
+			foldEnd.resize( kept );
+		}
+	}
+	// ---- each fold laid on the roof: its height every half metre along it (the highest of the cells round it on a
+	// ridge or a hip, the lowest in a valley), spikes taken out; a curved roof's fold curves with it, a straight one stays
+	// a straight line (within 5 cm). At the top of a cone the spire or the lantern standing on it is left out: past a jump
+	// of 60 cm the fold goes on as it was going. The folds meeting at the top meet at one height there
+	{
+		std::vector<double> apexZ;
+		std::vector<std::vector<double>> profiles( lines.size() );
+		const double sampleLen = std::max( 0.5 * m, cell );
+		for ( size_t i = 0; i < lines.size(); ++i )
+		{
+			RoofLine& L = lines[i];
+			if ( L.kind == RoofLine::Step ) continue;
+			// from the end away from the top, so that the spire comes last
+			const bool reverse = atApex[i] == 1;
+			const double sx = reverse ? L.x1 : L.x0, sy = reverse ? L.y1 : L.y0, ex = reverse ? L.x0 : L.x1, ey = reverse ? L.y0 : L.y1;
+			const double len = std::hypot( ex - sx, ey - sy );
+			const int ns = std::max( 2, static_cast<int>( std::ceil( len / sampleLen ) ) + 1 );
+			const int mode = L.kind == RoofLine::Valley ? -1 : 1;
+			std::vector<double> zs( static_cast<size_t>( ns ), std::numeric_limits<double>::quiet_NaN() );
+			for ( int k = 0; k < ns; ++k )
+			{
+				const double t = static_cast<double>( k ) / ( ns - 1 );
+				zs[static_cast<size_t>( k )] = zNear( sx + t * ( ex - sx ), sy + t * ( ey - sy ), mode );
+			}
+			// gaps from the neighbours, then a median of 5 against the speckle
+			for ( int k = 0; k < ns; ++k )
+				if ( std::isnan( zs[static_cast<size_t>( k )] ) )
+				{
+					for ( int r = 1; r < ns; ++r )
+					{
+						if ( k - r >= 0 && !std::isnan( zs[static_cast<size_t>( k - r )] ) ) { zs[static_cast<size_t>( k )] = zs[static_cast<size_t>( k - r )]; break; }
+						if ( k + r < ns && !std::isnan( zs[static_cast<size_t>( k + r )] ) ) { zs[static_cast<size_t>( k )] = zs[static_cast<size_t>( k + r )]; break; }
+					}
+				}
+			if ( std::isnan( zs[0] ) ) continue;
+			std::vector<double> med( zs );
+			for ( int k = 2; k + 2 < ns; ++k )
+			{
+				double w[5] = { zs[static_cast<size_t>( k - 2 )], zs[static_cast<size_t>( k - 1 )], zs[static_cast<size_t>( k )], zs[static_cast<size_t>( k + 1 )], zs[static_cast<size_t>( k + 2 )] };
+				std::nth_element( w, w + 2, w + 5 );
+				med[static_cast<size_t>( k )] = w[2];
+			}
+			zs.swap( med );
+			// from where the fold was last seen to the top it goes on as it was going (over the lantern or the spire's foot,
+			// where it was not seen: draped there, it climbed the Sarawak assembly hall's spire to 138 m)
+			if ( atApex[i] && foldEnd[i] > 0.0 )
+			{
+				int k0 = ns;
+				for ( int k = 0; k < ns; ++k )
+					if ( ( 1.0 - static_cast<double>( k ) / ( ns - 1 ) ) * len < foldEnd[i] ) { k0 = k; break; }
+				if ( k0 >= 5 && k0 < ns )
+				{
+					const double slope = ( zs[static_cast<size_t>( k0 - 1 )] - zs[static_cast<size_t>( k0 - 5 )] ) / 4.0;
+					for ( int q = k0; q < ns; ++q ) zs[static_cast<size_t>( q )] = zs[static_cast<size_t>( q - 1 )] + slope;
+				}
+			}
+			// a jump past what the fold was doing: something standing on the roof - the fold goes on straight
+			for ( int k = 4; k < ns; ++k )
+			{
+				const double slope = ( zs[static_cast<size_t>( k - 1 )] - zs[static_cast<size_t>( k - 4 )] ) / 3.0;
+				const double expect = zs[static_cast<size_t>( k - 1 )] + slope;
+				if ( std::fabs( zs[static_cast<size_t>( k )] - expect ) > 0.6 * m )
+				{
+					for ( int q = k; q < ns; ++q ) zs[static_cast<size_t>( q )] = zs[static_cast<size_t>( q - 1 )] + slope;
+					break;
+				}
+			}
+			if ( atApex[i] ) apexZ.push_back( zs.back() );
+			profiles[i] = zs;
+			// back in the line's own order
+			if ( reverse ) std::reverse( profiles[i].begin(), profiles[i].end() );
+		}
+		double topZ = std::numeric_limits<double>::quiet_NaN();
+		if ( !apexZ.empty() )
+		{
+			std::nth_element( apexZ.begin(), apexZ.begin() + static_cast<long>( apexZ.size() / 2 ), apexZ.end() );
+			topZ = apexZ[apexZ.size() / 2];
+		}
+		for ( size_t i = 0; i < lines.size(); ++i )
+		{
+			std::vector<double>& zs = profiles[i];
+			if ( zs.size() < 2 ) continue;
+			RoofLine& L = lines[i];
+			// the top: one height for all the folds meeting there, the last 2 m eased onto it
+			if ( atApex[i] && !std::isnan( topZ ) )
+			{
+				const bool first = atApex[i] == 1;
+				const size_t ns = zs.size();
+				const double shift = topZ - ( first ? zs.front() : zs.back() );
+				const double easeLen = 2.0 * m;
+				const double len = std::hypot( L.x1 - L.x0, L.y1 - L.y0 );
+				for ( size_t k = 0; k < ns; ++k )
+				{
+					const double fromTop = ( first ? static_cast<double>( k ) : static_cast<double>( ns - 1 - k ) ) / ( ns - 1 ) * len;
+					if ( fromTop < easeLen ) zs[k] += shift * ( 1.0 - fromTop / easeLen );
+				}
+			}
+			// the fold's points, then only those that bend it by 5 cm or more
+			const size_t ns = zs.size();
+			std::vector<unsigned char> keep( ns, 0 );
+			keep.front() = keep.back() = 1;
+			std::vector<std::pair<size_t, size_t>> stack = { { 0, ns - 1 } };
+			while ( !stack.empty() )
+			{
+				const std::pair<size_t, size_t> s = stack.back();
+				stack.pop_back();
+				if ( s.second <= s.first + 1 ) continue;
+				double worst = 0.0;
+				size_t at = s.first;
+				for ( size_t k = s.first + 1; k < s.second; ++k )
+				{
+					const double f = static_cast<double>( k - s.first ) / static_cast<double>( s.second - s.first );
+					const double dev = std::fabs( zs[k] - ( zs[s.first] + f * ( zs[s.second] - zs[s.first] ) ) );
+					if ( dev > worst ) { worst = dev; at = k; }
+				}
+				if ( worst >= 0.05 * m )
+				{
+					keep[at] = 1;
+					stack.push_back( { s.first, at } );
+					stack.push_back( { at, s.second } );
+				}
+			}
+			L.path.clear();
+			for ( size_t k = 0; k < ns; ++k )
+			{
+				if ( !keep[k] ) continue;
+				const double t = static_cast<double>( k ) / ( ns - 1 );
+				L.path.push_back( L.x0 + t * ( L.x1 - L.x0 ) );
+				L.path.push_back( L.y0 + t * ( L.y1 - L.y0 ) );
+				L.path.push_back( zs[k] );
+			}
+			if ( L.path.size() <= 6 ) L.path.clear(); // (straight: its two ends)
+			L.z0 = zs.front();
+			L.z1 = zs.back();
 		}
 	}
 	for ( RoofLine& L : lines )

@@ -63,6 +63,17 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     loop does the roof lines first, then `if ( !allSides ) continue;`. Gemini's instructions have `roof_lines`.
   - Debug: `LCM_ROOF_DEBUG=<folder>` prints each roof's cell counts and writes its height grid (`roofz_WxH.f32`);
     `LCM_OUTLINE_DEBUG=1` prints every building's outline after each outline step (6-traced ... 6g) and its final number.
+  - **Complete, curved, one colour** (26 Oct; the user: "not fully line the roof - I want it completed", then a picture
+    of yellow pleat lines curving from the eaves to the top): weak folds (9-15 deg) carry a strong fold on, or make one
+    of 3 m+ (a weak one must stand 1.5 deg over a neighbour across - an even dome folds the same everywhere); every fold
+    is then carried both ways while it stands out of its sides 35 cm away by half as much as where it was found (4 cm
+    at least; folds under 8 cm are not carried - on kch_cbd_1 the drone noise carried hips right across the roofs),
+    gaps up to 60 cm, half of the last metre showing it, no further than its own length, stopped where the roof drops
+    50 cm; the same fold twice keeps the longer; folds pointing at one point (8+ within 1 m, all round it)
+    meet there (`atApex`; from where a fold was last seen to the top it goes on at its slope - draped, it climbed the
+    spire to 138 m); each fold is laid on the roof (`RoofLine::path`: x y z every 0.5 m, highest cell on a ridge,
+    lowest in a valley, median of 5, kept where it bends 5 cm+); steps along the pleats are dropped. DUN: 36 pleats,
+    one every 10 deg, all to the top at 126 m. All roof lines take the outline's colour (the user: "use only 1 colour").
 - **Long jobs no longer slowed by the step panel** (commit 817c344f): each stage of a running job rebuilt every card of
   the day - 0.3 s a stage after 240 steps. Now only the running card. kch "divide by floor" 97 -> 25 s.
 - **Floor plan on a room with two floor heights** (Sample-Filterbytime): main floor -0.96 m again (findLevelFloors).
