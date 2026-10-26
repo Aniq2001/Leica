@@ -108,6 +108,13 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   finest) by default: kch_cbd_1 24 -> 121 footprints (buildings, tree groups and parked cars apart), DUN 36 -> 107,
   Sample-Layout 3 -> 53, IGN 1 -> 119, Zurich 1 -> 17, Office_TSS 1 -> 26. "Don't split" keeps them whole.
   Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints fixed - 2026-10-26`.
+- **Remove the trees: buildings kept** (26 Oct, "can you fix the removing trees"): on a building cell a green point
+  was a tree by its colour alone - a drone scan's greenish sheen took walls, parapets, arcade edges, pool shelters and
+  covered walkways under the trees (kch_cbd_1 104,000 points, DUN 139,000, Sample-Layout's facades 1,000,000). Now
+  (`Classifier::classify`, ccTerrainTools.cpp) a green point on a building cell is a tree only when its cube is
+  crown-shaped (m_leafy) or its column holds 3+ crown cubes. Real trees unchanged (Zurich 95.5 % of medium/high veg
+  taken, house site 99 %, as before); kch outlines 22 -> 23 buildings. Not done: hedges in planters on a podium or roof
+  (building cells) stay.
 - **Long jobs no longer slowed by the step panel** (commit 817c344f): each stage of a running job rebuilt every card of
   the day - 0.3 s a stage after 240 steps. Now only the running card. kch "divide by floor" 97 -> 25 s.
 - **Floor plan on a room with two floor heights** (Sample-Filterbytime): main floor -0.96 m again (findLevelFloors).

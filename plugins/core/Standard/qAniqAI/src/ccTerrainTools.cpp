@@ -1367,6 +1367,19 @@ namespace PointClasses
 			shrub = m_shrub.count( cubeKey( x, y, z, ix, iy, iz ) ) > 0;
 			if ( shrub ) leafy = true;
 		}
+		// on a building cell, green alone is not leaves: the greenish sheen of a drone scan on walls, parapets, arcade edges,
+		// pool shelters and covered walkways under the trees went with them (26 Oct, "fix the removing trees": 104,000
+		// points of kch_cbd_1's buildings, 139,000 of the DUN's). A green point there is a tree only when its cube is
+		// scattered like a crown, or its column holds a stack of crown (1.5 m of foliage)
+		if ( green && !shrub && inBuilding )
+		{
+			long long ix, iy, iz;
+			const uint64_t k = cubeKey( x, y, z, ix, iy, iz );
+			const bool shapeLeafy = !m_leafy.empty() && m_leafy.count( k ) > 0;
+			const auto it = m_leafyColumns.find( k >> 21 );
+			const bool crownStack = it != m_leafyColumns.end() && it->second >= 3;
+			if ( !shapeLeafy && !crownStack ) { green = false; leafy = false; }
+		}
 		int why = leafy ? 4 : 0;
 		if ( !inBuilding && !m_crownCols.empty() )
 		{
