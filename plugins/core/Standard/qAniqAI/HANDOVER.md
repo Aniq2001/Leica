@@ -108,6 +108,21 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   finest) by default: kch_cbd_1 24 -> 121 footprints (buildings, tree groups and parked cars apart), DUN 36 -> 107,
   Sample-Layout 3 -> 53, IGN 1 -> 119, Zurich 1 -> 17, Office_TSS 1 -> 26. "Don't split" keeps them whole.
   Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints fixed - 2026-10-26`.
+- **Footprints made cleaner** (26 Oct, "can you fix this footprint make it better", a screenshot of white wiggly lines,
+  specks and a green line beside each white one): (1) one line each - a building's footprint IS its squared outline
+  (b.regular swapped into b.outer before 6g); the traced shape is the second line only with "both lines" (both_lines
+  now false by default for footprints). (2) The crown test (6a) runs for footprints too, and green is gridded for them:
+  a tree crown square enough to get a regular outline keeps its own shape (kch 20 such). (3) Edges "smooth" by default:
+  trees round, buildings square (straight runs zigzagged round every crown). (4) Opening of one cell (0.5 m grid) cuts
+  parts under 1.5 m wide - kerbs, railings, fences, a kerb joined to the hall; strips still under 1.5 m wide on average
+  and 6x as long go to a hidden "Kerbs, fences and low walls (thin strips)" group. "footprints, keep the thin strips"
+  -> drop_thin false (both off). (5) min_area 10 m2 (cars, bins: specks). (6) Ground carried over terrace edges and
+  banks where the CSF cloth sags below them ("ground_steps"): from ground cells into cells whose top runs on within
+  0.3 m, flat (points within 0.3 m), at most 3 m above the model - kch 446 m2, DUN 5,100 m2 (its landscaped mound).
+  kch_cbd_1 121 -> 83 footprints, DUN 107 -> 95, Sample-Layout 53 -> 29, IGN 119 -> 86, Office_TSS 26 -> 21. Building
+  outlines unchanged (kch 23, Zurich 9). Left: rows of trees along a road stay (they are above the ground); a building
+  joined to trees that touch it at the same height is one smooth shape (Zurich's west block).
+  Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints made cleaner - 2026-10-26`.
 - **Remove the trees: buildings kept** (26 Oct, "can you fix the removing trees"): on a building cell a green point
   was a tree by its colour alone - a drone scan's greenish sheen took walls, parapets, arcade edges, pool shelters and
   covered walkways under the trees (kch_cbd_1 104,000 points, DUN 139,000, Sample-Layout's facades 1,000,000). Now
