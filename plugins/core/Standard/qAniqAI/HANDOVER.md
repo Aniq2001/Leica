@@ -89,6 +89,16 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     `LCM_ROOF_DEBUG` prints `PLAN` lines (cells, planes, covered, folds / weak).
   - `tidyRoofLines()` (one line per fold, ends carried to the line or outline they nearly reach, corners, meeting
     points, loose pieces under 3 m dropped) is used where the plan is not.
+  - **Colours and flat roofs** (26 Oct; the user: "u can change colour for roof truss", "for flat roof keep it, if got
+    roof truss change the colour", "or remove the building that doesn't have roof truss"): ridges, hips and valleys in
+    `roof_colour` (default yellow 255,220,0; "red"/"blue" mean the bright ones), the steps of flat roofs in the
+    outline's colour (`OutlineRecord::roofLines` = truss, `roofSteps` = steps; DXF layers BUILDINGS_ROOF_LINES in the
+    nearest ACI, BUILDINGS_ROOF_STEPS green). Roof lines asked alone (`truss_only`, default true without all sides):
+    only buildings with a truss are shown and saved - truss 25 %+ of the roof lines' length, or its longest line 60 %+
+    of the building's width (sqrt of the area); the rest move, as they are, into a hidden group "Flat roofs - no roof
+    truss"; none with a truss: all stay. Words: "roof truss in red", "red roof truss", "roof lines orange" ->
+    roof_colour; "on every building" / "flat roofs too" -> truss_only false. kch_cbd_1: 16 of 22 kept (its 2,900 m2
+    flat block with rooftop boxes: 17 % truss, out; the long hall: 30 %, its ridge its length, in).
 - **Long jobs no longer slowed by the step panel** (commit 817c344f): each stage of a running job rebuilt every card of
   the day - 0.3 s a stage after 240 steps. Now only the running card. kch "divide by floor" 97 -> 25 s.
 - **Floor plan on a room with two floor heights** (Sample-Filterbytime): main floor -0.96 m again (findLevelFloors).

@@ -683,8 +683,10 @@ static const char* SYSTEM_PROMPT =
     "building seen square-on to that wall, standing on it, roof line on top and a straight ground line. Use it when the user asks for the "
     "outline on all sides, every side, each side, the surfaces of the building, top and bottom, the "
     "elevations, a 3D outline, a box or wireframe of the building. Buildings mode only.\n"
-    "   roof_lines: true draws each roof's own lines in 3D, in the outline's colour - ridges, hips, valleys and the steps where "
-    "one part stands higher: the roof truss or roof plan as seen from above. On with all_sides; set it alone when the "
+    "   roof_lines: true draws each roof's own lines in 3D - the roof truss (ridges, hips, valleys) in roof_colour (default "
+    "yellow), the steps of flat roofs in the outline's colour: the roof truss or roof plan as seen from above. Asked alone (not "
+    "with all_sides), only the buildings with a roof truss are shown and saved; truss_only: false keeps the flat roofs too "
+    "(\"on every building\"). roof_colour: a colour name for the truss (\"roof truss in red\"). On with all_sides; set it alone when the "
     "user asks for the roof truss, roof lines, roof plan, roof structure, the ridges and valleys of the roofs. Buildings mode only.\n"
     "   windows: true also finds the windows and doors in every scanned wall (dark, recessed or empty patches of "
     "window size on the wall) and draws each on its wall: windows light blue, doors orange, named with their size. "
@@ -2176,7 +2178,21 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	}
 	static const QRegularExpression lineColour( "\\b(yellow|white|black|cyan|green|orange|magenta|blue|red)\\b",
 	                                            QRegularExpression::CaseInsensitiveOption );
-	const QRegularExpressionMatch colourMatch = lineColour.match( prompt );
+	// "roof truss in red", "red roof lines", "the truss colour blue": the roof truss's colour, not the outline's
+	static const QRegularExpression roofColourWords(
+	    "\\b(?:roof ?truss(?:es)?|truss(?:es)?|roof ?lines?)\\s+(?:(?:in|as|with|to|colou?r(?:ed)?|be|is|use)\\s+){0,3}(yellow|white|black|cyan|green|orange|magenta|blue|red|pink|purple)\\b|"
+	    "\\b(yellow|white|black|cyan|green|orange|magenta|blue|red|pink|purple)\\s+(?:colou?r(?:ed)?\\s+)?(?:for\\s+(?:the\\s+)?)?(?:roof ?truss(?:es)?|truss(?:es)?|roof ?lines?)\\b",
+	    QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch roofColourMatch = roofColourWords.match( prompt );
+	if ( roofColourMatch.hasMatch() )
+	{
+		action["roof_colour"] = ( roofColourMatch.captured( 1 ).isEmpty() ? roofColourMatch.captured( 2 ) : roofColourMatch.captured( 1 ) ).toLower();
+		action["roof_lines"]  = true;
+	}
+	// a roof truss asked for on every building, flat roofs too ("on every building", "all the buildings")
+	if ( roofLinesAsked && wants( "\\b(every|all(?: the)?|each) buildings?\\b|\\bflat roofs? too\\b|\\b(keep|include|with) (the )?flat roofs?\\b" ) )
+		action["truss_only"] = false;
+	const QRegularExpressionMatch colourMatch = lineColour.match( roofColourMatch.hasMatch() ? QString( prompt ).remove( roofColourMatch.captured( 0 ) ) : prompt );
 	if ( colourMatch.hasMatch() )
 	{
 		action["colour"] = colourMatch.captured( 1 ).toLower();
@@ -16916,7 +16932,9 @@ namespace
 		bool    alsoOnGround      = false; // written a second time at ground level (baseZ)
 		BuildingOutlines::Ring bottom;     // the outline where the walls stand (all sides), instead of a copy of the top
 		std::vector<std::vector<CCVector3d>> sides; // a side view on every wall, 3D (all sides)
-		std::vector<std::vector<CCVector3d>> roofLines; // ridges, hips, valleys and steps, 3D (all sides)
+		std::vector<std::vector<CCVector3d>> roofLines; // the roof truss: ridges, hips and valleys, 3D
+		std::vector<std::vector<CCVector3d>> roofSteps; // the steps of a flat roof (where one part stands higher), 3D
+		QColor roofColour = QColor( 255, 220, 0 );      // the roof truss's colour (the steps take the outline's)
 		bool    bottomFromWalls   = false;
 		bool    sidesOnTop        = false; // side views and openings on the top outline (fitted to the facades)
 		std::vector<std::vector<CCVector3d>> windows, doors; // openings on the walls, 3D
@@ -17420,11 +17438,25 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	// a layer for each level of the buildings' floors (level 1 blue, 2 orange, 3 green, 4 red... as on screen)
 	size_t levelLayers = 0;
 	for ( const OutlineRecord& record : records ) levelLayers = std::max( levelLayers, record.levelRings.size() );
-	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( 11 + levelLayers ) );
-	const QString layers[11][2] = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
+	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( 12 + levelLayers ) );
+	// the roof truss's layer in the AutoCAD colour nearest the one drawn (yellow unless asked); a flat roof's steps in green
+	QString trussAci = "2";
+	if ( !records.empty() )
+	{
+		static const struct { const char* aci; int r, g, b; } aciColours[] = { { "1", 255, 0, 0 }, { "2", 255, 255, 0 }, { "3", 0, 255, 0 }, { "4", 0, 255, 255 },
+		                                                                       { "5", 0, 0, 255 }, { "6", 255, 0, 255 }, { "7", 255, 255, 255 }, { "30", 255, 127, 0 } };
+		const QColor& c = records.front().roofColour;
+		int best = std::numeric_limits<int>::max();
+		for ( const auto& a : aciColours )
+		{
+			const int d = ( c.red() - a.r ) * ( c.red() - a.r ) + ( c.green() - a.g ) * ( c.green() - a.g ) + ( c.blue() - a.b ) * ( c.blue() - a.b );
+			if ( d < best ) { best = d; trussAci = a.aci; }
+		}
+	}
+	const QString layers[12][2] = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
 	                                { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
-	                                { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", "3" }, { mainLayer + "_COLUMNS", "30" },
-	                                { mainLayer + "_3D", "3" } };
+	                                { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", trussAci }, { mainLayer + "_ROOF_STEPS", "3" },
+	                                { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" } };
 	for ( const auto& layer : layers )
 	{
 		put( 0, "LAYER" ); put( 2, layer[0] ); put( 70, "0" ); put( 62, layer[1] ); put( 6, "CONTINUOUS" );
@@ -17537,19 +17569,23 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		for ( const std::vector<CCVector3d>& side : record.sides )     put3d( side, mainLayer + "_SIDES" );
 		for ( const std::vector<CCVector3d>& window : record.windows ) put3d( window, mainLayer + "_WINDOWS" );
 		for ( const std::vector<CCVector3d>& door : record.doors )     put3d( door, mainLayer + "_DOORS" );
-		for ( const std::vector<CCVector3d>& line : record.roofLines )
+		for ( int set = 0; set < 2; ++set )
 		{
-			// an open 3D line: a ridge, a hip, a valley or a step of the roof
-			put( 0, "POLYLINE" ); put( 8, mainLayer + "_ROOF_LINES" ); put( 66, "1" );
-			put( 10, "0.0" ); put( 20, "0.0" ); put( 30, "0.0" );
-			put( 70, "8" ); // 3D polyline, open
-			for ( const CCVector3d& p : line )
+			// an open 3D line: a ridge, a hip or a valley of the roof truss; then the steps of a flat roof, on their own layer
+			const QString layer = mainLayer + ( set == 0 ? "_ROOF_LINES" : "_ROOF_STEPS" );
+			for ( const std::vector<CCVector3d>& line : set == 0 ? record.roofLines : record.roofSteps )
 			{
-				put( 0, "VERTEX" ); put( 8, mainLayer + "_ROOF_LINES" );
-				put( 10, num( p.x ) ); put( 20, num( p.y ) ); put( 30, num( p.z ) );
-				put( 70, "32" );
+				put( 0, "POLYLINE" ); put( 8, layer ); put( 66, "1" );
+				put( 10, "0.0" ); put( 20, "0.0" ); put( 30, "0.0" );
+				put( 70, "8" ); // 3D polyline, open
+				for ( const CCVector3d& p : line )
+				{
+					put( 0, "VERTEX" ); put( 8, layer );
+					put( 10, num( p.x ) ); put( 20, num( p.y ) ); put( 30, num( p.z ) );
+					put( 70, "32" );
+				}
+				put( 0, "SEQEND" ); put( 8, layer );
 			}
-			put( 0, "SEQEND" ); put( 8, mainLayer + "_ROOF_LINES" );
 		}
 		if ( record.second.size() >= 3 )
 		{
@@ -19101,6 +19137,25 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			return false;
 		}
 	}
+	// the roof truss (ridges, hips, valleys): yellow unless asked ("roof truss in red")
+	QColor roofColour( 255, 220, 0 );
+	QString roofColourName = QStringLiteral( "yellow" ); // (for the report)
+	if ( action.contains( "roof_colour" ) || action.contains( "roof_color" ) )
+	{
+		QJsonValue v = action.contains( "roof_colour" ) ? action.value( "roof_colour" ) : action.value( "roof_color" );
+		// (the bright ones: the app's own darker red and blue are lost on the 3D view's red background)
+		if ( v.isString() && ( v.toString().trimmed().toLower() == "red" || v.toString().trimmed().toLower() == "blue" ) )
+			v = QString( QStringLiteral( "bright " ) + v.toString().trimmed().toLower() );
+		if ( !colourFromJson( v, roofColour ) )
+		{
+			error = "That roof truss colour is not known: give a colour such as yellow, white, red, orange or blue.";
+			return false;
+		}
+		roofColourName = v.isString() ? v.toString().trimmed().toLower().remove( QStringLiteral( "bright " ) )
+		                              : QStringLiteral( "RGB %1, %2, %3" ).arg( roofColour.red() ).arg( roofColour.green() ).arg( roofColour.blue() );
+	}
+	const ccColor::Rgb roofRgb( static_cast<unsigned char>( roofColour.red() ), static_cast<unsigned char>( roofColour.green() ),
+	                            static_cast<unsigned char>( roofColour.blue() ) );
 	const bool bothLines = action.value( "both_lines" ).toBool( true );
 	// the outline on every side of each building: the top, the bottom (where the walls stand)
 	// and a side view on every wall, as one 3D wireframe
@@ -21596,9 +21651,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					{
 						const int kind = std::max( 1, std::min( 4, rl.kind ) );
 						const char* names[5] = { "", "ridge", "hip", "valley", "step" };
-						// all in the outline's colour (24 Oct: "use only 1 colour for outline" - magenta, violet and white
-						// lines over the green outline were too many colours); their names say which is which
+						// the roof truss - ridges, hips and valleys - in one colour of its own (yellow, or "roof_colour"); the
+						// steps of a flat roof (where one part stands higher) in the outline's colour. (24 Oct: "use only 1
+						// colour for outline" - magenta, violet and white were too many; 26 Oct: "for flat roof keep it, if
+						// got roof truss change the colour".) Their names say which is which
 						// (laid on the roof: a fold of a curved roof curves with it)
+						const bool truss = kind != 4;
 						std::vector<CCVector3d> local;
 						if ( rl.path.size() >= 6 )
 							for ( size_t q = 0; q + 2 < rl.path.size(); q += 3 ) local.emplace_back( rl.path[q], rl.path[q + 1], rl.path[q + 2] );
@@ -21608,9 +21666,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						for ( const CCVector3d& p : local ) global.push_back( cloud->toGlobal3d( p ) );
 						const double len = std::hypot( rl.x1 - rl.x0, rl.y1 - rl.y0 ) / scale;
 						ccPolyline* l3 = polyline3d( local, cloud, QStringLiteral( "%1 %2 (%3 m)" ).arg( names[kind] ).arg( ++counter[kind] ).arg( len, 0, 'f', 1 ),
-						                             white, lineWidth );
+						                             truss ? roofRgb : white, lineWidth );
 						if ( l3 ) roofGroup->addChild( l3 );
-						record.roofLines.push_back( global );
+						( truss ? record.roofLines : record.roofSteps ).push_back( global );
+						record.roofColour = roofColour;
 					}
 					lineOf[k]->addChild( roofGroup );
 					roofRidges += rs.ridges; roofHips += rs.hips; roofValleys += rs.valleys; roofSteps += rs.steps;
@@ -21845,10 +21904,58 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		            .arg( thinCount ).arg( thinCount == 1 ? "" : "s" );
 		return false;
 	}
+	// ---- the roof truss asked for on its own ("outline the roof truss"): only the buildings that have one - a ridge, a hip
+	// or a valley - are shown and saved (26 Oct: "remove the building that doesn't have roof truss, only do on building that
+	// have roof truss"). The flat roofs go, as they are, into a hidden group; "on every building" keeps them all
+	size_t flatRoofs = 0;
+	std::vector<OutlineRecord> trussRecords;
+	const bool trussOnly = !footprints && wantRoofLines && !allSides && action.value( "truss_only" ).toBool( true );
+	// a roof truss: a quarter or more of the roof's lines (by length) are ridges, hips and valleys, or one of them runs across
+	// most of the building (60 % of its width or more: a main ridge). A flat roof with boxes and lift rooms on it has its
+	// short ridges on them only (kch_cbd_1's 2,900 m2 block: 17 % truss, the longest 0.46 of its width; the long hall
+	// beside it: 30 %, its ridge the length of it)
+	auto hasTruss = [&]( const OutlineRecord& record )
+	{
+		auto lengthOf = []( const std::vector<CCVector3d>& line )
+		{
+			double l = 0.0;
+			for ( size_t q = 1; q < line.size(); ++q ) l += std::hypot( line[q].x - line[q - 1].x, line[q].y - line[q - 1].y );
+			return l;
+		};
+		double truss = 0.0, steps = 0.0, longest = 0.0;
+		for ( const auto& line : record.roofLines ) { const double l = lengthOf( line ); truss += l; longest = std::max( longest, l ); }
+		for ( const auto& line : record.roofSteps ) steps += lengthOf( line );
+		if ( truss <= 0.0 ) return false;
+		const double width = std::sqrt( std::max( 1e-9, record.area ) ) / std::max( 1e-9, record.metresPerZ ); // (file units)
+		return truss >= 0.25 * ( truss + steps ) || longest >= 0.6 * width;
+	};
+	std::vector<unsigned char> withTruss( records.size(), 0 );
+	if ( trussOnly )
+	{
+		for ( size_t k = 0; k < records.size(); ++k )
+			if ( hasTruss( records[k] ) ) { withTruss[k] = 1; trussRecords.push_back( records[k] ); }
+		// (no roof with a truss anywhere: all stay, and the report says so)
+		if ( !trussRecords.empty() && trussRecords.size() < records.size() )
+		{
+			ccHObject* flatGroup = new ccHObject( QStringLiteral( "Flat roofs - no roof truss (hidden: tick to see them)" ) );
+			for ( size_t k = 0; k < records.size() && k < lineOf.size(); ++k )
+			{
+				if ( withTruss[k] || !lineOf[k] ) continue;
+				outlines->detachChild( lineOf[k] );
+				flatGroup->addChild( lineOf[k] );
+				++flatRoofs;
+			}
+			flatGroup->setEnabled( false );
+			group->addChild( flatGroup );
+		}
+	}
 	if ( !footprints )
 	{
-		outlines->setName( QStringLiteral( "Outlines (%1)" ).arg( records.size() ) );
+		outlines->setName( flatRoofs ? QStringLiteral( "Outlines with a roof truss (%1)" ).arg( records.size() - flatRoofs )
+		                             : QStringLiteral( "Outlines (%1)" ).arg( records.size() ) );
 	}
+	// what is saved: the buildings shown
+	const std::vector<OutlineRecord>& savedRecords = flatRoofs ? trussRecords : records;
 	if ( irregularGroup )
 	{
 		group->addChild( irregularGroup );
@@ -22545,16 +22652,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const QString path = stem + "." + format;
 				QString writeError;
 				bool ok = false;
-				if      ( format == "dxf" )     ok = writeOutlinesDxf( path, records,
+				if      ( format == "dxf" )     ok = writeOutlinesDxf( path, savedRecords,
 				                                                       footprints ? QStringLiteral( "FOOTPRINTS" ) : QStringLiteral( "BUILDINGS" ),
 				                                                       footprints ? QStringLiteral( "FOOTPRINTS_SQUARED" ) : QStringLiteral( "TRUE_EDGES" ),
 				                                                       writeError );
-				else if ( format == "shp" )     ok = writeOutlinesShp( path, records, writeError );
-				else if ( format == "geojson" ) ok = writeOutlinesGeoJson( path, records, writeError );
+				else if ( format == "shp" )     ok = writeOutlinesShp( path, savedRecords, writeError );
+				else if ( format == "geojson" ) ok = writeOutlinesGeoJson( path, savedRecords, writeError );
 				else if ( format == "gdb" )
 				{
 					QStringList layers, notes;
-					ok = writeOutlinesGdb( path, records, cloud, action.value( "epsg" ).toInt( 0 ), footprints, layers, notes, writeError );
+					ok = writeOutlinesGdb( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, layers, notes, writeError );
 					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - Esri File Geodatabase for ArcGIS Pro: layers %1; %2" )
 					                                                               .arg( layers.join( ", " ), notes.join( "; " ) );
 					else      gdbProblem = writeError;
@@ -22562,11 +22669,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				else if ( format == "kmz" || format == "kml" )
 				{
 					QStringList notes;
-					ok = writeOutlinesKmz( path, records, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
+					ok = writeOutlinesKmz( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
 					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - for Google Earth: %1" ).arg( notes.join( "; " ) );
 					else      kmzProblem = writeError;
 				}
-				else                            ok = writeOutlinesCsv( path, records, writeError );
+				else                            ok = writeOutlinesCsv( path, savedRecords, writeError );
 				if ( ok && format != "gdb" && format != "kmz" && format != "kml" )
 				{
 					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? QStringLiteral( " (+ .shx, .dbf)" ) : QString() );
@@ -22814,15 +22921,23 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			{
 				report << ( roofLineBuildings
 				                ? QStringLiteral( "  Roof lines:      %1 building%2 with the lines of their roofs (the roof truss as seen from above), from their "
-				                                  "roof points (%3 points, up to a million a building): %4 ridge%5, %6 hip%7, %8 valley%9 and "
-				                                  "%10 step%11 where one part stands higher, in the outline's colour - drawn like a roof plan: the roof cut into its "
-				                                  "flat faces, a straight line where two meet, the lines joined where three meet or at the outline's corners "
-				                                  "(a cone or bell roof: each of its folds to the top), in 3D at the roof's height. In a DXF they go on the BUILDINGS_ROOF_LINES layer. "
-				                                  "\"Without roof lines\" leaves them out" )
+				                                  "roof points (%3 points, up to a million a building): the roof truss - %4 ridge%5, %6 hip%7 and %8 valley%9 - in %12, "
+				                                  "and %10 step%11 of flat roofs where one part stands higher, in the outline's colour - drawn like a roof plan: the roof "
+				                                  "cut into its flat faces, a straight line where two meet, the lines joined where three meet or at the outline's corners "
+				                                  "(a cone or bell roof: each of its folds to the top), in 3D at the roof's height. In a DXF they go on the "
+				                                  "BUILDINGS_ROOF_LINES layer (the steps on BUILDINGS_ROOF_STEPS). \"Roof truss in red\" changes its colour; "
+				                                  "\"without roof lines\" leaves them out" )
 				                      .arg( roofLineBuildings ).arg( roofLineBuildings == 1 ? "" : "s" ).arg( english.toString( static_cast<qulonglong>( roofPointsUsed ) ) )
 				                      .arg( roofRidges ).arg( roofRidges == 1 ? "" : "s" ).arg( roofHips ).arg( roofHips == 1 ? "" : "s" )
 				                      .arg( roofValleys ).arg( roofValleys == 1 ? "" : "s" ).arg( roofSteps ).arg( roofSteps == 1 ? "" : "s" )
+				                      .arg( roofColourName )
 				                : QStringLiteral( "  Roof lines:      none found (flat roofs at one height, or roofs not scanned from above)" ) );
+				if ( flatRoofs )
+					report << QStringLiteral( "  Flat roofs:      %1 building%2 with no roof truss (a flat roof - its only ridges, if any, on the boxes standing on it) left out - kept, hidden, in "
+					                          "\"Flat roofs - no roof truss\" and not saved. \"Outline the roof truss on every building\" keeps them all" )
+					              .arg( flatRoofs ).arg( flatRoofs == 1 ? "" : "s" );
+				else if ( trussOnly && trussRecords.empty() && !records.empty() )
+					report << QStringLiteral( "  Flat roofs:      none of the buildings has a roof truss (all flat roofs): they are all shown" );
 			}
 			if ( wantColumns )
 			{

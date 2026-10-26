@@ -478,3 +478,7 @@ get the ridges and valleys of the roofs	building_outlines
 draw the roof truss and save as dxf	building_outlines
 kekuda bumbung	building_outlines
 find the ridges of the hill	GEMINI
+outline the roof truss in red	building_outlines
+red roof truss	building_outlines
+outline the roof truss on every building	building_outlines
+roof lines orange	building_outlines
