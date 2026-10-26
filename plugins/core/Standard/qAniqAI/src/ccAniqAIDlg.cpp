@@ -2139,9 +2139,9 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		action["fit_walls"] = false;
 	}
-	if ( buildingsOnly && wants( "\\b(whole blocks?|as blocks?|merged?|together|don'?t split|do not split|without splitting)\\b" ) )
+	if ( wants( "\\b(whole blocks?|as blocks?|merged?|together|don'?t split|do not split|without splitting)\\b" ) )
 	{
-		action["split_by_height"] = false;
+		action["split_by_height"] = false; // (footprints too: "footprints, don't split by height")
 	}
 	// the columns / poles in front of the buildings are outlined by default
 	if ( buildingsOnly && wants( "\\b(without|no|leave out|don'?t want|do not want|skip)( the| any)? (columns?|poles?|pillars?|posts?|piers?)\\b" ) )
@@ -19084,14 +19084,18 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	const int     buildingClass = action.value( "building_class" ).toInt( 6 );
 	double        minHeight     = action.value( "min_height" ).toDouble( footprints ? 0.5 : 2.5 );
 	const bool    minHeightGiven = action.contains( "min_height" );
-	double        cellSize      = action.value( "cell_size" ).toDouble( footprints ? 1.0 : 0.0 ); // 0 = from the point density
+	// 0 = from the point density (footprints: half a metre at the finest - on a 1 m grid kch_cbd_1's buildings, trees and
+	// parked cars ran together into one footprint of 28,000 m2)
+	double        cellSize      = action.value( "cell_size" ).toDouble( 0.0 );
 	const double  minArea       = action.value( "min_area" ).toDouble( footprints ? 5.0 : 20.0 );
 	// breaks in walls and outlines up to this many metres are closed (the scanner misses bits
 	// behind trees, cars and people). Footprints: 2 m by default; buildings: one cell.
 	const double  joinGaps      = std::max( 0.0, std::min( 20.0, action.value( "join_gaps" ).toDouble( footprints ? 1.0 : 0.5 ) ) );
 	const bool    joinGiven     = true;
 	const double  courtyardArea = action.value( "courtyard_area" ).toDouble( footprints ? 4.0 : 25.0 );
-	const bool    split         = action.value( "split_by_height" ).toBool( !footprints );
+	// (footprints too: a building, the trees against it and the cars along it are told apart by their heights - 26 Oct,
+	// "fix footprint": one footprint had taken in most of kch_cbd_1)
+	const bool    split         = action.value( "split_by_height" ).toBool( true );
 	const double  heightStep    = action.value( "height_step" ).toDouble( 2.5 );
 	const bool    square        = action.value( "square" ).toBool( true );
 	// footprints: how the grid steps are drawn - straight lines (default), smooth curves, or the raw grid
@@ -19292,6 +19296,41 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		static const QRegularExpression groundless( "off.?ground|remaining|segmented|building|section|above|no.?ground|without.?ground",
 		                                            QRegularExpression::CaseInsensitiveOption );
 		keepGround = ( groundMode == "keep" ) || ( groundMode == "auto" && groundless.match( cloud->getName() ).hasMatch() );
+		// the name alone is not enough: a file whose classes say which points are ground has ground ("10_IGN_LidarHD_buildings"
+		// came out as one footprint of the whole tile), and a "segmented" scan made round a building (Office_TSS) still has
+		// its yard - the ground is there when the lowest points of a third of the scanned area (2 m squares) lie within a
+		// metre of the lowest level of the scan. A cloud cut down to a building has only its walls' feet down there
+		if ( keepGround && groundMode == "auto" )
+		{
+			bool groundThere = hasGroundClass;
+			const double c2 = 2.0 * scale;
+			const int gc = static_cast<int>( ( box.maxCorner().x - box.minCorner().x ) / c2 ) + 1;
+			const int gr = static_cast<int>( ( box.maxCorner().y - box.minCorner().y ) / c2 ) + 1;
+			if ( !groundThere && static_cast<double>( gc ) * gr <= 2.0e7 )
+			{
+				std::vector<float> lowest( static_cast<size_t>( gc ) * gr, std::numeric_limits<float>::max() );
+				for ( unsigned i = 0; i < count; ++i )
+				{
+					const CCVector3* P = cloud->getPoint( i );
+					const int x = std::min( gc - 1, static_cast<int>( ( P->x - box.minCorner().x ) / c2 ) );
+					const int y = std::min( gr - 1, static_cast<int>( ( P->y - box.minCorner().y ) / c2 ) );
+					float& l = lowest[static_cast<size_t>( y ) * gc + x];
+					l = std::min( l, P->z );
+				}
+				std::vector<float> seen;
+				for ( float l : lowest ) if ( l != std::numeric_limits<float>::max() ) seen.push_back( l );
+				if ( seen.size() >= 20 )
+				{
+					std::vector<float> sorted = seen;
+					std::nth_element( sorted.begin(), sorted.begin() + static_cast<long>( sorted.size() / 20 ), sorted.end() );
+					const float low = sorted[sorted.size() / 20];
+					size_t near = 0;
+					for ( float l : seen ) near += ( l <= low + 1.0 * scale ) ? 1 : 0;
+					groundThere = near >= 0.3 * seen.size();
+				}
+			}
+			if ( groundThere ) keepGround = false;
+		}
 	}
 
 	bool useClass = false;
@@ -19352,7 +19391,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const double density = count / std::max( 1.0, covered * coarse * coarse );
 		cellSize = std::sqrt( 2.0 / density ); // about two points per cell
 		cellSize = std::round( cellSize / 0.05 ) * 0.05;
-		cellSize = std::max( 0.25, std::min( 2.0, cellSize ) );
+		cellSize = std::max( footprints ? 0.5 : 0.25, std::min( 2.0, cellSize ) );
 	}
 	// keep the grid to a size that fits in memory
 	const double maxCells = maxGridCells();
@@ -19379,7 +19418,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	bool    haveDtm = false;
 	QString groundSource;
 	// footprints only need a ground model when the file has no ground class and the ground is still there
-	const bool needDtm = !useClass && !( footprints && ( keepGround || hasGroundClass ) );
+	// (footprints with a ground class too: the ground model from it, then everything 0.5 m or more above - by the class
+	// alone, the ground points left unclassified made Zurich's block one footprint of 10,000 m2)
+	const bool needDtm = !useClass && !( footprints && keepGround );
 	// a cloud cut down to the buildings (ground already removed): CSF then finds only a strip
 	// of street along the walls. Measured from that, the roofs are still high above the ground,
 	// but walls and lower roofs close to that strip count from 0.5 m up.
@@ -19390,10 +19431,6 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	if ( footprints && keepGround )
 	{
 		groundSource = "none removed (this cloud has no ground)";
-	}
-	else if ( footprints && hasGroundClass )
-	{
-		groundSource = "the ground class (2) in the file, left out";
 	}
 	if ( needDtm )
 	{
@@ -22751,6 +22788,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		report << QStringLiteral( "  Traced:   everything %1" )
 		              .arg( needDtm ? QStringLiteral( "%1 m or more above the ground (ground from %2)" ).arg( minHeight ).arg( groundSource )
 		                            : QStringLiteral( "in the cloud; ground: %1" ).arg( groundSource.isEmpty() ? QStringLiteral( "kept" ) : groundSource ) );
+		if ( split )
+			report << QStringLiteral( "  Split:    by height (a step of %1 m between touching parts makes two footprints: a building, the trees "
+			                          "against it and the cars along it each get their own). \"Footprints, don't split by height\" keeps them as one" )
+			              .arg( heightStep );
 		if ( stats.tooSmall )
 		{
 			report << QStringLiteral( "  Skipped:  %1 speck%2 under %3 m%4" )

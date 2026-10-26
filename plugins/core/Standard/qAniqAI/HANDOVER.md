@@ -99,6 +99,15 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     truss"; none with a truss: all stay. Words: "roof truss in red", "red roof truss", "roof lines orange" ->
     roof_colour; "on every building" / "flat roofs too" -> truss_only false. kch_cbd_1: 16 of 22 kept (its 2,900 m2
     flat block with rooftop boxes: 17 % truss, out; the long hall: 30 %, its ridge its length, in).
+- **Footprints fixed** (26 Oct, "can fix footprint"): "get the footprints" (everything 0.5 m+ above the ground) gave one
+  footprint over most of each scan. (1) The ground was kept by the cloud's NAME ("building", "segmented", "remaining"...):
+  now only when the file has no ground class AND the data agrees (under 30 % of the 2 m squares have their lowest point
+  within 1 m of the scan's lowest level - a cut-out building); IGN "..._buildings" was one 31,700 m2 footprint. (2) With a
+  ground class, footprints now build the ground model from it and take 0.5 m+ above it (by the class alone, unclassified
+  ground made Zurich one 10,000 m2 footprint). (3) Split by height (2.5 m) and a 0.5 m grid (density-based, 0.5 m at the
+  finest) by default: kch_cbd_1 24 -> 121 footprints (buildings, tree groups and parked cars apart), DUN 36 -> 107,
+  Sample-Layout 3 -> 53, IGN 1 -> 119, Zurich 1 -> 17, Office_TSS 1 -> 26. "Don't split" keeps them whole.
+  Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints fixed - 2026-10-26`.
 - **Long jobs no longer slowed by the step panel** (commit 817c344f): each stage of a running job rebuilt every card of
   the day - 0.3 s a stage after 240 steps. Now only the running card. kch "divide by floor" 97 -> 25 s.
 - **Floor plan on a room with two floor heights** (Sample-Filterbytime): main floor -0.96 m again (findLevelFloors).
