@@ -1,0 +1,87 @@
+# The assistant's code and what it needs, for every plugin that compiles it: the qAniqAI plugin itself and the DSM to DTM
+# plugin (qDsmToDtm compiles the same sources, so both run exactly the same code). One list for both: qDsmToDtm kept its
+# own copy, which fell behind when ccPictureAI, ccGltfIO, ccGisIO, ccRasterFilter and ccBuildingModel came in - building
+# the whole solution in Visual Studio then stopped at QDSMTODTM_PLUGIN with 6 unresolved externals (27 Oct 2026).
+# A new source file of the assistant goes in this list only.
+set( LCM_AI_DIR ${CMAKE_CURRENT_LIST_DIR} )
+# GDAL for GDB saving (see the qAniqAI CMakeLists)
+set( LCM_GDAL_ROOT "" CACHE PATH "GDAL for GDB saving: a conda-forge gdal environment (empty: none)" )
+
+function( lcm_add_ai_sources target )
+	target_sources( ${target}
+		PRIVATE
+			${LCM_AI_DIR}/include/ccAniqAIDlg.h
+			${LCM_AI_DIR}/include/ccBuildingOutlines.h
+			${LCM_AI_DIR}/include/ccTerrainTools.h
+			${LCM_AI_DIR}/include/ccModelTools.h
+			${LCM_AI_DIR}/include/ccSurveyTools.h
+			${LCM_AI_DIR}/include/ccRasterIO.h
+			${LCM_AI_DIR}/include/ccMediaTools.h
+			${LCM_AI_DIR}/include/ccStepReport.h
+			${LCM_AI_DIR}/include/ccGdbWriter.h
+			${LCM_AI_DIR}/include/ccAiTheme.h
+			${LCM_AI_DIR}/include/ccSpellCheck.h
+			${LCM_AI_DIR}/include/ccGltfIO.h
+			${LCM_AI_DIR}/include/ccPictureAI.h
+			${LCM_AI_DIR}/include/ccGisIO.h
+			${LCM_AI_DIR}/include/ccRasterFilter.h
+			${LCM_AI_DIR}/src/ccAniqAIDlg.cpp
+			${LCM_AI_DIR}/src/ccBuildingOutlines.cpp
+			${LCM_AI_DIR}/src/ccTerrainTools.cpp
+			${LCM_AI_DIR}/src/ccModelTools.cpp
+			${LCM_AI_DIR}/src/ccSurveyTools.cpp
+			${LCM_AI_DIR}/src/ccRasterIO.cpp
+			${LCM_AI_DIR}/src/ccMediaTools.cpp
+			${LCM_AI_DIR}/src/ccStepReport.cpp
+			${LCM_AI_DIR}/src/ccGdbWriter.cpp
+			${LCM_AI_DIR}/src/ccAiTheme.cpp
+			${LCM_AI_DIR}/src/ccSpellCheck.cpp
+			${LCM_AI_DIR}/src/ccGltfIO.cpp
+			${LCM_AI_DIR}/src/ccPictureAI.cpp
+			${LCM_AI_DIR}/src/ccBuildingModel.cpp
+			${LCM_AI_DIR}/src/ccGisIO.cpp
+			${LCM_AI_DIR}/src/ccRasterFilter.cpp
+	)
+	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
+	# ccAniqAIDlg.cpp has outgrown the default object file format (MSVC error C1128: number of sections exceeded)
+	if( MSVC )
+		target_compile_options( ${target} PRIVATE /bigobj )
+	endif()
+
+	# DSM to DTM uses the CSF ground filter. Its sources live in the qCSF plugin folder and are compiled straight in
+	# (qCSF itself can be on or off)
+	set( CSF_DIR ${LCM_AI_DIR}/../qCSF )
+	target_sources( ${target}
+		PRIVATE
+			${CSF_DIR}/src/CSF.cpp
+			${CSF_DIR}/src/Cloth.cpp
+			${CSF_DIR}/src/Cloud2CloudDist.cpp
+			${CSF_DIR}/src/Particle.cpp
+			${CSF_DIR}/src/Rasterization.cpp
+	)
+	target_include_directories( ${target} PRIVATE ${CSF_DIR}/include )
+
+	# "Make a 3D model" uses the Poisson reconstruction library that the qPoissonRecon plugin builds
+	# (PLUGIN_STANDARD_QPOISSON_RECON on). Without it the operation says what to turn on.
+	if( PLUGIN_STANDARD_QPOISSON_RECON )
+		target_link_libraries( ${target} QPOISSON_RECON_LIB )
+		target_compile_definitions( ${target} PRIVATE LCM_WITH_POISSON )
+	endif()
+
+	# The assistant talks to an HTTP API, so it needs Qt's network module.
+	find_package( Qt6 COMPONENTS Network REQUIRED )
+	target_link_libraries( ${target} Qt6::Network )
+
+	# Esri File Geodatabase (.gdb) saving, through GDAL (LCM_GDAL_ROOT: see the qAniqAI CMakeLists), delay-loaded
+	if( LCM_GDAL_ROOT AND EXISTS "${LCM_GDAL_ROOT}/Library/lib/gdal.lib" )
+		target_include_directories( ${target} PRIVATE "${LCM_GDAL_ROOT}/Library/include" )
+		target_link_libraries( ${target} "${LCM_GDAL_ROOT}/Library/lib/gdal.lib" delayimp )
+		target_link_options( ${target} PRIVATE "/DELAYLOAD:gdal.dll" )
+		target_compile_definitions( ${target} PRIVATE LCM_WITH_GDAL )
+	endif()
+
+	# pictures and videos of a scan (ccMediaTools): MP4 through Windows' Media Foundation
+	if( WIN32 )
+		target_link_libraries( ${target} mfplat mfreadwrite mfuuid )
+	endif()
+endfunction()
