@@ -2819,12 +2819,25 @@ static QJsonObject localNoiseAction( const QString& prompt )
 //! Recognises "filter all the trees", "remove the trees", "trees only", "buang pokok"
 static QJsonObject localTreesAction( const QString& prompt )
 {
-	static const QRegularExpression trees( "\\b(trees?|tress|treees|vegetation|vegetations|pokok|bushes|canopy)\\b", QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression verb( "\\b(filter|remove|delete|take out|buang|strip|clear|without|only|keep|extract|isolate|show me|get rid of|cut down|clean out|gone|no more)\\b",
-	                                      QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression other( "\\b(dtm|dsm|contours?|outlines?|footprints?|classif|noise|volume|command|hillshade|slope|class \\d)\\b",
+	// (27 Oct, "try fixing removing trees prompts": "removinmg trees", "removing trees", "tree removal", "erase / hide / cut /
+	// clean up / take away the trees", "no trees", "i dont want trees", "just the trees", "find the trees", "hapus pokok",
+	// "keluarkan pokok", "buang tumbuhan", "remove the plants" - 39 of 95 ways of asking went to the AI or nowhere)
+	static const QRegularExpression trees( "\\b(trees?|tress|trres|treees|treez|tree'?s|vegetations?|vegitation|vegetasi|pokok(?:2|-pokok)?|tumbuhan|"
+	                                       "bush(?:es)?|shrubs?|hedges?|canopy|canopies|greenery|foliage|plants)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
-	if ( looksLikeQuestion( prompt ) || !trees.match( prompt ).hasMatch() || !verb.match( prompt ).hasMatch() || other.match( prompt ).hasMatch() )
+	// remove in any spelling ("removinmg", "remov", "rmove", "removal"), and the other ways of saying it
+	static const QRegularExpression removeWord( "\\b(r[ae]?m[oe]?v\\w*|remvoe\\w*|delet\\w*|eras\\w*|take (?:out|away|off)|buang|hapus|keluarkan|"
+	                                            "singkir\\w*|padam\\w*|without|get rid|cut(?: down| out)?|clear|clean(?: up| out)?|strip|filter\\w*|gone|no more|"
+	                                            "don'?t want|dont want|do not want|still there|still (?:here|left)|left over|leftover)\\b|"
+	                                            "\\b(hide|no)\\s+(the\\s+|all\\s+(the\\s+)?)?(trees?|tress|vegetations?|pokok|bush(?:es)?|shrubs?|plants)\\b",
+	                                            QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression keepWord( "\\b(only|keep|extract|isolate|show me|just|find|detect|segment|identify|pick out)\\b", QRegularExpression::CaseInsensitiveOption );
+	// (a count, or the trees coloured: not this job)
+	static const QRegularExpression other( "\\b(dtm|dsm|contours?|outlines?|footprints?|classif|noise|volume|command|hillshade|slope|class \\d|count|how many|"
+	                                       "colou?r|highlight)\\b",
+	                                       QRegularExpression::CaseInsensitiveOption );
+	if ( looksLikeQuestion( prompt ) || !trees.match( prompt ).hasMatch() || other.match( prompt ).hasMatch()
+	     || ( !removeWord.match( prompt ).hasMatch() && !keepWord.match( prompt ).hasMatch() ) )
 	{
 		return QJsonObject();
 	}
@@ -2844,7 +2857,7 @@ static QJsonObject localTreesAction( const QString& prompt )
 	}
 	QJsonObject action;
 	action["operation"] = "filter_trees";
-	action["mode"]      = wants( "\\b(only|keep|extract|isolate|show me)\\b" ) && !wants( "\\b(remove|delete|take out|buang|without)\\b" ) ? "keep" : "remove";
+	action["mode"]      = keepWord.match( prompt ).hasMatch() && !removeWord.match( prompt ).hasMatch() ? "keep" : "remove";
 	static const QRegularExpression tall( "\\b(above|taller than|higher than|over)\\s*(\\d+(?:\\.\\d+)?)\\s*m", QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch m = tall.match( prompt );
 	if ( m.hasMatch() ) action["min_height"] = m.captured( 2 ).toDouble();
@@ -4086,6 +4099,19 @@ static bool isRunRequest( const QString& prompt )
 	return runIt.match( prompt ).hasMatch();
 }
 
+//! the tree removal undone: "undo remove trees", "undo the tree removal", "put the trees back", "bring back the trees"
+//! (27 Oct: "undo remove trees" ran the removal again)
+static bool isTreesBackRequest( const QString& prompt )
+{
+	static const QRegularExpression treesBack(
+	    "^\\s*(please\\s+)?(can you\\s+)?((undo|reverse|revert|cancel)\\s+(the\\s+)?(trees?\\s+removal|removal\\s+of\\s+(the\\s+)?trees?|"
+	    "r[ae]?m[oe]?v\\w*\\s+(the\\s+|all\\s+(the\\s+)?)?trees?|filter\\w*\\s+(the\\s+)?trees?|buang\\s+pokok)|"
+	    "(put|bring|get)\\s+(the\\s+|all\\s+(the\\s+)?)?trees?\\s+back|(bring|get)\\s+back\\s+(the\\s+|all\\s+(the\\s+)?)?trees?|restore\\s+(the\\s+)?trees?)"
+	    "(\\s+please)?\\s*[.!?]*\\s*$",
+	    QRegularExpression::CaseInsensitiveOption );
+	return treesBack.match( prompt ).hasMatch();
+}
+
 //! "undo", "undo that", "undo the last action", "undo it please"
 static bool isUndoRequest( const QString& prompt )
 {
@@ -4093,7 +4119,7 @@ static bool isUndoRequest( const QString& prompt )
 	    "^\\s*(please\\s+)?(undo(\\s+(that|it|this|everything|the\\s+last(\\s+(one|action|step|thing))?))?|go back(\\s+(one|a)\\s+step)?|step back|take (that|it) back)"
 	    "(\\s+please)?\\s*[.!]*\\s*$",
 	    QRegularExpression::CaseInsensitiveOption );
-	return undoIt.match( prompt ).hasMatch();
+	return undoIt.match( prompt ).hasMatch() || isTreesBackRequest( prompt );
 }
 
 //! "redo", "redo that", "redo it please"
@@ -7814,6 +7840,30 @@ void ccAniqAIDlg::onAsk()
 	if ( isUndoRequest( prompt ) )
 	{
 		remember( "user", prompt );
+		// "put the trees back": only when the last change is the tree removal - not whatever was done after it (looking
+		// around since is taken back with it)
+		if ( isTreesBackRequest( prompt ) && !m_undoStack.empty() )
+		{
+			closeNativeStep( true ); // (a view move still being watched is filed first)
+			size_t k = m_undoStack.size();
+			while ( k > 0 && m_undoStack[k - 1]->viewOnly() ) --k;
+			if ( k == 0 || !m_undoStack[k - 1]->label.contains( QStringLiteral( "tree" ), Qt::CaseInsensitive ) )
+			{
+				appendBlock( "Assistant", "#62c462",
+				             k == 0 ? QStringLiteral( "No tree removal to undo." )
+				                    : QStringLiteral( "The last change was \"%1\", not the tree removal, so nothing was undone. Say \"undo\" to take "
+				                                      "back that change first, then \"put the trees back\" again." ).arg( m_undoStack[k - 1]->label ),
+				             true );
+				return;
+			}
+			while ( m_undoStack.size() >= k )
+			{
+				const size_t before = m_undoStack.size();
+				onUndo();
+				if ( m_undoStack.size() == before ) break; // (not enough memory: said so)
+			}
+			return;
+		}
 		onUndo();
 		return;
 	}

@@ -123,6 +123,15 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   outlines unchanged (kch 23, Zurich 9). Left: rows of trees along a road stay (they are above the ground); a building
   joined to trees that touch it at the same height is one smooth shape (Zurich's west block).
   Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints made cleaner - 2026-10-26`.
+- **Remove the trees: the ways of asking** (27 Oct, "try fixing removing trees prompts"): 39 of 95 wordings went to the
+  AI or nowhere - the user's own "removinmg trees", "removing trees", "tree removal", "erase / hide / cut / clean up /
+  take away the trees", "no trees", "i dont want trees", "remove the plants / greenery", "just the trees", "find the
+  trees", "hapus pokok", "keluarkan pokok", "buang tumbuhan", "some trees are still there". localTreesAction now takes
+  remove in any spelling (r[ae]?m[oe]?v\w*) and those words; "count the trees" / "colour the trees" stay with the AI.
+  "undo remove trees", "put the trees back", "bring back the trees" undo (isTreesBackRequest) - only when the last
+  change (view moves since skipped, taken back with it) is the tree removal; it ran the removal again before. Routes
+  471 of 471. The result itself (kch_cbd_1): what is left green is lawns on slopes, green roofs, the pool and greenish
+  facades - right to keep.
 - **Remove the trees: buildings kept** (26 Oct, "can you fix the removing trees"): on a building cell a green point
   was a tree by its colour alone - a drone scan's greenish sheen took walls, parapets, arcade edges, pool shelters and
   covered walkways under the trees (kch_cbd_1 104,000 points, DUN 139,000, Sample-Layout's facades 1,000,000). Now

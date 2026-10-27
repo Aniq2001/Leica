@@ -485,3 +485,25 @@ roof lines orange	building_outlines
 footprints, keep the thin strips	building_outlines
 get the footprints with the kerbs and fences	building_outlines
 footprints with both lines	building_outlines
+# --- 27 Oct: remove the trees, other ways of asking
+removinmg trees	filter_trees
+removing trees	filter_trees
+tree removal	filter_trees
+erase the trees	filter_trees
+clean up the trees	filter_trees
+take away the trees	filter_trees
+hide the trees	filter_trees
+i dont want trees	filter_trees
+no trees	filter_trees
+remove the plants	filter_trees
+remove the greenery	filter_trees
+just the trees	filter_trees
+find the trees	filter_trees
+hapus pokok	filter_trees
+keluarkan pokok	filter_trees
+buang tumbuhan	filter_trees
+some trees are still there	filter_trees
+undo remove trees	undo
+put the trees back	undo
+bring back the trees	undo
+count the trees	GEMINI
