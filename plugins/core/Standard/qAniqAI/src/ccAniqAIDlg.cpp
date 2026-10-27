@@ -7841,12 +7841,17 @@ void ccAniqAIDlg::onAsk()
 	{
 		remember( "user", prompt );
 		// "put the trees back": only when the last change is the tree removal - not whatever was done after it (looking
-		// around since is taken back with it)
+		// around since, and showing or hiding a cloud, is taken back with it)
 		if ( isTreesBackRequest( prompt ) && !m_undoStack.empty() )
 		{
 			closeNativeStep( true ); // (a view move still being watched is filed first)
+			auto lookOnly = []( const UndoRecord& r )
+			{
+				return r.viewOnly() || r.label.startsWith( QStringLiteral( "Show \"" ) ) || r.label.startsWith( QStringLiteral( "Hide \"" ) )
+				       || r.label.startsWith( QStringLiteral( "Display of" ) );
+			};
 			size_t k = m_undoStack.size();
-			while ( k > 0 && m_undoStack[k - 1]->viewOnly() ) --k;
+			while ( k > 0 && lookOnly( *m_undoStack[k - 1] ) ) --k;
 			if ( k == 0 || !m_undoStack[k - 1]->label.contains( QStringLiteral( "tree" ), Qt::CaseInsensitive ) )
 			{
 				appendBlock( "Assistant", "#62c462",
