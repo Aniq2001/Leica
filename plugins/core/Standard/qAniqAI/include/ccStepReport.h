@@ -141,6 +141,7 @@ namespace StepReport
 	struct PromptCount
 	{
 		int app = 0, test = 0, autoTest = 0;
+		int buttons = 0; //!< quick-job buttons and the tool search's AI jobs (not typed)
 	};
 	PromptCount promptsOn( const QDate& day );
 }

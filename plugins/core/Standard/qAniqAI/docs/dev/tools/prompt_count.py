@@ -88,15 +88,15 @@ if os.path.exists(leica_log):
             # (rows logged before 17 Oct 2026 could be split by a prompt typed over several lines: the rest of the prompt
             # came out as a row of its own with no date - "ines\"" - and stopped the count)
             if re.fullmatch(r"\d{4}-\d\d-\d\d", day or ""):
-                leica.setdefault(day, {"app": 0, "test": 0, "auto-test": 0})
-                leica[day][where if where in ("app", "test", "auto-test") else "app"] += 1
+                leica.setdefault(day, {"app": 0, "button": 0, "test": 0, "auto-test": 0})
+                leica[day][where if where in ("app", "button", "test", "auto-test") else "app"] += 1
 
 lines = ["Prompts per day", ""]
 for day in sorted(set(per_day) | set(leica)):
     d = dt.date.fromisoformat(day)
     claude = len(per_day.get(day, []))
     l = leica.get(day)
-    ai = (f"  |  Leica AI: {l['app']} in the app" + (f" + {l['test']} test" if l["test"] else "")
+    ai = (f"  |  Leica AI: {l['app']} typed in the app" + (f" + {l['button']} button clicks" if l.get("button") else "") + (f" + {l['test']} test" if l["test"] else "")
           + (f" + {l['auto-test']} in automatic test runs" if l["auto-test"] else "")) if l else ""
     lines.append(f"{d.strftime('%a %d %b %Y')}: Claude {claude}{ai}")
 lines.append("")

@@ -222,6 +222,7 @@ namespace StepReport
 			const QString where = line.section( ',', 2, 2 ).trimmed();
 			if ( where == QLatin1String( "app" ) ) ++count.app;
 			else if ( where == QLatin1String( "test" ) ) ++count.test;
+			else if ( where == QLatin1String( "button" ) ) ++count.buttons;
 			else ++count.autoTest;
 		}
 		return count;
@@ -231,7 +232,7 @@ namespace StepReport
 	{
 		static const QHash<QString, QString> names = {
 		    { "dsm_to_dtm", "DSM to DTM" }, { "building_outlines", "Building outlines" }, { "footprints", "Footprints" },
-		    { "filter_trees", "Remove the trees" }, { "remove_trees", "Remove the trees" }, { "classify", "Classify" }, { "cut_area", "Cut out an area" },
+		    { "filter_trees", "Remove the trees" }, { "remove_trees", "Remove the trees" }, { "classify", "Classify" }, { "cut_area", "Cut out an area" }, { "snapshot", "Pictures of the view" },
 		    { "clean_noise", "Clean the noise" }, { "ground_filter", "Ground filter (CSF)" }, { "ground_vegetation", "Ground and trees" },
 		    { "ground_vegetation_view", "Ground and trees: the view" }, { "terrain", "Terrain map" }, { "rasterize", "Raster" },
 		    { "volume", "Volume" }, { "slice", "Slice" }, { "subsample", "Subsample" }, { "filter_by_value", "Filter" },
@@ -1235,9 +1236,10 @@ namespace StepReport
 		y += 104;
 		p.setPen( grey ); p.setFont( font( 14 ) );
 		p.drawText( QRect( L, y, R - L, 22 ), Qt::AlignLeft | Qt::AlignVCenter,
-		            QStringLiteral( "Prompts to the Leica AI on this day: %1 typed in Leica, %2 single tests, %3 in automatic test runs%4." )
+		            QStringLiteral( "Prompts to the Leica AI on this day: %1 typed in Leica%5, %2 single tests, %3 in automatic test runs%4." )
 		                .arg( prompts.app ).arg( prompts.test ).arg( en.toString( prompts.autoTest ) )
-		                .arg( failedCount ? QStringLiteral( "; %1 step%2 not done" ).arg( failedCount ).arg( failedCount == 1 ? "" : "s" ) : QString() ) );
+		                .arg( failedCount ? QStringLiteral( "; %1 step%2 not done" ).arg( failedCount ).arg( failedCount == 1 ? "" : "s" ) : QString() )
+		                .arg( prompts.buttons ? QStringLiteral( " (and %1 button click%2)" ).arg( prompts.buttons ).arg( prompts.buttons == 1 ? "" : "s" ) : QString() ) );
 		y += 40;
 
 		// the steps

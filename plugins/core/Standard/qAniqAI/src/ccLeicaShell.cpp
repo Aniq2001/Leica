@@ -11,6 +11,7 @@
 
 // qCC
 #include <ccGLWindowInterface.h>
+#include <ccGuiParameters.h>
 #include <ccMainAppInterface.h>
 
 // qCC_db
@@ -93,6 +94,47 @@ namespace
 
 	constexpr const char* kExpertKey   = "qAniqAI/expertMode";
 	constexpr const char* kToolbarsKey = "qAniqAI/expertToolbars";
+	constexpr const char* kRecentKey   = "qAniqAI/recentTools";
+
+	//! The everyday words for a tool, shown beside it in the search list so they find it too ("cut" finds Segment,
+	//! "measure" Point picking) - the tool names are CloudCompare's, not the words people use
+	QString everydayWords( const QString& name )
+	{
+		static const QList<QPair<QString, QString>> words = {
+		    { "segment", "cut, clip, crop" },
+		    { "point picking", "measure, distance, coordinates" },
+		    { "cross section", "slice, profile, section" },
+		    { "top view", "plan view, from above" },
+		    { "front view", "elevation" },
+		    { "global zoom", "zoom all, fit all" },
+		    { "zoom and center", "frame, focus" },
+		    { "subsample", "thin, reduce, lighter" },
+		    { "sor filter", "noise, outliers, clean" },
+		    { "noise filter", "clean, outliers" },
+		    { "cloud/cloud dist", "compare, difference, change" },
+		    { "cloud/mesh dist", "compare, difference" },
+		    { "rasterize", "dem, dsm, grid, raster, tif" },
+		    { "delaunay", "mesh, surface, triangulate" },
+		    { "translate/rotate", "move, rotate, transform" },
+		    { "merge", "join, combine" },
+		    { "clone", "copy, duplicate" },
+		    { "csf", "ground, terrain, bare earth" },
+		    { "make a dtm", "ground, terrain, bare earth, dem" },
+		    { "building outlines", "footprint, polygon, roof outline" },
+		    { "roof truss", "roof lines, roof plan" },
+		    { "remove trees", "vegetation, plants, greenery" },
+		    { "classify", "classes, ground, vegetation, buildings" },
+		    { "clean noise", "outliers, filter" },
+		    { "floor plan", "walls, rooms" },
+		    { "split by floor", "levels, storeys" },
+		    { "3d model", "mesh, surface" },
+		    { "save as las", "export" } };
+		const QString n = name.toLower();
+		for ( const auto& w : words )
+			if ( n == w.first || n.startsWith( w.first + ' ' ) || n.startsWith( w.first + '/' ) || ( w.first.contains( ' ' ) && n.contains( w.first ) ) )
+				return w.second;
+		return QString();
+	}
 }
 
 LeicaShell::LeicaShell( ccMainAppInterface* app, ccAniqAIDlg* ai, QAction* aiAction, QObject* parent )
@@ -195,6 +237,31 @@ void LeicaShell::install()
 	// (a click on the list, or Enter on it: both may come for one choice, the tool runs once)
 	connect( m_completer, QOverload<const QString&>::of( &QCompleter::activated ), this, [this]( const QString& text ) { runTool( text ); } );
 	connect( m_search, &QLineEdit::returnPressed, this, &LeicaShell::runSearch );
+	// empty: the tools used last; a letter typed: the whole list again, filtered
+	connect( m_search, &QLineEdit::textEdited, this, [this]( const QString& text )
+	{
+		if ( text.isEmpty() )
+		{
+			showRecent();
+			return;
+		}
+		if ( m_completer->model() != m_tools )
+		{
+			m_completer->setModel( m_tools );
+			m_completer->setCompletionPrefix( text );
+			m_completer->complete();
+		}
+	} );
+
+	// Leica's "Picking acceleration" question (the first measurement on a scan) answered for good: Always (28 Oct - it came
+	// up in the middle of Test 30). Only while it is still set to ask: a choice made in Display Settings stays
+	ccGui::ParamStruct display = ccGui::Parameters();
+	if ( display.autoComputeOctree == ccGui::ParamStruct::ASK_USER )
+	{
+		display.autoComputeOctree = ccGui::ParamStruct::ALWAYS;
+		ccGui::Set( display );
+		display.toPersistentSettings();
+	}
 
 	// Simple or Expert, as last time (Simple the first time)
 	QSettings settings;
@@ -288,7 +355,9 @@ void LeicaShell::refreshSearch()
 			}
 			if ( seen.contains( a ) ) continue;
 			seen.insert( a );
-			QStandardItem* item = new QStandardItem( a->icon(), QStringLiteral( "%1     %2" ).arg( name, path ) );
+			const QString also = everydayWords( name );
+			QStandardItem* item = new QStandardItem( a->icon(), also.isEmpty() ? QStringLiteral( "%1     %2" ).arg( name, path )
+			                                                                   : QStringLiteral( "%1     %2     (%3)" ).arg( name, path, also ) );
 			item->setData( QVariant::fromValue<QObject*>( a ), Qt::UserRole );
 			item->setToolTip( a->toolTip() );
 			m_tools->appendRow( item );
@@ -307,7 +376,9 @@ void LeicaShell::refreshSearch()
 	if ( m_ai )
 		for ( const auto& job : ccAniqAIDlg::standardQuickPrompts() )
 		{
-			QStandardItem* item = new QStandardItem( m_aiAction ? m_aiAction->icon() : QIcon(), QStringLiteral( "%1     AI" ).arg( job.first ) );
+			const QString also = everydayWords( job.first );
+			QStandardItem* item = new QStandardItem( m_aiAction ? m_aiAction->icon() : QIcon(), also.isEmpty() ? QStringLiteral( "%1     AI" ).arg( job.first )
+			                                                                                                   : QStringLiteral( "%1     AI     (%2)" ).arg( job.first, also ) );
 			item->setData( job.second, Qt::UserRole + 1 );
 			m_tools->appendRow( item );
 		}
@@ -324,6 +395,15 @@ bool LeicaShell::runTool( const QString& text )
 	if ( text == m_lastTool && now - m_lastToolAt < 800 ) return true;
 	m_lastTool   = text;
 	m_lastToolAt = now;
+	{
+		// the last 5 tools used, newest first (shown when the box is clicked, empty)
+		QSettings settings;
+		QStringList recent = settings.value( kRecentKey ).toStringList();
+		recent.removeAll( text );
+		recent.prepend( text );
+		while ( recent.size() > 5 ) recent.removeLast();
+		settings.setValue( kRecentKey, recent );
+	}
 	QStandardItem* item = found.first();
 	if ( QAction* action = qobject_cast<QAction*>( item->data( Qt::UserRole ).value<QObject*>() ) )
 	{
@@ -337,6 +417,24 @@ bool LeicaShell::runTool( const QString& text )
 		if ( !prompt.isEmpty() ) m_ai->ask( prompt, true );
 	}
 	return true;
+}
+
+void LeicaShell::showRecent()
+{
+	if ( !m_search || !m_completer || !m_tools || !m_search->hasFocus() || !m_search->text().isEmpty() ) return;
+	if ( !m_recent ) m_recent = new QStandardItemModel( this );
+	m_recent->clear();
+	QSettings settings;
+	for ( const QString& text : settings.value( kRecentKey ).toStringList() )
+	{
+		const QList<QStandardItem*> found = m_tools->findItems( text, Qt::MatchExactly );
+		if ( found.isEmpty() ) continue; // (a plugin's tool no longer there)
+		m_recent->appendRow( found.first()->clone() );
+	}
+	if ( m_recent->rowCount() == 0 ) return;
+	m_completer->setModel( m_recent );
+	m_completer->setCompletionPrefix( QString() );
+	m_completer->complete();
 }
 
 void LeicaShell::runSearch()
@@ -356,7 +454,12 @@ void LeicaShell::runSearch()
 bool LeicaShell::eventFilter( QObject* watched, QEvent* event )
 {
 	const QEvent::Type type = event->type();
-	if ( type == QEvent::FocusIn && watched == m_search.data() ) refreshSearch();
+	if ( type == QEvent::FocusIn && watched == m_search.data() )
+	{
+		refreshSearch();
+		if ( m_completer && m_completer->model() != m_tools ) m_completer->setModel( m_tools );
+		QTimer::singleShot( 0, this, [this]() { showRecent(); } );
+	}
 	// the 3D view filling the window puts its own buttons (minimise, restore, close) in the menu bar's right corner, in
 	// place of the search box and the switch (28 Oct, first take of Test 30): they are taken into the corner beside them
 	if ( ( type == QEvent::ChildAdded || type == QEvent::LayoutRequest ) && m_corner && !m_cornerCheck && m_app && m_app->getMainWindow()
@@ -494,9 +597,14 @@ void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const 
 	QAction* top = menu.addAction( QStringLiteral( "Top view" ) );
 	if ( QAction* a = mainAction( "actionSetViewTop" ) ) top->setIcon( a->icon() );
 	menu.addSeparator();
-	QAction* cutArea = menu.addAction( QStringLiteral( "Cut out this area" ) );
-	cutArea->setToolTip( QStringLiteral( "The building under the mouse: its size first, measure if you like, then keep inside or outside" ) );
+	// (a card open on this scan: the building under the mouse added to it, so several are cut at once)
+	const bool adding = m_card && !m_areas.empty() && entity && entity->getUniqueID() == m_targetID;
+	QAction* cutArea = menu.addAction( adding ? QStringLiteral( "Add this building to the cut" ) : QStringLiteral( "Cut out this area" ) );
+	cutArea->setToolTip( adding ? QStringLiteral( "The building under the mouse goes into the same cut as the ones on the card" )
+	                            : QStringLiteral( "The building under the mouse: its size first, measure if you like, then keep inside or outside" ) );
 	cutArea->setEnabled( hit && entity );
+	QAction* newCut = nullptr;
+	if ( adding ) newCut = menu.addAction( QStringLiteral( "Start a new cut here" ) );
 	QAction* cutHand = menu.addAction( QStringLiteral( "Cut out by hand" ) );
 	cutHand->setToolTip( QStringLiteral( "Leica's cut tool (the scissors, T): draw the area yourself" ) );
 	if ( QAction* a = mainAction( "actionSegment" ) ) { cutHand->setIcon( a->icon() ); cutArea->setIcon( a->icon() ); }
@@ -529,7 +637,11 @@ void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const 
 	}
 	else if ( chosen == cutArea )
 	{
-		cutThisArea( win, widget, P );
+		cutThisArea( win, widget, P, adding );
+	}
+	else if ( newCut && chosen == newCut )
+	{
+		cutThisArea( win, widget, P, false );
 	}
 	else if ( chosen == cutHand )
 	{
@@ -740,30 +852,47 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 	}
 	m_height   = std::max( 0.0, highest - ground );
 	m_ringZ    = highest + 0.3 * u;
+	m_groundZ  = ground;
 	m_targetID = entity->getUniqueID();
 	return m_ring.size() >= 3;
 }
 
 QString LeicaShell::areaText() const
 {
-	BuildingOutlines::Ring ring, rect;
-	for ( const CCVector2d& p : m_ring ) ring.push_back( { p.x, p.y } );
+	// one area: its size; several: the rectangle round them all, their areas added up, the highest
+	BuildingOutlines::Ring all, rect;
+	double area = 0.0, height = 0.0;
+	for ( const Area& z : m_areas )
+	{
+		for ( const CCVector2d& p : z.ring ) all.push_back( { p.x, p.y } );
+		area += ringArea( z.ring );
+		height = std::max( height, z.height );
+	}
 	double a = 0.0, b = 0.0;
-	if ( BuildingOutlines::BoundingRectangle( ring, rect ) && rect.size() == 4 )
+	if ( m_areas.size() == 1 && BuildingOutlines::BoundingRectangle( all, rect ) && rect.size() == 4 )
 	{
 		a = std::hypot( rect[1].x - rect[0].x, rect[1].y - rect[0].y );
 		b = std::hypot( rect[2].x - rect[1].x, rect[2].y - rect[1].y );
 	}
+	else if ( !all.empty() )
+	{
+		double x0 = all[0].x, x1 = all[0].x, y0 = all[0].y, y1 = all[0].y;
+		for ( const BuildingOutlines::Point& p : all ) { x0 = std::min( x0, p.x ); x1 = std::max( x1, p.x ); y0 = std::min( y0, p.y ); y1 = std::max( y1, p.y ); }
+		a = x1 - x0;
+		b = y1 - y0;
+	}
 	const QLocale english( QLocale::English );
+	const QString found = m_areas.size() == 1 ? m_areas.front().found : QStringLiteral( "%1 areas" ).arg( m_areas.size() );
+	const int     dec   = std::max( a, b ) < 2.0 ? 2 : 1;
 	return QStringLiteral( "<table cellspacing='3'>"
 	                       "<tr><td>Found</td><td align='right'><b>%1</b></td></tr>"
 	                       "<tr><td>Size</td><td align='right'><b>%2 x %3 m</b></td></tr>"
 	                       "<tr><td>Area</td><td align='right'><b>%4 m&sup2;</b></td></tr>"
 	                       "<tr><td>Height</td><td align='right'><b>%5 m</b></td></tr></table>" )
-	    .arg( m_found )
-	    .arg( std::max( a, b ), 0, 'f', std::max( a, b ) < 2.0 ? 2 : 1 ).arg( std::min( a, b ), 0, 'f', std::max( a, b ) < 2.0 ? 2 : 1 )
-	    .arg( english.toString( ringArea( m_ring ), 'f', ringArea( m_ring ) < 1.0 ? 3 : ringArea( m_ring ) < 10.0 ? 1 : 0 ) )
-	    .arg( m_height, 0, 'f', 1 );
+	    .arg( found )
+	    .arg( std::max( a, b ), 0, 'f', dec ).arg( std::min( a, b ), 0, 'f', dec )
+	    .arg( english.toString( area, 'f', area < 1.0 ? 3 : area < 10.0 ? 1 : 0 ) )
+	    .arg( height, 0, 'f', 1 );
 }
 
 QString LeicaShell::testCutArea( double x, double y, double z, const QString& keep )
@@ -771,12 +900,17 @@ QString LeicaShell::testCutArea( double x, double y, double z, const QString& ke
 	const CCVector3d P( x, y, z );
 	ccHObject* entity = entityAt( P );
 	if ( !entity ) return QStringLiteral( "NOTHING AT %1, %2" ).arg( x ).arg( y );
+	// "add" (or "add-inside" ...): one more area to the ones before (as the right-click menu does while the card is open)
+	const bool    add   = keep.startsWith( "add" ) && !m_areas.empty() && entity->getUniqueID() == m_targetID;
+	const QString apply = keep.startsWith( "add-" ) ? keep.mid( 4 ) : keep;
 	if ( !findArea( entity, P ) ) return QStringLiteral( "NO AREA in \"%1\"" ).arg( entity->getName() );
+	if ( !add ) m_areas.clear();
+	m_areas.push_back( { m_ring, m_ringZ, m_groundZ, m_height, m_found } );
 	QString text = areaText();
 	text.replace( QRegularExpression( "<[^>]*>" ), " " ).replace( "&sup2;", "2" );
 	text = QStringLiteral( "\"%1\": %2; %3 corners:" ).arg( entity->getName(), text.simplified() ).arg( m_ring.size() );
 	for ( const CCVector2d& p : m_ring ) text += QStringLiteral( " %1,%2" ).arg( p.x, 0, 'f', 2 ).arg( p.y, 0, 'f', 2 );
-	if ( keep == "inside" || keep == "outside" ) applyCut( keep == "inside" );
+	if ( apply == "inside" || apply == "outside" || apply == "outline" ) applyCut( apply );
 	return text;
 }
 
@@ -794,25 +928,35 @@ QString LeicaShell::testSearch( const QString& text )
 	return QStringLiteral( "%1 of %2 entries: %3" ).arg( m_completer->completionCount() ).arg( m_tools->rowCount() ).arg( first.join( " | " ) );
 }
 
-void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const CCVector3d& P )
+void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const CCVector3d& P, bool add )
 {
-	clearArea();
-	if ( !findArea( entityAt( P ), P ) ) return;
+	ccHObject* entity = entityAt( P );
+	// (one more building: on the same scan only - another scan starts a new cut)
+	add = add && m_card && !m_areas.empty() && entity && entity->getUniqueID() == m_targetID;
+	if ( !add ) clearArea();
+	if ( !findArea( entity, P ) ) return;
+	m_areas.push_back( { m_ring, m_ringZ, m_groundZ, m_height, m_found } );
 	m_cutWin    = win;
 	m_cutWinObj = win->asQObject();
 	showPreview();
+	if ( add )
+	{
+		if ( m_card ) { m_card->adjustSize(); m_card->raise(); }
+		return;
+	}
 
-	// the card: what was found, its size; measure first, then keep inside or outside
+	// the card: what was found, its size; measure first, then keep inside or outside, save it, or keep its outline
 	const AiTheme::Theme& t = AiTheme::Current();
 	QWidget* host = widget ? widget : m_app->getMainWindow();
 	m_card = new QFrame( host );
 	m_card->setObjectName( "LeicaCutCard" );
 	m_card->setStyleSheet( QStringLiteral( "QFrame#LeicaCutCard { background: %1; border: 1px solid %2; border-radius: 8px; }"
 	                                       "QLabel { color: %3; background: transparent; border: none; }"
+	                                       "QLabel#hint { color: %7; }"
 	                                       "QPushButton { background: %4; color: %3; border: 1px solid %5; border-radius: 5px; padding: 4px 8px; }"
 	                                       "QPushButton:hover { border-color: %2; }"
 	                                       "QPushButton#keepIn { background: %2; color: %6; border-color: %2; }" )
-	                           .arg( t.card, t.accent, t.text, t.cardAlt, t.line, t.onAccent ) );
+	                           .arg( t.card, t.accent, t.text, t.cardAlt, t.line, t.onAccent, t.dim ) );
 	QVBoxLayout* box = new QVBoxLayout( m_card );
 	box->setContentsMargins( 12, 10, 12, 10 );
 	QLabel* title = new QLabel( QStringLiteral( "<b>Cut out this area</b>" ), m_card );
@@ -821,38 +965,60 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 	m_cardText->setTextFormat( Qt::RichText );
 	m_cardText->setText( areaText() );
 	box->addWidget( m_cardText );
+	QLabel* hint = new QLabel( QStringLiteral( "More buildings: right-click them, \"Add this building\"" ), m_card );
+	hint->setObjectName( "hint" );
+	box->addWidget( hint );
 	QGridLayout* buttons = new QGridLayout;
 	buttons->setSpacing( 5 );
 	QPushButton* measure = new QPushButton( QStringLiteral( "Measure first" ), m_card );
 	QPushButton* keepIn  = new QPushButton( QStringLiteral( "Keep inside" ), m_card );
 	keepIn->setObjectName( "keepIn" );
 	QPushButton* keepOut = new QPushButton( QStringLiteral( "Keep outside" ), m_card );
+	QPushButton* save    = new QPushButton( QStringLiteral( "Save it as..." ), m_card );
+	QPushButton* outline = new QPushButton( QStringLiteral( "Keep the outline" ), m_card );
 	QPushButton* bigger  = new QPushButton( QStringLiteral( "Bigger area" ), m_card );
 	QPushButton* cancel  = new QPushButton( QStringLiteral( "Cancel" ), m_card );
 	measure->setToolTip( QStringLiteral( "Leica's point picking: click points on the scan to measure between them, then close it to come back here" ) );
 	keepIn->setToolTip( QStringLiteral( "Keep what is inside the red line (the rest hidden, nothing deleted; Ctrl+Z puts it back)" ) );
 	keepOut->setToolTip( QStringLiteral( "Take out what is inside the red line, keep the rest (nothing deleted; Ctrl+Z puts it back)" ) );
+	save->setToolTip( QStringLiteral( "Keep what is inside the red line and save it to a file in one go" ) );
+	outline->setToolTip( QStringLiteral( "Keep the red line as an outline (a closed line with its area), to save as DXF or SHP" ) );
 	bigger->setToolTip( QStringLiteral( "Grow the area by 2 m all round" ) );
+	// the formats that suit what is cut: a scan's points, or a model's triangles
+	ccHObject* root   = m_app ? m_app->dbRootObject() : nullptr;
+	ccHObject* target = root ? root->find( m_targetID ) : nullptr;
+	const bool model  = target && target->isKindOf( CC_TYPES::MESH );
+	QMenu* formats = new QMenu( save );
+	const QStringList kinds = model ? QStringList{ "OBJ", "PLY", "GLB" } : QStringList{ "LAS", "LAZ", "E57" };
+	for ( const QString& f : kinds )
+		connect( formats->addAction( QStringLiteral( "Save as %1" ).arg( f ) ), &QAction::triggered, this, [this, f]() { applyCut( "inside", f.toLower() ); } );
+	save->setMenu( formats );
 	buttons->addWidget( measure, 0, 0, 1, 2 );
 	buttons->addWidget( keepIn, 1, 0 );
 	buttons->addWidget( keepOut, 1, 1 );
-	buttons->addWidget( bigger, 2, 0 );
-	buttons->addWidget( cancel, 2, 1 );
+	buttons->addWidget( save, 2, 0 );
+	buttons->addWidget( outline, 2, 1 );
+	buttons->addWidget( bigger, 3, 0 );
+	buttons->addWidget( cancel, 3, 1 );
 	box->addLayout( buttons );
-	connect( keepIn, &QPushButton::clicked, this, [this]() { applyCut( true ); } );
-	connect( keepOut, &QPushButton::clicked, this, [this]() { applyCut( false ); } );
+	connect( keepIn, &QPushButton::clicked, this, [this]() { applyCut( "inside" ); } );
+	connect( keepOut, &QPushButton::clicked, this, [this]() { applyCut( "outside" ); } );
+	connect( outline, &QPushButton::clicked, this, [this]() { applyCut( "outline" ); } );
 	connect( cancel, &QPushButton::clicked, this, [this]() { clearArea(); } );
 	connect( bigger, &QPushButton::clicked, this, [this]()
 	{
 		// 2 m more all round (a small model in units of its own: a fiftieth of its size): each corner moved out from the middle
-		double cx = 0.0, cy = 0.0;
-		for ( const CCVector2d& p : m_ring ) { cx += p.x; cy += p.y; }
-		cx /= m_ring.size();
-		cy /= m_ring.size();
-		for ( CCVector2d& p : m_ring )
+		for ( Area& z : m_areas )
 		{
-			const double dx = p.x - cx, dy = p.y - cy, d = std::hypot( dx, dy );
-			if ( d > 0.0 ) { p.x += 2.0 * m_unit * dx / d; p.y += 2.0 * m_unit * dy / d; }
+			double cx = 0.0, cy = 0.0;
+			for ( const CCVector2d& p : z.ring ) { cx += p.x; cy += p.y; }
+			cx /= z.ring.size();
+			cy /= z.ring.size();
+			for ( CCVector2d& p : z.ring )
+			{
+				const double dx = p.x - cx, dy = p.y - cy, d = std::hypot( dx, dy );
+				if ( d > 0.0 ) { p.x += 2.0 * m_unit * dx / d; p.y += 2.0 * m_unit * dy / d; }
+			}
 		}
 		showPreview();
 	} );
@@ -880,7 +1046,7 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 		watch->start( 300 );
 	} );
 	m_card->adjustSize();
-	m_card->setMinimumWidth( 250 );
+	m_card->setMinimumWidth( 260 );
 	m_card->adjustSize();
 	m_card->move( std::max( 0, host->width() - m_card->width() - 12 ), 12 );
 	m_card->show();
@@ -889,26 +1055,31 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 
 void LeicaShell::showPreview()
 {
-	if ( !m_cutWin || !m_cutWinObj || m_ring.size() < 3 ) return;
-	if ( m_preview )
+	if ( !m_cutWin || !m_cutWinObj || m_areas.empty() ) return;
+	for ( ccPolyline* line : m_previews )
 	{
-		m_cutWin->removeFromOwnDB( m_preview );
-		delete m_preview;
-		m_preview = nullptr;
+		m_cutWin->removeFromOwnDB( line );
+		delete line;
 	}
-	ccPointCloud* corners = new ccPointCloud( "corners" );
-	if ( !corners->reserve( static_cast<unsigned>( m_ring.size() ) ) ) { delete corners; return; }
-	for ( const CCVector2d& p : m_ring )
-		corners->addPoint( CCVector3( static_cast<PointCoordinateType>( p.x ), static_cast<PointCoordinateType>( p.y ), static_cast<PointCoordinateType>( m_ringZ ) ) );
-	m_preview = new ccPolyline( corners );
-	m_preview->addChild( corners );
-	if ( !m_preview->reserve( static_cast<unsigned>( m_ring.size() ) ) ) { delete m_preview; m_preview = nullptr; return; }
-	m_preview->addPointIndex( 0, static_cast<unsigned>( m_ring.size() ) );
-	m_preview->setClosed( true );
-	m_preview->setColor( ccColor::Rgb( 255, 60, 90 ) );
-	m_preview->showColors( true );
-	m_preview->setWidth( 3 );
-	m_cutWin->addToOwnDB( m_preview );
+	m_previews.clear();
+	for ( const Area& z : m_areas )
+	{
+		if ( z.ring.size() < 3 ) continue;
+		ccPointCloud* corners = new ccPointCloud( "corners" );
+		if ( !corners->reserve( static_cast<unsigned>( z.ring.size() ) ) ) { delete corners; continue; }
+		for ( const CCVector2d& p : z.ring )
+			corners->addPoint( CCVector3( static_cast<PointCoordinateType>( p.x ), static_cast<PointCoordinateType>( p.y ), static_cast<PointCoordinateType>( z.top ) ) );
+		ccPolyline* line = new ccPolyline( corners );
+		line->addChild( corners );
+		if ( !line->reserve( static_cast<unsigned>( z.ring.size() ) ) ) { delete line; continue; }
+		line->addPointIndex( 0, static_cast<unsigned>( z.ring.size() ) );
+		line->setClosed( true );
+		line->setColor( ccColor::Rgb( 255, 60, 90 ) );
+		line->showColors( true );
+		line->setWidth( 3 );
+		m_cutWin->addToOwnDB( line );
+		m_previews.push_back( line );
+	}
 	m_cutWin->redraw();
 
 	// the card's numbers: the rectangle round the area, its area, its height
@@ -921,16 +1092,14 @@ void LeicaShell::showPreview()
 
 void LeicaShell::clearArea()
 {
-	if ( m_preview )
+	for ( ccPolyline* line : m_previews )
 	{
-		if ( m_cutWin && m_cutWinObj )
-		{
-			m_cutWin->removeFromOwnDB( m_preview );
-			m_cutWin->redraw();
-		}
-		delete m_preview;
-		m_preview = nullptr;
+		if ( m_cutWin && m_cutWinObj ) m_cutWin->removeFromOwnDB( line );
+		delete line;
 	}
+	if ( !m_previews.empty() && m_cutWin && m_cutWinObj ) m_cutWin->redraw();
+	m_previews.clear();
+	m_areas.clear();
 	if ( m_card )
 	{
 		m_card->hide();
@@ -940,13 +1109,29 @@ void LeicaShell::clearArea()
 	m_cardText = nullptr;
 }
 
-void LeicaShell::applyCut( bool inside )
+void LeicaShell::applyCut( const QString& mode, const QString& saveAs )
 {
-	if ( !m_ai || m_ring.size() < 3 ) return;
-	QJsonArray polygon;
-	for ( const CCVector2d& p : m_ring ) polygon.append( QJsonArray{ p.x, p.y } );
-	QJsonObject action{ { "operation", "cut_area" }, { "keep", inside ? "inside" : "outside" }, { "entity", static_cast<double>( m_targetID ) },
-	                    { "polygon", polygon }, { "what", m_found } };
+	if ( !m_ai || m_areas.empty() ) return;
+	QJsonArray polygons, tops;
+	const QString what = m_areas.size() == 1 ? m_areas.front().found : QStringLiteral( "Buildings" );
+	// the view framed on what is kept afterwards: the areas' box, from the ground to the roofs
+	double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300, z0 = 1e300, z1 = -1e300;
+	for ( const Area& z : m_areas )
+	{
+		QJsonArray polygon;
+		for ( const CCVector2d& p : z.ring )
+		{
+			polygon.append( QJsonArray{ p.x, p.y } );
+			x0 = std::min( x0, p.x ); x1 = std::max( x1, p.x ); y0 = std::min( y0, p.y ); y1 = std::max( y1, p.y );
+		}
+		z0 = std::min( z0, z.ground );
+		z1 = std::max( z1, z.top );
+		polygons.append( polygon );
+		tops.append( z.top );
+	}
+	QJsonObject action{ { "operation", "cut_area" }, { "keep", mode }, { "entity", static_cast<double>( m_targetID ) },
+	                    { "polygons", polygons }, { "tops", tops }, { "what", what } };
+	ccGLWindowInterface* win = m_cutWinObj ? m_cutWin : nullptr;
 	clearArea();
 	QString error;
 	if ( !m_ai->runNow( action, error, QStringLiteral( "3D view" ) ) )
@@ -954,7 +1139,33 @@ void LeicaShell::applyCut( bool inside )
 		m_ai->showDocked(); // (why not, in plain words, in the panel)
 		return;
 	}
-	if ( m_app && m_app->getMainWindow() && m_app->getMainWindow()->statusBar() )
-		m_app->getMainWindow()->statusBar()->showMessage( inside ? QStringLiteral( "Kept what is inside the line. Ctrl+Z puts it back as it was." )
-		                                                         : QStringLiteral( "Took out what is inside the line. Ctrl+Z puts it back as it was." ), 10000 );
+	// the building kept: the view on it (Zoom all framed a far bigger box - a few stray points high above or far below)
+	if ( mode == "inside" && win && x0 < x1 && y0 < y1 )
+	{
+		const double m = 0.15 * std::max( x1 - x0, y1 - y0 );
+		ccBBox box( CCVector3( static_cast<PointCoordinateType>( x0 - m ), static_cast<PointCoordinateType>( y0 - m ), static_cast<PointCoordinateType>( z0 ) ),
+		            CCVector3( static_cast<PointCoordinateType>( x1 + m ), static_cast<PointCoordinateType>( y1 + m ), static_cast<PointCoordinateType>( std::max( z1, z0 + 1e-3 ) ) ), true );
+		win->updateConstellationCenterAndZoom( &box );
+		win->redraw();
+	}
+	QStatusBar* status = m_app && m_app->getMainWindow() ? m_app->getMainWindow()->statusBar() : nullptr;
+	if ( status )
+		status->showMessage( mode == "outline" ? QStringLiteral( "The outline is kept as a line (save it as DXF or SHP). Ctrl+Z takes it back." )
+		                     : mode == "inside" ? QStringLiteral( "Kept what is inside the line. Ctrl+Z puts it back as it was." )
+		                                        : QStringLiteral( "Took out what is inside the line. Ctrl+Z puts it back as it was." ),
+		                     10000 );
+	// "Save it as...": the part kept, saved (selected first: the save works on the selection, which Leica takes in a moment later)
+	if ( !saveAs.isEmpty() )
+	{
+		ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
+		ccHObject* kept = root ? root->find( m_ai->lastCutPartID() ) : nullptr;
+		if ( !kept ) return;
+		selectOnly( kept, [this, saveAs]()
+		{
+			if ( !m_ai ) return;
+			QString error;
+			if ( !m_ai->runNow( QJsonObject{ { "operation", "save" }, { "format", saveAs }, { "target", "selection" } }, error, QStringLiteral( "3D view" ) ) )
+				m_ai->showDocked();
+		} );
+	}
 }

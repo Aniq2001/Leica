@@ -1238,6 +1238,10 @@ namespace
 //! The application, for the KMZ save filter (File > Save has no assistant): the scan in the DB that covers what is saved
 static ccMainAppInterface* s_kmzApp = nullptr;
 
+//! The request being sent came from a button (a quick-job button, the tool search's AI jobs, the 3D view's right-click
+//! menu), not typed: logged as "button", counted apart from the typed prompts in the daily report (28 Oct 2026)
+static bool s_promptFromButton = false;
+
 //! A layout that puts its widgets in a row and wraps onto the next line when the row is full (the quick-job buttons:
 //! the panel is narrow, and the buttons are as many as the user likes)
 class QuickFlowLayout : public QLayout
@@ -1670,7 +1674,9 @@ void ccAniqAIDlg::runQuickPrompt( int index, bool intoBoxOnly )
 	// what was being typed in the box stays there after the button's job
 	const QString typing = m_promptEdit->toPlainText();
 	m_promptEdit->setPlainText( prompt );
+	s_promptFromButton = true;
 	onAsk();
+	s_promptFromButton = false;
 	if ( !typing.trimmed().isEmpty() && m_promptEdit->toPlainText().trimmed().isEmpty() ) m_promptEdit->setPlainText( typing );
 }
 
@@ -1789,7 +1795,9 @@ void ccAniqAIDlg::ask( const QString& prompt, bool send )
 	// what was being typed in the box stays there after this request, as with the quick buttons
 	const QString typing = m_promptEdit->toPlainText();
 	m_promptEdit->setPlainText( prompt );
+	s_promptFromButton = true;
 	onAsk();
+	s_promptFromButton = false;
 	if ( !typing.trimmed().isEmpty() && m_promptEdit->toPlainText().trimmed().isEmpty() ) m_promptEdit->setPlainText( typing );
 }
 
@@ -4516,6 +4524,7 @@ static bool isUndoRequest( const QString& prompt )
 {
 	static const QRegularExpression undoIt(
 	    "^\\s*(please\\s+)?(undo(\\s+(that|it|this|everything|the\\s+last(\\s+(one|action|step|thing))?))?|go back(\\s+(one|a)\\s+step)?|step back|take (that|it) back|"
+	    "put (it|that|this|everything) back(\\s+(again|as it was))?|"
 	    "batal(kan)?(\\s+(tadi|itu|yang tadi))?|undur(\\s+balik)?)"
 	    "(\\s+please)?\\s*[.!]*\\s*$",
 	    QRegularExpression::CaseInsensitiveOption );
@@ -8031,7 +8040,8 @@ static void logPrompt( const QString& prompt, const QString& cloudName )
 	// hundreds of requests, counted apart in the daily report)
 	const QString source = qEnvironmentVariable( "LCM_PROMPT_SOURCE" ).trimmed();
 	const QString where  = !source.isEmpty() ? source
-	                     : QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive ) ? QStringLiteral( "test" ) : QStringLiteral( "app" );
+	                     : QCoreApplication::applicationName().contains( QStringLiteral( "harness" ), Qt::CaseInsensitive ) ? QStringLiteral( "test" )
+	                     : s_promptFromButton ? QStringLiteral( "button" ) : QStringLiteral( "app" );
 	out += QStringLiteral( "%1,%2,%3,%4,%5\r\n" ).arg( now.toString( "yyyy-MM-dd" ), now.toString( "HH:mm:ss" ), where, csv( cloudName ), csv( prompt ) ).toUtf8();
 	file.write( out );
 }
@@ -8171,6 +8181,101 @@ static QString fixTypos( const QString& text, QStringList* fixed = nullptr )
 // ---------------------------------------------------------------------------
 // The local phrase recognisers, in order: what a typed request is, without an AI call
 // ---------------------------------------------------------------------------
+//! Everyday wordings the matchers above miss, the last local try before Gemini (28 Oct 2026, the user's "do everything":
+//! 29 of 145 casual requests went to the AI) - each to the job that already does it: the outlines joined, thicker or in
+//! another colour; the selection set to a class; the volume between two scans; the difference between them; opening a
+//! file by its name; the classes in colour; the slope; a subsample by spacing; a smaller file; the floors and the
+//! buildings counted; round the model; pictures of the view; a cross section, a profile, a slice
+static QJsonObject localCasualAction( const QString& prompt )
+{
+	auto has = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	auto cap = [&]( const char* pattern, int n ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).captured( n ); };
+	QJsonObject a;
+	// the outlines: broken / not complete (gaps joined), thicker, in a colour
+	const bool lines = has( "\\b(outlines?|lines?)\\b" );
+	if ( lines && ( has( "\\b(join|connect|close|fix|mend)\\b.*\\b(broken|gaps?|lines?|outlines?|pieces)\\b" )
+	                || has( "\\boutlines?\\b.*\\b(not complete|incomplete|not finished|missing (parts?|bits?)|broken|has gaps|in pieces|not closed)\\b" ) ) )
+		return QJsonObject{ { "operation", "building_outlines" }, { "join_gaps", 5 } };
+	if ( lines && has( "\\b(thick(er)?|bold(er)?|wider|fatter)\\b" ) )
+		return QJsonObject{ { "operation", "building_outlines" }, { "line_width", 4 } };
+	if ( lines )
+	{
+		const QString colour = cap( "\\b(yellow|white|black|cyan|green|orange|magenta|blue|red)\\b", 1 ).toLower();
+		if ( !colour.isEmpty() ) return QJsonObject{ { "operation", "building_outlines" }, { "colour", colour } };
+	}
+	// the selection (or "this building") set to a class
+	if ( has( "\\b(set|change|make|mark|turn|label|tag|classify)\\b" ) && has( "\\b(selected|selection|this|these|it|them)\\b|\\bset (the )?class\\b|\\bclass\\s*\\d+\\b" ) )
+	{
+		int to = -1;
+		const QString number = cap( "\\bclass\\s*(\\d{1,3})\\b", 1 );
+		if ( !number.isEmpty() ) to = number.toInt();
+		else if ( has( "\\bground\\b" ) ) to = 2;
+		else if ( has( "\\b(buildings?|roofs?|houses?)\\b" ) ) to = 6;
+		else if ( has( "\\b(vegetation|trees?|plants?|greenery)\\b" ) ) to = 5;
+		else if ( has( "\\bwater\\b" ) ) to = 9;
+		else if ( has( "\\bnoise\\b" ) ) to = 7;
+		if ( to >= 0 && to < 256 ) return QJsonObject{ { "operation", "set_class" }, { "to", to } };
+	}
+	// volumes
+	if ( has( "\\b(volume|cut and fill|cut ?& ?fill|earthworks?)\\b.*\\b(two|2|both|between)\\b.*\\b(clouds?|scans?|surveys?)\\b" )
+	     || has( "\\bhow much (material|soil|earth|sand|gravel|fill)\\b" ) )
+		return QJsonObject{ { "operation", "volume" }, { "mode", "two_clouds" }, { "cell_size", 0.5 } };
+	if ( has( "^\\s*(the\\s+|compute\\s+(the\\s+)?|calculate\\s+(the\\s+)?|work out\\s+(the\\s+)?)?volume\\b" ) )
+		return QJsonObject{ { "operation", "volume" }, { "mode", "plane" }, { "cell_size", 0.5 } };
+	// the two scans compared
+	if ( has( "\\b(show|see|find|what is|what's)\\b.*\\bdifferences?\\b" ) || has( "\\bdistances? between (the )?(two )?(clouds|scans)\\b" )
+	     || has( "\\bc2c\\b|\\bcloud[- ]?to[- ]?cloud\\b" ) )
+		return QJsonObject{ { "operation", "compare" }, { "cell_size", 0.5 } };
+	// opening a file: by its name (looked for in Downloads, Documents and the Desktop), or the open window
+	if ( has( "^\\s*(open|load|import|bring in)\\b" ) )
+	{
+		const QString file = cap( "\\b([\\w.-]+\\.(?:las|laz|e57|ply|obj|bin|xyz|txt|glb|gltf|stl|gdb|gpkg|shp|dxf|kml|kmz|tif|tiff|asc))\\b", 1 );
+		const QString format = cap( "\\b(las|laz|e57|ply|obj|bin|glb|stl|dxf|shp)\\b", 1 ).toLower();
+		QJsonObject o{ { "operation", "open_file" } };
+		if ( !file.isEmpty() ) o["name"] = file;
+		else if ( !format.isEmpty() ) o["format"] = format;
+		const QString folder = cap( "\\b(downloads?|documents?|desktop)\\b", 1 ).toLower();
+		if ( !folder.isEmpty() ) o["folder"] = folder.startsWith( "download" ) ? "downloads" : folder.startsWith( "document" ) ? "documents" : "desktop";
+		if ( !file.isEmpty() || has( "\\b(file|files|scan|point ?cloud|model|las|laz|e57)\\b" ) ) return o;
+	}
+	// the classes in colour
+	if ( has( "\\b(classification|class(es)?)\\b.*\\bcolou?r(s|ed)?\\b|\\bcolou?r(ed)?\\s+by\\s+class(ification)?\\b|\\bshow\\s+(the\\s+)?classes\\b" ) )
+		return QJsonObject{ { "operation", "display" }, { "show", "scalar_field" }, { "field", "Classification" } };
+	// the slope
+	if ( has( "\\bslopes?\\b" ) && !has( "\\b(save|export)\\b" ) ) return QJsonObject{ { "operation", "terrain" }, { "show", "slope" } };
+	// a subsample by spacing ("subsample 0.1 m": the sizes are in metres by now), a smaller file
+	if ( has( "\\b(subsample|sub-sample|thin|downsample|down-sample|decimate)\\b" ) )
+	{
+		const QString spacing = cap( "\\b(\\d+(?:\\.\\d+)?)\\s*m\\b", 1 );
+		if ( !spacing.isEmpty() ) return QJsonObject{ { "operation", "subsample" }, { "spacing", spacing.toDouble() } };
+	}
+	if ( has( "\\b(reduce|shrink|lower|cut down|decrease)\\b.*\\b(file )?size\\b|\\bsmaller file\\b|\\bfile (is )?too (big|large|heavy)\\b" ) )
+		return QJsonObject{ { "operation", "subsample" }, { "percent", 50 }, { "no_amount", true } };
+	// counting: the floors, the buildings
+	if ( has( "\\b(how many|count|number of)\\b.*\\b(floors?|storeys?|stories|levels|tingkat)\\b" ) )
+		return QJsonObject{ { "operation", "building_outlines" }, { "mode", "buildings" }, { "floors", true } };
+	if ( has( "\\b(how many|count|number of)\\b.*\\b(buildings?|houses?|bangunan)\\b" ) ) return QJsonObject{ { "operation", "building_outlines" } };
+	// round the model
+	if ( has( "\\b(rotate|spin|turn|orbit|go|fly|circle)\\s+(a)?round\\b|\\b360\\b" ) ) return QJsonObject{ { "operation", "fly_around" } };
+	// pictures of the view
+	// ("make a picture" alone may be a picture to draw, for the AI: a picture of the view is taken, or of the scan / view / model)
+	const bool pictureWord = has( "\\b(pictures?|photos?|images?|snapshots?|screen ?shots?|pics?)\\b" );
+	if ( ( pictureWord && has( "\\b(take|capture|grab|snap)\\b" ) )
+	     || ( pictureWord && has( "\\b(make|get|save|create)\\b" ) && has( "\\bof\\s+(the\\s+|this\\s+|my\\s+)?(scan|view|it|model|building|site|cloud|point ?cloud|mesh)\\b" ) )
+	     || has( "^\\s*(screen ?shot|snapshot)s?\\s*$" ) )
+	{
+		a = QJsonObject{ { "operation", "snapshot" } };
+		if ( has( "\\b(4|four|all)\\b.*\\b(pictures?|photos?|images?|sides?|views?|angles?)\\b|\\b(every|each) side\\b" ) ) a["views"] = 4;
+		return a;
+	}
+	// a cross section, a profile, a slice
+	if ( has( "^\\s*(make |draw |show |give me |get )?(a |the )?cross[- ]?sections?\\s*$" ) ) return QJsonObject{ { "operation", "sections" }, { "cross_sections", true } };
+	if ( has( "^\\s*(make |draw |show( me)? |give me |get )?(a |the )?(long(itudinal)? )?(section|profile)s?\\s*$" ) ) return QJsonObject{ { "operation", "sections" }, { "cross_sections", false } };
+	if ( has( "^\\s*(cut|make|take|show)\\s+(a|the)\\s+slice\\s*$" ) )
+		return QJsonObject{ { "operation", "slice" }, { "mode", "keep_slice" }, { "height", 1.5 }, { "relative", true }, { "thickness", 0.1 } };
+	return QJsonObject();
+}
+
 QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 {
 	// the polite words round a request are not part of it: "please remove the trees for me", "can you make a dtm?",
@@ -8195,7 +8300,12 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	static const QRegularExpression asksToBeTold(
 	    "^(?:tell me|show me how|teach me|explain|what(?:'s| is| are| does| do)|how (?:do|does|can|could|should|would|to|much)|why|is there|are there|do you know)\\b",
 	    QRegularExpression::CaseInsensitiveOption );
-	if ( asksToBeTold.match( request ).hasMatch() ) return QJsonObject();
+	if ( asksToBeTold.match( request ).hasMatch() )
+	{
+		// ("how much material was removed" is the volume between the two scans, not a question)
+		const QJsonObject volume = localCasualAction( request );
+		return volume.value( "operation" ).toString() == "volume" ? volume : QJsonObject();
+	}
 	// ("get the building outlines and save them as DXF" is an outline job; "save the outlines as DXF" saves what is selected)
 	static const QRegularExpression startsWithSave( "^\\s*(please\\s+|tolong\\s+)?(save|export|write|simpan)\\b", QRegularExpression::CaseInsensitiveOption );
 	const bool noKey = m_apiKey.isEmpty();
@@ -8279,6 +8389,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 		const ccPointCloud* cloud = firstSelectedCloud();
 		local = localEverydayAction( request, cloud && scalarFieldIndex( cloud, "Classification" ) >= 0 );
 	}
+	if ( local.isEmpty() ) local = localCasualAction( request ); // everyday wordings the matchers above missed
 	if ( local.isEmpty() && saveOfAJob ) local = localSaveAction( request, savableFormats() ); // no job matched after all
 	// "... and save as laz" on a cloud job: the cloud it shows is saved (runPending)
 	static const QStringList cloudJobs = { "filter_trees", "clean_noise", "ground_filter", "slice", "subsample", "set_class", "reclassify",
@@ -9746,7 +9857,9 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	}
 	if ( op == "cut_area" )
 	{
-		const QString what = action.value( "what" ).toString() == "Building" ? QStringLiteral( "the building" ) : QStringLiteral( "the area" );
+		const QString found = action.value( "what" ).toString();
+		const QString what  = found == "Building" ? QStringLiteral( "the building" ) : found == "Buildings" ? QStringLiteral( "the buildings" ) : QStringLiteral( "the area" );
+		if ( action.value( "keep" ).toString() == "outline" ) return QStringLiteral( "About to keep the outline of %1 as a line (the scan is not changed)." ).arg( what );
 		return action.value( "keep" ).toString( "inside" ) == "outside"
 		           ? QStringLiteral( "About to cut out %1 and keep what is outside its line (what is inside goes into a hidden part)." ).arg( what )
 		           : QStringLiteral( "About to cut out %1 and keep only what is inside its line (the rest goes into a hidden part)." ).arg( what );
@@ -9879,6 +9992,9 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		    .arg( action.value( "from" ).toDouble( 0.3 ) ).arg( action.value( "to" ).toDouble( 2.5 ) )
 		    .arg( level > 0 ? QStringLiteral( "the floor of level %1" ).arg( level ) : QStringLiteral( "the ground" ) );
 	}
+	if ( op == "snapshot" || op == "screenshot" || op == "view_pictures" )
+		return action.value( "views" ).toInt( 1 ) >= 4 ? QStringLiteral( "About to take 4 pictures of the scan (front, back, left, right), saved as PNG." )
+		                                                : QStringLiteral( "About to save a picture of the 3D view as it is (PNG)." );
 	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
 		return QStringLiteral( "About to make a %1 second fly-around video: the camera goes once round the scan through %2 viewpoints, saved as an MP4." )
 		    .arg( action.value( "seconds" ).toDouble( 12.0 ) ).arg( action.value( "viewpoints" ).toInt( 4 ) );
@@ -10985,6 +11101,10 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		if ( !cloud ) { error = "Select the point cloud first."; return false; }
 		try { return opSeeInside( cloud, action, error ); }
 		catch ( const std::bad_alloc& ) { error = "Not enough memory - subsample the cloud first (\"subsample to 10 million points\")."; return false; }
+	}
+	if ( op == "snapshot" || op == "screenshot" || op == "view_pictures" )
+	{
+		return opSnapshot( action, error );
 	}
 	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
 	{
@@ -27896,38 +28016,116 @@ bool ccAniqAIDlg::opCutArea( const QJsonObject& action, QString& error )
 		error = "The scan or model to cut is no longer open: right-click on it again.";
 		return false;
 	}
-	std::vector<CCVector2d> ring;
-	for ( const QJsonValue& v : action.value( "polygon" ).toArray() )
+	// the outlines: "polygons" (one or more - several buildings cut at once), or "polygon"; "tops": each one's roof height
+	std::vector<std::vector<CCVector2d>> rings;
+	auto readRing = [&]( const QJsonArray& points )
 	{
-		const QJsonArray p = v.toArray();
-		if ( p.size() >= 2 ) ring.push_back( CCVector2d( p[0].toDouble(), p[1].toDouble() ) );
-	}
-	if ( ring.size() < 3 ) { error = "The area to cut has no outline."; return false; }
-	const bool    inside = action.value( "keep" ).toString( "inside" ) != "outside";
-	const bool    house  = action.value( "what" ).toString() == "Building";
-	const QString what   = house ? QStringLiteral( "the building" ) : QStringLiteral( "the area" );
-	// (the outline's box first: most points are far outside it)
-	double minX = ring[0].x, maxX = ring[0].x, minY = ring[0].y, maxY = ring[0].y;
-	for ( const CCVector2d& p : ring )
+		std::vector<CCVector2d> ring;
+		for ( const QJsonValue& v : points )
+		{
+			const QJsonArray p = v.toArray();
+			if ( p.size() >= 2 ) ring.push_back( CCVector2d( p[0].toDouble(), p[1].toDouble() ) );
+		}
+		if ( ring.size() >= 3 ) rings.push_back( ring );
+	};
+	for ( const QJsonValue& polygon : action.value( "polygons" ).toArray() ) readRing( polygon.toArray() );
+	if ( rings.empty() ) readRing( action.value( "polygon" ).toArray() );
+	if ( rings.empty() ) { error = "The area to cut has no outline."; return false; }
+	const QJsonArray tops    = action.value( "tops" ).toArray();
+	const QString    mode    = action.value( "keep" ).toString( "inside" );
+	const bool       inside  = mode != "outside";
+	const QString    found   = action.value( "what" ).toString();
+	const QString    what    = found == "Building" ? QStringLiteral( "the building" ) : found == "Buildings" ? QStringLiteral( "the buildings" )
+	                         : rings.size() > 1 ? QStringLiteral( "the areas" ) : QStringLiteral( "the area" );
+	// (each outline's box first: most points are far outside them)
+	std::vector<std::array<double, 4>> boxes;
+	for ( const std::vector<CCVector2d>& ring : rings )
 	{
-		minX = std::min( minX, p.x ); maxX = std::max( maxX, p.x );
-		minY = std::min( minY, p.y ); maxY = std::max( maxY, p.y );
+		std::array<double, 4> b{ ring[0].x, ring[0].x, ring[0].y, ring[0].y };
+		for ( const CCVector2d& p : ring )
+		{
+			b[0] = std::min( b[0], p.x ); b[1] = std::max( b[1], p.x );
+			b[2] = std::min( b[2], p.y ); b[3] = std::max( b[3], p.y );
+		}
+		boxes.push_back( b );
 	}
 	auto within = [&]( const CCVector3* P )
 	{
-		if ( P->x < minX || P->x > maxX || P->y < minY || P->y > maxY ) return false;
-		bool in = false;
-		for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ )
+		for ( size_t r = 0; r < rings.size(); ++r )
 		{
-			if ( ( ring[i].y > P->y ) != ( ring[j].y > P->y )
-			     && P->x < ( ring[j].x - ring[i].x ) * ( P->y - ring[i].y ) / ( ring[j].y - ring[i].y ) + ring[i].x )
-				in = !in;
+			const std::array<double, 4>& b = boxes[r];
+			if ( P->x < b[0] || P->x > b[1] || P->y < b[2] || P->y > b[3] ) continue;
+			const std::vector<CCVector2d>& ring = rings[r];
+			bool in = false;
+			for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ )
+			{
+				if ( ( ring[i].y > P->y ) != ( ring[j].y > P->y )
+				     && P->x < ( ring[j].x - ring[i].x ) * ( P->y - ring[i].y ) / ( ring[j].y - ring[i].y ) + ring[i].x )
+					in = !in;
+			}
+			if ( in ) return true;
 		}
-		return in;
+		return false;
 	};
+	double area = 0.0;
+	size_t corners = 0;
+	for ( const std::vector<CCVector2d>& ring : rings )
+	{
+		double a = 0.0;
+		for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ ) a += ring[j].x * ring[i].y - ring[i].x * ring[j].y;
+		area += std::fabs( 0.5 * a );
+		corners += ring.size();
+	}
 
 	const QString name = entity->getName();
 	const QLocale english( QLocale::English );
+	const QString areaText = english.toString( area, 'f', area < 1.0 ? 3 : area < 10.0 ? 1 : 0 );
+
+	if ( mode == "outline" )
+	{
+		// the red line kept as a line: a closed polyline a building, at its roof, in the scan's own coordinates (to save
+		// as DXF or SHP, or measure) - nothing of the scan is changed
+		ccGenericPointCloud* source = entity->isA( CC_TYPES::MESH ) ? static_cast<ccMesh*>( entity )->getAssociatedCloud() : static_cast<ccGenericPointCloud*>( entity );
+		ccHObject* group = new ccHObject( QStringLiteral( "%1 - outline of %2" ).arg( name, what ) );
+		group->setMetaData( "LCM.from", lineageToken( entity ) );
+		for ( size_t r = 0; r < rings.size(); ++r )
+		{
+			const std::vector<CCVector2d>& ring = rings[r];
+			const double z = r < static_cast<size_t>( tops.size() ) ? tops[static_cast<int>( r )].toDouble() : 0.0;
+			ccPointCloud* vertices = new ccPointCloud( "vertices" );
+			if ( !vertices->reserve( static_cast<unsigned>( ring.size() ) ) ) { delete vertices; continue; }
+			for ( const CCVector2d& p : ring )
+				vertices->addPoint( CCVector3( static_cast<PointCoordinateType>( p.x ), static_cast<PointCoordinateType>( p.y ), static_cast<PointCoordinateType>( z ) ) );
+			ccPolyline* line = new ccPolyline( vertices );
+			line->addChild( vertices );
+			vertices->setEnabled( false );
+			if ( !line->reserve( static_cast<unsigned>( ring.size() ) ) ) { delete line; continue; }
+			line->addPointIndex( 0, static_cast<unsigned>( ring.size() ) );
+			line->setClosed( true );
+			if ( source ) line->copyGlobalShiftAndScale( *source );
+			if ( source ) vertices->copyGlobalShiftAndScale( *source );
+			double a = 0.0;
+			for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ ) a += ring[j].x * ring[i].y - ring[i].x * ring[j].y;
+			line->setName( rings.size() == 1 ? QStringLiteral( "Outline (%1 m²)" ).arg( areaText )
+			                                 : QStringLiteral( "Outline %1 (%2 m²)" ).arg( r + 1 ).arg( english.toString( std::fabs( 0.5 * a ), 'f', 0 ) ) );
+			line->setMetaData( "area_m2", std::fabs( 0.5 * a ) );
+			line->setColor( ccColor::Rgb( 255, 60, 90 ) );
+			line->showColors( true );
+			line->setWidth( 2 );
+			group->addChild( line );
+		}
+		if ( group->getChildrenNumber() == 0 ) { delete group; error = "Not enough memory to keep the outline."; return false; }
+		if ( m_app ) m_app->addToDB( group, false, true, false, true );
+		else         delete group;
+		m_lastCutPart = group->getChild( 0 )->getUniqueID();
+		QStringList report;
+		report << QStringLiteral( "Kept the outline of %1 of \"%2\"" ).arg( what, name );
+		report << QStringLiteral( "  %1 line%2, %3 corners, %4 m² in all" ).arg( rings.size() ).arg( rings.size() == 1 ? "" : "s" ).arg( corners ).arg( areaText );
+		report << QString();
+		report << QStringLiteral( "The scan is as it was. To save the outline: select it and \"save as dxf\" (or shp, kml). Ctrl+Z takes it back." );
+		showReport( report.join( "\n" ) );
+		return true;
+	}
 	ccHObject* kept = nullptr;
 	ccHObject* rest = nullptr;
 	QString    counts;
@@ -28045,12 +28243,19 @@ bool ccAniqAIDlg::opCutArea( const QJsonObject& action, QString& error )
 	entity->setEnabled( false );
 	if ( m_app ) m_app->addToDB( group );
 	else         delete group;
+	// the part kept selected: what is asked next works on it ("save as las", the card's "Save it as...")
+	m_lastCutPart = kept->getUniqueID();
+	if ( m_app )
+	{
+		const ccHObject::Container selected = m_app->getSelectedEntities();
+		for ( ccHObject* o : selected ) m_app->setSelectedInDB( o, false );
+		m_app->setSelectedInDB( kept, true );
+	}
 
-	double area = 0.0;
-	for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ ) area += ring[j].x * ring[i].y - ring[i].x * ring[j].y;
 	QStringList report;
 	report << ( inside ? QStringLiteral( "Kept only %1 of \"%2\"" ).arg( what, name ) : QStringLiteral( "Cut %1 out of \"%2\"" ).arg( what, name ) );
-	report << QStringLiteral( "  The line: %1 corners round %2 m²" ).arg( ring.size() ).arg( english.toString( std::fabs( 0.5 * area ), 'f', std::fabs( 0.5 * area ) < 1.0 ? 3 : std::fabs( 0.5 * area ) < 10.0 ? 1 : 0 ) );
+	report << ( rings.size() == 1 ? QStringLiteral( "  The line: %1 corners round %2 m²" ).arg( corners ).arg( areaText )
+	                              : QStringLiteral( "  %1 lines: %2 corners round %3 m² in all" ).arg( rings.size() ).arg( corners ).arg( areaText ) );
 	report << QStringLiteral( "  Kept: %1" ).arg( counts );
 	report << QString();
 	report << QStringLiteral( "\"%1\" is shown; %2\"%3\" is hidden (nothing is deleted - Ctrl+Z puts it back as it was)." )
@@ -38611,6 +38816,67 @@ bool ccAniqAIDlg::opSeeInside( ccPointCloud* cloud, const QJsonObject& action, Q
 // Fly-around video: viewpoints round the scan (as "Viewport #1"... in the tree, like the CloudMapper animation tutorial)
 // and the camera going round through them, rendered frame by frame into an MP4
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Pictures of the view ("take a picture of the scan", "take 4 pictures"): the 3D view as it is, or the front, back, left
+// and right, saved as PNG in Documents\Leica Cloud Mapper\Pictures (28 Oct 2026). The view is put back as it was
+// ---------------------------------------------------------------------------
+bool ccAniqAIDlg::opSnapshot( const QJsonObject& action, QString& error )
+{
+	ccGLWindowInterface* win = m_app ? m_app->getActiveGLWindow() : nullptr;
+	if ( !win )
+	{
+		error = "The 3D view is not available.";
+		return false;
+	}
+	const bool four = action.value( "views" ).toInt( 1 ) >= 4;
+	const ccViewportParameters before = win->getViewportParameters();
+	// no selection boxes in the pictures
+	std::vector<ccHObject*> wasSelected;
+	for ( ccHObject* e : m_app->getSelectedEntities() ) { if ( e->isSelected() ) { wasSelected.push_back( e ); e->setSelected( false ); } }
+	const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Pictures";
+	QDir().mkpath( folder );
+	const ccHObject* first = firstSelected();
+	QString name = first ? first->getName() : QStringLiteral( "Leica view" );
+	name.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
+	const QString stamp = QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" );
+	struct Side { CC_VIEW_ORIENTATION view; const char* label; };
+	const std::vector<Side> sides = four ? std::vector<Side>{ { CC_FRONT_VIEW, "front" }, { CC_BACK_VIEW, "back" }, { CC_LEFT_VIEW, "left" }, { CC_RIGHT_VIEW, "right" } }
+	                                     : std::vector<Side>{ { CC_TOP_VIEW, "" } };
+	QStringList saved;
+	for ( const Side& side : sides )
+	{
+		if ( four )
+		{
+			win->setView( side.view, false );
+			win->zoomGlobal();
+		}
+		win->redraw();
+		// the view's shape, 1,600 pixels wide at least (rendered larger when the view is small)
+		QImage image = win->renderToImage( 1.0f, false, false, true );
+		if ( !image.isNull() && image.width() < 1600 ) image = win->renderToImage( std::min( 3.0f, 1600.0f / image.width() ), false, false, true );
+		if ( image.isNull() ) continue;
+		const QString path = four ? QStringLiteral( "%1/%2 - %3 %4.png" ).arg( folder, name, QString::fromLatin1( side.label ), stamp )
+		                          : QStringLiteral( "%1/%2 %3.png" ).arg( folder, name, stamp );
+		if ( image.save( path ) ) saved << path;
+	}
+	win->setViewportParameters( before );
+	for ( ccHObject* e : wasSelected ) e->setSelected( true );
+	win->redraw();
+	if ( saved.isEmpty() )
+	{
+		error = "The 3D view could not be drawn into a picture.";
+		return false;
+	}
+	QStringList report;
+	report << ( four ? QStringLiteral( "4 pictures of \"%1\": the front, the back, the left and the right" ).arg( name )
+	                 : QStringLiteral( "A picture of the 3D view as it is" ) );
+	for ( const QString& p : saved ) report << QStringLiteral( "  %1" ).arg( QFileInfo( p ).fileName() );
+	report << QString();
+	report << QStringLiteral( "Saved in %1 (the view is as it was)." ).arg( QDir::toNativeSeparators( folder ) );
+	showReport( report.join( "\n" ) );
+	return true;
+}
+
 bool ccAniqAIDlg::opFlyAround( const QJsonObject& action, QString& error )
 {
 	ccGLWindowInterface* win = m_app ? m_app->getActiveGLWindow() : nullptr;
@@ -39538,8 +39804,60 @@ bool ccAniqAIDlg::opOpenFile( const QJsonObject& action, QString& error )
 	for ( const char* key : { "file", "path" } )
 		if ( action.value( key ).isString() ) paths << action.value( key ).toString().trimmed();
 	paths.removeAll( QString() );
+	// a file by its name ("open kch_cbd_1.las"), or the files of a kind ("open the las file in downloads"): looked for in
+	// Downloads, Documents and the Desktop, and one folder down in each (28 Oct 2026)
+	const QString wantedName   = action.value( "name" ).toString().trimmed();
+	const QString wantedFormat = action.value( "format" ).toString().trimmed().toLower();
+	if ( paths.isEmpty() && ( !wantedName.isEmpty() || !wantedFormat.isEmpty() ) )
+	{
+		const QString only = action.value( "folder" ).toString();
+		QList<QPair<QString, QString>> places; // (folder, its name in the message)
+		if ( only.isEmpty() || only == "downloads" ) places.append( { QStandardPaths::writableLocation( QStandardPaths::DownloadLocation ), QStringLiteral( "Downloads" ) } );
+		if ( only.isEmpty() || only == "documents" ) places.append( { QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ), QStringLiteral( "Documents" ) } );
+		if ( only.isEmpty() || only == "desktop" ) places.append( { QStandardPaths::writableLocation( QStandardPaths::DesktopLocation ), QStringLiteral( "the Desktop" ) } );
+		QStringList found;
+		QStringList where;
+		for ( const auto& place : places )
+		{
+			where << place.second;
+			QStringList folders{ place.first };
+			for ( const QFileInfo& sub : QDir( place.first ).entryInfoList( QDir::Dirs | QDir::NoDotAndDotDot ) ) folders << sub.absoluteFilePath();
+			for ( const QString& folder : folders )
+				for ( const QFileInfo& f : QDir( folder ).entryInfoList( QDir::Files ) )
+				{
+					const bool match = !wantedName.isEmpty() ? f.fileName().compare( wantedName, Qt::CaseInsensitive ) == 0
+					                                         : f.suffix().compare( wantedFormat, Qt::CaseInsensitive ) == 0;
+					if ( match && !found.contains( f.absoluteFilePath() ) ) found << f.absoluteFilePath();
+				}
+		}
+		if ( found.size() == 1 || ( !wantedName.isEmpty() && !found.isEmpty() ) ) paths << found.first();
+		else if ( found.isEmpty() )
+		{
+			error = !wantedName.isEmpty() ? QStringLiteral( "There is no file called \"%1\" in %2. Say where it is (\"open C:\\data\\%1\"), or use File > Open." )
+			                                   .arg( wantedName, where.join( ", " ) )
+			                              : QStringLiteral( "There is no %1 file in %2. Use File > Open to find it." ).arg( wantedFormat.toUpper(), where.join( ", " ) );
+			return false;
+		}
+		else
+		{
+			QStringList names;
+			for ( const QString& f : found ) names << QFileInfo( f ).fileName();
+			error = QStringLiteral( "There are %1 %2 files there: %3%4. Say which one (\"open %5\")." )
+			            .arg( found.size() ).arg( wantedFormat.toUpper(), names.mid( 0, 8 ).join( ", " ), found.size() > 8 ? QStringLiteral( "..." ) : QString(), names.first() );
+			return false;
+		}
+	}
 	if ( paths.isEmpty() )
 	{
+		// nothing named ("open a file", "load a file"): Leica's own File > Open window
+		QMainWindow* window = m_app->getMainWindow();
+		QAction*     open   = window ? window->findChild<QAction*>( QStringLiteral( "actionOpen" ) ) : nullptr;
+		if ( open )
+		{
+			open->trigger();
+			showReport( QStringLiteral( "Leica's File > Open window was shown, to choose the file there." ) );
+			return true;
+		}
 		error = "Say which file to open, with its full path (\"open C:\\data\\city.gdb\"), or use File > Open (or drag the file onto the 3D view).";
 		return false;
 	}

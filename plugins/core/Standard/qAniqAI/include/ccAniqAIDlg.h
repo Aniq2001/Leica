@@ -71,6 +71,9 @@ public:
 	//! 'from' names where it was asked in the conversation ("Extensions": the menu entry; "3D view": the right-click menu)
 	bool runNow( const QJsonObject& action, QString& error, const QString& from = QStringLiteral( "Extensions" ) );
 
+	//! The part kept by the last "cut_area" (the shell's "Save it as..." saves it); 0 when none
+	unsigned lastCutPartID() const { return m_lastCutPart; }
+
 	//! A request from outside the panel (the tool search box, the 3D view's right-click menu): the panel shown, and the
 	//! prompt sent as if typed ('send'), or put in the box to finish typing it (also when a job is running)
 	void ask( const QString& prompt, bool send );
@@ -262,6 +265,8 @@ protected:
 	bool opSeeInside( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! "make a fly-around video": viewpoints round the scan and an MP4 of the camera going round
 	bool opFlyAround( const QJsonObject& action, QString& error );
+	//! Pictures of the 3D view ("take a picture", "take 4 pictures"): PNG in Documents\Leica Cloud Mapper\Pictures
+	bool opSnapshot( const QJsonObject& action, QString& error );
 	//! "generate an image of the Kuching waterfront": a picture made by Gemini's picture model from the words (and from a
 	//! picture to start from: the one sent with the request, or the last one made), saved as a PNG and shown
 	bool opGeneratePicture( const QJsonObject& action, QString& error );
@@ -338,6 +343,7 @@ protected:
 	QWidget*          m_quickBar    = nullptr; //!< the quick-job buttons, above the typing box
 	QList<QPair<QString, QString>> m_quickPrompts; //!< their label and prompt
 	bool              m_quickLoaded = false;   //!< (the list read from the settings)
+	unsigned          m_lastCutPart = 0;       //!< the part kept by the last cut_area (lastCutPartID)
 	QList<Attachment> m_attachments;           //!< ... those pictures
 	QList<Attachment> m_sending;               //!< the pictures of the message being sent to Gemini (cleared once sent)
 	int               m_imageCount  = 0;       //!< (names of the pictures shown in the conversation)

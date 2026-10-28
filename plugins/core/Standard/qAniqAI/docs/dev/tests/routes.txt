@@ -628,3 +628,38 @@ what can you do	GEMINI
 how many points	GEMINI
 help	GEMINI
 hi	GEMINI
+# 28 Oct 2026 ("do everything"): everyday wordings that went to the AI, now to their jobs
+join the broken lines	building_outlines
+the outline is not complete	building_outlines
+make the outline lines thicker	building_outlines
+outline in yellow	building_outlines
+set the selected points to ground	set_class
+change the class of the selection to building	set_class
+make this building class 6	set_class
+mark the selection as vegetation	set_class
+volume between the two clouds	volume
+cut and fill between two scans	volume
+how much material was removed	volume
+volume of the selected area	volume
+show the difference	compare
+distance between the clouds	compare
+c2c distance	compare
+open the las file in downloads	open_file
+open kch_cbd_1.las	open_file
+load a file	open_file
+show classification colours	display
+slope of the ground	terrain
+subsample 10 cm	subsample
+reduce the file size	subsample
+how many floors	building_outlines
+count the floors	building_outlines
+how many buildings are there	building_outlines
+rotate around the model	fly_around
+make a picture of the scan	snapshot
+take 4 pictures	snapshot
+take a picture	snapshot
+screenshot	snapshot
+put it back	undo
+cross section	sections
+profile	sections
+cut a slice	slice
