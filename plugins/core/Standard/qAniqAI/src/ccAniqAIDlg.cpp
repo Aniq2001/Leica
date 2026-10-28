@@ -20214,7 +20214,45 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// pass, and a building of an unusual shape (a star, a curve) fails the square test. The points
 	// at the top of each shape tell them apart: a canopy's are scattered in crown-shaped clusters
 	// (and green, in a colour scan), a roof's lie on flat surfaces.
-	size_t canopyCount = 0, irregularKept = 0;
+	size_t canopyCount = 0, irregularKept = 0, greenCutOff = 0;
+	// the cells of building b that are not strongly green (excess green 0.15 or less), traced again on their own: b becomes
+	// the largest building found in them (its cells keep b's label; the green ones, and any left over, belong to none).
+	// False (b unchanged) when the green cells are under a tenth of it, the rest under a third, or nothing large is left
+	auto retraceWithoutGreen = [&]( BuildingOutlines::Building& b ) -> bool
+	{
+		if ( green.empty() || b.label <= 0 ) return false;
+		std::vector<unsigned char> occ( cells, 0 );
+		size_t keptCells = 0, greenCellsOf = 0;
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( labels[c] != b.label ) continue;
+			if ( !std::isnan( green[c] ) && green[c] > 0.15f ) { ++greenCellsOf; continue; }
+			occ[c] = 1;
+			++keptCells;
+		}
+		const size_t all = keptCells + greenCellsOf;
+		if ( all == 0 || greenCellsOf < 0.1 * all || keptCells < 0.3 * all ) return false;
+		std::vector<int> partLabels;
+		BuildingOutlines::Stats partStats;
+		std::vector<BuildingOutlines::Building> parts =
+		    BuildingOutlines::Extract( occ, topZ, cols, rows, originX, originY, params, partLabels, partStats, groundSeen, tallAbove );
+		size_t best = parts.size();
+		for ( size_t i = 0; i < parts.size(); ++i )
+			if ( best == parts.size() || parts[i].area > parts[best].area ) best = i;
+		if ( best == parts.size() || parts[best].area < 0.4 * b.area ) return false;
+		const int own = b.label, part = parts[best].label;
+		for ( size_t c = 0; c < cells; ++c )
+		{
+			if ( partLabels[c] == part ) { if ( labels[c] == 0 ) labels[c] = own; }
+			else if ( labels[c] == own ) labels[c] = 0;
+		}
+		if ( outlineDebug )
+			fprintf( stderr, "GREEN label %d: %.0f m2 traced again without %zu green cells of %zu: %.0f m2, %s\n", own, b.area / ( scale * scale ),
+			         greenCellsOf, all, parts[best].area / ( scale * scale ), parts[best].rightAngled ? "square" : "not square" );
+		b       = std::move( parts[best] );
+		b.label = own;
+		return true;
+	};
 	// (also on a cut-out with almost no ground - a building segmented out of a scan: without the test, a building that
 	// cannot be squared - a star, a dome, a ring of cone roofs - went with the trees, and the user's segment of one came
 	// out as four small bits of its porches)
@@ -20616,6 +20654,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 			else if ( !b.rightAngled && !canopy && share < 0.3 && share + gShare < 0.5 && areaM >= 50.0 && widthM >= 4.0 )
 			{
+				// a house and the trees against it in one shape (kch_cbd_1: 727 m2, 37 % of its points strongly green - the
+				// crowns' tops smooth enough at 25 cm to pass for roof): traced again without its green cells, the house may
+				// square up on its own
+				if ( gShare >= 0.15 && retraceWithoutGreen( b ) )
+				{
+					++greenCutOff;
+					if ( b.rightAngled ) continue;
+				}
 				// not square, but a roof all the same: a building of its own shape (a ring of small cone roofs round a
 				// star-shaped hall: crown share 0.26)
 				b.rightAngled = true;
@@ -20718,8 +20764,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				// from above (a drone, airborne lidar) the roof as scanned is the building's outline: an envelope that
 				// leaves out over 5 % of it is not a tidier outline but another one (kch_cbd_1: a 452 m2 building cut to
 				// 358 m2 with slanted sides, a stepped 1,727 m2 hall drawn as a 1,595 m2 rectangle, an L's wing cut off).
-				// One that closes a corner a tree hides stays (a 78 m2 roof under a tree's edge: 115 m2)
-				if ( !fromStreet && ownOutside > 0.05 )
+				// One that closes a corner a tree hides stays (a 78 m2 roof under a tree's edge: 115 m2). Dense scans only
+				// (cells under half a metre): on a sparse one the roof as traced is ragged and the envelope is the better
+				// outline (Madison, a point a square metre: 893 m2 -> 447, 4,166 m2 -> 3,073 in odd shapes without it)
+				if ( !fromStreet && cellSize < 0.5 - 1e-9 && ownOutside > 0.05 )
 				{
 					++envelopeKept;
 					continue;
@@ -23412,6 +23460,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				              .arg( classKept ).arg( classKept == 1 ? "" : "s" ).arg( classKept == 1 ? "its" : "their" )
 				              .arg( classKept == 1 ? "it is a building" : "they are buildings" );
 			}
+			if ( greenCutOff )
+				report << QStringLiteral( "  Trees cut off:   %1 building%2 traced together with the trees against %3 (their tops green), traced again "
+				                          "without them" )
+				              .arg( greenCutOff ).arg( greenCutOff == 1 ? "" : "s" ).arg( greenCutOff == 1 ? "it" : "them" );
 			if ( crownTest && ( canopyCount || irregularKept ) )
 			{
 				report << QStringLiteral( "  Trees vs roofs:  %1 square shape%2 turned out to be tree canopy (crown-shaped points at the top%3) "
