@@ -15,6 +15,8 @@
 #include <limits>
 #include <numeric>
 #include <queue>
+#include <future>
+#include <memory>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -1653,15 +1655,60 @@ namespace ModelTools
 			const double cost = place( a, b, p );
 			if ( cost <= limit ) heap.push( { cost, a, b, version[a], version[b] } );
 		};
-		for ( size_t i = 0; i < edges.size(); )
+		// every edge's cost at the start, worked out on all the cores (millions of edges on a big tile: most of this step
+		// was here), then queued one by one in the same order as before - the same queue, the same model (28 Oct 2026)
 		{
-			size_t j = i + 1;
-			while ( j < edges.size() && edges[j].first == edges[i].first ) ++j;
-			consider( static_cast<unsigned>( edges[i].first >> 32 ), static_cast<unsigned>( edges[i].first & 0xffffffffu ) );
-			i = j;
+			std::vector<uint64_t> unique;
+			unique.reserve( edges.size() / 2 + 1 );
+			for ( size_t i = 0; i < edges.size(); )
+			{
+				size_t j = i + 1;
+				while ( j < edges.size() && edges[j].first == edges[i].first ) ++j;
+				unique.push_back( edges[i].first );
+				i = j;
+			}
+			edges.clear();
+			edges.shrink_to_fit();
+			std::vector<double> costs( unique.size(), -1.0 ); // (-1: not a candidate)
+			auto cost = [&]( size_t from, size_t to )
+			{
+				for ( size_t i = from; i < to; ++i )
+				{
+					const unsigned a = static_cast<unsigned>( unique[i] >> 32 ), b = static_cast<unsigned>( unique[i] & 0xffffffffu );
+					const double* A = &pos[3 * a];
+					const double* B = &pos[3 * b];
+					const double e2 = ( B[0] - A[0] ) * ( B[0] - A[0] ) + ( B[1] - A[1] ) * ( B[1] - A[1] ) + ( B[2] - A[2] ) * ( B[2] - A[2] );
+					if ( e2 > maxEdge2 ) continue;
+					if ( haveColours && maxColour > 0.0 )
+					{
+						const float* ca = &mesh.rgb[3 * a];
+						const float* cb = &mesh.rgb[3 * b];
+						if ( std::fabs( ca[0] - cb[0] ) + std::fabs( ca[1] - cb[1] ) + std::fabs( ca[2] - cb[2] ) > 3.0 * maxColour ) continue;
+					}
+					double p[3];
+					costs[i] = place( a, b, p );
+				}
+			};
+			const unsigned threads = std::max( 1u, std::min( 16u, std::thread::hardware_concurrency() ) );
+			if ( threads == 1 || unique.size() < 100000 ) cost( 0, unique.size() );
+			else
+			{
+				std::vector<std::thread> workers;
+				const size_t chunk = ( unique.size() + threads - 1 ) / threads;
+				for ( unsigned w = 0; w < threads; ++w )
+				{
+					const size_t from = w * chunk, to = std::min( unique.size(), from + chunk );
+					if ( from < to ) workers.emplace_back( cost, from, to );
+				}
+				for ( std::thread& w : workers ) w.join();
+			}
+			for ( size_t i = 0; i < unique.size(); ++i )
+				if ( costs[i] >= 0.0 && costs[i] <= limit )
+				{
+					const unsigned a = static_cast<unsigned>( unique[i] >> 32 ), b = static_cast<unsigned>( unique[i] & 0xffffffffu );
+					heap.push( { costs[i], a, b, version[a], version[b] } );
+				}
 		}
-		edges.clear();
-		edges.shrink_to_fit();
 
 		// ---- collapse the cheapest edges first ----
 		std::vector<unsigned> ringA, ringB;
@@ -1888,7 +1935,12 @@ namespace ModelTools
 		if ( lighter > 0.0 )
 		{
 			report.simplifyError = lighter * metre;
-			report.simplified    = Simplify( model, report.simplifyError, 25.0 * report.unit, rgb ? colourStep : 0.0 );
+			if ( options.simplifyLater )
+			{
+				report.simplifyEdge   = 25.0 * report.unit;
+				report.simplifyColour = rgb ? colourStep : 0.0;
+			}
+			else report.simplified = Simplify( model, report.simplifyError, 25.0 * report.unit, rgb ? colourStep : 0.0 );
 		}
 		// 8. how closely it follows the scan
 		if ( options.check )
@@ -2476,15 +2528,61 @@ namespace ModelTools
 		BuildOptions tileOptions = options;
 		tileOptions.cell  = report.cell;
 		tileOptions.check = false;
-		int tileNo = 0;
-		for ( int cy = 0; cy < rows; ++cy )
+		// a tile made lighter (step 7, one core) while the next tile's surface is built (all the cores): the same model,
+		// sooner (28 Oct 2026: kch_cbd_1 161 s, 31 s of it making the tiles lighter one after the other). At most one tile
+		// waits, so the memory is one tile more than before
+		tileOptions.simplifyLater = true;
+		struct Waiting
 		{
-			for ( int cx = 0; cx < cols; ++cx )
+			std::shared_ptr<Mesh> piece;
+			std::future<size_t>   simplified;
+			double                sx0 = 0, sx1 = 0, sy0 = 0, sy1 = 0;
+		};
+		std::unique_ptr<Waiting> waiting;
+		// a tile's piece cut back to its own square (a hair over it, so the seams close rather than gap), then appended
+		auto append = [&]( Waiting& w )
+		{
+			if ( w.simplified.valid() ) report.simplified += w.simplified.get();
+			const Mesh& piece = *w.piece;
+			std::vector<uint32_t> newIndex( piece.vertexCount(), UINT32_MAX );
+			const size_t base = model.vertexCount();
+			for ( size_t t = 0; t < piece.triangleCount(); ++t )
+			{
+				const unsigned a = piece.triangles[3 * t], b = piece.triangles[3 * t + 1], c = piece.triangles[3 * t + 2];
+				const double mx = ( piece.xyz[3 * a] + piece.xyz[3 * b] + piece.xyz[3 * c] ) / 3.0, my = ( piece.xyz[3 * a + 1] + piece.xyz[3 * b + 1] + piece.xyz[3 * c + 1] ) / 3.0;
+				if ( mx < w.sx0 || mx >= w.sx1 || my < w.sy0 || my >= w.sy1 ) continue;
+				for ( unsigned v : { a, b, c } )
+				{
+					if ( newIndex[v] == UINT32_MAX )
+					{
+						newIndex[v] = static_cast<uint32_t>( model.vertexCount() );
+						for ( int d = 0; d < 3; ++d ) model.xyz.push_back( piece.xyz[3 * v + d] );
+						if ( !piece.rgb.empty() ) for ( int d = 0; d < 3; ++d ) model.rgb.push_back( piece.rgb[3 * v + d] );
+					}
+					model.triangles.push_back( newIndex[v] );
+				}
+			}
+			if ( model.vertexCount() > base ) ++report.built;
+		};
+		// the biggest tile first: its long make-lighter step then runs beside the other tiles' surfaces, not after them all
+		// (kch_cbd_1's last tile was the biggest: 22 s with nothing beside it). The pieces still go in by tile
+		std::vector<int> order( static_cast<size_t>( cols ) * rows );
+		for ( size_t k = 0; k < order.size(); ++k ) order[k] = static_cast<int>( k );
+		std::stable_sort( order.begin(), order.end(), [&]( int a, int b ) { return inTile[static_cast<size_t>( a )].size() > inTile[static_cast<size_t>( b )].size(); } );
+		int tileNo = 0;
+		for ( int cell : order )
+		{
+			const int cy = cell / cols, cx = cell % cols;
 			{
 				++tileNo;
-				std::vector<uint32_t>& idx = inTile[static_cast<size_t>( cy ) * cols + cx];
+				std::vector<uint32_t>& idx = inTile[static_cast<size_t>( cell )];
 				if ( idx.size() < 1000 ) { std::vector<uint32_t>().swap( idx ); continue; }
-				if ( stop && stop() ) { error = "Stopped."; return false; }
+				if ( stop && stop() )
+				{
+					if ( waiting && waiting->simplified.valid() ) waiting->simplified.wait();
+					error = "Stopped.";
+					return false;
+				}
 				// the tile's points, full resolution, as their own arrays
 				std::vector<float>         txyz( idx.size() * 3 );
 				std::vector<unsigned char> trgb;
@@ -2522,30 +2620,22 @@ namespace ModelTools
 				report.simplified  += pieceReport.simplified;
 				report.simplifyError = pieceReport.simplifyError;
 				report.scanNormals = pieceReport.scanNormals;
-				// cut back to the tile's own square (a hair over it, so the seams close rather than gap), then appended
-				const double sx0 = x0 + cx * tile - 0.5 * report.unit, sx1 = x0 + ( cx + 1 ) * tile + 0.5 * report.unit;
-				const double sy0 = y0 + cy * tile - 0.5 * report.unit, sy1 = y0 + ( cy + 1 ) * tile + 0.5 * report.unit;
-				std::vector<uint32_t> newIndex( piece.vertexCount(), UINT32_MAX );
-				const size_t base = model.vertexCount();
-				for ( size_t t = 0; t < piece.triangleCount(); ++t )
+				// the tile before, made lighter meanwhile, goes into the model first (the tiles' order kept); this one is made
+				// lighter while the next one is built
+				if ( waiting ) { append( *waiting ); waiting.reset(); }
+				waiting.reset( new Waiting );
+				waiting->piece = std::make_shared<Mesh>( std::move( piece ) );
+				waiting->sx0 = x0 + cx * tile - 0.5 * report.unit; waiting->sx1 = x0 + ( cx + 1 ) * tile + 0.5 * report.unit;
+				waiting->sy0 = y0 + cy * tile - 0.5 * report.unit; waiting->sy1 = y0 + ( cy + 1 ) * tile + 0.5 * report.unit;
+				if ( pieceReport.simplifyError > 0.0 )
 				{
-					const unsigned a = piece.triangles[3 * t], b = piece.triangles[3 * t + 1], c = piece.triangles[3 * t + 2];
-					const double mx = ( piece.xyz[3 * a] + piece.xyz[3 * b] + piece.xyz[3 * c] ) / 3.0, my = ( piece.xyz[3 * a + 1] + piece.xyz[3 * b + 1] + piece.xyz[3 * c + 1] ) / 3.0;
-					if ( mx < sx0 || mx >= sx1 || my < sy0 || my >= sy1 ) continue;
-					for ( unsigned v : { a, b, c } )
-					{
-						if ( newIndex[v] == UINT32_MAX )
-						{
-							newIndex[v] = static_cast<uint32_t>( model.vertexCount() );
-							for ( int d = 0; d < 3; ++d ) model.xyz.push_back( piece.xyz[3 * v + d] );
-							if ( !piece.rgb.empty() ) for ( int d = 0; d < 3; ++d ) model.rgb.push_back( piece.rgb[3 * v + d] );
-						}
-						model.triangles.push_back( newIndex[v] );
-					}
+					std::shared_ptr<Mesh> p = waiting->piece;
+					const double e = pieceReport.simplifyError, edge = pieceReport.simplifyEdge, colour = pieceReport.simplifyColour;
+					waiting->simplified = std::async( std::launch::async, [p, e, edge, colour]() { return Simplify( *p, e, edge, colour ); } );
 				}
-				if ( model.vertexCount() > base ) ++report.built;
 			}
 		}
+		if ( waiting ) { append( *waiting ); waiting.reset(); }
 		if ( model.triangleCount() == 0 )
 		{
 			error = "Nothing was left of the surface after trimming it to the scan.";

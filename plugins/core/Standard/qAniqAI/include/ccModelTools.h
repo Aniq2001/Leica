@@ -177,6 +177,9 @@ namespace ModelTools
 		size_t   maxPoints = 0;   //!< at most this many thinned points (0: the detail's own limit), to fit the free memory
 		double   cell      = 0.0; //!< the thinning cube to use (0: chosen from the detail's point limit) - set by the tiled build
 		bool     check     = true; //!< measure how closely the model follows the scan at the end
+		//! leave step 7 (made lighter) to the caller: the tiled build does it for one tile while the next one's surface is
+		//! built (BuildReport::simplifyEdge / simplifyColour hold what it needs)
+		bool     simplifyLater = false;
 		//! (tiled build) only the holes closed inside this square (x0, y0, x1, y1) are counted - the tile's own, not those
 		//! in the margin it shares with its neighbours (each counted them). x1 < x0: all
 		double   countBox[4] = { 0.0, 0.0, -1.0, -1.0 };
@@ -191,6 +194,7 @@ namespace ModelTools
 		size_t    cellsFilled = 0;     //!< (2.5D) cells between scanned ones filled in
 		size_t    spikes      = 0;     //!< (2.5D) lone high cells (a bird, a stray point) brought down to their neighbours
 		double    simplifyError = 0.0; //!< how far flat parts could move when made lighter
+		double    simplifyEdge = 0.0, simplifyColour = 0.0; //!< (simplifyLater) the rest of what Simplify is given
 		bool      scanNormals = false;
 		size_t    pointLimit  = 0; //!< the thinned-point limit used
 		bool      limited     = false; //!< that limit made the thinning cubes larger than the scan's spacing asks for
