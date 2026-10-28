@@ -1871,9 +1871,16 @@ static QJsonObject localDisplayAction( const QString& prompt )
 			action["zoom"] = "fit";
 		}
 		else if ( is( "(?:zoom (?:to )?(?:fit|all|extents?|everything)|fit (?:all|everything|(?:it )?to (?:the )?(?:screen|view|window))|"
-		              "zoom out (?:fully|all the way|to see everything)|show (?:me )?everything|see everything)" ) )
+		              "zoom out (?:fully|all the way|to see everything)|show (?:me )?everything|see everything|"
+		              "reset (?:the )?(?:view|zoom|camera)|(?:back to|go back to) (?:the )?(?:full|whole) (?:view|scan|cloud))" ) )
 			action["zoom"] = "fit";
-		else if ( is( "(?:show|display|use|turn on|back to|go back to) (?:the )?(?:rgb|real colou?rs?|true colou?rs?|original colou?rs?|scan colou?rs?|natural colou?rs?|colou?rs?)" ) )
+		// (28 Oct: "zoom in", "show in rgb" went to the AI)
+		else if ( is( "(?:zoom|zum) in(?: (?:a bit|more|closer))?|(?:go |get |move )?closer" ) )
+			action["zoom"] = "in";
+		else if ( is( "(?:zoom|zum) out(?: (?:a bit|more))?|(?:go |move )?further (?:away|back)" ) )
+			action["zoom"] = "out";
+		else if ( is( "(?:show|display|use|turn on|back to|go back to) (?:the )?(?:rgb|real colou?rs?|true colou?rs?|original colou?rs?|scan colou?rs?|natural colou?rs?|colou?rs?)" )
+		          || is( "(?:show|display|view|see) (?:it |the cloud |the scan |the points )?in (?:rgb|(?:its |the )?(?:real |true |original |natural )?colou?rs?)|rgb(?: colou?rs?)?" ) )
 			action["show"] = "rgb";
 		else if ( is( "(?:show|display|colou?r(?: it| the cloud)? by|view) (?:the )?intensity" ) )
 		{
@@ -2287,8 +2294,9 @@ static QJsonObject localClassFilterAction( const QString& prompt )
 //! Recognises "run CSF", "separate the ground", "split ground and off-ground"
 static QJsonObject localGroundFilterAction( const QString& prompt )
 {
-	static const QRegularExpression ground( "\\b(csf|cloth simulation|ground filter(ing)?|separate the ground|split the ground|ground and non.?ground|non.?ground points?|"
-	                                        "ground and off.?ground|off.?ground points?)\\b",
+	// ("separate ground", "extract ground", "pisahkan tanah": 28 Oct, to the AI)
+	static const QRegularExpression ground( "\\b(csf|cloth simulation|ground filter(ing)?|(separate|split|extract|isolate) (the )?ground( points)?|ground and non.?ground|"
+	                                        "non.?ground points?|ground and off.?ground|off.?ground points?|pisahkan (tanah|ground))\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|terrain|contours?|outlines?|footprints?|volume|rasteri[sz]e|command)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
@@ -2901,18 +2909,24 @@ static QJsonObject localOptimizeModelAction( const QString& prompt )
 
 static QJsonObject localModelAction( const QString& prompt )
 {
-	static const QRegularExpression model( "\\b(3d model|model|mesh|meshes|surface|solid)\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression model( "\\b(3d model|model 3d|model|mesh|meshes|surface|solid)\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression verb( "\\b(make|create|build|generate|turn|convert|mesh|reconstruct|buat)\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression source( "\\b(las|laz|scan|cloud|point cloud|points|this|it|building|file|e57)\\b", QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|terrain|ground|contours?|outlines?|footprints?|volume|sample|tower|bridge|box|cylinder|sphere|sample_points)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
 	// "make a 3d model", "create a mesh and save as obj" say what they are by themselves; "make a surface" needs "of the scan"
-	static const QRegularExpression plain( "\\b(3d model|mesh|meshes)\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression plain( "\\b(3d model|model 3d|mesh|meshes)\\b|^\\s*(?:please\\s+)?(?:make|create|build|generate|buat)\\s+(?:a|the|me a)\\s+model\\s*(?:please)?\\s*$",
+	                                       QRegularExpression::CaseInsensitiveOption );
+	// "make it 3d", "turn the scan into 3d", "jadikan 3d" (28 Oct: to the AI, or to the photo job)
+	static const QRegularExpression threeD( "^\\s*(?:please\\s+)?(?:make|turn|convert|change|buat|jadikan|tukar)\\s+(?:it|this|the (?:scan|cloud|point ?cloud|las))?\\s*"
+	                                        "(?:into\\s+|to\\s+|jadi\\s+)?(?:an?\\s+)?3-?d\\s*(?:please)?\\s*$",
+	                                        QRegularExpression::CaseInsensitiveOption );
 	// ("light 3d model for my friends website", "a mesh for arcgis": the model named first is the request)
 	static const QRegularExpression startsWithModel( "^\\s*(?:a\\s+|an\\s+)?(?:(?:light|lighter|lightweight|low ?poly|detailed|high detail|simple|textured|small|web)\\s+)*(?:3d model|mesh)\\b",
 	                                                 QRegularExpression::CaseInsensitiveOption );
-	if ( looksLikeQuestion( prompt ) || !model.match( prompt ).hasMatch() || ( !verb.match( prompt ).hasMatch() && !startsWithModel.match( prompt ).hasMatch() )
-	     || ( !source.match( prompt ).hasMatch() && !plain.match( prompt ).hasMatch() ) || other.match( prompt ).hasMatch() )
+	const bool madeThreeD = threeD.match( prompt ).hasMatch();
+	if ( !madeThreeD && ( looksLikeQuestion( prompt ) || !model.match( prompt ).hasMatch() || ( !verb.match( prompt ).hasMatch() && !startsWithModel.match( prompt ).hasMatch() )
+	                      || ( !source.match( prompt ).hasMatch() && !plain.match( prompt ).hasMatch() ) || other.match( prompt ).hasMatch() ) )
 	{
 		return QJsonObject();
 	}
@@ -2978,7 +2992,9 @@ static QJsonObject localModelGdbAction( const QString& prompt, bool meshSelected
 //! Recognises "rasterize", "rasterize at 0.5 m", "make a dsm", "ortho image"
 static QJsonObject localRasterizeAction( const QString& prompt )
 {
-	static const QRegularExpression raster( "\\b(rasteri[sz]e|rasteri[sz]ation|raster|make (a |the )?dsm|dsm of|ortho ?(image|photo|mosaic)?|true ortho|height ?map|grid the cloud|geo ?tiff?|"
+	// ("create dsm", "digital surface model", "make tif": 28 Oct, to the AI)
+	static const QRegularExpression raster( "\\b(rasteri[sz]e|rasteri[sz]ation|raster|(make|create|generate|build|buat) (a |the )?dsm|dsm of|digital surface model|surface model|"
+	                                        "(make|create|generate|export|buat) (a |the )?(geo ?)?tiff?|ortho ?(image|photo|mosaic)?|true ortho|height ?map|grid the cloud|geo ?tiff?|"
 	                                        "(top|plan|bird'?s?[- ]eye) ?view (image|picture|photo|png)|(image|picture|photo) (from|of) (the )?(top|above))\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
 	// rasters of something other than the top heights
@@ -3099,7 +3115,9 @@ static QJsonObject localGroundVegetationAction( const QString& prompt )
 	                           // the plain way to ask: "separate ground and trees", "split the ground from the vegetation"
 	                           "\\b(?:separate|split|extract|divide|seperate)\\b.*\\bground\\b.*\\b(?:trees?|vegetation|veg)\\b|"
 	                           "\\b(?:separate|split|extract|divide|seperate)\\b.*\\b(?:trees?|vegetation|veg)\\b.*\\bground\\b|"
-	                           "\\bground and trees?\\b|\\btrees? and (?:the )?ground\\b" ).hasMatch();
+	                           "\\bground and trees?\\b|\\btrees? and (?:the )?ground\\b|"
+	                           // ("ground vegetation", "ground veg", "tanah dan pokok": 28 Oct, to the AI)
+	                           "^\\s*ground[ -](?:vegetation|veg)\\s*$|\\btanah dan pokok\\b|\\bpokok dan tanah\\b" ).hasMatch();
 	if ( !like && !groundVeg ) return QJsonObject();
 	if ( rx( "\\b(outlines?|footprints?|section|contours?|volume|classify|remove the trees|without (?:the )?trees|tree count|count the trees|save|export)\\b" ).hasMatch() ) return QJsonObject();
 	// "dsm to dtm like the video" (the PCI tutorial), "a mesh like this picture": another job, told by its own words
@@ -3326,7 +3344,9 @@ static QJsonObject localPhotoModelAction( const QString& prompt, bool attached )
 	static const QString model = QStringLiteral( "(?:3d|3-d|three[- ]d|model|las(?:\\s*files?)?|laz|point ?clouds?|mesh|obj|glb)" );
 	bool fromPhoto = rx( "\\b" + pic + "\\b.*\\b(?:to|into|as|jadi)\\b.*\\b" + model + "\\b" ).hasMatch()
 	                 || rx( "\\b" + model + "\\b.*\\b(?:from|of|using|out of|based on|dari)\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|an?\\s+|last\\s+)?" + pic + "\\b" ).hasMatch()
-	                 || rx( "\\bmake\\s+(?:the|this|that|it|my)\\s+(?:" + pic + "\\s+)?(?:into\\s+)?(?:an?\\s+)?3d\\b" ).hasMatch();
+	                 || rx( "\\bmake\\s+(?:the|this|that|it|my)\\s+" + pic + "\\s+(?:into\\s+)?(?:an?\\s+)?3d\\b" ).hasMatch()
+	                 // ("make it 3d" with no picture sent or named is the scan in 3D - make_model; it came here, 28 Oct)
+	                 || ( attached && rx( "\\bmake\\s+(?:the|this|that|it|my)\\s+(?:into\\s+)?(?:an?\\s+)?3d\\b" ).hasMatch() );
 	if ( !fromPhoto && attached )
 		fromPhoto = rx( "\\b(?:make|create|build|generate|turn|convert|change|do|buat|jadikan|tukar)\\b.*\\b" + model + "\\b" ).hasMatch()
 		            || rx( "^\\s*(?:to\\s+)?(?:an?\\s+)?" + model + "\\b" ).hasMatch();
@@ -3906,12 +3926,15 @@ static QJsonObject localSectionsAction( const QString& prompt )
 	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
 	const bool longWanted  = rx( "\\b(?:long(?:itudinal)?[- ]?(?:sections?|profiles?)|l[- ]section|keratan (?:memanjang|membujur)|profil memanjang|"
-	                             "(?:ground |level |elevation |height )?profiles? along|chainage)\\b" ).hasMatch();
-	const bool crossWanted = rx( "\\b(?:cross[- ]?sections?|x[- ]sections?|keratan rentas|keratan melintang|sections? across|sections (?:every|at every|setiap))\\b" ).hasMatch();
+	                             "(?:ground |level |elevation |height )?profiles? along|sections? along|chainage)\\b" ).hasMatch();
+	// "make a section", "buat keratan": a section made (28 Oct: went to the AI); along the selected line and across it
+	const bool makeIt      = rx( "\\b(?:make|create|draw|generate|produce|cut|do|buat|lukis|hasilkan)\\b" ).hasMatch();
+	const bool crossWanted = rx( "\\b(?:cross[- ]?sections?|x[- ]sections?|keratan rentas|keratan melintang|sections? across|sections (?:every|at every|setiap))\\b" ).hasMatch()
+	                         || ( makeIt && rx( "\\b(?:sections?|keratan|profiles?)\\b" ).hasMatch() && !rx( "\\bslices?\\b" ).hasMatch() );
 	if ( !longWanted && !crossWanted ) return QJsonObject();
 	// "cross section" alone may be the cross section tool (the clipping box): a section job names a spacing, a width,
-	// a line or the plural
-	const bool job = longWanted
+	// a line or the plural - or is asked to be made
+	const bool job = longWanted || makeIt
 	                 || rx( "\\b(?:every|each|interval|intervals|spacing|apart|setiap|wide|width|lebar|each side|either side|both sides|left and right|"
 	                        "along|line|polyline|alignment|centre ?line|center ?line|road|drain|river|longkang|jalan|sungai|chainage|cross[- ]?sections|"
 	                        "dxf|pdf|csv|levels?)\\b" ).hasMatch();
@@ -4116,7 +4139,8 @@ static bool isTreesBackRequest( const QString& prompt )
 static bool isUndoRequest( const QString& prompt )
 {
 	static const QRegularExpression undoIt(
-	    "^\\s*(please\\s+)?(undo(\\s+(that|it|this|everything|the\\s+last(\\s+(one|action|step|thing))?))?|go back(\\s+(one|a)\\s+step)?|step back|take (that|it) back)"
+	    "^\\s*(please\\s+)?(undo(\\s+(that|it|this|everything|the\\s+last(\\s+(one|action|step|thing))?))?|go back(\\s+(one|a)\\s+step)?|step back|take (that|it) back|"
+	    "batal(kan)?(\\s+(tadi|itu|yang tadi))?|undur(\\s+balik)?)"
 	    "(\\s+please)?\\s*[.!]*\\s*$",
 	    QRegularExpression::CaseInsensitiveOption );
 	return undoIt.match( prompt ).hasMatch() || isTreesBackRequest( prompt );
@@ -8933,7 +8957,11 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 			                                              : action.value( "field" ).toString() );
 		}
 		if ( action.contains( "view" ) ) parts << QStringLiteral( "%1 view" ).arg( action.value( "view" ).toString() );
-		if ( action.contains( "zoom" ) ) parts << QStringLiteral( "zoom to %1" ).arg( action.value( "zoom" ).toString( "fit" ) );
+		if ( action.contains( "zoom" ) )
+		{
+			const QString zoom = action.value( "zoom" ).toString( "fit" );
+			parts << ( zoom == "in" || zoom == "out" ? QStringLiteral( "zoom %1" ).arg( zoom ) : QStringLiteral( "zoom to %1" ).arg( zoom ) );
+		}
 		return QStringLiteral( "About to change the display: %1." ).arg( parts.isEmpty() ? QStringLiteral( "nothing" ) : parts.join( ", " ) );
 	}
 
@@ -20678,7 +20706,20 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			{
 				double ownOutside = 0.0, othersInside = 0.0;
 				BuildingOutlines::RingOverLabels( env, labels, cols, rows, b.label, originX, originY, csLocal, ownOutside, othersInside );
+				if ( qEnvironmentVariableIsSet( "LCM_OUTLINE_DEBUG" ) )
+					fprintf( stderr, "ENVELOPE label %d: %.0f m2 -> %.0f m2, own roof left out %.3f, others taken in %.3f, %s\n", b.label,
+					         std::fabs( BuildingOutlines::SignedArea( b.outer ) ) / ( scale * scale ), std::fabs( BuildingOutlines::SignedArea( env ) ) / ( scale * scale ),
+					         ownOutside, othersInside, fromStreet ? "street" : "above" );
 				if ( ownOutside > 0.25 || othersInside > 0.03 )
+				{
+					++envelopeKept;
+					continue;
+				}
+				// from above (a drone, airborne lidar) the roof as scanned is the building's outline: an envelope that
+				// leaves out over 5 % of it is not a tidier outline but another one (kch_cbd_1: a 452 m2 building cut to
+				// 358 m2 with slanted sides, a stepped 1,727 m2 hall drawn as a 1,595 m2 rectangle, an L's wing cut off).
+				// One that closes a corner a tree hides stays (a 78 m2 roof under a tree's edge: 115 m2)
+				if ( !fromStreet && ownOutside > 0.05 )
 				{
 					++envelopeKept;
 					continue;
@@ -20784,7 +20825,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// podium, a sparse scan of tall buildings leaning in the view): the one that strays further from its
 	// traced shape follows its true edge instead - traced shapes come from separate cells, so they do not
 	// overlap ----
-	size_t overlapFixed = 0;
+	size_t overlapFixed = 0, overlapTrimmed = 0;
 	if ( !footprints && params.square && buildings.size() > 1 )
 	{
 		auto inside = []( const BuildingOutlines::Ring& r, double x, double y )
@@ -20810,6 +20851,71 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			return b.rawArea > 0.0 ? std::fabs( std::fabs( BuildingOutlines::SignedArea( b.outer ) ) - b.rawArea ) / b.rawArea : 0.0;
 		};
+		auto crosses = []( const BuildingOutlines::Point& a, const BuildingOutlines::Point& b, const BuildingOutlines::Point& c, const BuildingOutlines::Point& d )
+		{
+			auto side = []( const BuildingOutlines::Point& p, const BuildingOutlines::Point& q, const BuildingOutlines::Point& r )
+			{ return ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x ); };
+			const double d1 = side( c, d, a ), d2 = side( c, d, b ), d3 = side( a, b, c ), d4 = side( a, b, d );
+			return ( ( d1 > 0 && d2 < 0 ) || ( d1 < 0 && d2 > 0 ) ) && ( ( d3 > 0 && d4 < 0 ) || ( d3 < 0 && d4 > 0 ) );
+		};
+		// the overlap (its sample points 'pts', 'step' apart) lies along one wall of t, at most 2 m deep: that wall is moved
+		// back, square to itself, until it clears the other building (the walls either side shortened); false (nothing
+		// changed) when the overlap is not along one wall, the walls either side would vanish or turn round, t would lose
+		// over a tenth of its area, or the walls would cross
+		auto pullWallBack = [&]( BuildingOutlines::Building& t, const BuildingOutlines::Building& o, const std::vector<BuildingOutlines::Point>& pts, double step )
+		{
+			const size_t n = t.outer.size();
+			if ( pts.empty() || n < 4 ) return false;
+			std::vector<size_t> count( n, 0 );
+			std::vector<double> deepest( n, 0.0 );
+			for ( const BuildingOutlines::Point& p : pts )
+			{
+				size_t best = n;
+				double bestD = std::numeric_limits<double>::max();
+				for ( size_t k = 0; k < n; ++k )
+				{
+					const BuildingOutlines::Point& a = t.outer[k];
+					const BuildingOutlines::Point& b = t.outer[( k + 1 ) % n];
+					const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+					if ( l2 <= 0.0 ) continue;
+					const double u = std::max( 0.0, std::min( 1.0, ( ( p.x - a.x ) * dx + ( p.y - a.y ) * dy ) / l2 ) );
+					const double d = std::hypot( a.x + u * dx - p.x, a.y + u * dy - p.y );
+					if ( d < bestD ) { bestD = d; best = k; }
+				}
+				if ( best == n ) continue;
+				++count[best];
+				deepest[best] = std::max( deepest[best], bestD );
+			}
+			const size_t k = static_cast<size_t>( std::max_element( count.begin(), count.end() ) - count.begin() );
+			if ( count[k] < 0.9 * pts.size() || deepest[k] > 2.0 * scale ) return false;
+			BuildingOutlines::Ring ring = t.outer;
+			const BuildingOutlines::Point a = ring[k], b = ring[( k + 1 ) % n];
+			const double len = std::hypot( b.x - a.x, b.y - a.y );
+			if ( len <= 0.0 ) return false;
+			// inward: the left of the wall on a counter-clockwise ring
+			double nx = -( b.y - a.y ) / len, ny = ( b.x - a.x ) / len;
+			if ( BuildingOutlines::SignedArea( ring ) < 0.0 ) { nx = -nx; ny = -ny; }
+			const double s = deepest[k] + 0.5 * step + 0.05 * scale;
+			ring[k]             = { a.x + nx * s, a.y + ny * s };
+			ring[( k + 1 ) % n] = { b.x + nx * s, b.y + ny * s };
+			for ( size_t side : { ( k + n - 1 ) % n, ( k + 1 ) % n } )
+			{
+				const BuildingOutlines::Point& p  = ring[side];
+				const BuildingOutlines::Point& q  = ring[( side + 1 ) % n];
+				const BuildingOutlines::Point& p0 = t.outer[side];
+				const BuildingOutlines::Point& q0 = t.outer[( side + 1 ) % n];
+				if ( std::hypot( q.x - p.x, q.y - p.y ) < 0.5 * scale || ( q.x - p.x ) * ( q0.x - p0.x ) + ( q.y - p.y ) * ( q0.y - p0.y ) <= 0.0 ) return false;
+			}
+			if ( std::fabs( BuildingOutlines::SignedArea( ring ) ) < 0.9 * std::fabs( BuildingOutlines::SignedArea( t.outer ) ) ) return false;
+			for ( size_t i = 0; i < n; ++i )
+				for ( size_t j = i + 2; j < n; ++j )
+					if ( !( i == 0 && j == n - 1 ) && crosses( ring[i], ring[( i + 1 ) % n], ring[j], ring[( j + 1 ) % n] ) ) return false;
+			size_t left = 0;
+			for ( const BuildingOutlines::Point& p : pts ) if ( inside( ring, p.x, p.y ) && inside( o.outer, p.x, p.y ) ) ++left;
+			if ( left > 0.1 * pts.size() ) return false;
+			t.outer = ring;
+			return true;
+		};
 		std::vector<std::array<double, 4>> boxes( buildings.size() );
 		for ( size_t i = 0; i < buildings.size(); ++i ) if ( buildings[i].outer.size() >= 3 ) boxOf( buildings[i].outer, boxes[i].data() );
 		for ( int pass = 0; pass < 3; ++pass )
@@ -20822,6 +20928,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					BuildingOutlines::Building& bi = buildings[i];
 					BuildingOutlines::Building& bj = buildings[j];
 					if ( bi.outer.size() < 3 || bj.outer.size() < 3 ) continue;
+					// (not a shape set aside below as not square - probably a tree: a 28 m2 one in a notch of kch_cbd_1's 800 m2
+					// block sent the block back to its traced edge, then went itself)
+					if ( params.rightAngles && !keepIrregular && ( !bi.rightAngled || !bj.rightAngled ) ) continue;
 					const double* a = boxes[i].data();
 					const double* b = boxes[j].data();
 					if ( a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1] ) continue;
@@ -20829,12 +20938,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					if ( x1 <= x0 || y1 <= y0 ) continue;
 					const double stepXY = std::max( 0.25 * scale, std::sqrt( ( x1 - x0 ) * ( y1 - y0 ) / 40000.0 ) );
 					size_t both = 0, inCellsOfI = 0, inCellsOfJ = 0; // where the overlap lies: on whose cells
+					std::vector<BuildingOutlines::Point> inBoth;      // (for pulling a wall back off the other)
 					for ( double y = y0 + 0.5 * stepXY; y < y1; y += stepXY )
 					{
 						for ( double x = x0 + 0.5 * stepXY; x < x1; x += stepXY )
 						{
 							if ( !inside( bi.outer, x, y ) || !inside( bj.outer, x, y ) ) continue;
 							++both;
+							inBoth.push_back( { x, y } );
 							const int cx = static_cast<int>( std::floor( ( x - originX ) / csLocal ) ), cy = static_cast<int>( std::floor( ( y - originY ) / csLocal ) );
 							if ( cx < 0 || cy < 0 || cx >= cols || cy >= rows ) continue;
 							const int l = labels[static_cast<size_t>( cy ) * cols + cx];
@@ -20851,7 +20962,29 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					BuildingOutlines::Building* first = inCellsOfJ > inCellsOfI ? &bi : inCellsOfI > inCellsOfJ ? &bj : ( drift( bi ) >= drift( bj ) ? &bi : &bj );
 					BuildingOutlines::Building* other = first == &bi ? &bj : &bi;
 					BuildingOutlines::Building* t     = first->squared ? first : ( overlap > 0.15 * smaller ? other : nullptr );
+					if ( outlineDebug )
+						fprintf( stderr, "OVERLAP labels %d (%.0f m2) and %d (%.0f m2): %.1f m2 in both, on the cells of %d: %zu, of %d: %zu -> label %d back to its traced edge\n",
+						         bi.label, std::fabs( BuildingOutlines::SignedArea( bi.outer ) ) / ( scale * scale ), bj.label,
+						         std::fabs( BuildingOutlines::SignedArea( bj.outer ) ) / ( scale * scale ), overlap / ( scale * scale ), bi.label, inCellsOfI,
+						         bj.label, inCellsOfJ, t ? t->label : 0 );
 					if ( !t || !t->squared || t->smooth.size() < 3 ) continue;
+					// a thin strip along one wall - the squared outline a metre or two over its neighbour, the rest of it
+					// right: that wall is pulled back off the neighbour instead (kch_cbd_1's 1,186 m2 stepped tower went back
+					// to its traced edge, an octagon with its corners cut, over 10 m2 on a 98 m2 neighbour; an 800 m2 block
+					// over 2.6 m2)
+					if ( overlap <= 0.08 * std::fabs( BuildingOutlines::SignedArea( t->outer ) ) && pullWallBack( *t, t == &bi ? bj : bi, inBoth, stepXY ) )
+					{
+						double holes = 0.0;
+						for ( const BuildingOutlines::Ring& h : t->holes ) holes += std::fabs( BuildingOutlines::SignedArea( h ) );
+						t->area      = std::fabs( BuildingOutlines::SignedArea( t->outer ) ) - holes;
+						t->perimeter = 0.0;
+						for ( size_t v = 0; v < t->outer.size(); ++v )
+							t->perimeter += std::hypot( t->outer[( v + 1 ) % t->outer.size()].x - t->outer[v].x, t->outer[( v + 1 ) % t->outer.size()].y - t->outer[v].y );
+						boxOf( t->outer, boxes[static_cast<size_t>( t - buildings.data() )].data() );
+						++overlapTrimmed;
+						changed = true;
+						continue;
+					}
 					t->outer   = t->smooth;
 					t->squared = false;
 					// ... in straight sides that keep its walls, as a building of its own shape (traced, the test podium
@@ -21562,8 +21695,26 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			const double areaM2      = squaredArea / ( scale * scale );
 			const double hgt         = ( roofLocal - baseLocal ) / scale;
 			const double change      = std::fabs( squaredArea - b.rawArea ) / b.rawArea;
+			// ... or, in a colour scan, with a top mostly green: SAMPLE_DATA_DSM_DTM's forest gave three "buildings" of 33 to 46
+			// m2 and 25 to 31 m high, squared within 18 to 34 % (since the 26 Oct tree test keeps green points on building
+			// cells unless they look like crowns: the smooth tops of tall trees passed for roofs)
+			double greenTop = 0.0;
+			if ( !green.empty() && areaM2 < 150.0 )
+			{
+				size_t all = 0, greenCellsOf = 0;
+				for ( size_t c = 0; c < cells; ++c )
+				{
+					if ( labels[c] != l || std::isnan( green[c] ) ) continue;
+					++all;
+					if ( green[c] > 0.1f ) ++greenCellsOf;
+				}
+				greenTop = all ? static_cast<double>( greenCellsOf ) / all : 0.0;
+			}
+			if ( outlineDebug && areaM2 < 150.0 )
+				fprintf( stderr, "SLENDER label %d: %.0f m2, %.1f m high, squared %.2f, green top %.2f\n", l, areaM2, hgt, change, greenTop );
 			// (not over 30 m: a slender thing that tall in a city is a structure - Toronto: 63 m2, 33 m)
-			if ( areaM2 < 150.0 && hgt > 2.5 * std::sqrt( areaM2 ) && hgt <= 30.0 && change > 0.25 )
+			const bool slender = hgt > 2.5 * std::sqrt( areaM2 );
+			if ( areaM2 < 150.0 && slender && ( ( hgt <= 30.0 && change > 0.25 ) || greenTop >= 0.5 ) )
 			{
 				if ( !irregularGroup )
 				{
@@ -23111,7 +23262,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( envelopeKept )
 			{
 				report << QStringLiteral( "  Own shape kept:  %1 building%2 whose envelope would have changed the scanned roof's shape too much (a star, "
-				                          "a building with notches or wings): drawn along the roof's edge as traced" )
+				                          "a building with notches or wings, a wing cut off): drawn along the roof as scanned, corners squared" )
 				              .arg( envelopeKept ).arg( envelopeKept > 1 ? QStringLiteral( "s" ) : QString() );
 			}
 			if ( wallSteps )
@@ -23247,6 +23398,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				report << QStringLiteral( "  Overlaps:        %1 squared outline%2 covered much of a neighbour, so %3 the true edge instead "
 				                          "(outlines do not overlap)" )
 				              .arg( overlapFixed ).arg( overlapFixed == 1 ? "" : "s" ).arg( overlapFixed == 1 ? "it follows" : "they follow" );
+			}
+			if ( overlapTrimmed )
+			{
+				report << QStringLiteral( "  Overlaps:        %1 squared outline%2 ran up to 2 m over a neighbour along one wall: that wall moved back off it "
+				                          "(outlines do not overlap)" )
+				              .arg( overlapTrimmed ).arg( overlapTrimmed == 1 ? "" : "s" );
 			}
 			if ( classKept )
 			{
@@ -23686,6 +23843,16 @@ bool ccAniqAIDlg::opDisplay( const QJsonObject& action, QString& error )
 		{
 			m_app->zoomOnSelectedEntities();
 			done << "zoomed on the selection";
+		}
+		else if ( zoom == "in" || zoom == "out" )
+		{
+			// "zoom in", "zoom out": a step closer or further (as four notches of the mouse wheel)
+			if ( ccGLWindowInterface* win = m_app->getActiveGLWindow() )
+			{
+				win->onWheelEvent( zoom == "in" ? 60.0f : -60.0f );
+				win->redraw();
+				done << ( zoom == "in" ? QStringLiteral( "zoomed in" ) : QStringLiteral( "zoomed out" ) );
+			}
 		}
 		else
 		{

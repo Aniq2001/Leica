@@ -507,3 +507,124 @@ undo remove trees	undo
 put the trees back	undo
 bring back the trees	undo
 count the trees	GEMINI
+# --- 28 Oct: casual, misspelt and Malay ways of asking
+make dtm	dsm_to_dtm
+creat dtm	dsm_to_dtm
+generate a dtm pls	dsm_to_dtm
+can u make the terrain model	dsm_to_dtm
+digital terrain model	dsm_to_dtm
+bare earth	dsm_to_dtm|ground_filter
+dtm 0.5m	dsm_to_dtm
+make dem	dsm_to_dtm
+ground model	dsm_to_dtm
+i need a dtm	dsm_to_dtm
+dtm please	dsm_to_dtm
+make the dtm again	dsm_to_dtm
+dtm with contour	dsm_to_dtm
+make dsm	rasterize|dsm_to_dtm
+create dsm	rasterize|dsm_to_dtm
+digital surface model	rasterize|dsm_to_dtm
+outline building	building_outlines
+outlines of the buildings	building_outlines
+draw building outline	building_outlines
+building boundary	building_outlines
+outline the house	building_outlines
+outline rumah	building_outlines
+outline bangunan	building_outlines
+building polygon	building_outlines|footprint_polygons
+buildings outline pls	building_outlines
+can you outline all the building	building_outlines
+outlne the buildings	building_outlines
+bulding outlines	building_outlines
+building otline	building_outlines
+roof truss	building_outlines
+footprint	building_outlines|footprint_lines
+footprints	building_outlines
+get footprint	building_outlines
+footprint of buildings	building_outlines
+contour 1m	dsm_to_dtm
+contour	dsm_to_dtm
+kontur	dsm_to_dtm
+contour lines every 0.5 m	dsm_to_dtm
+generate contour	dsm_to_dtm
+contours 2m interval	dsm_to_dtm
+buat kontur	dsm_to_dtm
+classification	classify
+classify the points	classify
+clasify	classify
+classify ground and building	classify
+classify the cloud into ground trees buildings	classify
+separate ground	ground_filter|ground_vegetation
+ground only	ground_filter|filter_by_value
+remove ground	ground_filter|filter_by_value
+clean noise	clean_noise
+denoise	clean_noise
+buang noise	clean_noise
+remove the outliers	clean_noise
+clean the cloud	clean_noise
+remove flying points	clean_noise
+remove birds	clean_noise
+noise removal	clean_noise
+make a section	sections
+section along the line	sections
+calculate volume	volume
+kira isipadu	volume
+cut and fill	volume|compare
+how much volume	volume|GEMINI
+volume of the pile	volume
+mesh	make_model
+create mesh	make_model
+buat model 3d	make_model
+3d model of the building	make_model|building_outlines
+make it 3d	make_model|footprint_3d
+3d mesh	make_model
+make a model	make_model
+reduce points	subsample
+downsample to 10cm	subsample
+make the cloud smaller	subsample
+thin the points	subsample
+reduce to half	subsample
+save as las	save
+export las	save
+save it	save
+simpan as laz	save
+export to laz	save
+export as ply	save
+save the result	save
+color by elevation	color_by_height|display
+show intensity	display
+show in rgb	display
+show colour	display
+zoom in	display
+reset view	display
+floor plan	floor_plan
+pelan lantai	floor_plan
+draw the floor plan	floor_plan
+plan of the floor	floor_plan
+hillshade	terrain
+aspect map	terrain
+rasterize	rasterize
+make tif	rasterize|dsm_to_dtm
+ortho image	rasterize
+batal	undo
+remove the trees	filter_trees
+see inside the building	see_inside
+look inside	see_inside
+fly around	fly_around
+make a video	fly_around|see_inside|GEMINI
+divide by floor	split_levels
+split into levels	split_levels
+pisahkan tingkat	split_levels
+separate ground and trees	ground_vegetation
+ground and trees	ground_vegetation
+ground vegetation	ground_vegetation
+compare two clouds	compare
+change detection	compare
+difference between scans	compare
+slice at 2 m	slice
+tile it 100 m	split_tiles
+merge the clouds	GEMINI|merge
+what can you do	GEMINI
+how many points	GEMINI
+help	GEMINI
+hi	GEMINI
