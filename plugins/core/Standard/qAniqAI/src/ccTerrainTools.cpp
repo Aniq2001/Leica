@@ -485,6 +485,8 @@ namespace PointClasses
 	// crown cubes have 50-100 % green points (median 88 %), the building cubes taken for trees 0-5 % (90th centile 50 %)
 	static const double kCrownGreen   = 0.3;  //!< share of green points for a scattered cube to seed a crown
 	static const double kCrownGreenish = 0.3; //!< share of at-least-a-little-green points for a cube to belong to a crown
+	static const double kPlanterGreen  = 0.8; //!< share of green points for a cube on a building to be a planted bed
+	static const size_t kPlanterCubes  = 4;   //!< fewest touching such cubes (half a metre each) for a planted bed
 
 	Classifier::Classifier( const Params& params, double minX, double minY, double maxX, double maxY )
 		: m_params( params )
@@ -1116,6 +1118,51 @@ namespace PointClasses
 			const size_t cell = cellOf( m_originX + ( ix - 4 + 0.5 ) * m_cube, m_originY + ( iy - 4 + 0.5 ) * m_cube );
 			return cell < m_building.size() && m_building[cell];
 		};
+		// planted beds on buildings (hedges and shrubs in planters on a podium or a roof garden, 28 Oct 2026): in a colour
+		// scan, scattered cubes on building cells that are almost all leaf-green (80 % of their points and more - the greenish
+		// sheen of a drone scan on walls and parapets is 0-5 %, at most half), four or more of them touching. A green
+		// point in one is vegetation, though its cube is neither crown-shaped nor stacked 1.5 m high
+		m_planter.clear();
+		if ( m_colourShapes && !m_building.empty() )
+		{
+			std::unordered_map<uint64_t, unsigned char> veryGreen;
+			for ( const auto& entry : scattered )
+			{
+				const auto it = m_moments.find( entry.first );
+				if ( it == m_moments.end() || it->second.n < 8.0f || it->second.g < kPlanterGreen * it->second.n ) continue;
+				// (a plant stands up: its points spread 10 cm and more in height - moss or a green strip on a roof lies flat,
+				// the DUN's olive gutter within 10 cm)
+				const Moments& mo = it->second;
+				const double   mz = mo.sz / mo.n, vz = mo.szz / mo.n - mz * mz;
+				if ( vz < 0.01 * m_params.unit * m_params.unit ) continue;
+				if ( inBuildingCell( entry.first ) ) veryGreen[entry.first] = 1;
+			}
+			std::unordered_map<uint64_t, unsigned char> seen;
+			for ( const auto& entry : veryGreen )
+			{
+				if ( seen.count( entry.first ) ) continue;
+				std::vector<uint64_t> group{ entry.first }, stack{ entry.first };
+				seen[entry.first] = 1;
+				while ( !stack.empty() )
+				{
+					const uint64_t key = stack.back();
+					stack.pop_back();
+					const long long ix = static_cast<long long>( key >> 42 ) & mask, iy = static_cast<long long>( key >> 21 ) & mask, iz = static_cast<long long>( key ) & mask;
+					for ( int dx = -1; dx <= 1; ++dx )
+						for ( int dy = -1; dy <= 1; ++dy )
+							for ( int dz = -1; dz <= 1; ++dz )
+							{
+								const uint64_t nk = keyOf( ix + dx, iy + dy, iz + dz );
+								if ( !veryGreen.count( nk ) || seen.count( nk ) ) continue;
+								seen[nk] = 1;
+								group.push_back( nk );
+								stack.push_back( nk );
+							}
+				}
+				if ( group.size() >= kPlanterCubes )
+					for ( uint64_t k : group ) m_planter[k] = 1;
+			}
+		}
 		const int growPasses = m_colourShapes ? kGrowPassesColour : kGrowPasses;
 		for ( int pass = 0; pass < growPasses; ++pass )
 		{
@@ -1378,7 +1425,9 @@ namespace PointClasses
 			const bool shapeLeafy = !m_leafy.empty() && m_leafy.count( k ) > 0;
 			const auto it = m_leafyColumns.find( k >> 21 );
 			const bool crownStack = it != m_leafyColumns.end() && it->second >= 3;
-			if ( !shapeLeafy && !crownStack ) { green = false; leafy = false; }
+			// (a hedge in a planter on the building - leaf green, more green than blue: a pool on a podium is cyan, G-B -15)
+			const bool planted    = !m_planter.empty() && m_planter.count( k ) > 0 && rgb && rgb[1] > rgb[2];
+			if ( !shapeLeafy && !crownStack && !planted ) { green = false; leafy = false; }
 		}
 		int why = leafy ? 4 : 0;
 		if ( !inBuilding && !m_crownCols.empty() )

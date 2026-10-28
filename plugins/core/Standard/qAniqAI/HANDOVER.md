@@ -123,6 +123,30 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   outlines unchanged (kch 23, Zurich 9). Left: rows of trees along a road stay (they are above the ground); a building
   joined to trees that touch it at the same height is one smooth shape (Zurich's west block).
   Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints made cleaner - 2026-10-26`.
+- **28 Oct, "do everything"** (the list of 10 the user was given, all done):
+  - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
+    when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).
+  - Cut out this area: more buildings into the same cut ("Add this building to the cut" while the card is open; the
+    op takes "polygons" + "tops"); "Save it as..." (LAS/LAZ/E57 or OBJ/PLY/GLB: the cut, then the save op on the part
+    kept, `lastCutPartID`); "Keep the outline" (keep "outline": closed polylines at the roofs, map coordinates, area in
+    their names); Keep inside frames the view on the areas' box (Zoom all took a box made far bigger by stray points).
+  - Leica's "Picking acceleration" question set to Always at start-up while it is still "ask" (ccGui display params).
+    The LAS open box and the Global shift box are in Leica's main program (qCC): not changed.
+  - Quick buttons and the search's AI jobs log as "button" in AI prompts.csv (`s_promptFromButton`): not "typed" in the
+    panel, the PDF ("and N button clicks") and prompt_count.py.
+  - 34 everyday wordings that went to Gemini now run their jobs (`localCasualAction`, the last local try; "how much
+    material" also before the asks-to-be-told rule): routes 625 of 625, casual2 145 of 145 local. New op **snapshot**
+    (pictures of the view, or "views": 4 for front/back/left/right, PNG in Documents\Leica Cloud Mapper\Pictures); open
+    by a file name or kind (Downloads, Documents, Desktop, one folder down) or File > Open when nothing is named.
+  - Outlines 6h: a rectangle with all four corners within 3 m, 90 %+ filled, dents under 2.5 m / 8 % of the short side
+    is the rectangle (kch building 7: 13 corners -> 4; building 13 too). Bench on the 5 public scans unchanged; the DUN
+    unchanged. "building outlines, keep the dents" keeps them.
+  - Remove the trees: planted beds on buildings (`m_planter` in ccTerrainTools: colour scans, scattered cubes on building
+    cells 80 %+ green, standing 10 cm+ in height, 4+ touching; a point only when more green than blue - a podium pool is
+    cyan). kch: +787 points (the hedge strip along the car park, a bush, a crown over a roof edge), DUN +105 (planter
+    shrubs). Hedge points the rule is not sure of stay with the building.
+  - Installer for another PC: `docs/dev/installer/LeicaCloudMapper.iss` (Inno Setup 7): the installed folder + the VC++
+    runtime, 77 MB, to Documents\Leica Cloud Mapper\Installer. No key, settings or scans in it.
 - **28 Oct, the tidier window** ("now build it": the user's styles 6 + 7 + 8, seen as pictures first) - `ccLeicaShell`
   (qAniqAI plugin only, made with the panel in `qAniqAI::getActions`):
   - **Simple / Expert** at the right of the menu bar: Simple shows one toolbar "Leica: everyday tools" (Open, Save, Undo,

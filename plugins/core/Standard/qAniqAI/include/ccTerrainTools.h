@@ -303,6 +303,8 @@ namespace PointClasses
 		//! hedges and shrubs: scattered cubes stacked from the ground up to 6 m in a column (a hedge or a small tree
 		//! against a wall, which the crown test rejects as a band or as too small); vegetation even in building cells
 		std::unordered_map<uint64_t, unsigned char> m_shrub;
+		//! planted beds on buildings: almost all leaf-green scattered cubes on building cells, 4+ touching (a hedge in a planter)
+		std::unordered_map<uint64_t, unsigned char> m_planter;
 		std::unordered_map<uint64_t, unsigned char> m_scatteredDbg; //!< (testing) the scattered cubes
 		std::unordered_map<uint64_t, unsigned> m_leafyColumns; //!< vegetation-shaped cubes per column (x, y)
 		//! colour scans: the columns a tree stands in (crown columns, their hollow middles filled, grown one cube out):

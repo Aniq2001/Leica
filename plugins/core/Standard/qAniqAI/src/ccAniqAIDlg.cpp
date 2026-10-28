@@ -2509,6 +2509,8 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 		action["fit_roof_edges"] = false;
 	if ( buildingsOnly && wants( "\\b(keep|leave) the (cut )?corners? (cut|as they are)\\b" ) )
 		action["restore_corners"] = false;
+	if ( buildingsOnly && wants( "\\b(keep|leave) the (dents?|notches|bends?)\\b|\\b(no|without|don'?t make) (the )?rectangles?\\b" ) )
+		action["keep_dents"] = true;
 	if ( buildingsOnly && wants( "\\b(without|no|leave out|skip)( the)? roof ?lines\\b" ) )
 		action["roof_lines"] = false;
 	else if ( buildingsOnly && roofLinesAsked )
@@ -22256,6 +22258,62 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 
 	debugOutlines( "6g-corners" );
 
+	// ---- 6h. a rectangle with every corner cut a little and shallow dents: the rectangle ----
+	// kch_cbd_1's tower (building 7, 28 Oct 2026: "building 7's left corners are still cut"): 13 corners, 91 % of its
+	// square, each of its four corners cut by about 2 m and the sides bent in by under 2 m where trees stand against it
+	// and a lower ring runs round its base. When all four corners of the smallest rectangle round an outline are within
+	// 3 m of it, the outline fills 90 % of the rectangle or more and no dent is deeper than 2.5 m (and 8 % of the short
+	// side), it is the rectangle - an L, a notched building or a missing corner keeps its shape (a rectangle corner far
+	// from the outline, or a deep dent). Buildings mode from above only ("building outlines, keep the dents" keeps them)
+	size_t rectanglesMade = 0;
+	if ( !footprints && !fromStreet && action.value( "keep_dents" ).toBool( false ) == false )
+	{
+		for ( BuildingOutlines::Building& b : buildings )
+		{
+			if ( b.label <= 0 || b.outer.size() < 6 || !b.holes.empty() ) continue;
+			BuildingOutlines::Ring rect;
+			if ( !BuildingOutlines::BoundingRectangle( b.outer, rect ) || rect.size() != 4 ) continue;
+			const double ringArea = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
+			const double rectArea = std::fabs( BuildingOutlines::SignedArea( rect ) );
+			if ( rectArea <= 0.0 || ringArea < 0.90 * rectArea ) continue;
+			auto length = []( const BuildingOutlines::Point& p, const BuildingOutlines::Point& q ) { return std::hypot( q.x - p.x, q.y - p.y ); };
+			const double shortSide = std::min( length( rect[0], rect[1] ), length( rect[1], rect[2] ) );
+			// the deepest dent: the vertex farthest inside from the rectangle's sides
+			auto toSegment = []( const BuildingOutlines::Point& p, const BuildingOutlines::Point& a, const BuildingOutlines::Point& c )
+			{
+				const double dx = c.x - a.x, dy = c.y - a.y, l2 = dx * dx + dy * dy;
+				const double t  = l2 > 0.0 ? std::max( 0.0, std::min( 1.0, ( ( p.x - a.x ) * dx + ( p.y - a.y ) * dy ) / l2 ) ) : 0.0;
+				return std::hypot( p.x - ( a.x + t * dx ), p.y - ( a.y + t * dy ) );
+			};
+			double deepest = 0.0;
+			for ( const BuildingOutlines::Point& p : b.outer )
+			{
+				double d = std::numeric_limits<double>::max();
+				for ( size_t s = 0; s < 4; ++s ) d = std::min( d, toSegment( p, rect[s], rect[( s + 1 ) % 4] ) );
+				deepest = std::max( deepest, d );
+			}
+			if ( deepest > std::min( 2.5 * scale, 0.08 * shortSide ) ) continue;
+			// every corner of the rectangle there (within 3 m of the outline)
+			bool allCorners = true;
+			for ( const BuildingOutlines::Point& c : rect )
+			{
+				double nearest = std::numeric_limits<double>::max();
+				for ( size_t v = 0; v < b.outer.size(); ++v ) nearest = std::min( nearest, toSegment( c, b.outer[v], b.outer[( v + 1 ) % b.outer.size()] ) );
+				allCorners = allCorners && nearest <= 3.0 * scale;
+			}
+			if ( !allCorners ) continue;
+			b.outer = rect;
+			if ( BuildingOutlines::SignedArea( b.outer ) < 0.0 ) std::reverse( b.outer.begin(), b.outer.end() );
+			b.area      = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
+			b.perimeter = 0.0;
+			for ( size_t v = 0; v < b.outer.size(); ++v ) b.perimeter += length( b.outer[v], b.outer[( v + 1 ) % b.outer.size()] );
+			b.squared     = true;
+			b.rightAngled = true;
+			++rectanglesMade;
+		}
+	}
+	debugOutlines( "6h-rectangles" );
+
 	// ---- 7. heights: ground beside the building, and the roof ----
 	step( "Measuring building heights..." );
 	int labelCount = 0;
@@ -24123,6 +24181,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				report << QStringLiteral( "  Corners:         %1 corner%2 the grid had cut off at 45 degrees made square again on %3 building%4 (the "
 				                          "building's cells fill the corner). Ask \"building outlines, keep the corners cut\" to keep them cut" )
 				              .arg( cornersRestored ).arg( cornersRestored == 1 ? "" : "s" ).arg( cornerBuildings ).arg( cornerBuildings == 1 ? "" : "s" );
+			}
+			if ( rectanglesMade )
+			{
+				report << QStringLiteral( "  Rectangles:      %1 building%2 drawn as %3 rectangle: all four corners there, only cut a little, and the sides bent in "
+				                          "by under 2.5 m (trees against the walls, something lower round the base). Ask \"building outlines, keep the dents\" to keep them" )
+				              .arg( rectanglesMade ).arg( rectanglesMade == 1 ? "" : "s" ).arg( rectanglesMade == 1 ? "its" : "their" );
 			}
 			if ( wantWindows )
 			{
