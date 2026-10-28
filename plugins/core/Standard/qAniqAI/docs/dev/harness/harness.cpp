@@ -36,6 +36,9 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMainWindow>
+#include <QMenu>
+#include <QMenuBar>
+#include <QToolBar>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -297,6 +300,15 @@ int main( int argc, char** argv )
 			view->setStyleSheet( "background: #3c4c6c; color: white; font-size: 28px;" );
 			stub.window->setCentralWidget( view );
 			stub.window->resize( 1600, 1000 );
+			// a menu and a toolbar like Leica's, for the tool search (--test-search): Segment in a menu, Top View only on a
+			// toolbar (as in Leica, where "top view" found nothing before the toolbars were searched too)
+			QMenu* tools = stub.window->menuBar()->addMenu( "&Tools" );
+			tools->addMenu( "Segmentation" )->addAction( "&Segment" )->setObjectName( "actionSegment" );
+			tools->addAction( "Point picking" )->setObjectName( "actionPointPicking" );
+			QToolBar* viewing = stub.window->addToolBar( "Viewing tools" );
+			viewing->setObjectName( "toolBarView" );
+			viewing->addAction( "Top View" )->setObjectName( "actionSetViewTop" );
+			viewing->addAction( "Front View" )->setObjectName( "actionSetViewFront" );
 		}
 
 	// message boxes and file dialogs: printed and answered Cancel (an operation that asks waits for nobody); with
@@ -607,6 +619,18 @@ int main( int argc, char** argv )
 			QString result;
 			QMetaObject::invokeMethod( dialog, "testMeshCutUndo", Qt::DirectConnection, Q_RETURN_ARG( QString, result ) );
 			say( QStringLiteral( "MESH CUT TEST\n%1" ).arg( result ) );
+			continue;
+		}
+		if ( arg == "--test-search" )
+		{
+			// what the tool search lists for a text (needs --window for a main window): --test-search "top v"
+			const QString text = next();
+			if ( !ensurePlugin() ) return 5;
+			for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+			QObject* shell = loader->instance()->findChild<QObject*>( "LeicaShell" );
+			QString result = QStringLiteral( "no shell" );
+			if ( shell ) QMetaObject::invokeMethod( shell, "testSearch", Qt::DirectConnection, Q_RETURN_ARG( QString, result ), Q_ARG( QString, text ) );
+			say( QStringLiteral( "SEARCH \"%1\": %2" ).arg( text, result ) );
 			continue;
 		}
 		if ( arg == "--cut-area" )

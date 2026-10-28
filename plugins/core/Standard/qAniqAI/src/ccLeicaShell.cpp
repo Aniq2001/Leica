@@ -274,16 +274,16 @@ void LeicaShell::refreshSearch()
 	if ( !window || !m_tools ) return;
 	m_tools->clear();
 	QSet<QAction*> seen;
-	std::function<void( QMenu*, const QString& )> walk = [&]( QMenu* menu, const QString& path )
+	std::function<void( const QList<QAction*>&, const QString& )> walk = [&]( const QList<QAction*>& actions, const QString& path )
 	{
-		for ( QAction* a : menu->actions() )
+		for ( QAction* a : actions )
 		{
 			if ( a->isSeparator() || !a->isVisible() ) continue;
 			const QString name = toolName( a->text() );
 			if ( name.isEmpty() ) continue;
 			if ( a->menu() )
 			{
-				walk( a->menu(), path + QStringLiteral( " > " ) + name );
+				walk( a->menu()->actions(), path + QStringLiteral( " > " ) + name );
 				continue;
 			}
 			if ( seen.contains( a ) ) continue;
@@ -295,7 +295,14 @@ void LeicaShell::refreshSearch()
 		}
 	};
 	for ( QAction* top : window->menuBar()->actions() )
-		if ( top->menu() ) walk( top->menu(), toolName( top->text() ) );
+		if ( top->menu() ) walk( top->menu()->actions(), toolName( top->text() ) );
+	// and the toolbars' buttons that are in no menu (Top View, the other standard views, plugins' own buttons), hidden
+	// toolbars too (Simple hides them; Test 30: "top view" found nothing)
+	for ( QToolBar* bar : window->findChildren<QToolBar*>() )
+	{
+		if ( bar == m_essentials ) continue;
+		walk( bar->actions(), toolName( bar->windowTitle() ) );
+	}
 	// the AI's everyday jobs
 	if ( m_ai )
 		for ( const auto& job : ccAniqAIDlg::standardQuickPrompts() )
@@ -443,14 +450,35 @@ ccHObject* LeicaShell::entityAt( const CCVector3d& P ) const
 	return best;
 }
 
-void LeicaShell::selectOnly( ccHObject* entity )
+void LeicaShell::selectOnly( ccHObject* entity, std::function<void()> then )
 {
 	// (kept as it is when the scan is selected already, with others or not: the user chose those)
-	if ( !entity || !m_app ) return;
+	const auto isSelected = [this, entity]()
+	{
+		const ccHObject::Container& selected = m_app->getSelectedEntities();
+		return std::find( selected.begin(), selected.end(), entity ) != selected.end();
+	};
+	if ( !entity || !m_app || isSelected() )
+	{
+		if ( then ) then();
+		return;
+	}
 	const ccHObject::Container selected = m_app->getSelectedEntities();
-	if ( std::find( selected.begin(), selected.end(), entity ) != selected.end() ) return;
 	for ( ccHObject* o : selected ) m_app->setSelectedInDB( o, false );
 	m_app->setSelectedInDB( entity, true );
+	if ( !then ) return;
+	// Leica takes the new selection in a moment later (a queued signal): a tool started at once still saw nothing selected
+	// and did not open (28 Oct, Test 30: "Cut out by hand" left the scissors to be pressed). Up to 1.5 s, then it runs anyway
+	QTimer* wait = new QTimer( this );
+	auto tries = std::make_shared<int>( 0 );
+	connect( wait, &QTimer::timeout, this, [wait, tries, isSelected, then]()
+	{
+		if ( !isSelected() && ++*tries < 50 ) return;
+		wait->stop();
+		wait->deleteLater();
+		then();
+	} );
+	wait->start( 30 );
 }
 
 void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const QPoint& local, const QPoint& global )
@@ -486,8 +514,9 @@ void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const 
 	if ( !chosen ) return;
 	if ( chosen == zoom )
 	{
-		// centred on the point, a 40 m wide view round it
-		const double half = 20.0;
+		// centred on the point, 3 times closer than now (a fixed 40 m was far too close on a big building, Test 30)
+		const double across = win->computeActualPixelSize() * std::max( 1, win->glWidth() );
+		const double half   = across > 0.0 ? across / 6.0 : 20.0;
 		ccBBox box( CCVector3( static_cast<PointCoordinateType>( P.x - half ), static_cast<PointCoordinateType>( P.y - half ), static_cast<PointCoordinateType>( P.z - half ) ),
 		            CCVector3( static_cast<PointCoordinateType>( P.x + half ), static_cast<PointCoordinateType>( P.y + half ), static_cast<PointCoordinateType>( P.z + half ) ), true );
 		win->setPivotPoint( P, true, false );
@@ -505,28 +534,25 @@ void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const 
 	else if ( chosen == cutHand )
 	{
 		// the scan under the mouse selected, then Leica's own cut tool, with every button it has
-		selectOnly( entity );
-		if ( QAction* a = mainAction( "actionSegment" ) ) a->trigger();
+		selectOnly( entity, [this]() { if ( QAction* a = mainAction( "actionSegment" ) ) a->trigger(); } );
 	}
 	else if ( chosen == measure )
 	{
-		selectOnly( entity );
-		if ( QAction* a = mainAction( "actionPointPicking" ) ) a->trigger();
+		selectOnly( entity, [this]() { if ( QAction* a = mainAction( "actionPointPicking" ) ) a->trigger(); } );
 	}
 	else if ( chosen == outline && m_ai )
 	{
-		selectOnly( entity );
-		m_ai->ask( QStringLiteral( "get the building outlines" ), true );
+		selectOnly( entity, [this]() { if ( m_ai ) m_ai->ask( QStringLiteral( "get the building outlines" ), true ); } );
 	}
 	else if ( chosen == askAI && m_ai )
 	{
-		selectOnly( entity );
 		CCVector3d G = P;
 		if ( ccGenericPointCloud* c = entity ? ( entity->isKindOf( CC_TYPES::MESH ) ? static_cast<ccGenericMesh*>( entity )->getAssociatedCloud()
 		                                                                          : static_cast<ccGenericPointCloud*>( entity ) )
 		                                     : nullptr )
 			G = c->toGlobal3d( P );
-		m_ai->ask( hit ? QStringLiteral( "About the point at X %1, Y %2, Z %3: " ).arg( G.x, 0, 'f', 2 ).arg( G.y, 0, 'f', 2 ).arg( G.z, 0, 'f', 2 ) : QString(), false );
+		const QString about = hit ? QStringLiteral( "About the point at X %1, Y %2, Z %3: " ).arg( G.x, 0, 'f', 2 ).arg( G.y, 0, 'f', 2 ).arg( G.z, 0, 'f', 2 ) : QString();
+		selectOnly( entity, [this, about]() { if ( m_ai ) m_ai->ask( about, false ); } );
 	}
 }
 
@@ -752,6 +778,20 @@ QString LeicaShell::testCutArea( double x, double y, double z, const QString& ke
 	for ( const CCVector2d& p : m_ring ) text += QStringLiteral( " %1,%2" ).arg( p.x, 0, 'f', 2 ).arg( p.y, 0, 'f', 2 );
 	if ( keep == "inside" || keep == "outside" ) applyCut( keep == "inside" );
 	return text;
+}
+
+QString LeicaShell::testSearch( const QString& text )
+{
+	refreshSearch();
+	if ( !m_completer || !m_tools ) return QStringLiteral( "NO SEARCH (no main window)" );
+	m_completer->setCompletionPrefix( text );
+	QStringList first;
+	for ( int i = 0; i < std::min( 8, m_completer->completionCount() ); ++i )
+	{
+		m_completer->setCurrentRow( i );
+		first << m_completer->currentCompletion().simplified();
+	}
+	return QStringLiteral( "%1 of %2 entries: %3" ).arg( m_completer->completionCount() ).arg( m_tools->rowCount() ).arg( first.join( " | " ) );
 }
 
 void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const CCVector3d& P )

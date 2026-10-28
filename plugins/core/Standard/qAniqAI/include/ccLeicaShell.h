@@ -14,6 +14,7 @@
 
 #include <CCGeom.h>
 
+#include <functional>
 #include <vector>
 
 class ccMainAppInterface;
@@ -54,6 +55,8 @@ public:
 	//! (test harness, --cut-area) "Cut out this area" at a point of the view (X Y Z as shown) without the view: what the
 	//! card would say and the outline's corners; with 'keep' "inside" / "outside", the cut made too
 	Q_INVOKABLE QString testCutArea( double x, double y, double z, const QString& keep );
+	//! (test harness, --test-search) what the tool search lists for this text: how many entries, and the first ones
+	Q_INVOKABLE QString testSearch( const QString& text );
 
 protected:
 	bool eventFilter( QObject* watched, QEvent* event ) override;
@@ -68,8 +71,9 @@ private:
 	void showViewMenu( ccGLWindowInterface* win, QWidget* widget, const QPoint& local, const QPoint& global );
 	bool pick( ccGLWindowInterface* win, QWidget* widget, const QPoint& local, CCVector3d& P ) const;
 	ccHObject* entityAt( const CCVector3d& P ) const;
-	//! The scan right-clicked selected, alone (Leica's tools and the AI work on the selection)
-	void selectOnly( ccHObject* entity );
+	//! The scan right-clicked selected, alone (Leica's tools and the AI work on the selection); 'then' runs once Leica has
+	//! taken the new selection in (it does so a moment later)
+	void selectOnly( ccHObject* entity, std::function<void()> then );
 	QAction* mainAction( const char* objectName ) const;
 	bool toolRunning() const;
 

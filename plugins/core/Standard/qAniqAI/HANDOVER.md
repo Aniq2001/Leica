@@ -144,6 +144,13 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     the same 6-corner outline (2,785 m2), 4 other buildings and the ground right; cut + Undo + Redo on it and on the
     textured model.obj (481,878 + 464,547 of 950,390 triangles). Routes 591 of 591.
   - The AI panel's **quick-job buttons** are on (style 1, chips with pictures drawn by `quickIcon`).
+  - Found while recording Test 30 (the first video of it) and fixed: the 3D view filling the window put its own buttons
+    in the menu bar's right corner, in place of the search and the switch (now beside them, `m_cornerRow`); the search
+    looked in the menus only - Top View and the other views are only on a toolbar (toolbars searched too; harness
+    `--test-search` with a Leica-like menu and toolbar in `--window`); Leica takes a new selection in through a queued
+    signal, so "Cut out by hand" started the Segment tool before the scan was selected (`selectOnly( entity, then )`
+    waits for it); "Zoom here" zooms 3x from the view, not to a fixed 40 m; a model in units of its own (the user's
+    model.obj, 1 unit across) got a 20 m square over all of it - sizes scale to it under 20 units (`m_unit`).
 - **28 Oct, Undo / Redo of a cut 3D model** (commit 171da001): Segment on a mesh cuts it in place; the record keeps a
   copy of the mesh and swaps it back (`MeshCopy` / `MeshSwap`), harness `--test-mesh-cut`.
 - **28 Oct, "improve everything inside my AI Leica"** (20-scan test with 16 jobs, 320 runs: 0 crashes, Undo 320 of
