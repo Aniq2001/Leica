@@ -65,6 +65,7 @@
 #include <QLocale>
 #include <QDockWidget>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -1237,6 +1238,62 @@ namespace
 //! The application, for the KMZ save filter (File > Save has no assistant): the scan in the DB that covers what is saved
 static ccMainAppInterface* s_kmzApp = nullptr;
 
+//! A layout that puts its widgets in a row and wraps onto the next line when the row is full (the quick-job buttons:
+//! the panel is narrow, and the buttons are as many as the user likes)
+class QuickFlowLayout : public QLayout
+{
+public:
+	explicit QuickFlowLayout( int spacing ) : m_space( spacing ) { setContentsMargins( 0, 0, 0, 0 ); }
+	~QuickFlowLayout() override
+	{
+		while ( QLayoutItem* item = takeAt( 0 ) ) delete item;
+	}
+	void addItem( QLayoutItem* item ) override { m_items.append( item ); }
+	int count() const override { return m_items.size(); }
+	QLayoutItem* itemAt( int i ) const override { return i >= 0 && i < m_items.size() ? m_items[i] : nullptr; }
+	QLayoutItem* takeAt( int i ) override { return i >= 0 && i < m_items.size() ? m_items.takeAt( i ) : nullptr; }
+	Qt::Orientations expandingDirections() const override { return {}; }
+	bool hasHeightForWidth() const override { return true; }
+	int heightForWidth( int width ) const override { return place( QRect( 0, 0, width, 0 ), false ); }
+	void setGeometry( const QRect& rect ) override
+	{
+		QLayout::setGeometry( rect );
+		place( rect, true );
+	}
+	QSize sizeHint() const override { return minimumSize(); }
+	QSize minimumSize() const override
+	{
+		QSize size;
+		for ( const QLayoutItem* item : m_items ) size = size.expandedTo( item->minimumSize() );
+		const QMargins m = contentsMargins();
+		return size + QSize( m.left() + m.right(), m.top() + m.bottom() );
+	}
+
+private:
+	int place( const QRect& rect, bool apply ) const
+	{
+		const QMargins m = contentsMargins();
+		const QRect area = rect.adjusted( m.left(), m.top(), -m.right(), -m.bottom() );
+		int x = area.x(), y = area.y(), lineHeight = 0;
+		for ( QLayoutItem* item : m_items )
+		{
+			const QSize hint = item->sizeHint();
+			if ( x + hint.width() > area.right() + 1 && lineHeight > 0 )
+			{
+				x = area.x();
+				y += lineHeight + m_space;
+				lineHeight = 0;
+			}
+			if ( apply ) item->setGeometry( QRect( QPoint( x, y ), hint ) );
+			x += hint.width() + m_space;
+			lineHeight = std::max( lineHeight, hint.height() );
+		}
+		return y + lineHeight - rect.y() + m.bottom();
+	}
+	QList<QLayoutItem*> m_items;
+	int m_space;
+};
+
 ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	: QDialog( parent )
 	, m_app( app )
@@ -1345,6 +1402,12 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	layout->addWidget( m_attachBar );
 	setAcceptDrops( true );
 
+	// the quick-job buttons: one click runs a prompt; typing one by hand below works as before
+	m_quickBar = new QWidget( this );
+	m_quickBar->setObjectName( "aiQuickBar" );
+	m_quickBar->setLayout( new QuickFlowLayout( 4 ) );
+	layout->addWidget( m_quickBar );
+
 	QHBoxLayout* input = new QHBoxLayout;
 	m_promptEdit = new QPlainTextEdit( this );
 	m_promptEdit->setPlaceholderText( "Ask a question or tell it what to do, then press Send (Ctrl+Enter). Pictures: Image, drag them here, or Ctrl+V" );
@@ -1405,7 +1468,195 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	connect( m_includeScene, &QCheckBox::toggled, this, [this]() { saveSettings(); } );
 
 	loadSettings();
+	buildQuickBar();
 	onClear(); // the welcome message
+}
+
+QList<QPair<QString, QString>> ccAniqAIDlg::standardQuickPrompts()
+{
+	// the everyday jobs, in the words the local matchers know (no AI call, no key needed)
+	return { { QStringLiteral( "Make a DTM" ), QStringLiteral( "make a dtm" ) },
+	         { QStringLiteral( "Contours 1 m" ), QStringLiteral( "dtm with 1 m contours" ) },
+	         { QStringLiteral( "Building outlines" ), QStringLiteral( "get the building outlines" ) },
+	         { QStringLiteral( "Roof truss" ), QStringLiteral( "outline the roof truss" ) },
+	         { QStringLiteral( "Footprints" ), QStringLiteral( "get the footprints" ) },
+	         { QStringLiteral( "Remove trees" ), QStringLiteral( "remove the trees" ) },
+	         { QStringLiteral( "Classify" ), QStringLiteral( "classify ground vegetation and buildings" ) },
+	         { QStringLiteral( "Clean noise" ), QStringLiteral( "clean the noise" ) },
+	         { QStringLiteral( "Floor plan" ), QStringLiteral( "floor plan" ) },
+	         { QStringLiteral( "Split by floor" ), QStringLiteral( "divide the building by floor" ) },
+	         { QStringLiteral( "3D model" ), QStringLiteral( "make a 3d model" ) },
+	         { QStringLiteral( "Save as LAS" ), QStringLiteral( "save as las" ) } };
+}
+
+void ccAniqAIDlg::buildQuickBar()
+{
+	if ( !m_quickBar ) return;
+	// (first call: the list from the settings, the standard one when none was ever saved - an empty saved list stays empty)
+	if ( !m_quickLoaded )
+	{
+		m_quickLoaded = true;
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		if ( settings.contains( "quickPrompts" ) )
+		{
+			for ( const QString& line : settings.value( "quickPrompts" ).toStringList() )
+			{
+				const int tab = line.indexOf( '\t' );
+				if ( tab > 0 && tab + 1 < line.size() ) m_quickPrompts.append( { line.left( tab ), line.mid( tab + 1 ) } );
+			}
+		}
+		else
+		{
+			m_quickPrompts = standardQuickPrompts();
+		}
+		settings.endGroup();
+	}
+	QLayout* flow = m_quickBar->layout();
+	while ( QLayoutItem* item = flow->takeAt( 0 ) )
+	{
+		if ( item->widget() ) item->widget()->deleteLater();
+		delete item;
+	}
+	for ( int i = 0; i < m_quickPrompts.size(); ++i )
+	{
+		QPushButton* button = new QPushButton( m_quickPrompts[i].first, m_quickBar );
+		button->setObjectName( "aiQuick" );
+		button->setAutoDefault( false );
+		button->setCursor( Qt::PointingHandCursor );
+		button->setToolTip( QStringLiteral( "Runs \"%1\"\nCtrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
+		                        .arg( m_quickPrompts[i].second ) );
+		button->setContextMenuPolicy( Qt::CustomContextMenu );
+		connect( button, &QPushButton::clicked, this, [this, i]() { runQuickPrompt( i, QApplication::keyboardModifiers() & Qt::ControlModifier ); } );
+		connect( button, &QPushButton::customContextMenuRequested, this, [this, i, button]( const QPoint& p ) { quickPromptMenu( i, button->mapToGlobal( p ) ); } );
+		flow->addWidget( button );
+	}
+	QPushButton* add = new QPushButton( QStringLiteral( "+ Add" ), m_quickBar );
+	add->setObjectName( "aiQuickAdd" );
+	add->setAutoDefault( false );
+	add->setCursor( Qt::PointingHandCursor );
+	add->setToolTip( QStringLiteral( "Add a button for a prompt of your own (what is typed in the box, or a new one)" ) );
+	add->setContextMenuPolicy( Qt::CustomContextMenu );
+	connect( add, &QPushButton::clicked, this, [this]()
+	{
+		QString label, prompt = m_promptEdit->toPlainText().trimmed();
+		if ( !editQuickPrompt( label, prompt, QStringLiteral( "Add a button" ) ) ) return;
+		m_quickPrompts.append( { label, prompt } );
+		saveQuickPrompts();
+		buildQuickBar();
+	} );
+	connect( add, &QPushButton::customContextMenuRequested, this, [this, add]( const QPoint& p ) { quickPromptMenu( -1, add->mapToGlobal( p ) ); } );
+	flow->addWidget( add );
+	m_quickBar->updateGeometry();
+	// (off until the user has chosen how the buttons look: qAniqAI/quickBar)
+	QSettings settings;
+	m_quickBar->setVisible( settings.value( "qAniqAI/quickBar", false ).toBool() );
+}
+
+void ccAniqAIDlg::runQuickPrompt( int index, bool intoBoxOnly )
+{
+	if ( index < 0 || index >= m_quickPrompts.size() ) return;
+	const QString prompt = m_quickPrompts[index].second;
+	if ( intoBoxOnly )
+	{
+		m_promptEdit->setPlainText( prompt );
+		m_promptEdit->setFocus();
+		m_promptEdit->moveCursor( QTextCursor::End );
+		return;
+	}
+	if ( !m_askButton->isEnabled() ) return; // (a job is running)
+	// what was being typed in the box stays there after the button's job
+	const QString typing = m_promptEdit->toPlainText();
+	m_promptEdit->setPlainText( prompt );
+	onAsk();
+	if ( !typing.trimmed().isEmpty() && m_promptEdit->toPlainText().trimmed().isEmpty() ) m_promptEdit->setPlainText( typing );
+}
+
+void ccAniqAIDlg::quickPromptMenu( int index, const QPoint& where )
+{
+	QMenu menu( this );
+	QAction* run = nullptr, *intoBox = nullptr, *edit = nullptr, *remove = nullptr, *left = nullptr, *right = nullptr;
+	if ( index >= 0 && index < m_quickPrompts.size() )
+	{
+		run     = menu.addAction( QStringLiteral( "Run \"%1\"" ).arg( m_quickPrompts[index].second ) );
+		intoBox = menu.addAction( QStringLiteral( "Put it in the box to change it first" ) );
+		menu.addSeparator();
+		edit   = menu.addAction( QStringLiteral( "Edit this button..." ) );
+		remove = menu.addAction( QStringLiteral( "Remove this button" ) );
+		if ( index > 0 ) left = menu.addAction( QStringLiteral( "Move left" ) );
+		if ( index + 1 < m_quickPrompts.size() ) right = menu.addAction( QStringLiteral( "Move right" ) );
+		menu.addSeparator();
+	}
+	QAction* add   = menu.addAction( QStringLiteral( "Add a button..." ) );
+	QAction* reset = menu.addAction( QStringLiteral( "Put the standard buttons back" ) );
+	QAction* chosen = menu.exec( where );
+	if ( !chosen ) return;
+	if ( chosen == run ) { runQuickPrompt( index, false ); return; }
+	if ( chosen == intoBox ) { runQuickPrompt( index, true ); return; }
+	if ( chosen == edit )
+	{
+		QString label = m_quickPrompts[index].first, prompt = m_quickPrompts[index].second;
+		if ( !editQuickPrompt( label, prompt, QStringLiteral( "Edit the button" ) ) ) return;
+		m_quickPrompts[index] = { label, prompt };
+	}
+	else if ( chosen == remove ) m_quickPrompts.removeAt( index );
+	else if ( chosen == left ) m_quickPrompts.swapItemsAt( index, index - 1 );
+	else if ( chosen == right ) m_quickPrompts.swapItemsAt( index, index + 1 );
+	else if ( chosen == add )
+	{
+		QString label, prompt = m_promptEdit->toPlainText().trimmed();
+		if ( !editQuickPrompt( label, prompt, QStringLiteral( "Add a button" ) ) ) return;
+		m_quickPrompts.insert( index >= 0 ? index + 1 : m_quickPrompts.size(), { label, prompt } );
+	}
+	else if ( chosen == reset )
+	{
+		if ( QMessageBox::question( this, QStringLiteral( "Quick buttons" ), QStringLiteral( "Put the standard buttons back? Your own buttons go." ) ) != QMessageBox::Yes ) return;
+		m_quickPrompts = standardQuickPrompts();
+	}
+	saveQuickPrompts();
+	buildQuickBar();
+}
+
+bool ccAniqAIDlg::editQuickPrompt( QString& label, QString& prompt, const QString& title )
+{
+	QDialog dialog( this );
+	dialog.setWindowTitle( title );
+	QFormLayout* form = new QFormLayout( &dialog );
+	QLineEdit* labelEdit  = new QLineEdit( label, &dialog );
+	QLineEdit* promptEdit = new QLineEdit( prompt, &dialog );
+	labelEdit->setPlaceholderText( QStringLiteral( "Contours 0.5 m" ) );
+	promptEdit->setPlaceholderText( QStringLiteral( "dtm with 0.5 m contours and save as dxf" ) );
+	promptEdit->setMinimumWidth( 320 );
+	form->addRow( QStringLiteral( "Button name" ), labelEdit );
+	form->addRow( QStringLiteral( "Prompt it runs" ), promptEdit );
+	QDialogButtonBox* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog );
+	form->addRow( buttons );
+	connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
+	connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
+	// (the name from the prompt when it is left empty: its first words)
+	if ( label.isEmpty() ) labelEdit->setFocus();
+	if ( dialog.exec() != QDialog::Accepted ) return false;
+	prompt = promptEdit->text().trimmed();
+	label  = labelEdit->text().trimmed();
+	if ( prompt.isEmpty() ) return false;
+	if ( label.isEmpty() )
+	{
+		label = prompt.section( ' ', 0, 2 );
+		if ( !label.isEmpty() ) label[0] = label[0].toUpper();
+	}
+	label.remove( '\t' );
+	prompt.remove( '\t' );
+	return true;
+}
+
+void ccAniqAIDlg::saveQuickPrompts()
+{
+	QStringList lines;
+	for ( const auto& p : m_quickPrompts ) lines << p.first + QChar( '\t' ) + p.second;
+	QSettings settings;
+	settings.beginGroup( "qAniqAI" );
+	settings.setValue( "quickPrompts", lines );
+	settings.endGroup();
 }
 
 void ccAniqAIDlg::setContextProvider( std::function<QString()> provider )
@@ -1481,6 +1732,7 @@ void ccAniqAIDlg::updateStatus( const QString& text )
 void ccAniqAIDlg::setBusy( bool busy, const QString& what )
 {
 	m_askButton->setEnabled( !busy );
+	if ( m_quickBar ) m_quickBar->setEnabled( !busy );
 	if ( busy )
 	{
 		updateStatus( what.isEmpty() ? QStringLiteral( "Thinking..." ) : what );
@@ -4612,6 +4864,16 @@ namespace
 		return static_cast<double>( c->size() ) * ( 13.0 + ( c->hasColors() ? 4.0 : 0.0 ) + ( c->hasNormals() ? 2.0 : 0.0 ) + 4.0 * c->getNumberOfScalarFields() );
 	}
 
+	//! About what a mesh takes in memory with its vertices (its triangles with their texture, material and normal indexes)
+	double meshBytes( ccMesh* m )
+	{
+		if ( !m ) return 0.0;
+		ccGenericPointCloud* v = m->getAssociatedCloud();
+		const double vertices = v && v->isA( CC_TYPES::POINT_CLOUD ) ? cloudBytes( static_cast<ccPointCloud*>( v ) ) : 16.0 * ( v ? v->size() : 0 );
+		const TextureCoordsContainer* tex = m->getTexCoordinatesTable();
+		return 40.0 * m->size() + vertices + ( tex ? 8.0 * tex->size() : 0.0 );
+	}
+
 	//! A full copy of a cloud (points, colours, normals, scalar fields, how it is shown, name and transform
 	//! history; no children), or null when it is too big for what the step may still use ('budgetBytes',
 	//! reduced by what the copy takes)
@@ -4753,6 +5015,14 @@ struct ccAniqAIDlg::UndoRecord
 	//! while done) and from after (while undone), put back in place
 	struct Content { unsigned id = 0; ccPointCloud* before = nullptr; ccPointCloud* after = nullptr; };
 	std::vector<Content>       contents;
+	//! A 3D model (mesh) the segmentation tool cut in place: 'other' is the one not in the tree - the copy from before while
+	//! done, the cut one while undone. Swapped in at the same place with the same unique IDs (mesh and vertices), so the
+	//! steps before and after this one still find it
+	struct MeshSwap { unsigned id = 0, verticesID = 0; ccMesh* other = nullptr; };
+	std::vector<MeshSwap>      meshSwaps;
+	//! Why this step cannot be undone at all (a 3D model too big to copy): Undo then changes nothing and says so, rather
+	//! than putting back half of it (the names and the new entities, the model left cut)
+	QString                    blocked;
 	//! A cloud it only made longer (merge): cut back to its size before, the tail kept for Redo
 	struct Tail
 	{
@@ -4785,7 +5055,8 @@ struct ccAniqAIDlg::UndoRecord
 	bool viewOnly() const
 	{
 		return hasView && addedIDs.empty() && deleted.empty() && deletedIDs.empty() && splits.empty() && contents.empty() && tails.empty()
-		       && beforeClouds.empty() && beforeVis.empty() && renames.empty() && transforms.empty() && beforeFlags.empty() && moves.empty();
+		       && beforeClouds.empty() && beforeVis.empty() && renames.empty() && transforms.empty() && beforeFlags.empty() && moves.empty()
+		       && meshSwaps.empty() && blocked.isEmpty();
 	}
 	void setView( const ccViewportParameters& params )
 	{
@@ -4802,6 +5073,31 @@ struct ccAniqAIDlg::UndoRecord
 		for ( ccHObject* obj : detached ) delete obj;
 		for ( Content& c : contents ) { delete c.before; delete c.after; }
 		for ( Tail& t : tails ) delete t.tail;
+		for ( MeshSwap& m : meshSwaps ) delete m.other;
+	}
+
+	//! Puts the mesh held in 'swap' in the place of the one in the tree (same parent, same position, same unique IDs),
+	//! and holds the one taken out. False (nothing changed) when the mesh is no longer in the tree
+	bool swapMesh( MeshSwap& swap )
+	{
+		ccHObject* root = app ? app->dbRootObject() : nullptr;
+		ccHObject* now  = root ? root->find( swap.id ) : nullptr;
+		if ( !now || !swap.other || !now->isA( CC_TYPES::MESH ) || !now->getParent() ) return false;
+		ccHObject* parent  = now->getParent();
+		const int  index   = parent->getChildIndex( now );
+		ccGenericGLDisplay* display = now->getDisplay();
+		ccMesh*    out     = static_cast<ccMesh*>( now );
+		ccMesh*    in      = swap.other;
+		app->removeFromDB( out, false ); // out of the tree, kept here
+		in->setUniqueID( swap.id );
+		if ( in->getAssociatedCloud() ) in->getAssociatedCloud()->setUniqueID( swap.verticesID );
+		parent->addChild( in, ccHObject::DP_PARENT_OF_OTHER, std::min( std::max( index, 0 ), static_cast<int>( parent->getChildrenNumber() ) ) );
+		in->setDisplay_recursive( display );
+		app->addToDB( in, false, false, false, false );
+		in->prepareDisplayForRefresh_recursive();
+		out->setDisplay_recursive( nullptr );
+		swap.other = out;
+		return true;
 	}
 
 	//! What this step keeps in memory (about), for the budget of the Undo list
@@ -4810,6 +5106,7 @@ struct ccAniqAIDlg::UndoRecord
 		double bytes = 0.0;
 		for ( const Content& c : contents ) bytes += cloudBytes( c.before ) + cloudBytes( c.after );
 		for ( const Tail& t : tails ) bytes += cloudBytes( t.tail );
+		for ( const MeshSwap& m : meshSwaps ) bytes += meshBytes( m.other );
 		for ( const CloudSnapshot& s : beforeClouds ) bytes += 16.0 * s.pointCount * ( 1 + s.fields.size() );
 		for ( const CloudSnapshot& s : afterClouds ) bytes += 16.0 * s.pointCount * ( 1 + s.fields.size() );
 		for ( ccHObject* o : detached )
@@ -4876,7 +5173,7 @@ struct ccAniqAIDlg::UndoRecord
 
 	//! Undone: done. NoMemory: not enough memory to put moved points back (nothing changed, try again).
 	//! Stale: something else changed the clouds since, so this step no longer fits (nothing changed).
-	enum class UndoResult { Undone, NoMemory, Stale };
+	enum class UndoResult { Undone, NoMemory, Stale, Blocked };
 	UndoResult undo()
 	{
 		if ( kind == Delete )
@@ -5065,6 +5362,12 @@ struct ccAniqAIDlg::UndoRecord
 	{
 		ccHObject* root = app ? app->dbRootObject() : nullptr;
 		if ( !root ) return UndoResult::Stale;
+		if ( !blocked.isEmpty() ) return UndoResult::Blocked;
+		for ( const MeshSwap& m : meshSwaps )
+		{
+			ccHObject* now = root->find( m.id );
+			if ( !now || !now->isA( CC_TYPES::MESH ) || !m.other ) return UndoResult::Stale;
+		}
 
 		// points the step moved out of a cloud (segment) must still fit back: checked first, so a step that no
 		// longer fits changes nothing
@@ -5209,6 +5512,9 @@ struct ccAniqAIDlg::UndoRecord
 			if ( ccHObject* o = root->find( r.id ) ) { r.after = o->getName(); o->setName( r.before ); }
 		}
 		restoreVisibility( root, beforeVis );
+		// 8. a 3D model it cut: the copy from before back in its place, the cut one kept for Redo (last, so the names taken
+		// for Redo above are the cut one's)
+		for ( MeshSwap& m : meshSwaps ) swapMesh( m );
 		if ( hasView && viewObj && viewWin )
 		{
 			viewAfter = viewWin->getViewportParameters();
@@ -5222,7 +5528,8 @@ struct ccAniqAIDlg::UndoRecord
 		ccHObject* root = app ? app->dbRootObject() : nullptr;
 		if ( !root ) return;
 
-		// the reverse order of undoNative
+		// the reverse order of undoNative (a cut 3D model first: what follows finds the cut one, as the step left it)
+		for ( MeshSwap& m : meshSwaps ) swapMesh( m );
 		setView( viewAfter );
 		restoreVisibility( root, afterVis );
 		for ( const Rename& r : renames )
@@ -5311,6 +5618,11 @@ struct ccAniqAIDlg::NativeStep
 	std::vector<Copy> copies;  //!< the selected clouds: a full copy (points too) when it fits, else a snapshot (colours, normals, fields)
 	struct Segment { unsigned id = 0; std::vector<bool> out; unsigned outCount = 0; ccPointCloud* staying = nullptr; };
 	std::vector<Segment> segments; //!< the segmentation tool, just before it applies: which points leave each cloud ('staying': a copy of the others, when the tool deletes them)
+	//! A 3D model (mesh) the segmentation tool is about to cut: the tool takes the cut triangles (and vertices) out of the
+	//! mesh itself, which the cloud copies cannot put back - a full copy of the mesh is (28 Oct: undoing a cut of a
+	//! textured model left it broken, its podium an empty frame)
+	struct MeshCopy { unsigned id = 0, verticesID = 0; ccMesh* copy = nullptr; };
+	std::vector<MeshCopy> meshCopies;
 	struct Removed { ccHObject* obj = nullptr; unsigned id = 0, parentID = 0; int index = -1; };
 	std::vector<Removed>  removed;  //!< entities the tool took out of the tree, kept alive here
 	std::set<ccHObject*>  tempOut;  //!< taken out without being deleted (a tool takes the cloud it works on out meanwhile): back in later, not a change
@@ -5323,6 +5635,7 @@ struct ccAniqAIDlg::NativeStep
 	{
 		for ( Copy& c : copies ) delete c.copy;
 		for ( Segment& s : segments ) delete s.staying;
+		for ( MeshCopy& m : meshCopies ) delete m.copy;
 		for ( Removed& r : removed ) delete r.obj;
 	}
 };
@@ -5601,13 +5914,72 @@ void ccAniqAIDlg::keepSegmentation( bool deleting )
 	if ( !m_app || !m_app->dbRootObject() ) return;
 	if ( !m_native ) openNativeStep( QStringLiteral( "Segment" ), false, false );
 	if ( !m_native ) return;
+	double budget = 0.4 * static_cast<double>( TerrainTools::AvailableMemory() );
+	// 3D models in the tool, cut in place by the tick (the tool takes the cut triangles and vertices out of the mesh
+	// itself): a whole copy of each, from before the cut, stands in for it on Undo. Not for "confirm and delete": the
+	// tool then deletes the mesh, and the removal is put back as it is
+	std::set<unsigned> meshVertices; // (the vertices of those: not a cloud of their own to put back)
+	if ( !deleting )
+	{
+		ccHObject::Container meshes;
+		m_app->dbRootObject()->filterChildren( meshes, true, CC_TYPES::MESH, true );
+		for ( ccHObject* o : meshes )
+		{
+			ccMesh* mesh = static_cast<ccMesh*>( o );
+			ccGenericPointCloud* v = mesh->getAssociatedCloud();
+			if ( !v || !v->isA( CC_TYPES::POINT_CLOUD ) || !v->isVisibilityTableInstantiated() ) continue;
+			const ccGenericPointCloud::VisibilityTableType& vis = v->getTheVisibilityArray();
+			if ( vis.size() != v->size() || v->size() == 0 ) continue;
+			size_t shown = 0;
+			for ( unsigned char s : vis ) shown += s == CCCoreLib::POINT_VISIBLE ? 1 : 0;
+			if ( shown == 0 || shown == vis.size() ) continue; // nothing cut, or all of it (the tool leaves the mesh alone)
+			bool known = false;
+			for ( const NativeStep::MeshCopy& m : m_native->meshCopies ) known = known || m.id == mesh->getUniqueID();
+			if ( known ) continue;
+			NativeStep::MeshCopy copy;
+			copy.id         = mesh->getUniqueID();
+			copy.verticesID = v->getUniqueID();
+			meshVertices.insert( copy.verticesID );
+			const double bytes = meshBytes( mesh );
+			if ( bytes <= budget )
+			{
+				// the copy without the tool's selection on its vertices (the selection is the tool's, not the model's)
+				ccMesh* clone = nullptr;
+				try
+				{
+					clone = mesh->cloneMesh();
+				}
+				catch ( const std::bad_alloc& )
+				{
+					clone = nullptr;
+				}
+				// (its vertices may be fewer: vertices no triangle uses are left out of the copy - it stands in whole all the same)
+				if ( clone && clone->size() == mesh->size() && clone->getAssociatedCloud() && clone->getAssociatedCloud()->size() > 0 )
+				{
+					clone->setName( mesh->getName() );
+					clone->getAssociatedCloud()->setName( v->getName() );
+					clone->getAssociatedCloud()->unallocateVisibilityArray();
+					clone->getAssociatedCloud()->setEnabled( v->isEnabled() );
+					clone->getAssociatedCloud()->setVisible( v->isVisible() );
+					clone->setDisplay_recursive( nullptr );
+					copy.copy = clone;
+					budget -= bytes;
+				}
+				else
+				{
+					delete clone; // (out of memory part way)
+				}
+			}
+			m_native->meshCopies.push_back( copy );
+		}
+	}
 	// the clouds in the tool are the ones with a visibility table the size of the cloud
 	ccHObject::Container clouds;
 	m_app->dbRootObject()->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
-	double budget = 0.4 * static_cast<double>( TerrainTools::AvailableMemory() );
 	for ( ccHObject* o : clouds )
 	{
 		ccPointCloud* c = static_cast<ccPointCloud*>( o );
+		if ( meshVertices.count( c->getUniqueID() ) ) continue;
 		if ( !c->isVisibilityTableInstantiated() ) continue;
 		const ccGenericPointCloud::VisibilityTableType& vis = c->getTheVisibilityArray();
 		if ( vis.size() != c->size() || c->size() == 0 ) continue;
@@ -5644,6 +6016,97 @@ void ccAniqAIDlg::keepSegmentation( bool deleting )
 		m_native->segments.push_back( std::move( seg ) );
 	}
 	if ( m_native->label.isEmpty() ) m_native->label = QStringLiteral( "Segment" );
+}
+
+QString ccAniqAIDlg::testMeshCutUndo()
+{
+	if ( !m_app || !m_app->dbRootObject() ) return QStringLiteral( "RESULT: no application" );
+	ccHObject* root = m_app->dbRootObject();
+	ccHObject::Container meshes;
+	root->filterChildren( meshes, true, CC_TYPES::MESH, true );
+	if ( meshes.empty() ) return QStringLiteral( "RESULT: no mesh in the tree" );
+	ccMesh*              mesh = static_cast<ccMesh*>( meshes.front() );
+	ccGenericPointCloud* v    = mesh->getAssociatedCloud();
+	if ( !v || v->size() == 0 ) return QStringLiteral( "RESULT: the mesh has no vertices" );
+	const unsigned id = mesh->getUniqueID(), tri0 = mesh->size(), ver0 = v->size();
+	const QString  name0 = mesh->getName(), vname0 = v->getName();
+	const bool     tex0  = mesh->hasTextures();
+	QStringList out;
+	auto countSegmented = [&]()
+	{
+		ccHObject::Container all;
+		root->filterChildren( all, true, CC_TYPES::MESH, true );
+		int n = 0;
+		for ( ccHObject* o : all ) n += o->getName().endsWith( QStringLiteral( ".segmented" ) ) ? 1 : 0;
+		return n;
+	};
+	auto state = [&]( const QString& when ) -> unsigned
+	{
+		ccHObject* o = root->find( id );
+		ccMesh*    m = o && o->isA( CC_TYPES::MESH ) ? static_cast<ccMesh*>( o ) : nullptr;
+		out << QStringLiteral( "%1: %2; .segmented meshes in the tree: %3" )
+		           .arg( when, m ? QStringLiteral( "%1 triangles, %2 vertices, \"%3\"%4" ).arg( m->size() ).arg( m->getAssociatedCloud()->size() ).arg( m->getName() )
+		                               .arg( m->hasTextures() ? QStringLiteral( ", textured" ) : QString() )
+		                         : QStringLiteral( "not in the tree" ) )
+		           .arg( countSegmented() );
+		return m ? m->size() : 0;
+	};
+	state( QStringLiteral( "before" ) );
+
+	// the tool's selection on the vertices: the half of the box with the smaller x
+	closeNativeStep( true );
+	openNativeStep( QStringLiteral( "Segment" ), false, false );
+	if ( !v->resetVisibilityArray() ) return QStringLiteral( "RESULT: not enough memory" );
+	{
+		const ccBBox box  = v->getOwnBB();
+		const double midX = 0.5 * ( box.minCorner().x + box.maxCorner().x );
+		ccGenericPointCloud::VisibilityTableType& vis = v->getTheVisibilityArray();
+		for ( unsigned i = 0; i < v->size(); ++i ) vis[i] = v->getPoint( i )->x < midX ? CCCoreLib::POINT_VISIBLE : CCCoreLib::POINT_HIDDEN;
+	}
+	keepSegmentation( false ); // (what the tick does, just before the tool applies)
+	// ... and what the tool then does (ccGraphicalSegmentationTool::applySegmentation, the original kept as ".remaining")
+	ccMainAppInterface::ccHObjectContext context = m_app->removeObjectTemporarilyFromDBTree( mesh );
+	std::vector<int> remaining;
+	ccMesh* cut = mesh->createNewMeshFromSelection( true, &remaining, true );
+	if ( cut )
+	{
+		cut->setName( name0 + QStringLiteral( ".segmented" ) );
+		cut->getAssociatedCloud()->setName( vname0 + QStringLiteral( ".segmented" ) );
+	}
+	mesh->setName( name0 + QStringLiteral( ".remaining" ) );
+	v->setName( vname0 + QStringLiteral( ".remaining" ) );
+	ccHObject* parent = context.parent;
+	while ( parent && ( parent->isKindOf( CC_TYPES::MESH ) || parent->isKindOf( CC_TYPES::POINT_CLOUD ) ) ) parent = parent->getParent();
+	if ( cut && parent )
+	{
+		parent->addChild( cut );
+		cut->setDisplay_recursive( mesh->getDisplay() );
+		m_app->addToDB( cut, false, true, false, false );
+		// (in Leica the DB tree reports the new entity to the watching; the harness's stand-in tree does not)
+		if ( m_native && std::find( m_native->added.begin(), m_native->added.end(), cut->getUniqueID() ) == m_native->added.end() )
+		{
+			m_native->added.push_back( cut->getUniqueID() );
+			m_native->treeChanged = true;
+		}
+	}
+	m_app->putObjectBackIntoDBTree( mesh, context );
+	v->unallocateVisibilityArray();
+	closeNativeStep( true );
+	const QString label = m_undoStack.empty() ? QStringLiteral( "(no step filed)" ) : m_undoStack.back()->label;
+
+	const unsigned afterCut = state( QStringLiteral( "after the cut (step \"%1\")" ).arg( label ) );
+	onUndo();
+	const unsigned undo1 = state( QStringLiteral( "after Undo" ) );
+	onRedo();
+	const unsigned redo1 = state( QStringLiteral( "after Redo" ) );
+	onUndo();
+	const unsigned undo2 = state( QStringLiteral( "after Undo again" ) );
+	ccHObject* back = root->find( id );
+	const bool whole = back && back->isA( CC_TYPES::MESH ) && static_cast<ccMesh*>( back )->getAssociatedCloud()->size() == ver0
+	                   && static_cast<ccMesh*>( back )->hasTextures() == tex0 && back->getName() == name0;
+	const bool ok = afterCut < tri0 && undo1 == tri0 && redo1 == afterCut && undo2 == tri0 && whole && countSegmented() == 0;
+	out << ( ok ? QStringLiteral( "RESULT: OK - the model whole again after each Undo, cut again after Redo" ) : QStringLiteral( "RESULT: BROKEN" ) );
+	return out.join( '\n' );
 }
 
 void ccAniqAIDlg::nativeHook( QObject* watched, QEvent* event )
@@ -5803,7 +6266,7 @@ void ccAniqAIDlg::closeNativeStep( bool now )
 		if ( QApplication::activeModalWidget() || m_suspendNative > 0 ) return; // still running
 		// a tool over the 3D view (cross section, point picking...) files a step for each entity it adds meanwhile; the
 		// segmentation tool's step waits for the tool to apply
-		if ( frozen && ( !m_native->treeChanged || !m_native->segments.empty() || !m_native->copies.empty() ) ) return;
+		if ( frozen && ( !m_native->treeChanged || !m_native->segments.empty() || !m_native->copies.empty() || !m_native->meshCopies.empty() ) ) return;
 		if ( m_native->evaluated && !m_native->treeChanged ) return;
 		if ( QDateTime::currentMSecsSinceEpoch() - m_native->opened < 300 && !m_native->treeChanged ) return;
 	}
@@ -5891,8 +6354,38 @@ void ccAniqAIDlg::closeNativeStep( bool now )
 		}
 	}
 
-	// ---- every entity: shown / hidden, name, transform, display flags; clouds: size and content ----
+	// ---- a 3D model the tool cut: the copy from before stands in for it on Undo (same IDs), the cut one on Redo ----
 	std::vector<unsigned> handled; // clouds put back by a split, a copy or a snapshot: no transform entry for those
+	for ( NativeStep::MeshCopy& m : step->meshCopies )
+	{
+		ccHObject* now = root->find( m.id );
+		if ( !now || !now->isA( CC_TYPES::MESH ) ) continue; // (gone: the tool deleted it, and the removal puts it back)
+		ccMesh* mesh = static_cast<ccMesh*>( now );
+		const auto was = step->before.find( m.id );
+		if ( !m.copy )
+		{
+			// too big to copy: if the tool cut it, this step can't be undone - Undo leaves it alone rather than halfway
+			if ( was != step->before.end() && was->second.name != mesh->getName() )
+			{
+				record->blocked = QStringLiteral( "the 3D model \"%1\" was too big to keep a copy of before the cut" ).arg( was->second.name );
+				handled.push_back( m.verticesID );
+			}
+			continue;
+		}
+		const bool changed = mesh->size() != m.copy->size() || !mesh->getAssociatedCloud()
+		                     || mesh->getAssociatedCloud()->size() != m.copy->getAssociatedCloud()->size();
+		if ( !changed ) continue;
+		UndoRecord::MeshSwap swap;
+		swap.id         = m.id;
+		swap.verticesID = m.verticesID;
+		swap.other      = m.copy;
+		m.copy          = nullptr;
+		record->meshSwaps.push_back( swap );
+		handled.push_back( m.verticesID ); // (the vertices come back with the copy: no "lost" entry for them)
+		handled.push_back( m.id );
+	}
+
+	// ---- every entity: shown / hidden, name, transform, display flags; clouds: size and content ----
 	for ( const InPlaceSplit& s : record->splits ) handled.push_back( s.targetID );
 	std::vector<ccHObject*> stack;
 	for ( unsigned i = 0; i < root->getChildrenNumber(); ++i ) stack.push_back( root->getChild( i ) );
@@ -6774,6 +7267,16 @@ void ccAniqAIDlg::onUndo()
 		return;
 	}
 	m_undoStack.pop_back();
+	if ( result == UndoRecord::UndoResult::Blocked )
+	{
+		// nothing put back by halves: the step goes off the list as it is (the next Undo is the step before it)
+		refreshUndoButtons();
+		appendBlock( "Action failed", "#ec1d42",
+		             QStringLiteral( "%1 can't be undone: %2. Nothing was changed - the model stays as the cut left it. To get the whole "
+		                             "model back, open the file again (File > Open)." ).arg( step->label, step->blocked ) );
+		if ( m_app ) m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] %1 can't be undone: %2" ).arg( step->label, step->blocked ), ccMainAppInterface::WRN_CONSOLE_MESSAGE );
+		return;
+	}
 	if ( result == UndoRecord::UndoResult::Stale )
 	{
 		// the clouds it changed were changed again outside the assistant: it no longer fits, so it is

@@ -107,6 +107,11 @@ namespace AiTheme
 		    "QPushButton#aiSend { background: %11; color: %12; border: 1px solid %11; font-weight: bold; padding: %10px 18px; }"
 		    "QPushButton#aiSend:hover { background: %13; border-color: %13; }"
 		    "QPushButton#aiSend:disabled { background: %7; color: %5; border-color: %8; }"
+		    // the quick-job buttons: small rounded chips; the + one in the main colour's outline
+		    "QPushButton#aiQuick, QPushButton#aiQuickAdd { padding: 2px 9px; border-radius: 9px; font-size: %6pt; }"
+		    "QPushButton#aiQuick:hover { background: %11; color: %12; border-color: %11; }"
+		    "QPushButton#aiQuickAdd { color: %11; border-color: %11; font-weight: bold; }"
+		    "QPushButton#aiQuickAdd:hover { background: %11; color: %12; }"
 		    "QPlainTextEdit, QTextBrowser { background: %14; color: %4; border: 1px solid %8; border-radius: %9px; padding: 6px;"
 		    " selection-background-color: %11; selection-color: %12; }"
 		    "QPlainTextEdit:focus { border: 1px solid %11; }"

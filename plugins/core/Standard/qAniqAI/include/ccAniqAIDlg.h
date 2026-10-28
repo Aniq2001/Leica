@@ -88,6 +88,10 @@ public:
 	Q_INVOKABLE bool grabPanel( const QString& path, const QString& style );
 	//! (test harness) adds a picture file to the next message, as the Image button does; the pictures waiting after it
 	Q_INVOKABLE int attachPicture( const QString& path );
+	//! (test harness, --test-mesh-cut) the first mesh in the tree cut as the segmentation tool cuts it (the triangles whose
+	//! vertices are all in the first half of its box, taken out of it into a new mesh), then Undo, Redo and Undo again: the
+	//! triangle and vertex counts at each stage, and whether the model came back whole
+	Q_INVOKABLE QString testMeshCutUndo();
 
 	//! Makes this panel's Undo / Redo the application's: Ctrl+Z / Ctrl+Y anywhere in the main
 	//! window, and CloudCompare's Delete (toolbar, Del key, DB tree menu) made undoable. Called
@@ -151,6 +155,16 @@ protected:
 	void loadSettings();
 	void saveSettings();
 	void setBusy( bool busy, const QString& what = QString() );
+
+	//! The quick-job buttons above the typing box: one click runs the prompt behind the button, as if it were typed
+	//! (28 Oct, "add a button for prompts, or type a prompt by hand"). Right-click edits, removes or adds buttons; the
+	//! list is kept in the settings (qAniqAI/quickPrompts: "label<TAB>prompt" each), the standard set when there is none
+	void buildQuickBar();
+	void runQuickPrompt( int index, bool intoBoxOnly );
+	void quickPromptMenu( int index, const QPoint& where );
+	bool editQuickPrompt( QString& label, QString& prompt, const QString& title );
+	void saveQuickPrompts();
+	static QList<QPair<QString, QString>> standardQuickPrompts();
 	void updateStatus( const QString& text = QString() );
 
 	//! Adds one block ("You", "Action", "Assistant"...) to the conversation
@@ -310,6 +324,9 @@ protected:
 	StepReport::View* m_steps = nullptr; //!< the step report (each job a card; the day's PDF report)
 	QPushButton*      m_imageButton = nullptr; //!< adds a picture to the next message
 	QWidget*          m_attachBar   = nullptr; //!< the pictures waiting to go, above the typing box
+	QWidget*          m_quickBar    = nullptr; //!< the quick-job buttons, above the typing box
+	QList<QPair<QString, QString>> m_quickPrompts; //!< their label and prompt
+	bool              m_quickLoaded = false;   //!< (the list read from the settings)
 	QList<Attachment> m_attachments;           //!< ... those pictures
 	QList<Attachment> m_sending;               //!< the pictures of the message being sent to Gemini (cleared once sent)
 	int               m_imageCount  = 0;       //!< (names of the pictures shown in the conversation)

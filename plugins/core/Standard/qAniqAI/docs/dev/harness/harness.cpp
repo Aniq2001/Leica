@@ -600,6 +600,15 @@ int main( int argc, char** argv )
 			say( QStringLiteral( "WINDOW PICTURE %1" ).arg( stub.window->grab().save( file ) ? file : QStringLiteral( "NOT SAVED" ) ) );
 			continue;
 		}
+		if ( arg == "--test-mesh-cut" )
+		{
+			// the first mesh cut as the segmentation tool cuts it, then Undo, Redo, Undo: --test-mesh-cut
+			if ( !ensurePlugin() ) return 5;
+			QString result;
+			QMetaObject::invokeMethod( dialog, "testMeshCutUndo", Qt::DirectConnection, Q_RETURN_ARG( QString, result ) );
+			say( QStringLiteral( "MESH CUT TEST\n%1" ).arg( result ) );
+			continue;
+		}
 		if ( arg == "--grab-panel" )
 		{
 			// a picture of the assistant panel: --grab-panel <png> [steps | classic]
