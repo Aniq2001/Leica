@@ -20186,13 +20186,24 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	if ( buildings.empty() )
 	{
 		progress.close();
-		error = footprints ? QStringLiteral( "No footprint of %1 m%2 or more was found (%3 occupied cells). Ask for smaller ones, "
+		// (in plain words: "90 roof cells, 20 rough cells" told the user nothing - 28 Oct)
+		const QLocale english( QLocale::English );
+		const double flatM2  = stats.occupied * csLocal * csLocal / ( scale * scale );
+		const double roughM2 = ( roughCells + greenCells ) * csLocal * csLocal / ( scale * scale );
+		const QString seen = flatM2 < 1.0 && roughM2 < 1.0
+		                         ? QStringLiteral( "nothing stands %1 m or more above the ground here - open ground, a field, a hillside or a rock face" ).arg( minHeight )
+		                     : roughM2 > 3.0 * flatM2
+		                         ? QStringLiteral( "what stands above the ground is rough and uneven (%1 m%2 of it), like tree tops, with only %3 m%2 smooth enough "
+		                                           "for a roof - a forest or trees, most likely" )
+		                               .arg( english.toString( roughM2, 'f', 0 ) ).arg( QChar( 0x00B2 ) ).arg( english.toString( flatM2, 'f', 0 ) )
+		                         : QStringLiteral( "only %1 m%2 smooth enough for a roof stands above the ground, in pieces too small for a building" )
+		                               .arg( english.toString( flatM2, 'f', 0 ) ).arg( QChar( 0x00B2 ) );
+		error = footprints ? QStringLiteral( "No footprint of %1 m%2 or more was found (%3 m%2 stands above the ground, in small pieces). Ask for smaller ones, "
 		                                     "for example \"footprints of 2 m2 or more\"." )
-		                         .arg( minArea ).arg( QChar( 0x00B2 ) ).arg( stats.occupied )
-		                   : QStringLiteral( "No building of %1 m%2 or more was found (%3 roof cells, %4 rough cells, %5 green cells). "
-		                        "If there are smaller buildings, ask for them, for example \"building outlines of 10 m2 or more\"; "
-		                        "if the roofs are uneven, say so: \"building outlines, the roofs are uneven\"." )
-		            .arg( minArea ).arg( QChar( 0x00B2 ) ).arg( stats.occupied ).arg( roughCells ).arg( greenCells );
+		                         .arg( minArea ).arg( QChar( 0x00B2 ) ).arg( english.toString( flatM2, 'f', 0 ) )
+		                   : QStringLiteral( "No building of %1 m%2 or more was found: %3. If there are smaller buildings, ask for them, for example "
+		                                     "\"building outlines of 10 m2 or more\"; if the roofs are uneven, say so: \"building outlines, the roofs are uneven\"." )
+		                         .arg( minArea ).arg( QChar( 0x00B2 ) ).arg( seen );
 		return false;
 	}
 
@@ -22331,9 +22342,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		      ? QStringLiteral( "Found %1 shape%2, all thin strips (kerbs, fences, low walls, under 1.5 m wide). Ask \"footprints, keep "
 		                        "the thin strips\" to draw them." ).arg( thinCount ).arg( thinCount == 1 ? "" : "s" )
 		      : irregularCount
-		      ? QStringLiteral( "Found %1 shape%2, but none of them can be squared into a building outline (they look like trees, "
-		                        "or the scan does not show the roofs). Try \"get the footprints\" instead, or ask with "
-		                        "\"keep irregular shapes\"." ).arg( irregularCount ).arg( irregularCount == 1 ? "" : "s" )
+		      ? QStringLiteral( "No building found: the %1 shape%2 standing above the ground %3 not have a building's square corners and "
+		                        "flat or evenly sloped roof - %4, most likely. \"Get the footprints\" outlines everything that stands up, "
+		                        "trees too; \"building outlines, keep irregular shapes\" lists %5 anyway." )
+		            .arg( irregularCount ).arg( irregularCount == 1 ? "" : "s" ).arg( irregularCount == 1 ? "does" : "do" )
+		            .arg( irregularCount == 1 ? "a tree or a group of trees" : "trees" ).arg( irregularCount == 1 ? "it as a building" : "them as buildings" )
 		      : vehicleCount
 		      ? QStringLiteral( "Found %1 shape%2, all the size and shape of a vehicle (long, narrow, under 4.5 m high). Ask "
 		                        "\"building outlines, keep the vehicles\" to list them as buildings." ).arg( vehicleCount ).arg( vehicleCount == 1 ? "" : "s" )
@@ -30070,13 +30083,21 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	if ( totalWalls == 0 )
 	{
 		delete group;
+		// (the level list first named every roof the airborne tiles have - "level 1 at 55.86 m, level 2 at 60.06 m ..." - which
+		// read as floors found; three at most now)
+		QStringList levels = levelList().split( QStringLiteral( ", " ), Qt::SkipEmptyParts );
+		const int more = levels.size() > 3 ? levels.size() - 3 : 0;
+		if ( more ) levels = levels.mid( 0, 3 );
+		for ( QString& l : levels ) l.prepend( QStringLiteral( "level " ) );
 		error = QStringLiteral( "No walls were found %1 m above the floors (%2). A floor plan needs a scan made inside the building (a "
 		                        "terrestrial or handheld scanner): from the air or a drone the walls inside are not seen. With an indoor scan, "
 		                        "check that Z is up, or cut the walls at another height, for example \"floor plan cut at 1.5 m\". On a scan from the air or the "
 		                        "street: \"divide the building by floor\" gives each building's floors from outside, \"get the building outlines\" "
 		                        "its outlines." )
 		            .arg( cut )
-		            .arg( levelList().isEmpty() ? QStringLiteral( "at the height given" ) : QStringLiteral( "found: level %1" ).arg( levelList().replace( ", ", ", level " ) ) );
+		            .arg( levels.isEmpty() ? QStringLiteral( "at the height given" )
+		                                   : QStringLiteral( "level surfaces looked at: %1%2" ).arg( levels.join( QStringLiteral( ", " ) ) )
+		                                         .arg( more ? QStringLiteral( " and %1 more" ).arg( more ) : QString() ) );
 		return false;
 	}
 
