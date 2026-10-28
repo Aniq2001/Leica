@@ -24,6 +24,7 @@ class ccPolyline;
 class QAction;
 class QCompleter;
 class QFrame;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -91,6 +92,9 @@ private:
 	QCompleter*           m_completer = nullptr;
 	QStandardItemModel*   m_tools     = nullptr;
 	QPointer<QPushButton> m_simpleButton, m_expertButton;
+	QPointer<QWidget>     m_corner;               //!< the search box and the switch, in the menu bar's right corner
+	QHBoxLayout*          m_cornerRow  = nullptr;
+	bool                  m_cornerCheck = false;  //!< a look at the corner is waiting (the view's buttons may have taken it)
 	bool                  m_expert    = false;
 	QString               m_lastTool;       //!< the entry run last, and when (one choice can send two signals)
 	qint64                m_lastToolAt = 0;
@@ -108,6 +112,7 @@ private:
 	unsigned                    m_targetID = 0;
 	std::vector<CCVector2d>     m_ring;    //!< the area's outline (the 3D view's coordinates, X Y)
 	double                      m_ringZ = 0.0, m_height = 0.0;
+	double                      m_unit  = 1.0; //!< a metre in the scan's units (a hundredth of a small model's size)
 	QString                     m_found;   //!< what was found ("Building", "the area")
 };
 

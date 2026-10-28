@@ -28050,7 +28050,7 @@ bool ccAniqAIDlg::opCutArea( const QJsonObject& action, QString& error )
 	for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ ) area += ring[j].x * ring[i].y - ring[i].x * ring[j].y;
 	QStringList report;
 	report << ( inside ? QStringLiteral( "Kept only %1 of \"%2\"" ).arg( what, name ) : QStringLiteral( "Cut %1 out of \"%2\"" ).arg( what, name ) );
-	report << QStringLiteral( "  The line: %1 corners round %2 m²" ).arg( ring.size() ).arg( english.toString( std::fabs( 0.5 * area ), 'f', 0 ) );
+	report << QStringLiteral( "  The line: %1 corners round %2 m²" ).arg( ring.size() ).arg( english.toString( std::fabs( 0.5 * area ), 'f', std::fabs( 0.5 * area ) < 1.0 ? 3 : std::fabs( 0.5 * area ) < 10.0 ? 1 : 0 ) );
 	report << QStringLiteral( "  Kept: %1" ).arg( counts );
 	report << QString();
 	report << QStringLiteral( "\"%1\" is shown; %2\"%3\" is hidden (nothing is deleted - Ctrl+Z puts it back as it was)." )

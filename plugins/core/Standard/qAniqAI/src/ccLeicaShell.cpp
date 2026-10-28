@@ -171,8 +171,16 @@ void LeicaShell::install()
 	    "QPushButton#LeicaModeSimple { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }"
 	    "QPushButton#LeicaModeExpert { border-top-right-radius: 5px; border-bottom-right-radius: 5px; border-left: none; }" )
 	                          .arg( t.input, t.text, t.line, t.accent, t.cardAlt, t.onAccent ) );
+	// (the 3D view's own buttons, when it already fills the window: kept, beside the switch - see eventFilter)
+	if ( QWidget* other = window->menuBar()->cornerWidget( Qt::TopRightCorner ) )
+	{
+		row->addWidget( other );
+		other->show();
+	}
 	window->menuBar()->setCornerWidget( corner, Qt::TopRightCorner );
 	corner->show();
+	m_corner    = corner;
+	m_cornerRow = row;
 	connect( m_simpleButton, &QPushButton::clicked, this, [this]() { setExpert( false, true ); } );
 	connect( m_expertButton, &QPushButton::clicked, this, [this]() { setExpert( true, true ); } );
 
@@ -342,6 +350,28 @@ bool LeicaShell::eventFilter( QObject* watched, QEvent* event )
 {
 	const QEvent::Type type = event->type();
 	if ( type == QEvent::FocusIn && watched == m_search.data() ) refreshSearch();
+	// the 3D view filling the window puts its own buttons (minimise, restore, close) in the menu bar's right corner, in
+	// place of the search box and the switch (28 Oct, first take of Test 30): they are taken into the corner beside them
+	if ( ( type == QEvent::ChildAdded || type == QEvent::LayoutRequest ) && m_corner && !m_cornerCheck && m_app && m_app->getMainWindow()
+	     && watched == m_app->getMainWindow()->menuBar() )
+	{
+		m_cornerCheck = true;
+		QTimer::singleShot( 0, this, [this]()
+		{
+			m_cornerCheck = false;
+			QMenuBar* bar = m_app && m_app->getMainWindow() ? m_app->getMainWindow()->menuBar() : nullptr;
+			if ( !bar || !m_corner || !m_cornerRow ) return;
+			QWidget* other = bar->cornerWidget( Qt::TopRightCorner );
+			if ( other == m_corner ) return;
+			if ( other )
+			{
+				m_cornerRow->addWidget( other ); // (the view's own code takes them back out when it stops filling the window)
+				other->show();
+			}
+			bar->setCornerWidget( m_corner, Qt::TopRightCorner );
+			m_corner->show();
+		} );
+	}
 	// a tool over the 3D view greys the menus and Leica's toolbars: the everyday toolbar too
 	if ( type == QEvent::EnabledChange && m_essentials && m_app && m_app->getMainWindow() && watched == m_app->getMainWindow()->menuBar() )
 		m_essentials->setEnabled( m_app->getMainWindow()->menuBar()->isEnabled() );
@@ -510,24 +540,32 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 	QApplication::setOverrideCursor( Qt::WaitCursor );
 	struct RestoreCursor { ~RestoreCursor() { QApplication::restoreOverrideCursor(); } } restoreCursor;
 
+	// the distances below are metres; a model in units of its own (a 3D model from photos, 1 unit across) is under 20
+	// across: everything is scaled to it, a hundredth of its size for a metre (28 Oct: the user's model.obj got a 20 m
+	// square over all of it - "all of model is inside the line")
+	const ccBBox own = entity->getOwnBB();
+	const double across = own.isValid() ? std::max( own.maxCorner().x - own.minCorner().x, own.maxCorner().y - own.minCorner().y ) : 0.0;
+	const double u = ( across > 0.0 && across < 20.0 ) ? across / 100.0 : 1.0;
+	m_unit = u;
+
 	// the points round P (in plan) on a grid of their tops: 50 m round it first, then 100 and 200 m while the roof under the
 	// mouse runs off the grid (a long building clicked at one end)
 	unsigned near = 0;
 	for ( unsigned i = 0; i < cloud->size(); ++i )
 	{
 		const CCVector3* Q = cloud->getPoint( i );
-		if ( std::fabs( Q->x - P.x ) <= 50.0 && std::fabs( Q->y - P.y ) <= 50.0 ) ++near;
+		if ( std::fabs( Q->x - P.x ) <= 50.0 * u && std::fabs( Q->y - P.y ) <= 50.0 * u ) ++near;
 	}
-	double cs0 = std::sqrt( 1.0e4 / std::max( 1u, near ) * 3.0 ); // (about three points a cell)
-	cs0        = std::min( 2.0, std::max( 0.25, std::round( cs0 / 0.05 ) * 0.05 ) );
+	double cs0 = std::sqrt( 1.0e4 / std::max( 1u, near ) * 3.0 ); // (about three points a cell, in metres)
+	cs0        = u * std::min( 2.0, std::max( 0.25, std::round( cs0 / 0.05 ) * 0.05 ) );
 	const float NaN = std::numeric_limits<float>::quiet_NaN();
 	std::vector<float> top, regionTops;
 	double cs = cs0, ox = 0.0, oy = 0.0, ground = 0.0;
 	int    cols = 0, rows = 0;
 	bool   onBuilding = false;
-	for ( double R = 50.0; R <= 200.0; R *= 2.0 )
+	for ( double R = 50.0 * u; R <= 200.0 * u * 1.0001; R *= 2.0 )
 	{
-		cs   = std::max( cs0, std::ceil( 2.0 * R / 1600.0 / 0.05 ) * 0.05 ); // (at most 1,600 cells across)
+		cs   = std::max( cs0, u * std::ceil( 2.0 * R / u / 1600.0 / 0.05 ) * 0.05 ); // (at most 1,600 cells across)
 		cols = static_cast<int>( std::ceil( 2.0 * R / cs ) ) + 1;
 		rows = cols;
 		ox   = P.x - R;
@@ -541,7 +579,7 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 			float& z = top[static_cast<size_t>( cy ) * cols + cx];
 			if ( std::isnan( z ) || Q->z > z ) z = Q->z;
 		}
-		if ( R == 50.0 )
+		if ( R < 51.0 * u )
 		{
 			// the ground near P: the lowest tops round it
 			std::vector<float> tops;
@@ -557,8 +595,8 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 		// roofs: the cells flat enough (as the building outlines find them - a tree's crown is rough)
 		const std::vector<float> rough = BuildingOutlines::Roughness( top, cols, rows, cs );
 		size_t roughCells = 0, greenCells = 0;
-		const std::vector<unsigned char> flat = BuildingOutlines::Classify( top, rough, std::vector<float>(), 0.3, 0.1, roughCells, greenCells );
-		auto roof = [&]( size_t c ) { return !std::isnan( top[c] ) && top[c] >= ground + 2.0 && c < flat.size() && flat[c]; };
+		const std::vector<unsigned char> flat = BuildingOutlines::Classify( top, rough, std::vector<float>(), 0.3 * u, 0.1, roughCells, greenCells );
+		auto roof = [&]( size_t c ) { return !std::isnan( top[c] ) && top[c] >= ground + 2.0 * u && c < flat.size() && flat[c]; };
 
 		// the cell under the mouse (or the nearest roof cell, or the nearest one with points)
 		int sx = static_cast<int>( ( P.x - ox ) / cs ), sy = static_cast<int>( ( P.y - oy ) / cs );
@@ -598,7 +636,7 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 				{
 					if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
 					const size_t n = static_cast<size_t>( ny[k] ) * cols + nx[k];
-					if ( region[n] || !roof( n ) || std::fabs( top[n] - top[c] ) > 2.5 ) continue;
+					if ( region[n] || !roof( n ) || std::fabs( top[n] - top[c] ) > 2.5 * u ) continue;
 					region[n] = 1;
 					stack.push_back( n );
 				}
@@ -606,11 +644,11 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 			// its outline as the building outlines draw it (straight sides, square corners where it is square)
 			BuildingOutlines::Params prm;
 			prm.cellSize      = cs;
-			prm.unit          = 1.0;
-			prm.closeCells    = std::max( 1, static_cast<int>( std::lround( 0.5 / cs ) ) );
+			prm.unit          = u;
+			prm.closeCells    = std::max( 1, static_cast<int>( std::lround( 0.5 * u / cs ) ) );
 			prm.openCells     = 1;
 			prm.smoothing     = 2;
-			prm.minArea       = 4.0;
+			prm.minArea       = 4.0 * u * u;
 			prm.holeArea      = 1.0e9; // (the whole roof: no courtyards cut out)
 			prm.splitByHeight = false;
 			prm.square        = true;
@@ -652,12 +690,12 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 			}
 			m_found = QStringLiteral( "Building" );
 		}
-		if ( !offGrid || R >= 200.0 ) break;
+		if ( !offGrid || R >= 199.0 * u ) break;
 	}
 	if ( m_ring.size() < 3 )
 	{
 		// the ground, or nothing squared: a 20 m square round the point
-		const double h = 10.0;
+		const double h = 10.0 * u;
 		m_ring = { CCVector2d( P.x - h, P.y - h ), CCVector2d( P.x + h, P.y - h ), CCVector2d( P.x + h, P.y + h ), CCVector2d( P.x - h, P.y + h ) };
 		m_found = onBuilding ? QStringLiteral( "The area round the point" ) : QStringLiteral( "The ground round the point" );
 		regionTops.clear();
@@ -675,7 +713,7 @@ bool LeicaShell::findArea( ccHObject* entity, const CCVector3d& P )
 		highest = regionTops[static_cast<size_t>( 0.95 * ( regionTops.size() - 1 ) )];
 	}
 	m_height   = std::max( 0.0, highest - ground );
-	m_ringZ    = highest + 0.3;
+	m_ringZ    = highest + 0.3 * u;
 	m_targetID = entity->getUniqueID();
 	return m_ring.size() >= 3;
 }
@@ -697,8 +735,8 @@ QString LeicaShell::areaText() const
 	                       "<tr><td>Area</td><td align='right'><b>%4 m&sup2;</b></td></tr>"
 	                       "<tr><td>Height</td><td align='right'><b>%5 m</b></td></tr></table>" )
 	    .arg( m_found )
-	    .arg( std::max( a, b ), 0, 'f', 1 ).arg( std::min( a, b ), 0, 'f', 1 )
-	    .arg( english.toString( ringArea( m_ring ), 'f', 0 ) )
+	    .arg( std::max( a, b ), 0, 'f', std::max( a, b ) < 2.0 ? 2 : 1 ).arg( std::min( a, b ), 0, 'f', std::max( a, b ) < 2.0 ? 2 : 1 )
+	    .arg( english.toString( ringArea( m_ring ), 'f', ringArea( m_ring ) < 1.0 ? 3 : ringArea( m_ring ) < 10.0 ? 1 : 0 ) )
 	    .arg( m_height, 0, 'f', 1 );
 }
 
@@ -766,7 +804,7 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 	connect( cancel, &QPushButton::clicked, this, [this]() { clearArea(); } );
 	connect( bigger, &QPushButton::clicked, this, [this]()
 	{
-		// 2 m more all round: each corner moved out from the middle
+		// 2 m more all round (a small model in units of its own: a fiftieth of its size): each corner moved out from the middle
 		double cx = 0.0, cy = 0.0;
 		for ( const CCVector2d& p : m_ring ) { cx += p.x; cy += p.y; }
 		cx /= m_ring.size();
@@ -774,7 +812,7 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 		for ( CCVector2d& p : m_ring )
 		{
 			const double dx = p.x - cx, dy = p.y - cy, d = std::hypot( dx, dy );
-			if ( d > 0.0 ) { p.x += 2.0 * dx / d; p.y += 2.0 * dy / d; }
+			if ( d > 0.0 ) { p.x += 2.0 * m_unit * dx / d; p.y += 2.0 * m_unit * dy / d; }
 		}
 		showPreview();
 	} );
