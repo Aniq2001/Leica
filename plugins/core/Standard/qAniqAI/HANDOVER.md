@@ -123,6 +123,24 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   outlines unchanged (kch 23, Zurich 9). Left: rows of trees along a road stay (they are above the ground); a building
   joined to trees that touch it at the same height is one smooth shape (Zurich's west block).
   Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints made cleaner - 2026-10-26`.
+- **28 Oct, "improve everything inside my AI Leica"** (20-scan test with 16 jobs, 320 runs: 0 crashes, Undo 320 of
+  320; scratchpad run20.py = debug20.py + remove the trees, footprints, roof truss, 3D model):
+  - **Outlines that went wrong on kch_cbd_1** (the 24 Oct list): the stepped tower (7) no longer goes back to an octagon
+    - 6d pulls back the one wall that runs over a neighbour (`pullWallBack`, overlap under 8 % of the building, at most
+    2 m deep) instead of the whole squared outline; a shape set aside later as not square is no neighbour (a 28 m2 one
+    did that to the 800 m2 block). 6b's envelope is not taken on a dense scan from above (cells under 0.5 m) when it
+    leaves out over 5 % of the roof as scanned: building 2's skewed shape, the hall's rectangle over its stepped roof,
+    building 1's wing. A not-square shape with 15 %+ of its top green is traced again without its green cells
+    (`retraceWithoutGreen`): building 18 lost the trees (727 -> 566 m2, squared). Scores against class 6 unchanged.
+  - **Tall green crowns** (SAMPLE_DATA_DSM_DTM: 3 "buildings" 25-31 m high since the 26 Oct tree test) are set aside:
+    slender and 50 %+ of the top green.
+  - **More ways of asking** (casual, misspelt, Malay - 162 tried, 156 now; 120 added to routes.txt, 591 of 591):
+    "make a section", "buat keratan"; "zoom in" / "zoom out" (new: 4 wheel notches), "reset view", "show in rgb";
+    "make it 3d", "make a model", "buat model 3d" (the scan, not the photo job); "batal"; "separate ground", "ground
+    vegetation"; "create dsm", "digital surface model", "make tif". Left to the AI: "cross section" / "profile" alone
+    (the cross section tool), "cut a slice" (no height), "export geotiff" (saves the heights, which is right).
+  - **Plain words when nothing is found** (no "90 roof cells, 20 rough cells"): open ground / a forest / how much m2.
+  - **The DSM to DTM plugin links again** (27 Oct, `LcmAiSources.cmake`): one source list for both plugins.
 - **Remove the trees: the ways of asking** (27 Oct, "try fixing removing trees prompts"): 39 of 95 wordings went to the
   AI or nowhere - the user's own "removinmg trees", "removing trees", "tree removal", "erase / hide / cut / clean up /
   take away the trees", "no trees", "i dont want trees", "remove the plants / greenery", "just the trees", "find the
