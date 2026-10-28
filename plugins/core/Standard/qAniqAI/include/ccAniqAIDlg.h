@@ -68,7 +68,15 @@ public:
 
 	//! Runs an action straight away (used by the DSM to DTM menu entry); the result shows
 	//! in the conversation as usual. Returns false and fills 'error' when it fails.
-	bool runNow( const QJsonObject& action, QString& error );
+	//! 'from' names where it was asked in the conversation ("Extensions": the menu entry; "3D view": the right-click menu)
+	bool runNow( const QJsonObject& action, QString& error, const QString& from = QStringLiteral( "Extensions" ) );
+
+	//! A request from outside the panel (the tool search box, the 3D view's right-click menu): the panel shown, and the
+	//! prompt sent as if typed ('send'), or put in the box to finish typing it (also when a job is running)
+	void ask( const QString& prompt, bool send );
+
+	//! The quick-job buttons' standard set: the button's name and the prompt it runs (also listed by the tool search)
+	static QList<QPair<QString, QString>> standardQuickPrompts();
 
 	//! Same as runNow, callable by name from another plugin (the DSM to DTM menu entry finds the
 	//! assistant by its object name, so its runs land on the same Undo / Redo list). Shows the
@@ -102,12 +110,13 @@ public slots:
 	//! Deletes the selected entities the way Delete does, but undoably: they leave the DB tree
 	//! and are kept until Undo puts them back (or they drop off the end of the Undo list).
 	void deleteSelectedUndoable();
+	//! The panel's Undo and Redo (also the everyday toolbar's Undo button)
+	void onUndo();
+	void onRedo();
 
 protected slots:
 	void onAsk();
 	void onRun();
-	void onUndo();
-	void onRedo();
 	void onClear();
 	void onSettings();
 	void onReplyFinished( QNetworkReply* reply );
@@ -164,7 +173,6 @@ protected:
 	void quickPromptMenu( int index, const QPoint& where );
 	bool editQuickPrompt( QString& label, QString& prompt, const QString& title );
 	void saveQuickPrompts();
-	static QList<QPair<QString, QString>> standardQuickPrompts();
 	void updateStatus( const QString& text = QString() );
 
 	//! Adds one block ("You", "Action", "Assistant"...) to the conversation
@@ -237,6 +245,9 @@ protected:
 	bool opTerrain( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! Takes the trees (and other vegetation) out of a cloud, or keeps only them
 	bool opFilterTrees( ccPointCloud* cloud, const QJsonObject& action, QString& error );
+	//! "Cut out this area" (the 3D view's right-click menu): what is inside an outline ("polygon", the view's X Y) of a
+	//! cloud or a model ("entity") kept, or taken out ("keep": "inside" / "outside"); the rest hidden, nothing deleted
+	bool opCutArea( const QJsonObject& action, QString& error );
 	//! Keep or remove classes (buildings, vegetation...) of a scan with no classes yet: sorted by their shape first
 	bool opFilterByShapeClasses( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! Grids the cloud (highest / lowest / mean per cell) into a raster cloud, a surface, an ASC or a PNG

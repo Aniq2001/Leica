@@ -9,6 +9,8 @@ if( PLUGIN_STANDARD_QANIQAI )
 		PRIVATE
 			${CMAKE_CURRENT_LIST_DIR}/include/qAniqAI.h
 			${CMAKE_CURRENT_LIST_DIR}/src/qAniqAI.cpp
+			${CMAKE_CURRENT_LIST_DIR}/include/ccLeicaShell.h
+			${CMAKE_CURRENT_LIST_DIR}/src/ccLeicaShell.cpp
 	)
 
 	# the assistant's sources, the CSF ground filter, Poisson, Qt Network, GDAL and Media Foundation: one list, shared with

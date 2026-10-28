@@ -1294,6 +1294,106 @@ private:
 	int m_space;
 };
 
+//! A quick-job button's little picture, drawn in the theme's main colour from the words of its prompt (a hill for a
+//! DTM, a house for outlines, a tree, a cube...); a spark for the user's own prompts
+static QIcon quickIcon( const QString& prompt, const QColor& colour )
+{
+	const QString p = prompt.toLower();
+	QPixmap pix( 32, 32 );
+	pix.setDevicePixelRatio( 2.0 );
+	pix.fill( Qt::transparent );
+	QPainter g( &pix );
+	g.setRenderHint( QPainter::Antialiasing );
+	QPen pen( colour, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin );
+	g.setPen( pen );
+	g.setBrush( Qt::NoBrush );
+	auto poly = [&]( std::initializer_list<QPointF> points, bool closed )
+	{
+		QPolygonF shape( points );
+		if ( closed ) g.drawPolygon( shape );
+		else          g.drawPolyline( shape );
+	};
+	if ( p.contains( "classify" ) || p.contains( "class" ) )
+	{
+		// (first: "classify ground vegetation and buildings" is not a DTM, a tree or an outline)
+		g.setPen( Qt::NoPen );
+		g.setBrush( QColor( 160, 110, 60 ) );
+		g.drawEllipse( QPointF( 4, 11 ), 2.6, 2.6 );
+		g.setBrush( QColor( 70, 170, 80 ) );
+		g.drawEllipse( QPointF( 8, 5 ), 2.6, 2.6 );
+		g.setBrush( colour );
+		g.drawEllipse( QPointF( 12, 11 ), 2.6, 2.6 );
+	}
+	else if ( p.contains( "contour" ) )
+	{
+		g.drawEllipse( QPointF( 8, 8 ), 6.5, 4.5 );
+		g.drawEllipse( QPointF( 8, 8 ), 3.5, 2.2 );
+	}
+	else if ( p.contains( "floor" ) && ( p.contains( "divide" ) || p.contains( "split" ) || p.contains( "by floor" ) ) )
+	{
+		for ( qreal y : { 4.0, 8.0, 12.0 } ) g.drawLine( QPointF( 2, y ), QPointF( 14, y ) );
+	}
+	else if ( p.contains( "floor plan" ) || p.contains( "plan" ) )
+	{
+		g.drawRect( QRectF( 2, 2.5, 12, 11 ) );
+		g.drawLine( QPointF( 8, 2.5 ), QPointF( 8, 9 ) );
+		g.drawLine( QPointF( 2, 9 ), QPointF( 11, 9 ) );
+	}
+	else if ( p.contains( "truss" ) || p.contains( "roof" ) )
+	{
+		poly( { { 1.5, 9 }, { 8, 3 }, { 14.5, 9 }, { 1.5, 9 } }, false );
+		g.drawLine( QPointF( 8, 3 ), QPointF( 8, 9 ) );
+		g.drawLine( QPointF( 4.75, 6 ), QPointF( 8, 9 ) );
+		g.drawLine( QPointF( 11.25, 6 ), QPointF( 8, 9 ) );
+	}
+	else if ( p.contains( "footprint" ) )
+	{
+		g.setBrush( colour );
+		poly( { { 2, 4 }, { 10, 4 }, { 10, 8 }, { 14, 8 }, { 14, 13 }, { 2, 13 } }, true );
+	}
+	else if ( p.contains( "tree" ) || p.contains( "vegetation" ) )
+	{
+		g.drawEllipse( QPointF( 8, 6 ), 4.5, 4.5 );
+		g.drawLine( QPointF( 8, 10.5 ), QPointF( 8, 15 ) );
+	}
+	else if ( p.contains( "noise" ) || p.contains( "clean" ) )
+	{
+		g.drawLine( QPointF( 3, 13 ), QPointF( 11, 5 ) );
+		g.drawLine( QPointF( 11, 5 ), QPointF( 13, 3 ) );
+		g.setBrush( colour );
+		g.drawEllipse( QPointF( 4, 4 ), 1.1, 1.1 );
+		g.drawEllipse( QPointF( 13, 11 ), 1.1, 1.1 );
+		g.drawEllipse( QPointF( 9, 13.5 ), 1.0, 1.0 );
+	}
+	else if ( p.contains( "outline" ) || p.contains( "building" ) )
+	{
+		poly( { { 2, 4 }, { 10, 4 }, { 10, 8 }, { 14, 8 }, { 14, 13 }, { 2, 13 } }, true );
+	}
+	else if ( p.contains( "dtm" ) || p.contains( "terrain" ) || p.contains( "ground" ) )
+	{
+		poly( { { 1, 13 }, { 5.5, 6 }, { 8, 9.5 }, { 11, 4 }, { 15, 13 } }, true );
+	}
+	else if ( p.contains( "3d" ) || p.contains( "model" ) || p.contains( "mesh" ) )
+	{
+		poly( { { 8, 1.5 }, { 14, 4.5 }, { 14, 11.5 }, { 8, 14.5 }, { 2, 11.5 }, { 2, 4.5 } }, true );
+		poly( { { 2, 4.5 }, { 8, 7.5 }, { 14, 4.5 } }, false );
+		g.drawLine( QPointF( 8, 7.5 ), QPointF( 8, 14.5 ) );
+	}
+	else if ( p.contains( "save" ) || p.contains( "export" ) )
+	{
+		g.drawLine( QPointF( 8, 2 ), QPointF( 8, 10 ) );
+		poly( { { 4.5, 6.5 }, { 8, 10 }, { 11.5, 6.5 } }, false );
+		g.drawLine( QPointF( 2.5, 13.5 ), QPointF( 13.5, 13.5 ) );
+	}
+	else
+	{
+		// the user's own: a spark
+		poly( { { 8, 1.5 }, { 9.6, 6.4 }, { 14.5, 8 }, { 9.6, 9.6 }, { 8, 14.5 }, { 6.4, 9.6 }, { 1.5, 8 }, { 6.4, 6.4 } }, true );
+	}
+	g.end();
+	return QIcon( pix );
+}
+
 ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	: QDialog( parent )
 	, m_app( app )
@@ -1522,6 +1622,8 @@ void ccAniqAIDlg::buildQuickBar()
 	{
 		QPushButton* button = new QPushButton( m_quickPrompts[i].first, m_quickBar );
 		button->setObjectName( "aiQuick" );
+		button->setIcon( quickIcon( m_quickPrompts[i].second, QColor( AiTheme::Current().accent ) ) );
+		button->setIconSize( QSize( 16, 16 ) );
 		button->setAutoDefault( false );
 		button->setCursor( Qt::PointingHandCursor );
 		button->setToolTip( QStringLiteral( "Runs \"%1\"\nCtrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
@@ -1548,9 +1650,9 @@ void ccAniqAIDlg::buildQuickBar()
 	connect( add, &QPushButton::customContextMenuRequested, this, [this, add]( const QPoint& p ) { quickPromptMenu( -1, add->mapToGlobal( p ) ); } );
 	flow->addWidget( add );
 	m_quickBar->updateGeometry();
-	// (off until the user has chosen how the buttons look: qAniqAI/quickBar)
+	// (on: the user chose the chips with pictures, 28 Oct; qAniqAI/quickBar false hides them)
 	QSettings settings;
-	m_quickBar->setVisible( settings.value( "qAniqAI/quickBar", false ).toBool() );
+	m_quickBar->setVisible( settings.value( "qAniqAI/quickBar", true ).toBool() );
 }
 
 void ccAniqAIDlg::runQuickPrompt( int index, bool intoBoxOnly )
@@ -1669,16 +1771,38 @@ void ccAniqAIDlg::focusPrompt()
 	m_promptEdit->setFocus();
 }
 
-bool ccAniqAIDlg::runNow( const QJsonObject& action, QString& error )
+void ccAniqAIDlg::ask( const QString& prompt, bool send )
 {
-	appendBlock( "You", "#4da3ff", QStringLiteral( "Extensions > %1" ).arg( describeAction( action ).section( '\n', 0, 0 ) ) );
+	showDocked();
+	if ( prompt.trimmed().isEmpty() )
+	{
+		m_promptEdit->setFocus();
+		return;
+	}
+	if ( !send || !m_askButton->isEnabled() ) // (a job is running: the request waits in the box)
+	{
+		m_promptEdit->setPlainText( prompt );
+		m_promptEdit->setFocus();
+		m_promptEdit->moveCursor( QTextCursor::End );
+		return;
+	}
+	// what was being typed in the box stays there after this request, as with the quick buttons
+	const QString typing = m_promptEdit->toPlainText();
+	m_promptEdit->setPlainText( prompt );
+	onAsk();
+	if ( !typing.trimmed().isEmpty() && m_promptEdit->toPlainText().trimmed().isEmpty() ) m_promptEdit->setPlainText( typing );
+}
+
+bool ccAniqAIDlg::runNow( const QJsonObject& action, QString& error, const QString& from )
+{
+	appendBlock( "You", "#4da3ff", QStringLiteral( "%1 > %2" ).arg( from, describeAction( action ).section( '\n', 0, 0 ) ) );
 	if ( m_steps )
 	{
 		const ccPointCloud* selected = firstSelectedCloud();
-		m_steps->asked( QStringLiteral( "Extensions > %1" ).arg( StepReport::View::titleFor( action, QString() ) ), selected ? selected->getName() : QString(),
+		m_steps->asked( QStringLiteral( "%1 > %2" ).arg( from, StepReport::View::titleFor( action, QString() ) ), selected ? selected->getName() : QString(),
 		                selected ? static_cast<qint64>( selected->size() ) : 0 );
 	}
-	remember( "user", "[Run from the Extensions menu] " + describeAction( action ).section( '\n', 0, 0 ) );
+	remember( "user", QStringLiteral( "[Run from the %1 menu] " ).arg( from ) + describeAction( action ).section( '\n', 0, 0 ) );
 	remember( "model", "```json\n" + QString::fromUtf8( QJsonDocument( action ).toJson( QJsonDocument::Compact ) ) + "\n```" );
 	m_pendingAction = action;
 	m_lastReport.clear();
@@ -9620,6 +9744,13 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		              ? QStringLiteral( "The noise is marked as class 7 (nothing deleted)." )
 		              : QStringLiteral( "The noise goes into a hidden cloud of its own and the rest becomes a cleaned cloud." ) );
 	}
+	if ( op == "cut_area" )
+	{
+		const QString what = action.value( "what" ).toString() == "Building" ? QStringLiteral( "the building" ) : QStringLiteral( "the area" );
+		return action.value( "keep" ).toString( "inside" ) == "outside"
+		           ? QStringLiteral( "About to cut out %1 and keep what is outside its line (what is inside goes into a hidden part)." ).arg( what )
+		           : QStringLiteral( "About to cut out %1 and keep only what is inside its line (the rest goes into a hidden part)." ).arg( what );
+	}
 	if ( op == "filter_trees" || op == "remove_trees" || op == "trees" )
 	{
 		const bool keep = ( action.value( "mode" ).toString( "remove" ).toLower() == "keep" );
@@ -10804,6 +10935,10 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		ccPointCloud* cloud = firstSelectedCloud();
 		if ( !cloud ) { error = "Select the point cloud first."; return false; }
 		return opFilterTrees( cloud, action, error );
+	}
+	if ( op == "cut_area" )
+	{
+		return opCutArea( action, error );
 	}
 	if ( op == "rasterize" || op == "raster" || op == "grid" )
 	{
@@ -27734,6 +27869,192 @@ bool ccAniqAIDlg::opFilterByShapeClasses( ccPointCloud* cloud, const QJsonObject
 	report << QString();
 	report << QStringLiteral( "\"%1\" is shown; the rest is in the hidden \"%2\" and the scan is hidden (nothing is deleted - Undo puts it back)." )
 	              .arg( shownCloud->getName(), restCloud ? restCloud->getName() : QStringLiteral( "-" ) );
+	showReport( report.join( "\n" ) );
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Cut out an area (the 3D view's right-click menu, "Cut out this area"): what is inside an outline kept, or taken out
+// ---------------------------------------------------------------------------
+bool ccAniqAIDlg::opCutArea( const QJsonObject& action, QString& error )
+{
+	ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
+	if ( !root ) { error = "Open a scan first."; return false; }
+	ccHObject* entity = action.contains( "entity" ) ? root->find( static_cast<unsigned>( action.value( "entity" ).toDouble() ) ) : nullptr;
+	if ( !entity ) entity = firstSelected();
+	// (a model's vertices: the model; a file's group: the model or the scan in it)
+	if ( entity && entity->isA( CC_TYPES::POINT_CLOUD ) && entity->getParent() && entity->getParent()->isA( CC_TYPES::MESH ) ) entity = entity->getParent();
+	if ( entity && !entity->isA( CC_TYPES::POINT_CLOUD ) && !entity->isA( CC_TYPES::MESH ) )
+	{
+		ccHObject::Container inside;
+		entity->filterChildren( inside, true, CC_TYPES::MESH, true );
+		if ( inside.empty() ) entity->filterChildren( inside, true, CC_TYPES::POINT_CLOUD, true );
+		entity = inside.empty() ? nullptr : inside.front();
+	}
+	if ( !entity || !( entity->isA( CC_TYPES::POINT_CLOUD ) || entity->isA( CC_TYPES::MESH ) ) )
+	{
+		error = "The scan or model to cut is no longer open: right-click on it again.";
+		return false;
+	}
+	std::vector<CCVector2d> ring;
+	for ( const QJsonValue& v : action.value( "polygon" ).toArray() )
+	{
+		const QJsonArray p = v.toArray();
+		if ( p.size() >= 2 ) ring.push_back( CCVector2d( p[0].toDouble(), p[1].toDouble() ) );
+	}
+	if ( ring.size() < 3 ) { error = "The area to cut has no outline."; return false; }
+	const bool    inside = action.value( "keep" ).toString( "inside" ) != "outside";
+	const bool    house  = action.value( "what" ).toString() == "Building";
+	const QString what   = house ? QStringLiteral( "the building" ) : QStringLiteral( "the area" );
+	// (the outline's box first: most points are far outside it)
+	double minX = ring[0].x, maxX = ring[0].x, minY = ring[0].y, maxY = ring[0].y;
+	for ( const CCVector2d& p : ring )
+	{
+		minX = std::min( minX, p.x ); maxX = std::max( maxX, p.x );
+		minY = std::min( minY, p.y ); maxY = std::max( maxY, p.y );
+	}
+	auto within = [&]( const CCVector3* P )
+	{
+		if ( P->x < minX || P->x > maxX || P->y < minY || P->y > maxY ) return false;
+		bool in = false;
+		for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ )
+		{
+			if ( ( ring[i].y > P->y ) != ( ring[j].y > P->y )
+			     && P->x < ( ring[j].x - ring[i].x ) * ( P->y - ring[i].y ) / ( ring[j].y - ring[i].y ) + ring[i].x )
+				in = !in;
+		}
+		return in;
+	};
+
+	const QString name = entity->getName();
+	const QLocale english( QLocale::English );
+	ccHObject* kept = nullptr;
+	ccHObject* rest = nullptr;
+	QString    counts;
+	if ( entity->isA( CC_TYPES::MESH ) )
+	{
+		// a model: its triangles whose three corners are inside (or outside) - the cut tool's way of cutting a mesh
+		ccMesh*              mesh = static_cast<ccMesh*>( entity );
+		ccGenericPointCloud* v    = mesh->getAssociatedCloud();
+		if ( !v ) { error = "The model has no vertices."; return false; }
+		// which corners are inside, kept apart: Leica's mesh copy clears the vertices' selection when it is done, so the
+		// selection is made again, from these, for each of the two copies
+		std::vector<unsigned char> corner( v->size(), 0 );
+		unsigned in = 0;
+		for ( unsigned i = 0; i < v->size(); ++i )
+		{
+			corner[i] = within( v->getPoint( i ) ) ? 1 : 0;
+			in += corner[i];
+		}
+		if ( in == 0 || in == v->size() )
+		{
+			error = in == 0 ? QStringLiteral( "No part of \"%1\" is inside the line." ).arg( name )
+			                : QStringLiteral( "All of \"%1\" is inside the line: there is nothing to cut off (make the area smaller, or cut by hand)." ).arg( name );
+			return false;
+		}
+		// the part made from the corners that are 'wanted' (inside, or outside)
+		auto part = [&]( bool wanted ) -> ccMesh*
+		{
+			if ( !v->resetVisibilityArray() ) return nullptr;
+			ccGenericPointCloud::VisibilityTableType& vis = v->getTheVisibilityArray();
+			if ( vis.size() != v->size() ) return nullptr;
+			for ( unsigned i = 0; i < v->size(); ++i ) vis[i] = ( ( corner[i] != 0 ) == wanted ) ? CCCoreLib::POINT_VISIBLE : CCCoreLib::POINT_HIDDEN;
+			ccMesh* m = mesh->createNewMeshFromSelection( false );
+			v->unallocateVisibilityArray();
+			return m;
+		};
+		ccMesh* keptMesh = part( inside );
+		ccMesh* restMesh = keptMesh ? part( !inside ) : nullptr;
+		if ( keptMesh == mesh ) keptMesh = nullptr; // (all of it: cannot happen, the counts above)
+		if ( restMesh == mesh ) restMesh = nullptr;
+		if ( !keptMesh )
+		{
+			delete restMesh;
+			error = QStringLiteral( "No whole triangle of \"%1\" is %2 the line (the model's triangles are bigger than the area: cut by hand)." )
+			            .arg( name, inside ? QStringLiteral( "inside" ) : QStringLiteral( "outside" ) );
+			return false;
+		}
+		const unsigned triangles = mesh->size();
+		counts = QStringLiteral( "%1 of its %2 triangles (%3%)" ).arg( english.toString( keptMesh->size() ), english.toString( triangles ) )
+		             .arg( 100.0 * keptMesh->size() / std::max( 1u, triangles ), 0, 'f', 1 );
+		keptMesh->setName( ( inside ? QStringLiteral( "%1 - %2 only" ) : QStringLiteral( "%1 without %2" ) ).arg( name, what ) );
+		keptMesh->setEnabled( true );
+		keptMesh->setVisible( true );
+		kept = keptMesh;
+		if ( restMesh )
+		{
+			restMesh->setName( inside ? QStringLiteral( "%1 - the rest" ).arg( name ) : QStringLiteral( "%1 - %2" ).arg( name, what ) );
+			restMesh->setEnabled( false );
+			rest = restMesh;
+		}
+	}
+	else
+	{
+		ccPointCloud* cloud = static_cast<ccPointCloud*>( entity );
+		const unsigned count = cloud->size();
+		CCCoreLib::ReferenceCloud keepRef( cloud ), restRef( cloud );
+		unsigned in = 0;
+		std::vector<unsigned char> mark( count, 0 );
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			mark[i] = within( cloud->getPoint( i ) ) ? 1 : 0;
+			in += mark[i];
+		}
+		if ( in == 0 ) { error = QStringLiteral( "No point of \"%1\" is inside the line." ).arg( name ); return false; }
+		if ( in == count )
+		{
+			error = QStringLiteral( "All of \"%1\" is inside the line: there is nothing to cut off (make the area smaller, or cut by hand)." ).arg( name );
+			return false;
+		}
+		const unsigned keptCount = inside ? in : count - in;
+		if ( !keepRef.reserve( keptCount ) || !restRef.reserve( count - keptCount ) ) { error = "Not enough memory to cut the scan."; return false; }
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			if ( ( mark[i] != 0 ) == inside ) keepRef.addPointIndex( i );
+			else                              restRef.addPointIndex( i );
+		}
+		std::vector<unsigned char>().swap( mark );
+		ccPointCloud* keptCloud = cloneShown( cloud, &keepRef );
+		ccPointCloud* restCloud = cloneShown( cloud, &restRef );
+		if ( !keptCloud )
+		{
+			delete restCloud;
+			error = "Not enough memory to cut the scan.";
+			return false;
+		}
+		counts = QStringLiteral( "%1 of its %2 points (%3%)" ).arg( english.toString( keptCount ), english.toString( count ) )
+		             .arg( 100.0 * keptCount / count, 0, 'f', 1 );
+		keptCloud->setName( ( inside ? QStringLiteral( "%1 - %2 only" ) : QStringLiteral( "%1 without %2" ) ).arg( name, what ) );
+		keptCloud->copyGlobalShiftAndScale( *cloud );
+		keptCloud->showColors( cloud->colorsShown() );
+		kept = keptCloud;
+		if ( restCloud )
+		{
+			restCloud->setName( inside ? QStringLiteral( "%1 - the rest" ).arg( name ) : QStringLiteral( "%1 - %2" ).arg( name, what ) );
+			restCloud->copyGlobalShiftAndScale( *cloud );
+			restCloud->showColors( cloud->colorsShown() );
+			restCloud->setEnabled( false );
+			rest = restCloud;
+		}
+	}
+
+	ccHObject* group = new ccHObject( QStringLiteral( "%1 - %2 %3" ).arg( name, what, inside ? QStringLiteral( "kept" ) : QStringLiteral( "taken out" ) ) );
+	group->setMetaData( "LCM.from", lineageToken( entity ) );
+	group->addChild( kept );
+	if ( rest ) group->addChild( rest );
+	entity->setEnabled( false );
+	if ( m_app ) m_app->addToDB( group );
+	else         delete group;
+
+	double area = 0.0;
+	for ( size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++ ) area += ring[j].x * ring[i].y - ring[i].x * ring[j].y;
+	QStringList report;
+	report << ( inside ? QStringLiteral( "Kept only %1 of \"%2\"" ).arg( what, name ) : QStringLiteral( "Cut %1 out of \"%2\"" ).arg( what, name ) );
+	report << QStringLiteral( "  The line: %1 corners round %2 m²" ).arg( ring.size() ).arg( english.toString( std::fabs( 0.5 * area ), 'f', 0 ) );
+	report << QStringLiteral( "  Kept: %1" ).arg( counts );
+	report << QString();
+	report << QStringLiteral( "\"%1\" is shown; %2\"%3\" is hidden (nothing is deleted - Ctrl+Z puts it back as it was)." )
+	              .arg( kept->getName(), rest ? QStringLiteral( "the other part is in the hidden \"%1\" and " ).arg( rest->getName() ) : QString(), name );
 	showReport( report.join( "\n" ) );
 	return true;
 }

@@ -123,6 +123,29 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   outlines unchanged (kch 23, Zurich 9). Left: rows of trees along a road stay (they are above the ground); a building
   joined to trees that touch it at the same height is one smooth shape (Zurich's west block).
   Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints made cleaner - 2026-10-26`.
+- **28 Oct, the tidier window** ("now build it": the user's styles 6 + 7 + 8, seen as pictures first) - `ccLeicaShell`
+  (qAniqAI plugin only, made with the panel in `qAniqAI::getActions`):
+  - **Simple / Expert** at the right of the menu bar: Simple shows one toolbar "Leica: everyday tools" (Open, Save, Undo,
+    top / iso / zoom all, Segment, Point picking, the AI), Expert the toolbars shown before (`qAniqAI/expertToolbars`;
+    the mode in `qAniqAI/expertMode`, Simple the first time). The everyday toolbar greys with the menus while a tool runs.
+  - **Tool search** beside it: every menu entry (by any word of its name or its menu path) and the 12 quick jobs;
+    Enter runs the one entry that fits, else asks the AI.
+  - **Right-click in the 3D view** (a click, not a drag - a right drag still pans; not while a tool runs): Zoom here,
+    Top view, **Cut out this area**, **Cut out by hand** (Leica's own Segment tool, the scan right-clicked selected),
+    Measure, Outline the buildings, Ask the AI about this. "Cut out this area" finds the roof under the mouse (flat cells
+    2 m+ above the ground, steps under 2.5 m; the grid 50 m round the click, 100 / 200 m when the roof runs off it),
+    outlines it with `BuildingOutlines::Extract` (square, smoothing 2; over 40 corners: its hull), draws it red in the
+    view and shows a card: Found, Size, Area, Height + Measure first (point picking, the card back when it closes),
+    Keep inside, Keep outside, Bigger area (+2 m), Cancel. On the ground: a 20 m square. The cut is the AI op
+    **`cut_area`** (`opCutArea`: entity, polygon, keep): kept part shown, the other hidden, the original hidden -
+    undoable; a model is cut by whole triangles (textures kept). Leica's mesh copy clears the vertices' selection after
+    each copy, so the selection is made again for the second part (the first version wrote into the cleared list).
+  - Harness `--cut-area X,Y,Z [inside|outside]` (the scan's own coordinates). kch_cbd_1: 3 clicks on the long block give
+    the same 6-corner outline (2,785 m2), 4 other buildings and the ground right; cut + Undo + Redo on it and on the
+    textured model.obj (481,878 + 464,547 of 950,390 triangles). Routes 591 of 591.
+  - The AI panel's **quick-job buttons** are on (style 1, chips with pictures drawn by `quickIcon`).
+- **28 Oct, Undo / Redo of a cut 3D model** (commit 171da001): Segment on a mesh cuts it in place; the record keeps a
+  copy of the mesh and swaps it back (`MeshCopy` / `MeshSwap`), harness `--test-mesh-cut`.
 - **28 Oct, "improve everything inside my AI Leica"** (20-scan test with 16 jobs, 320 runs: 0 crashes, Undo 320 of
   320; scratchpad run20.py = debug20.py + remove the trees, footprints, roof truss, 3D model):
   - **Outlines that went wrong on kch_cbd_1** (the 24 Oct list): the stepped tower (7) no longer goes back to an octagon

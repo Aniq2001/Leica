@@ -231,7 +231,7 @@ namespace StepReport
 	{
 		static const QHash<QString, QString> names = {
 		    { "dsm_to_dtm", "DSM to DTM" }, { "building_outlines", "Building outlines" }, { "footprints", "Footprints" },
-		    { "filter_trees", "Remove the trees" }, { "remove_trees", "Remove the trees" }, { "classify", "Classify" },
+		    { "filter_trees", "Remove the trees" }, { "remove_trees", "Remove the trees" }, { "classify", "Classify" }, { "cut_area", "Cut out an area" },
 		    { "clean_noise", "Clean the noise" }, { "ground_filter", "Ground filter (CSF)" }, { "ground_vegetation", "Ground and trees" },
 		    { "ground_vegetation_view", "Ground and trees: the view" }, { "terrain", "Terrain map" }, { "rasterize", "Raster" },
 		    { "volume", "Volume" }, { "slice", "Slice" }, { "subsample", "Subsample" }, { "filter_by_value", "Filter" },

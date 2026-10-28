@@ -14,6 +14,7 @@
 #include "ccStdPluginInterface.h"
 
 class ccAniqAIDlg;
+class LeicaShell;
 
 //! Gemini AI assistant: a conversation panel that stays open beside the 3D view.
 //! Answers questions about the loaded data and runs operations (footprints, building
@@ -52,6 +53,9 @@ protected:
 	//! The assistant panel (created, hidden, when the plugin loads, then kept: it also owns the
 	//! application's Undo / Redo)
 	ccAniqAIDlg* m_dialog = nullptr;
+
+	//! The tidier window (Simple / Expert, the tool search, the 3D view's right-click menu), made with the panel
+	LeicaShell* m_shell = nullptr;
 
 	//! Whether the panel has been placed beside the 3D view yet (done the first time it is shown)
 	bool m_placed = false;

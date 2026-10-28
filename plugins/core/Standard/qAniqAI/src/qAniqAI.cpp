@@ -6,6 +6,7 @@
 
 #include "qAniqAI.h"
 #include "ccAniqAIDlg.h"
+#include "ccLeicaShell.h"
 #include "ccGltfIO.h"
 #include "ccGisIO.h"
 #include "ccRasterFilter.h"
@@ -72,7 +73,17 @@ QList<QAction*> qAniqAI::getActions()
 		if ( m_app )
 		{
 			createDialog();
-			QTimer::singleShot( 0, m_dialog, [this]() { if ( m_dialog ) m_dialog->installAppWideUndo(); } );
+			// (and the tidier window: the Simple / Expert switch, the tool search, the 3D view's right-click menu)
+			QTimer::singleShot( 0, m_dialog, [this]()
+			{
+				if ( !m_dialog ) return;
+				m_dialog->installAppWideUndo();
+				if ( !m_shell )
+				{
+					m_shell = new LeicaShell( m_app, m_dialog, m_action, this );
+					m_shell->install();
+				}
+			} );
 		}
 	}
 

@@ -609,6 +609,33 @@ int main( int argc, char** argv )
 			say( QStringLiteral( "MESH CUT TEST\n%1" ).arg( result ) );
 			continue;
 		}
+		if ( arg == "--cut-area" )
+		{
+			// the 3D view's "Cut out this area" at a point: --cut-area X,Y,Z [inside | outside], X Y Z the scan's own coordinates
+			// (as Leica's point picking shows them), or the view's when the selected cloud has no shift
+			const QStringList xyz = next().split( ',' );
+			const QString keep = ( i + 1 < argc && !QString( argv[i + 1] ).startsWith( "--" ) ) ? next() : QString();
+			if ( !ensurePlugin() ) return 5;
+			for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents(); // (the shell is made once the window is up)
+			QObject* shell = loader->instance()->findChild<QObject*>( "LeicaShell" );
+			if ( !shell || xyz.size() != 3 ) { say( "CUT AREA: no shell, or not x,y,z" ); status = 7; continue; }
+			CCVector3d P( xyz[0].toDouble(), xyz[1].toDouble(), xyz[2].toDouble() );
+			for ( ccHObject* s : stub.selected )
+				if ( s->isKindOf( CC_TYPES::POINT_CLOUD ) ) { P = static_cast<ccGenericPointCloud*>( s )->toLocal3d( P ); break; }
+			QElapsedTimer clock;
+			clock.start();
+			QString result;
+			QMetaObject::invokeMethod( shell, "testCutArea", Qt::DirectConnection, Q_RETURN_ARG( QString, result ), Q_ARG( double, P.x ),
+			                           Q_ARG( double, P.y ), Q_ARG( double, P.z ), Q_ARG( QString, keep ) );
+			QCoreApplication::processEvents();
+			say( QStringLiteral( "CUT AREA %1" ).arg( result ) );
+			if ( !keep.isEmpty() )
+			{
+				newChat();
+				printReports( clock.elapsed(), QString() );
+			}
+			continue;
+		}
 		if ( arg == "--grab-panel" )
 		{
 			// a picture of the assistant panel: --grab-panel <png> [steps | classic]
