@@ -3,7 +3,9 @@ param([string]$What)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public class RecW { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); }
+public class RecW { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public delegate bool EnumProc(IntPtr h, IntPtr p); [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr p); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  public static System.Collections.Generic.List<IntPtr> Windows(uint[] pids) { var o = new System.Collections.Generic.List<IntPtr>(); EnumWindows((h, p) => { uint pid; GetWindowThreadProcessId(h, out pid); if (Array.IndexOf(pids, pid) >= 0 && IsWindowVisible(h)) o.Add(h); return true; }, IntPtr.Zero); return o; } }
 "@
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 # (every Snipping Tool process: the overlay and the recording toolbar can be another process than the main window's - 21 Oct
@@ -13,7 +15,10 @@ function Find($win, $id) { $win.FindFirst([System.Windows.Automation.TreeScope]:
 function Invoke($el) { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
 switch ($What) {
 	"front" {
-		Get-Process | Where-Object { $_.ProcessName -match '^claude$' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { [RecW]::ShowWindow($_.MainWindowHandle, 6) | Out-Null }
+		# every window of the Claude app minimised, not only its main one: it can have two (a 535 x 727 one stayed over Leica's
+		# right third for most of Test 31's first take)
+		$cpids = @(Get-Process | Where-Object { $_.ProcessName -match '^claude$' } | ForEach-Object { [uint32]$_.Id })
+		foreach ($h in [RecW]::Windows($cpids)) { [RecW]::ShowWindow($h, 6) | Out-Null }
 		$h = (Get-Process LeicaCloudMapper).MainWindowHandle
 		for ($i = 0; $i -lt 3; $i++) { [RecW]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [RecW]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero); [RecW]::ShowWindow($h, 3) | Out-Null; [RecW]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 500; $fg = [RecW]::GetForegroundWindow(); $fpid = 0; [RecW]::GetWindowThreadProcessId($fg, [ref]$fpid) | Out-Null; if ($fpid -eq (Get-Process LeicaCloudMapper).Id) { "Leica in front"; break } }
 	}
