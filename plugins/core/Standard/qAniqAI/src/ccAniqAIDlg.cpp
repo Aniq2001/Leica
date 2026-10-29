@@ -10960,6 +10960,18 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		// the 3D model in a GDB, and its textured version for ArcGIS Pro to add (the building outlines go into a GDB with
 		// their own job's "save_as": "gdb")
 		ccGenericMesh* mesh = meshIn( resolvedSelection() );
+		if ( !mesh && m_app )
+		{
+			// building outlines selected (no model): their GDB, as File > Save writes it (GdbFilter)
+			ccHObject::Container lines;
+			for ( ccHObject* e : m_app->getSelectedEntities() )
+			{
+				if ( !e ) continue;
+				if ( e->isA( CC_TYPES::POLY_LINE ) ) lines.push_back( e );
+				e->filterChildren( lines, true, CC_TYPES::POLY_LINE );
+			}
+			if ( !lines.empty() ) return opSave( action, error );
+		}
 		if ( !mesh )
 		{
 			error = "Select the 3D model to put in a GDB (make one with \"make a 3d model\", or ask \"make a 3d model and save as gdb\"). "
@@ -17154,18 +17166,33 @@ static bool writeGlb( const ccHObject::Container& roots, const QString& path, si
 	return true;
 }
 
-//! A model up to this many triangles goes into a KMZ or a GDB: more is too heavy for Google Earth, SketchUp and one
-//! multipatch in ArcGIS ("make the model lighter" first)
+//! A model up to this many triangles goes into a KMZ: more is too heavy for Google Earth and SketchUp ("make the model
+//! lighter" first)
 static const unsigned kMaxModelTriangles = 1000000;
+//! ... and into a GDB, one multipatch: a heavy one is slow in ArcGIS Pro but better than no GDB (the user's model of
+//! 1,233,411 triangles got none, 29 Oct 2026)
+static const unsigned kMaxGdbTriangles = 5000000;
 
-//! Why a model is too heavy for a KMZ (empty: it is not)
-static QString tooHeavyForKmz( const ccGenericMesh* mesh )
+//! Why a model is too heavy for a KMZ or a GDB (empty: it is not)
+static QString tooHeavyFor( const ccGenericMesh* mesh, const char* format )
+{
+	const bool    gdb = QByteArray( format ) == "GDB";
+	const unsigned max = gdb ? kMaxGdbTriangles : kMaxModelTriangles;
+	if ( !mesh || mesh->size() <= max ) return QString();
+	const QLocale english( QLocale::English );
+	return QStringLiteral( "\"%1\" has %2 triangles - too heavy for %3 (up to %4 go in a %5). Ask \"make the model lighter\" (150,000 triangles, its "
+	                       "colours painted on as a texture), then save that one as %5." )
+	    .arg( mesh->getName(), english.toString( static_cast<qulonglong>( mesh->size() ) ),
+	          gdb ? QStringLiteral( "one 3D layer in ArcGIS Pro" ) : QStringLiteral( "Google Earth and SketchUp" ),
+	          english.toString( static_cast<qulonglong>( max ) ), QString::fromLatin1( format ) );
+}
+
+//! A model heavy for a GDB (but written): slow when zooming in ArcGIS Pro (empty: it is not)
+static QString heavyForGdbNote( const ccGenericMesh* mesh )
 {
 	if ( !mesh || mesh->size() <= kMaxModelTriangles ) return QString();
-	const QLocale english( QLocale::English );
-	return QStringLiteral( "\"%1\" has %2 triangles - too heavy for Google Earth and SketchUp (up to %3 go in a KMZ). Ask \"make the model lighter\" "
-	                       "(150,000 triangles, its colours painted on as a texture), then save that one as KMZ." )
-	    .arg( mesh->getName(), english.toString( static_cast<qulonglong>( mesh->size() ) ), english.toString( static_cast<qulonglong>( kMaxModelTriangles ) ) );
+	return QStringLiteral( "%1 triangles is heavy for ArcGIS Pro (slow when zooming): \"make the model lighter\" gives a quick one" )
+	    .arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( mesh->size() ) ) );
 }
 
 //! The 3D model selected: a mesh, or the mesh whose own points are selected (its "vertices" under it in the tree)
@@ -17297,6 +17324,92 @@ namespace
 	QString GlbFilter::s_lastNote;
 	size_t  GlbFilter::s_maxPoints = 20000000;
 
+	//! The assistant is saving (its chat says what went wrong): the formats below show no message of their own
+	bool s_saveFromAssistant = false;
+
+	//! A save refused for a reason: said in plain words - by the assistant in its chat, else here in a message (File >
+	//! Save) - and returned as cancelled, so the program adds no "writing error (disk full/no access right?)" of its own
+	//! (a model too heavy for a KMZ showed only that, 29 Oct 2026)
+	CC_FILE_ERROR refusedSave( const QString& format, const QString& why, const FileIOFilter::SaveParameters& parameters )
+	{
+		ccLog::Warning( QStringLiteral( "[%1] %2" ).arg( format, why ) );
+		if ( !s_saveFromAssistant )
+		{
+			QWidget* parent = parameters.parentWidget ? parameters.parentWidget : QApplication::activeWindow();
+			QMessageBox::warning( parent, QStringLiteral( "Save as %1" ).arg( format ), why );
+		}
+		return CC_FERR_CANCELED_BY_USER;
+	}
+
+	//! Where on Earth 'entity' is: the EPSG code asked for, else the scan's coordinate system (crsOf), else the user is
+	//! asked for its EPSG code (the last one given is offered). False when the user cancels
+	bool whereOnEarth( ccHObject* entity, int asked, const QString& forWhat, const FileIOFilter::SaveParameters& parameters, ScanCrs& crs )
+	{
+		crs = ScanCrs();
+		if ( asked > 0 ) crs.epsg = asked;
+		else crs = crsOf( entity, s_kmzApp );
+		if ( crs.known() || !parameters.parentWidget ) return true;
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		bool ok = false;
+		const int code = QInputDialog::getInt( parameters.parentWidget, QStringLiteral( "Where on Earth is the scan?" ),
+		                                       QStringLiteral( "The scan does not say which coordinate system it is in, so %1 cannot place it.\n"
+		                                                       "Its EPSG code (32649 = WGS 84 / UTM zone 49N: Kuching and most of Sarawak):" )
+		                                           .arg( forWhat ),
+		                                       settings.value( "kmzEpsg", 32649 ).toInt(), 1024, 999999, 1, &ok );
+		if ( !ok ) return false;
+		crs.epsg = code;
+		settings.setValue( "kmzEpsg", code );
+		return true;
+	}
+
+	//! The building outlines among 'polylines' ("Building 3 (462 m², 6.3 m high)", closed), each a block with what the
+	//! outline job put on it (its ground and roof, area, perimeter, storeys) - else the area and height in its name, over
+	//! its lowest corner. 'footprints': they are footprints
+	std::vector<GdbWriter::Building> outlineBuildingsIn( const ccHObject::Container& polylines, bool& footprints )
+	{
+		static const QRegularExpression outline( "^(Building|Block|Footprint)\\s+(\\d+)\\s*\\(([\\d.,]+)\\s*m(?:\\x{00B2}|2)?,\\s*([\\d.]+)\\s*m high",
+		                                         QRegularExpression::CaseInsensitiveOption );
+		std::vector<GdbWriter::Building> buildings;
+		bool allFootprints = true;
+		for ( ccHObject* o : polylines )
+		{
+			ccPolyline* poly = static_cast<ccPolyline*>( o );
+			const QRegularExpressionMatch m = outline.match( poly->getName() );
+			if ( !m.hasMatch() || !poly->isClosed() || poly->size() < 3 ) continue;
+			allFootprints = allFootprints && m.captured( 1 ).compare( "Footprint", Qt::CaseInsensitive ) == 0;
+			GdbWriter::Building b;
+			b.id      = m.captured( 2 ).toInt();
+			b.area    = QString( m.captured( 3 ) ).remove( ',' ).toDouble();
+			b.heightM = m.captured( 4 ).toDouble();
+			std::vector<std::pair<double, double>> ring;
+			double low = std::numeric_limits<double>::max();
+			for ( unsigned k = 0; k < poly->size(); ++k )
+			{
+				const CCVector3d g = poly->toGlobal3d( *poly->getPoint( k ) );
+				ring.emplace_back( g.x, g.y );
+				low = std::min( low, g.z );
+			}
+			b.baseZ = poly->hasMetaData( "Base Z" ) ? poly->getMetaData( "Base Z" ).toDouble() : low;
+			b.roofZ = poly->hasMetaData( "Roof Z" ) ? poly->getMetaData( "Roof Z" ).toDouble() : b.baseZ + b.heightM;
+			if ( poly->hasMetaData( "Area (m2)" ) ) b.area = poly->getMetaData( "Area (m2)" ).toDouble();
+			if ( poly->hasMetaData( "Height (m)" ) ) b.heightM = poly->getMetaData( "Height (m)" ).toDouble();
+			if ( poly->hasMetaData( "Perimeter (m)" ) ) b.perimeter = poly->getMetaData( "Perimeter (m)" ).toDouble();
+			const bool seen = poly->hasMetaData( "Storeys" );
+			const int storeys = ( seen ? poly->getMetaData( "Storeys" ) : poly->getMetaData( "Storeys (estimated)" ) ).toInt();
+			if ( storeys > 0 )
+			{
+				b.storeys    = storeys;
+				b.floorsSeen = seen;
+				b.floorArea  = storeys * b.area;
+			}
+			b.rings.push_back( std::move( ring ) );
+			buildings.push_back( std::move( b ) );
+		}
+		footprints = !buildings.empty() && allFootprints;
+		return buildings;
+	}
+
 	//! "Save as" KMZ for Google Earth (File > Save, and the assistant's save) of lines and building outlines: a building's
 	//! outline ("Building 3 (462 m², 6.3 m high)") becomes a 3D block that high; its true edge, 3D frame and roof lines are
 	//! left out; other lines (contours, sections) are laid on the ground. Where on Earth: the coordinate system asked for,
@@ -17323,28 +17436,9 @@ namespace
 			ccHObject::Container polylines;
 			if ( entity && entity->isA( CC_TYPES::POLY_LINE ) ) polylines.push_back( entity );
 			if ( entity ) entity->filterChildren( polylines, true, CC_TYPES::POLY_LINE );
-			// the building outlines first: a block each, at the height in its name
-			static const QRegularExpression outline( "^(?:Building|Block|Footprint)\\s+(\\d+)\\s*\\(([\\d.,]+)\\s*m(?:²|2)?,\\s*([\\d.]+)\\s*m high",
-			                                         QRegularExpression::CaseInsensitiveOption );
-			std::vector<GdbWriter::Building> buildings;
-			for ( ccHObject* o : polylines )
-			{
-				ccPolyline* poly = static_cast<ccPolyline*>( o );
-				const QRegularExpressionMatch m = outline.match( poly->getName() );
-				if ( !m.hasMatch() || !poly->isClosed() || poly->size() < 3 ) continue;
-				GdbWriter::Building b;
-				b.id      = m.captured( 1 ).toInt();
-				b.area    = QString( m.captured( 2 ) ).remove( ',' ).toDouble();
-				b.heightM = m.captured( 3 ).toDouble();
-				std::vector<std::pair<double, double>> ring;
-				for ( unsigned k = 0; k < poly->size(); ++k )
-				{
-					const CCVector3d g = poly->toGlobal3d( *poly->getPoint( k ) );
-					ring.emplace_back( g.x, g.y );
-				}
-				b.rings.push_back( std::move( ring ) );
-				buildings.push_back( std::move( b ) );
-			}
+			// the building outlines first: a block each, its height
+			bool footprints = false;
+			const std::vector<GdbWriter::Building> buildings = outlineBuildingsIn( polylines, footprints );
 			std::vector<KmzWriter::Line> lines;
 			static const QRegularExpression buildingPart( "^(?:Building|Block|Footprint|Column)\\s+\\d+", QRegularExpression::CaseInsensitiveOption );
 			for ( ccHObject* o : polylines )
@@ -17361,32 +17455,7 @@ namespace
 				}
 				lines.push_back( std::move( line ) );
 			}
-			// where on Earth
-			ScanCrs crs;
-			if ( s_epsg > 0 ) crs.epsg = s_epsg;
-			else crs = crsOf( entity, s_kmzApp );
-			QSettings settings;
-			settings.beginGroup( "qAniqAI" );
-			if ( !crs.known() && parameters.parentWidget )
-			{
-				bool ok = false;
-				const int asked = QInputDialog::getInt( parameters.parentWidget, QStringLiteral( "Where on Earth is the scan?" ),
-				                                        QStringLiteral( "The scan does not say which coordinate system it is in, so Google Earth cannot place it.\n"
-				                                                        "Its EPSG code (32649 = WGS 84 / UTM zone 49N: Kuching and most of Sarawak):" ),
-				                                        settings.value( "kmzEpsg", 32649 ).toInt(), 1024, 999999, 1, &ok );
-				if ( !ok )
-				{
-					s_lastError = QStringLiteral( "Save cancelled." );
-					return CC_FERR_CANCELED_BY_USER;
-				}
-				crs.epsg = asked;
-				settings.setValue( "kmzEpsg", asked );
-			}
-			settings.endGroup();
-			QStringList notes;
-			QString title = entity ? entity->getName() : QStringLiteral( "Leica Cloud Mapper" );
-			title.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) ); // (a file's group: "<name> (<its folder>)")
-			// a 3D model (or a group with one and no lines): the model itself, textured, standing where it is
+			// a 3D model too heavy: said before the coordinate system is asked for
 			ccGenericMesh* mesh = entity && entity->isKindOf( CC_TYPES::MESH ) ? static_cast<ccGenericMesh*>( entity ) : nullptr;
 			if ( !mesh && entity && polylines.empty() )
 			{
@@ -17397,21 +17466,27 @@ namespace
 			if ( mesh )
 			{
 				if ( filename.endsWith( QLatin1String( ".kml" ), Qt::CaseInsensitive ) )
-				{
-					s_lastError = QStringLiteral( "A 3D model goes in a KMZ, not a KML: the KML file alone cannot carry the model and its texture. Save it as KMZ." );
-					return CC_FERR_WRITING;
-				}
-				s_lastError = tooHeavyForKmz( mesh );
-				if ( !s_lastError.isEmpty() )
-				{
-					ccLog::Warning( QStringLiteral( "[KMZ] %1" ).arg( s_lastError ) );
-					return CC_FERR_WRITING;
-				}
+					return refusedSave( "KMZ", s_lastError = QStringLiteral( "A 3D model goes in a KMZ, not a KML: the KML file alone cannot carry the model and its "
+					                                                         "texture. Save it as KMZ." ),
+					                    parameters );
+				s_lastError = tooHeavyFor( mesh, "KMZ" );
+				if ( !s_lastError.isEmpty() ) return refusedSave( "KMZ", s_lastError, parameters );
+			}
+			// where on Earth
+			ScanCrs crs;
+			if ( !whereOnEarth( entity, s_epsg, QStringLiteral( "Google Earth" ), parameters, crs ) )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			QStringList notes;
+			QString title = entity ? entity->getName() : QStringLiteral( "Leica Cloud Mapper" );
+			title.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) ); // (a file's group: "<name> (<its folder>)")
+			// a 3D model (or a group with one and no lines): the model itself, textured, standing where it is
+			if ( mesh )
+			{
 				if ( !KmzWriter::WriteModel( filename, title, gdbModelOf( mesh ), crs.epsg, crs.wkt, notes, s_lastError ) )
-				{
-					ccLog::Warning( QStringLiteral( "[KMZ] %1" ).arg( s_lastError ) );
-					return CC_FERR_WRITING;
-				}
+					return refusedSave( "KMZ", s_lastError, parameters );
 				s_lastNote = QStringLiteral( "For Google Earth and SketchUp (File > Import > KMZ): %1" ).arg( notes.join( "; " ) );
 				const bool textured = mesh->hasMaterials() && mesh->hasTextures();
 				if ( !textured && mesh->getAssociatedCloud() && mesh->getAssociatedCloud()->hasColors() )
@@ -17420,11 +17495,7 @@ namespace
 				ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
 				return CC_FERR_NO_ERROR;
 			}
-			if ( !KmzWriter::Write( filename, title, buildings, lines, crs.epsg, crs.wkt, notes, s_lastError ) )
-			{
-				ccLog::Warning( QStringLiteral( "[KMZ] %1" ).arg( s_lastError ) );
-				return CC_FERR_WRITING;
-			}
+			if ( !KmzWriter::Write( filename, title, buildings, lines, crs.epsg, crs.wkt, notes, s_lastError ) ) return refusedSave( "KMZ", s_lastError, parameters );
 			s_lastNote = QStringLiteral( "For Google Earth: %1" ).arg( notes.join( "; " ) );
 			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
 			return CC_FERR_NO_ERROR;
@@ -17435,6 +17506,79 @@ namespace
 	QString             KmzFilter::s_lastNote;
 	QString             KmzFilter::s_lastError;
 	int                 KmzFilter::s_epsg = 0;
+
+	//! "Save as" GDB - an Esri File Geodatabase for ArcGIS Pro - for the whole program (File > Save, and the assistant's
+	//! save of building outlines): a 3D model into the layer Model_3D (its shape, a multipatch; the assistant's "save the
+	//! model as gdb" adds its textured version for ArcGIS Pro too), building outlines into Buildings and Buildings_3D, as
+	//! the outline job's "save as gdb". Where on Earth: as for the KMZ (whereOnEarth)
+	class GdbFilter : public FileIOFilter
+	{
+	public:
+		GdbFilter()
+			: FileIOFilter( { "_Leica GDB Filter", DEFAULT_PRIORITY, QStringList(), "gdb", QStringList(), QStringList{ "Esri File Geodatabase (*.gdb)" },
+			                  Export } )
+		{
+		}
+		bool canSave( CC_CLASS_ENUM type, bool& multiple, bool& exclusive ) const override
+		{
+			multiple  = true;
+			exclusive = false;
+			return type == CC_TYPES::POLY_LINE || type == CC_TYPES::HIERARCHY_OBJECT || ( type & CC_TYPES::MESH ) == CC_TYPES::MESH;
+		}
+		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
+		{
+			s_lastNote.clear();
+			s_lastError.clear();
+			QString path = filename;
+			if ( !path.endsWith( QLatin1String( ".gdb" ), Qt::CaseInsensitive ) ) path += QStringLiteral( ".gdb" );
+			ccHObject::Container polylines;
+			if ( entity && entity->isA( CC_TYPES::POLY_LINE ) ) polylines.push_back( entity );
+			if ( entity ) entity->filterChildren( polylines, true, CC_TYPES::POLY_LINE );
+			bool footprints = false;
+			const std::vector<GdbWriter::Building> buildings = outlineBuildingsIn( polylines, footprints );
+			ccGenericMesh* mesh = buildings.empty() && entity ? meshIn( ccHObject::Container{ entity } ) : nullptr;
+			if ( !mesh && buildings.empty() && entity )
+			{
+				ccHObject::Container meshes;
+				entity->filterChildren( meshes, true, CC_TYPES::MESH, false );
+				if ( !meshes.empty() ) mesh = static_cast<ccGenericMesh*>( meshes.front() );
+			}
+			if ( !mesh && buildings.empty() )
+				return refusedSave( "GDB", s_lastError = QStringLiteral( "Nothing to put in a GDB here: it takes a 3D model, or building outlines (the group \"... - "
+				                                                         "Building outlines\" or its \"Outlines\"). Other lines (contours, sections) go in a DXF or a KMZ." ),
+				                    parameters );
+			if ( mesh )
+			{
+				s_lastError = tooHeavyFor( mesh, "GDB" );
+				if ( !s_lastError.isEmpty() ) return refusedSave( "GDB", s_lastError, parameters );
+			}
+			ScanCrs crs;
+			if ( !whereOnEarth( entity, s_epsg, QStringLiteral( "ArcGIS" ), parameters, crs ) )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			QStringList layers, notes;
+			const bool ok = mesh ? GdbWriter::WriteModel( path, gdbModelOf( mesh ), "Model_3D", crs.epsg, crs.wkt, layers, notes, s_lastError )
+			                     : GdbWriter::Write( path, buildings, crs.epsg, crs.wkt, footprints, layers, notes, s_lastError );
+			if ( !ok ) return refusedSave( "GDB", s_lastError, parameters );
+			s_lastNote = QStringLiteral( "Esri File Geodatabase for ArcGIS Pro: layers %1; %2" ).arg( layers.join( ", " ), notes.join( "; " ) );
+			if ( mesh )
+			{
+				s_lastNote += QStringLiteral( ". The model's shape, grey: for its texture too, ask the assistant \"save the model as gdb\" (it adds the textured "
+				                              "layer in ArcGIS Pro)" );
+				const QString heavy = heavyForGdbNote( mesh );
+				if ( !heavy.isEmpty() ) s_lastNote += QStringLiteral( ". " ) + heavy;
+			}
+			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+			return CC_FERR_NO_ERROR;
+		}
+		static QString s_lastNote, s_lastError;
+		static int     s_epsg; //!< asked for by the assistant, for one save
+	};
+	QString GdbFilter::s_lastNote;
+	QString GdbFilter::s_lastError;
+	int     GdbFilter::s_epsg = 0;
 }
 
 //! Adds "glTF binary (*.glb)" to the program's save formats (once)
@@ -17448,6 +17592,11 @@ void ccAniqAIDlg::registerGlbFilter()
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.kmz", Qt::CaseInsensitive ) && f->exportSupported() ) haveKmz = true;
 	if ( !haveKmz ) FileIOFilter::Register( FileIOFilter::Shared( new KmzFilter ) );
+	// ... and "Esri File Geodatabase (*.gdb)" (a 3D model, building outlines): GDB was only the assistant's before
+	bool haveGdb = false;
+	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
+		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.gdb", Qt::CaseInsensitive ) && f->exportSupported() ) haveGdb = true;
+	if ( !haveGdb ) FileIOFilter::Register( FileIOFilter::Shared( new GdbFilter ) );
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.glb", Qt::CaseInsensitive ) ) return; // the program has one already
 	FileIOFilter::Register( FileIOFilter::Shared( new GlbFilter ) );
@@ -17559,16 +17708,16 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		}
 		entities.push_back( m_app->dbRootObject() );
 	}
-	else if ( format == "bin" || format == "kmz" || format == "kml" )
+	else if ( format == "bin" || format == "kmz" || format == "kml" || format == "gdb" )
 	{
-		entities = m_app->getSelectedEntities(); // BIN keeps groups and their contents as they are; a KMZ takes the lines in them
-		// a model's own points selected ("vertices" under it in the tree): the model, for a KMZ
+		entities = m_app->getSelectedEntities(); // BIN keeps groups and their contents as they are; a KMZ / GDB takes the lines in them
+		// a model's own points selected ("vertices" under it in the tree): the model, for a KMZ / GDB
 		if ( format != "bin" )
 			for ( ccHObject*& e : entities )
 				if ( ccGenericMesh* m = meshIn( ccHObject::Container{ e } ) )
 				{
 					e     = m;
-					error = tooHeavyForKmz( m ); // (said before the save window, not after it)
+					error = tooHeavyFor( m, format == "gdb" ? "GDB" : "KMZ" ); // (said before the save window, not after it)
 					if ( !error.isEmpty() ) return false;
 				}
 	}
@@ -17711,18 +17860,22 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	const bool kmz = ( format == "kmz" || format == "kml" );
-	if ( kmz )
+	const bool gdb = ( format == "gdb" );
+	if ( kmz || gdb )
 	{
-		KmzFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
+		KmzFilter::s_epsg = GdbFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
 		parameters.alwaysDisplaySaveDialog = false;
 	}
+	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
+	s_saveFromAssistant = false;
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
-	KmzFilter::s_epsg = 0;
-	if ( kmz && result != CC_FERR_NO_ERROR && result != CC_FERR_CANCELED_BY_USER && !KmzFilter::s_lastError.isEmpty() )
+	KmzFilter::s_epsg = GdbFilter::s_epsg = 0;
+	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : QString();
+	if ( ( kmz || gdb ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
 	{
 		if ( entities.size() > 1 ) group.detachAllChildren();
-		error = KmzFilter::s_lastError;
+		error = refusal;
 		return false;
 	}
 
@@ -17746,6 +17899,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	QString stlNote = stlPlacementNote( toSave, path );
 	if ( format == "glb" && !GlbFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + GlbFilter::s_lastNote;
 	if ( kmz && !KmzFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + KmzFilter::s_lastNote;
+	if ( gdb && !GdbFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + GdbFilter::s_lastNote;
 	const QString colourNote = meshColourNote( toSave, path );
 	if ( !colourNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + colourNote;
 	showReport( QStringLiteral( "Saved %1 as %2:\n  %3%4" )
@@ -18964,17 +19118,17 @@ static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccH
 	// ---- the GDB itself with the model's shape (a multipatch, grey): ArcGIS Pro opens it at once ----
 	if ( gdbMade )
 	{
-		const QLocale english( QLocale::English );
-		if ( mesh->size() > kMaxModelTriangles )
+		const QString tooHeavy = tooHeavyFor( mesh, "GDB" );
+		if ( !tooHeavy.isEmpty() )
 		{
-			*gdbMade = QStringLiteral( "Not written: the model has %1 triangles, over %2 for one multipatch - ask \"make the model lighter\" for a GDB "
-			                           "ArcGIS Pro opens at once" )
-			               .arg( english.toString( static_cast<qulonglong>( mesh->size() ) ), english.toString( static_cast<qulonglong>( kMaxModelTriangles ) ) );
+			*gdbMade = QStringLiteral( "Not written: %1" ).arg( tooHeavy );
 		}
 		else
 		{
 			QStringList layers, notes;
 			QString     gdbError;
+			const QString heavy = heavyForGdbNote( mesh );
+			if ( !heavy.isEmpty() ) notes << heavy;
 			if ( GdbWriter::WriteModel( chosen, gdbModelOf( mesh ), "Model_3D", epsg, wkt, layers, notes, gdbError ) )
 				*gdbMade = QDir::toNativeSeparators( chosen ) + QStringLiteral( " - layer %1; %2" ).arg( layers.join( ", " ), notes.join( "; " ) );
 			else

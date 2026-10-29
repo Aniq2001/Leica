@@ -149,6 +149,14 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     save as kmz" makes the light model. Checked on kch_cbd_1's long block (50,000 triangles): KMZ 5.6 MB, the COLLADA
     parsed and drawn from above with its texture (the roof, the blue tanks); GDB 1 MB read back whole. Not yet opened
     in Google Earth, SketchUp or ArcGIS Pro.
+  - Then, from the user trying it (the Yayasan Sarawak model, 1,233,411 triangles): File > Save as KMZ said only
+    CloudCompare's "writing error (disk full/no access right?)" - the reason (too heavy) was in the console. A refusal
+    is now said in plain words (`refusedSave`: a message box from File > Save, the chat from the assistant) and returned
+    as cancelled, so no misleading box comes after it. GDB was not in File > Save at all: `GdbFilter` (a model into
+    Model_3D; building outlines into Buildings + Buildings_3D from what the outline job put on their lines - Base Z,
+    Roof Z, area, perimeter, storeys - `outlineBuildingsIn`, shared with the KMZ). And "save as gdb" on that model made
+    the kit only (over 1,000,000 triangles): a GDB now takes up to 5,000,000 (`kMaxGdbTriangles`, with a note that it is
+    slow in ArcGIS Pro); the KMZ keeps 1,000,000. "save as gdb" with outlines selected goes to the GdbFilter too.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).
