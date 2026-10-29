@@ -25,6 +25,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/include/ccPictureAI.h
 			${LCM_AI_DIR}/include/ccGisIO.h
 			${LCM_AI_DIR}/include/ccRasterFilter.h
+			${LCM_AI_DIR}/include/ccModelPreview.h
 			${LCM_AI_DIR}/src/ccAniqAIDlg.cpp
 			${LCM_AI_DIR}/src/ccBuildingOutlines.cpp
 			${LCM_AI_DIR}/src/ccTerrainTools.cpp
@@ -41,6 +42,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/src/ccBuildingModel.cpp
 			${LCM_AI_DIR}/src/ccGisIO.cpp
 			${LCM_AI_DIR}/src/ccRasterFilter.cpp
+			${LCM_AI_DIR}/src/ccModelPreview.cpp
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
 	# ccAniqAIDlg.cpp has outgrown the default object file format (MSVC error C1128: number of sections exceeded)

@@ -157,6 +157,20 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     Roof Z, area, perimeter, storeys - `outlineBuildingsIn`, shared with the KMZ). And "save as gdb" on that model made
     the kit only (over 1,000,000 triangles): a GDB now takes up to 5,000,000 (`kMaxGdbTriangles`, with a note that it is
     slow in ArcGIS Pro); the KMZ keeps 1,000,000. "save as gdb" with outlines selected goes to the GdbFilter too.
+  - **The preview tab** (the user, with a screenshot of a web page placing a model on a satellite map: "i want a tab
+    when it export ... so the user can test before put it inside arcgis pro"; "dont put match the lidar scan"): a model
+    saved as KMZ or GDB (File > Save, the assistant, the model GDB) opens a browser tab (`ccModelPreview`: a QTcpServer
+    on 127.0.0.1, a random token in the address and every request, the Host checked) - three.js 0.160 from unpkg,
+    the model as GLB on Esri World Imagery tiles (zoom 19) laid in metres round it, its grid's north turned; Move (drag),
+    Turn, Rotate view, Top view, Reset view; latitude, longitude, turn, scale %, width / height / depth; Turn 180, Undo
+    my changes; Save KMZ / GDB / both -> `previewSave`: the KMZ with the Model's Location, heading (+ turn) and Scale
+    (`KmzWriter::Placement`), the GDB from the corners moved (`placedModel`: scaled from the middle and the lowest
+    corner, turned clockwise on the grid, the middle at `LonLat::FromLonLat` of the new place). A second file of the
+    same model shows in the open tab (it asks for info.json every 4 s). Not opened in the harness (offscreen) or with
+    LCM_NO_BROWSER; harness `--preview-dump <folder>`, `--preview-save <json>`, `--wait <s>`. Checked: kch's long block
+    sits on its own roof in the photo (top view); turn 30 + 150 % + a drag in the page; Save both through the server
+    rewrote the KMZ (heading 89.98 for a 90 turn) and the GDB (moved, turned, 1.5 x: 36.5 m high, 130 x 105 m as
+    worked out); a request without the token 403.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

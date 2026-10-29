@@ -14,6 +14,7 @@
 #include "ccMediaTools.h"
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
+#include "ccModelPreview.h"
 #include "ccAiTheme.h"
 #include "ccSpellCheck.h"
 #include "ccPictureAI.h"
@@ -1239,6 +1240,10 @@ namespace
 //! The application, for the KMZ save filter (File > Save has no assistant): the scan in the DB that covers what is saved
 static ccMainAppInterface* s_kmzApp = nullptr;
 
+//! A 3D model saved as KMZ or GDB (the save filters, the assistant's model GDB): the assistant opens its preview tab
+//! (ccAniqAIDlg::modelSaved). Arguments: the model, the file, "kmz" / "gdb", its EPSG code and WKT
+static std::function<void( ccGenericMesh*, const QString&, const QString&, int, const QString& )> s_modelSaved;
+
 //! The request being sent came from a button (a quick-job button, the tool search's AI jobs, the 3D view's right-click
 //! menu), not typed: logged as "button", counted apart from the typed prompts in the daily report (28 Oct 2026)
 static bool s_promptFromButton = false;
@@ -1417,6 +1422,10 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	// GLB and KMZ in the program's save formats (File > Save too)
 	s_kmzApp = app;
 	registerGlbFilter();
+	// a 3D model saved as KMZ / GDB: its preview tab in the browser (to check it before ArcGIS Pro)
+	s_modelSaved = [this]( ccGenericMesh* mesh, const QString& path, const QString& format, int epsg, const QString& wkt )
+	{ modelSaved( mesh, path, format, epsg, wkt ); };
+	connect( this, &QObject::destroyed, []() { s_modelSaved = nullptr; } );
 	// a panel that stays open beside the 3D view
 	setWindowTitle( "Gemini AI Assistant" );
 	setWindowFlags( windowFlags() | Qt::Tool );
@@ -17487,6 +17496,7 @@ namespace
 			{
 				if ( !KmzWriter::WriteModel( filename, title, gdbModelOf( mesh ), crs.epsg, crs.wkt, notes, s_lastError ) )
 					return refusedSave( "KMZ", s_lastError, parameters );
+				if ( s_modelSaved ) s_modelSaved( mesh, filename, QStringLiteral( "kmz" ), crs.epsg, crs.wkt );
 				s_lastNote = QStringLiteral( "For Google Earth and SketchUp (File > Import > KMZ): %1" ).arg( notes.join( "; " ) );
 				const bool textured = mesh->hasMaterials() && mesh->hasTextures();
 				if ( !textured && mesh->getAssociatedCloud() && mesh->getAssociatedCloud()->hasColors() )
@@ -17562,6 +17572,7 @@ namespace
 			const bool ok = mesh ? GdbWriter::WriteModel( path, gdbModelOf( mesh ), "Model_3D", crs.epsg, crs.wkt, layers, notes, s_lastError )
 			                     : GdbWriter::Write( path, buildings, crs.epsg, crs.wkt, footprints, layers, notes, s_lastError );
 			if ( !ok ) return refusedSave( "GDB", s_lastError, parameters );
+			if ( mesh && s_modelSaved ) s_modelSaved( mesh, path, QStringLiteral( "gdb" ), crs.epsg, crs.wkt );
 			s_lastNote = QStringLiteral( "Esri File Geodatabase for ArcGIS Pro: layers %1; %2" ).arg( layers.join( ", " ), notes.join( "; " ) );
 			if ( mesh )
 			{
@@ -19130,7 +19141,10 @@ static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccH
 			const QString heavy = heavyForGdbNote( mesh );
 			if ( !heavy.isEmpty() ) notes << heavy;
 			if ( GdbWriter::WriteModel( chosen, gdbModelOf( mesh ), "Model_3D", epsg, wkt, layers, notes, gdbError ) )
+			{
 				*gdbMade = QDir::toNativeSeparators( chosen ) + QStringLiteral( " - layer %1; %2" ).arg( layers.join( ", " ), notes.join( "; " ) );
+				if ( s_modelSaved ) s_modelSaved( mesh, chosen, QStringLiteral( "gdb" ), epsg, wkt );
+			}
 			else
 				*gdbMade = QStringLiteral( "Not written: %1" ).arg( gdbError );
 		}
@@ -19225,6 +19239,208 @@ pause
 		written << QDir::toNativeSeparators( out.fileName() );
 	}
 	return true;
+}
+
+//! The model in the preview tab: its triangles and textures as saved, where it stands, and the files it went into
+struct ccAniqAIDlg::PreviewSession
+{
+	GdbWriter::Model model;
+	LonLat::Place    place;
+	int              epsg = 0;
+	QString          wkt, title, folder, base, kmzPath, gdbPath;
+};
+
+//! The model moved, turned and resized as set in the preview tab, in the file's X Y Z (for the GDB): turned about its
+//! middle (clockwise, on the grid), sized from its middle and its lowest corner, its middle at the new place
+static GdbWriter::Model placedModel( const GdbWriter::Model& model, const LonLat::Place& place, int epsg, const QString& wkt,
+                                     const KmzWriter::Placement& p, QString& error )
+{
+	GdbWriter::Model moved;
+	moved.name      = model.name;
+	moved.triangles = model.triangles;
+	moved.vertices.reserve( model.vertices.size() );
+	double nx = place.cx, ny = place.cy;
+	if ( std::fabs( p.lat - place.lat ) > 1e-10 || std::fabs( p.lon - place.lon ) > 1e-10 )
+	{
+		std::vector<double> x{ p.lon }, y{ p.lat };
+		if ( !LonLat::FromLonLat( x, y, epsg, wkt, error ) ) return GdbWriter::Model();
+		nx = x[0];
+		ny = y[0];
+	}
+	const double t = p.turn * 3.14159265358979323846 / 180.0, c = std::cos( t ), s = std::sin( t );
+	for ( const auto& v : model.vertices )
+	{
+		const double lx = ( v[0] - place.cx ) * p.sx, ly = ( v[1] - place.cy ) * p.sz, lz = ( v[2] - place.z0 ) * p.sy;
+		moved.vertices.push_back( { nx + lx * c + ly * s, ny - lx * s + ly * c, place.z0 + lz } );
+	}
+	return moved;
+}
+
+QJsonObject ccAniqAIDlg::previewInfo() const
+{
+	QJsonObject info;
+	if ( !m_preview ) return info;
+	const PreviewSession& s = *m_preview;
+	info["name"]      = s.title;
+	info["system"]    = s.place.system;
+	info["lat"]       = s.place.lat;
+	info["lon"]       = s.place.lon;
+	info["heading"]   = s.place.heading;
+	info["east"]      = s.place.east;
+	info["north"]     = s.place.north;
+	info["up"]        = s.place.up;
+	info["triangles"] = static_cast<qint64>( s.model.triangles.size() );
+	QJsonArray files;
+	if ( !s.kmzPath.isEmpty() ) files.append( QDir::toNativeSeparators( s.kmzPath ) );
+	if ( !s.gdbPath.isEmpty() ) files.append( QDir::toNativeSeparators( s.gdbPath ) );
+	info["files"] = files;
+	return info;
+}
+
+void ccAniqAIDlg::modelSaved( ccGenericMesh* mesh, const QString& path, const QString& format, int epsg, const QString& wkt )
+{
+	if ( !mesh || path.isEmpty() ) return;
+	const QFileInfo file( path );
+	const QString   folder = file.absolutePath(), base = file.completeBaseName();
+	// the same model saved again (its KMZ, then its GDB): the tab already open shows the new file
+	const bool same = m_preview && m_preview->title == mesh->getName() && m_preview->folder == folder && m_preview->base == base;
+	if ( !same )
+	{
+		auto session    = std::make_shared<PreviewSession>();
+		session->model  = gdbModelOf( mesh );
+		session->epsg   = epsg;
+		session->wkt    = wkt;
+		session->title  = mesh->getName();
+		session->folder = folder;
+		session->base   = base;
+		QString why;
+		if ( !LonLat::PlaceOf( session->model, epsg, wkt, session->place, why ) )
+		{
+			ccLog::Warning( QStringLiteral( "[Preview] No preview tab: %1" ).arg( why ) );
+			return;
+		}
+		// the model for the page, as a GLB
+		const QString glbPath = QDir( QDir::tempPath() ).filePath( QStringLiteral( "lcm_preview_%1.glb" ).arg( QCoreApplication::applicationPid() ) );
+		QString note, error;
+		QByteArray glb;
+		if ( writeGlb( ccHObject::Container{ mesh }, glbPath, 0, note, error ) )
+		{
+			QFile in( glbPath );
+			if ( in.open( QIODevice::ReadOnly ) ) glb = in.readAll();
+		}
+		QFile::remove( glbPath );
+		if ( glb.isEmpty() )
+		{
+			ccLog::Warning( QStringLiteral( "[Preview] No preview tab: the model could not be made into a GLB (%1)" ).arg( error ) );
+			return;
+		}
+		m_preview = session; // (the files are written again from the triangles and textures kept here: the model may go)
+		if ( !m_previewServer ) m_previewServer = new ccModelPreview( this );
+		m_previewServer->setContent( glb, QJsonObject(), [this]( const QJsonObject& request ) { return previewSave( request ); } );
+	}
+	( format == "kmz" ? m_preview->kmzPath : m_preview->gdbPath ) = path;
+	m_previewServer->setInfo( previewInfo() );
+	if ( same ) return;
+	// the tab, in the browser (not in the test harness, which has no screen)
+	if ( QGuiApplication::platformName() == QLatin1String( "offscreen" ) || qEnvironmentVariableIsSet( "LCM_NO_BROWSER" ) ) return;
+	const QUrl url = m_previewServer->url();
+	if ( url.isEmpty() || !QDesktopServices::openUrl( url ) )
+	{
+		ccLog::Warning( QStringLiteral( "[Preview] The preview tab could not be opened%1" )
+		                    .arg( url.isEmpty() ? QString() : QStringLiteral( ": open %1 in the browser" ).arg( url.toString() ) ) );
+		return;
+	}
+	appendBlock( "Assistant", "#62c462",
+	             QStringLiteral( "Opened **a preview tab in your browser**: \"%1\" on a satellite photo where it stands - check it before ArcGIS Pro. "
+	                             "Move it (drag it, or type its latitude / longitude), turn it or resize it there, then **Save KMZ** / **Save GDB** "
+	                             "writes the files again with the changes. (The photo and the 3D viewer come over the internet; the model stays on "
+	                             "this computer.)" )
+	                 .arg( mesh->getName() ),
+	             true );
+}
+
+QJsonObject ccAniqAIDlg::previewSave( const QJsonObject& request )
+{
+	QJsonObject answer{ { "ok", false } };
+	if ( !m_preview )
+	{
+		answer["message"] = QStringLiteral( "The model is no longer in Leica's preview - save it again from Leica." );
+		return answer;
+	}
+	PreviewSession&            s = *m_preview;
+	const QJsonObject          p = request.value( "placement" ).toObject();
+	KmzWriter::Placement       placement;
+	auto                       scaleOf = [&]( const char* key ) { return std::clamp( p.value( key ).toDouble( 1.0 ), 0.01, 100.0 ); };
+	placement.lat  = p.value( "lat" ).toDouble( s.place.lat );
+	placement.lon  = p.value( "lon" ).toDouble( s.place.lon );
+	placement.turn = p.value( "turn" ).toDouble( 0.0 );
+	placement.sx   = scaleOf( "sx" );
+	placement.sy   = scaleOf( "sy" );
+	placement.sz   = scaleOf( "sz" );
+	if ( !std::isfinite( placement.lat ) || !std::isfinite( placement.lon ) || std::fabs( placement.lat ) > 85.0 || std::fabs( placement.lon ) > 180.0 )
+	{
+		answer["message"] = QStringLiteral( "That latitude / longitude is not on the map." );
+		return answer;
+	}
+	QStringList formats;
+	for ( const QJsonValue& f : request.value( "formats" ).toArray() ) formats << f.toString().toLower();
+	if ( formats.isEmpty() )
+	{
+		answer["message"] = QStringLiteral( "Nothing asked for: KMZ or GDB." );
+		return answer;
+	}
+	QStringList saved, problems;
+	for ( const QString& format : formats )
+	{
+		QString error;
+		if ( format == "kmz" )
+		{
+			const QString path = s.kmzPath.isEmpty() ? s.folder + "/" + s.base + ".kmz" : s.kmzPath;
+			QStringList   notes;
+			if ( KmzWriter::WriteModel( path, s.title, s.model, s.epsg, s.wkt, notes, error, &placement ) )
+			{
+				s.kmzPath = path;
+				saved << QDir::toNativeSeparators( path );
+			}
+			else problems << QStringLiteral( "KMZ: %1" ).arg( error );
+		}
+		else if ( format == "gdb" )
+		{
+			const QString          path  = s.gdbPath.isEmpty() ? s.folder + "/" + s.base + ".gdb" : s.gdbPath;
+			const GdbWriter::Model moved = placedModel( s.model, s.place, s.epsg, s.wkt, placement, error );
+			QStringList            layers, notes;
+			if ( !moved.vertices.empty() && GdbWriter::WriteModel( path, moved, "Model_3D", s.epsg, s.wkt, layers, notes, error ) )
+			{
+				s.gdbPath = path;
+				saved << QDir::toNativeSeparators( path ) + QStringLiteral( " (layer Model_3D)" );
+			}
+			else problems << QStringLiteral( "GDB: %1" ).arg( error );
+		}
+	}
+	QString message = saved.isEmpty() ? QString() : QStringLiteral( "Written again with the place set in the preview: %1" ).arg( saved.join( ", " ) );
+	if ( !problems.isEmpty() ) message += ( message.isEmpty() ? QString() : QStringLiteral( ". Not saved - " ) ) + problems.join( "; " );
+	// (the textured layer the .bat makes in ArcGIS Pro comes from the OBJ beside it, as Leica first saved it)
+	if ( formats.contains( "gdb" ) && !saved.isEmpty() && !QDir( s.folder ).entryList( { s.base + " - make the GDB in ArcGIS Pro.bat" }, QDir::Files ).isEmpty() )
+		message += QStringLiteral( ". The textured layer the .bat beside it makes in ArcGIS Pro keeps the place Leica first saved" );
+	answer["ok"]      = !saved.isEmpty() && problems.isEmpty();
+	answer["message"] = message;
+	answer["files"]   = previewInfo().value( "files" );
+	if ( m_previewServer ) m_previewServer->setInfo( previewInfo() );
+	appendBlock( "Assistant", "#62c462", QStringLiteral( "From the preview tab - %1." ).arg( message ) );
+	return answer;
+}
+
+QString ccAniqAIDlg::testPreviewDump( const QString& folder )
+{
+	if ( !m_previewServer || !m_preview ) return QStringLiteral( "no preview: save a 3D model as KMZ or GDB first" );
+	QString error;
+	if ( !m_previewServer->dump( folder, error ) ) return error;
+	return QStringLiteral( "preview written to %1 (served at %2)" ).arg( QDir::toNativeSeparators( folder ), m_previewServer->url().toString() );
+}
+
+QString ccAniqAIDlg::testPreviewSave( const QString& json )
+{
+	return QString::fromUtf8( QJsonDocument( previewSave( QJsonDocument::fromJson( json.toUtf8() ).object() ) ).toJson( QJsonDocument::Compact ) );
 }
 
 //! Esri File Geodatabase (.gdb, a folder): a layer of footprints with the measurements and one of the buildings in 3D

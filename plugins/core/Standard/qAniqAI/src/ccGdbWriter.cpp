@@ -632,7 +632,7 @@ bool KmzWriter::Write( const QString& path, const QString& title, const std::vec
 }
 
 bool KmzWriter::WriteModel( const QString& path, const QString& title, const GdbWriter::Model& model, int epsg, const QString& srsWkt,
-                            QStringList& notes, QString& error )
+                            QStringList& notes, QString& error, const Placement* placement )
 {
 	if ( !load() )
 	{
@@ -680,6 +680,18 @@ bool KmzWriter::WriteModel( const QString& path, const QString& title, const Gdb
 	}
 	const double pi = 3.14159265358979323846;
 	double heading = std::atan2( ( lon[1] - lon[0] ) * std::cos( lat[0] * pi / 180.0 ), lat[1] - lat[0] ) * 180.0 / pi;
+	// moved, turned or resized by hand (the preview tab): its place, its turn on top, its scale (x east, y north, z up)
+	double scale[3] = { 1.0, 1.0, 1.0 };
+	if ( placement )
+	{
+		lon[0]   = placement->lon;
+		lat[0]   = placement->lat;
+		heading += placement->turn;
+		scale[0] = placement->sx;
+		scale[1] = placement->sz;
+		scale[2] = placement->sy;
+	}
+	heading = std::fmod( heading, 360.0 );
 	if ( heading < 0.0 ) heading += 360.0;
 
 	// ---- the model in COLLADA 1.4.1: x east, y north (the grid's), z up, in the file's units, from that corner ----
@@ -806,7 +818,7 @@ bool KmzWriter::WriteModel( const QString& path, const QString& title, const Gdb
 	}
 
 	// ---- the KML: the model standing on the ground there, and a view of it ----
-	const double extent = std::max( { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] } ) * metresPerUnit;
+	const double extent = std::max( { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] } ) * metresPerUnit * std::max( { scale[0], scale[1], scale[2] } );
 	auto deg = []( double v ) { return QString::number( v, 'f', 8 ); };
 	QString kml;
 	QTextStream out( &kml );
@@ -818,7 +830,8 @@ bool KmzWriter::WriteModel( const QString& path, const QString& title, const Gdb
 	    << "<Placemark><name>" << xmlText( title ) << "</name><Model><altitudeMode>relativeToGround</altitudeMode>"
 	    << "<Location><longitude>" << deg( lon[0] ) << "</longitude><latitude>" << deg( lat[0] ) << "</latitude><altitude>0</altitude></Location>"
 	    << "<Orientation><heading>" << QString::number( heading, 'f', 4 ) << "</heading><tilt>0</tilt><roll>0</roll></Orientation>"
-	    << "<Scale><x>1</x><y>1</y><z>1</z></Scale><Link><href>models/model.dae</href></Link></Model></Placemark>\n"
+	    << "<Scale><x>" << QString::number( scale[0], 'f', 6 ) << "</x><y>" << QString::number( scale[1], 'f', 6 ) << "</y><z>"
+	    << QString::number( scale[2], 'f', 6 ) << "</z></Scale><Link><href>models/model.dae</href></Link></Model></Placemark>\n"
 	    << "</Document>\n</kml>\n";
 	out.flush();
 
@@ -855,7 +868,101 @@ bool KmzWriter::WriteModel( const QString& path, const QString& title, const Gdb
 	notes << QStringLiteral( "the 3D model (%1 triangles, %2) standing on the ground at %3, %4" )
 	             .arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( written ) ),
 	                   textures > 0 ? QStringLiteral( "its texture" ) : QStringLiteral( "no texture: grey" ), deg( lat[0] ), deg( lon[0] ) );
-	notes << QStringLiteral( "placed from %1" ).arg( systemName );
+	notes << ( placement ? QStringLiteral( "placed as set in the preview (from %1)" ).arg( systemName ) : QStringLiteral( "placed from %1" ).arg( systemName ) );
+	return true;
+}
+
+bool LonLat::FromLonLat( std::vector<double>& x, std::vector<double>& y, int epsg, const QString& srsWkt, QString& error )
+{
+	if ( !load() )
+	{
+		error = s_why;
+		error.replace( QStringLiteral( "Saving a GDB (Esri File Geodatabase)" ), QStringLiteral( "Placing it from longitude / latitude" ) );
+		return false;
+	}
+	CPLErrorReset();
+	OGRSpatialReferenceH to = OSRNewSpatialReference( nullptr );
+	bool known = epsg > 0 && OSRImportFromEPSG( to, epsg ) == OGRERR_NONE;
+	if ( !known && !srsWkt.isEmpty() )
+	{
+		const QByteArray wkt = srsWkt.toUtf8();
+		known = OSRSetFromUserInput( to, wkt.constData() ) == OGRERR_NONE;
+	}
+	if ( !known )
+	{
+		OSRDestroySpatialReference( to );
+		error = epsg > 0 ? QStringLiteral( "EPSG:%1 is not a coordinate system GDAL knows." ).arg( epsg ) : QStringLiteral( "The scan's coordinate system is not known." );
+		return false;
+	}
+	OGRSpatialReferenceH wgs84 = OSRNewSpatialReference( nullptr );
+	OSRImportFromEPSG( wgs84, 4326 );
+	OSRSetAxisMappingStrategy( to, OAMS_TRADITIONAL_GIS_ORDER );
+	OSRSetAxisMappingStrategy( wgs84, OAMS_TRADITIONAL_GIS_ORDER );
+	OGRCoordinateTransformationH fromLonLat = OCTNewCoordinateTransformation( wgs84, to );
+	OSRDestroySpatialReference( to );
+	OSRDestroySpatialReference( wgs84 );
+	if ( !fromLonLat )
+	{
+		error = QStringLiteral( "Could not turn longitude / latitude into the scan's coordinates: %1" ).arg( lastGdalError() );
+		return false;
+	}
+	const bool ok = x.empty() || OCTTransform( fromLonLat, static_cast<int>( x.size() ), x.data(), y.data(), nullptr );
+	OCTDestroyCoordinateTransformation( fromLonLat );
+	if ( !ok ) error = QStringLiteral( "Some places could not be turned from longitude / latitude into the scan's coordinates." );
+	return ok;
+}
+
+bool LonLat::PlaceOf( const GdbWriter::Model& model, int epsg, const QString& srsWkt, Place& place, QString& error )
+{
+	if ( !load() )
+	{
+		error = s_why;
+		error.replace( QStringLiteral( "Saving a GDB (Esri File Geodatabase)" ), QStringLiteral( "Placing it in longitude / latitude" ) );
+		return false;
+	}
+	if ( model.vertices.empty() )
+	{
+		error = QStringLiteral( "The model has no corners." );
+		return false;
+	}
+	double lo[3], hi[3];
+	for ( int k = 0; k < 3; ++k ) { lo[k] = std::numeric_limits<double>::max(); hi[k] = -lo[k]; }
+	for ( const auto& p : model.vertices )
+		for ( int k = 0; k < 3; ++k ) { lo[k] = std::min( lo[k], p[k] ); hi[k] = std::max( hi[k], p[k] ); }
+	place.cx = 0.5 * ( lo[0] + hi[0] );
+	place.cy = 0.5 * ( lo[1] + hi[1] );
+	place.z0 = lo[2];
+	CPLErrorReset();
+	double metresPerUnit = 0.0;
+	OGRCoordinateTransformationH toLonLat = toLonLatFrom( epsg, srsWkt, place.system, error, &metresPerUnit );
+	if ( !toLonLat )
+	{
+		if ( error.isEmpty() ) error = QStringLiteral( "The scan does not say where on Earth it is." );
+		return false;
+	}
+	if ( !( metresPerUnit > 0.0 ) )
+	{
+		OCTDestroyCoordinateTransformation( toLonLat );
+		error = QStringLiteral( "%1 is in degrees: a 3D model is placed from a coordinate system in metres or feet." ).arg( place.system );
+		return false;
+	}
+	double lon[2] = { place.cx, place.cx }, lat[2] = { place.cy, place.cy + 100.0 / metresPerUnit };
+	const bool ok = OCTTransform( toLonLat, 2, lon, lat, nullptr ) != 0;
+	OCTDestroyCoordinateTransformation( toLonLat );
+	if ( !ok )
+	{
+		error = QStringLiteral( "The model's place could not be turned into longitude / latitude from %1." ).arg( place.system );
+		return false;
+	}
+	const double pi = 3.14159265358979323846;
+	place.heading = std::atan2( ( lon[1] - lon[0] ) * std::cos( lat[0] * pi / 180.0 ), lat[1] - lat[0] ) * 180.0 / pi;
+	if ( place.heading < 0.0 ) place.heading += 360.0;
+	place.lon           = lon[0];
+	place.lat           = lat[0];
+	place.metresPerUnit = metresPerUnit;
+	place.east          = ( hi[0] - lo[0] ) * metresPerUnit;
+	place.north         = ( hi[1] - lo[1] ) * metresPerUnit;
+	place.up            = ( hi[2] - lo[2] ) * metresPerUnit;
 	return true;
 }
 
@@ -885,9 +992,21 @@ bool KmzWriter::Write( const QString&, const QString&, const std::vector<GdbWrit
 	return false;
 }
 
-bool KmzWriter::WriteModel( const QString&, const QString&, const GdbWriter::Model&, int, const QString&, QStringList&, QString& error )
+bool KmzWriter::WriteModel( const QString&, const QString&, const GdbWriter::Model&, int, const QString&, QStringList&, QString& error, const Placement* )
 {
 	error = QStringLiteral( "This version of Leica Cloud Mapper cannot save a KMZ (Google Earth)." );
+	return false;
+}
+
+bool LonLat::FromLonLat( std::vector<double>&, std::vector<double>&, int, const QString&, QString& error )
+{
+	error = QStringLiteral( "This version of Leica Cloud Mapper cannot turn longitude / latitude into coordinates." );
+	return false;
+}
+
+bool LonLat::PlaceOf( const GdbWriter::Model&, int, const QString&, Place&, QString& error )
+{
+	error = QStringLiteral( "This version of Leica Cloud Mapper cannot place a model in longitude / latitude." );
 	return false;
 }
 

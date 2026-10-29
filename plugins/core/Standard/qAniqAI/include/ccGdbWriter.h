@@ -83,10 +83,19 @@ namespace KmzWriter
 	bool Write( const QString& path, const QString& title, const std::vector<GdbWriter::Building>& buildings, const std::vector<Line>& lines,
 	            int epsg, const QString& srsWkt, QStringList& notes, QString& error );
 
+	//! A 3D model's place set by hand (the preview tab): its middle in longitude / latitude, a turn (degrees clockwise,
+	//! on top of where the scan put it) and a scale along x east, y up, z north
+	struct Placement
+	{
+		double lat = 0.0, lon = 0.0, turn = 0.0;
+		double sx = 1.0, sy = 1.0, sz = 1.0;
+	};
+
 	//! Writes a KMZ of a 3D model: a COLLADA model with its textures, its lowest corner on Google Earth's ground where
-	//! X Y in 'epsg' (or 'srsWkt', a projected system) put it - for Google Earth, and SketchUp's File > Import (KMZ)
+	//! X Y in 'epsg' (or 'srsWkt', a projected system) put it - or 'placement', when given - for Google Earth, and
+	//! SketchUp's File > Import (KMZ)
 	bool WriteModel( const QString& path, const QString& title, const GdbWriter::Model& model, int epsg, const QString& srsWkt,
-	                 QStringList& notes, QString& error );
+	                 QStringList& notes, QString& error, const Placement* placement = nullptr );
 }
 
 // Longitude / latitude (WGS 84) through the same GDAL - for a GeoJSON, which ArcGIS Online, QGIS and web maps read as
@@ -97,4 +106,19 @@ namespace LonLat
 	//! system is not known or GDAL is not there: 'error' says why, or stays empty when no system was given at all.
 	//! 'systemName': the system's own name, for the report
 	bool Transform( std::vector<double>& x, std::vector<double>& y, int epsg, const QString& srsWkt, QString& systemName, QString& error );
+
+	//! Longitude / latitude (x, y) into X Y of 'epsg' (or 'srsWkt'), in place
+	bool FromLonLat( std::vector<double>& x, std::vector<double>& y, int epsg, const QString& srsWkt, QString& error );
+
+	//! Where a 3D model stands: its middle (cx, cy, at its lowest corner z0) in the file's X Y and in longitude /
+	//! latitude, the grid's north from true north there (degrees clockwise), the system's unit in metres, and its size
+	//! in metres (east, north, up)
+	struct Place
+	{
+		double  cx = 0.0, cy = 0.0, z0 = 0.0;
+		double  lat = 0.0, lon = 0.0, heading = 0.0, metresPerUnit = 1.0;
+		double  east = 0.0, north = 0.0, up = 0.0;
+		QString system;
+	};
+	bool PlaceOf( const GdbWriter::Model& model, int epsg, const QString& srsWkt, Place& place, QString& error );
 }

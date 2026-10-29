@@ -29,6 +29,9 @@
 //                             docks as in the app; prints the docks, the panel's and the view's sizes and whether Escape
 //                             leaves the panel open, and saves a picture of the window
 //   --steps-pdf               the step report's PDF of the day ("(test)" in its name, in Documents\Leica Cloud Mapper\Reports)
+//   --preview-dump <folder>   the preview tab of the last model saved as KMZ / GDB as files (page, model, info) and its address
+//   --preview-save <json|@f>  the preview tab's Save: {"formats":["kmz","gdb"],"placement":{"lat","lon","turn","sx","sy","sz"}}
+//   --wait <seconds>          keep running that long (the preview tab's server answers a browser meanwhile)
 
 #include <QAction>
 #include <QApplication>
@@ -42,6 +45,8 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
+#include <QThread>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -619,6 +624,33 @@ int main( int argc, char** argv )
 			QString result;
 			QMetaObject::invokeMethod( dialog, "testMeshCutUndo", Qt::DirectConnection, Q_RETURN_ARG( QString, result ) );
 			say( QStringLiteral( "MESH CUT TEST\n%1" ).arg( result ) );
+			continue;
+		}
+		if ( arg == "--wait" )
+		{
+			// keep the program running (its event loop) for some seconds: --wait 120 (the preview tab's server answers then)
+			const int seconds = next().toInt();
+			QElapsedTimer clock;
+			clock.start();
+			while ( clock.elapsed() < seconds * 1000LL ) { QCoreApplication::processEvents( QEventLoop::AllEvents, 50 ); QThread::msleep( 10 ); }
+			say( QStringLiteral( "WAITED %1 s" ).arg( seconds ) );
+			continue;
+		}
+		if ( arg == "--preview-dump" || arg == "--preview-save" )
+		{
+			// the preview tab of the last model saved as KMZ / GDB: --preview-dump <folder> (its page, model and info as
+			// files), --preview-save <json | @file> (its Save, e.g. {"formats":["kmz","gdb"],"placement":{"lat":..}})
+			QString value = next();
+			if ( !ensurePlugin() ) return 5;
+			if ( arg == "--preview-save" && value.startsWith( '@' ) )
+			{
+				QFile f( value.mid( 1 ) );
+				value = f.open( QIODevice::ReadOnly ) ? QString::fromUtf8( f.readAll() ) : QString();
+			}
+			QString result;
+			QMetaObject::invokeMethod( dialog, arg == "--preview-dump" ? "testPreviewDump" : "testPreviewSave", Qt::DirectConnection,
+			                           Q_RETURN_ARG( QString, result ), Q_ARG( QString, value ) );
+			say( QStringLiteral( "%1 %2" ).arg( arg == "--preview-dump" ? "PREVIEW DUMP" : "PREVIEW SAVE", result ) );
 			continue;
 		}
 		if ( arg == "--test-search" )

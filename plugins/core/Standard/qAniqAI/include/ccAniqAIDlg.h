@@ -22,8 +22,10 @@
 //qCC_db
 #include <ccHObject.h>
 
+class ccGenericMesh;
 class ccGLWindowInterface;
 class ccMainAppInterface;
+class ccModelPreview;
 class ccPointCloud;
 
 class QCheckBox;
@@ -103,6 +105,15 @@ public:
 	//! vertices are all in the first half of its box, taken out of it into a new mesh), then Undo, Redo and Undo again: the
 	//! triangle and vertex counts at each stage, and whether the model came back whole
 	Q_INVOKABLE QString testMeshCutUndo();
+	//! (test harness, --preview-dump) the preview tab of the last model saved as KMZ / GDB, as files in 'folder' (its page,
+	//! model and info) and its address
+	Q_INVOKABLE QString testPreviewDump( const QString& folder );
+	//! (test harness, --preview-save) the preview tab's Save, with its request as JSON ({"formats": [...], "placement": {...}})
+	Q_INVOKABLE QString testPreviewSave( const QString& json );
+
+	//! A 3D model saved as KMZ or GDB: its preview tab opened in the browser, to check it on a satellite photo (move,
+	//! turn, resize it) before ArcGIS Pro - or the tab already open for it told of the new file
+	void modelSaved( ccGenericMesh* mesh, const QString& path, const QString& format, int epsg, const QString& wkt );
 
 	//! Makes this panel's Undo / Redo the application's: Ctrl+Z / Ctrl+Y anywhere in the main
 	//! window, and CloudCompare's Delete (toolbar, Del key, DB tree menu) made undoable. Called
@@ -393,6 +404,14 @@ protected:
 	double      m_rasterClipX0 = 0.0, m_rasterClipY0 = 0.0, m_rasterClipX1 = 0.0, m_rasterClipY1 = 0.0;
 
 private:
+	//! The model in the preview tab (its triangles, place, files) and the tab's server (ccModelPreview)
+	struct PreviewSession;
+	std::shared_ptr<PreviewSession> m_preview;
+	ccModelPreview*                 m_previewServer = nullptr;
+	//! The preview tab's Save: the files written again with the place set there
+	QJsonObject previewSave( const QJsonObject& request );
+	QJsonObject previewInfo() const;
+
 	//! What one action changed, with what is needed to take it back (Undo) and put it back again
 	//! (Redo), like a word processor. Defined in the .cpp; this header only holds pointers to it.
 	struct UndoRecord;
