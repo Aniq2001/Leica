@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QMap>
+#include <QRegularExpression>
 #include <QTextStream>
 
 #include <algorithm>
@@ -172,6 +174,55 @@ namespace
 		             .arg( askWith );
 		return nullptr;
 	}
+
+	//! Each layer's extent written into the GDB's own description of it (its item in GDB_Items): GDAL leaves it empty
+	//! (<Extent xsi:nil="true">), and ArcGIS Pro's Zoom To Layer then had nowhere to go (the Yayasan Sarawak model,
+	//! 29 Oct 2026). The GDB is closed when this is called
+	void fillExtents( const QString& path )
+	{
+		const QByteArray file = QDir::toNativeSeparators( path ).toUtf8();
+		const char* const openOptions[] = { "LIST_ALL_TABLES=YES", nullptr };
+		GDALDatasetH ds = GDALOpenEx( file.constData(), GDAL_OF_VECTOR | GDAL_OF_UPDATE, nullptr, openOptions, nullptr );
+		if ( !ds ) return;
+		QMap<QString, OGREnvelope3D> extents;
+		for ( int i = 0; i < GDALDatasetGetLayerCount( ds ); ++i )
+		{
+			OGRLayerH layer = GDALDatasetGetLayer( ds, i );
+			const QString name = QString::fromUtf8( OGR_L_GetName( layer ) );
+			if ( name.startsWith( QLatin1String( "GDB_" ) ) || OGR_L_GetGeomType( layer ) == wkbNone || OGR_L_GetFeatureCount( layer, TRUE ) <= 0 ) continue;
+			OGREnvelope3D e;
+			if ( OGR_L_GetExtent3D( layer, 0, &e, TRUE ) == OGRERR_NONE && e.MinX <= e.MaxX ) extents[name] = e;
+		}
+		OGRLayerH items = GDALDatasetGetLayerByName( ds, "GDB_Items" );
+		if ( items && !extents.isEmpty() )
+		{
+			static const QRegularExpression empty( "<Extent xsi:nil=\"true\"\\s*(?:/>|>\\s*</Extent>)" );
+			static const QRegularExpression system( "<SpatialReference xsi:type=\"[^\"]+\">.*?</SpatialReference>", QRegularExpression::DotMatchesEverythingOption );
+			OGR_L_ResetReading( items );
+			while ( OGRFeatureH item = OGR_L_GetNextFeature( items ) )
+			{
+				const QString name = QString::fromUtf8( OGR_F_GetFieldAsString( item, OGR_F_GetFieldIndex( item, "Name" ) ) );
+				const int field = OGR_F_GetFieldIndex( item, "Definition" );
+				QString definition = field >= 0 ? QString::fromUtf8( OGR_F_GetFieldAsString( item, field ) ) : QString();
+				if ( extents.contains( name ) && empty.match( definition ).hasMatch() )
+				{
+					const OGREnvelope3D& e = extents[name];
+					auto n = []( double v ) { return QString::number( v, 'g', 17 ); };
+					QString envelope = QStringLiteral( "<Extent xsi:type=\"typens:EnvelopeN\"><XMin>%1</XMin><YMin>%2</YMin><XMax>%3</XMax><YMax>%4</YMax>" )
+					                       .arg( n( e.MinX ), n( e.MinY ), n( e.MaxX ), n( e.MaxY ) );
+					if ( definition.contains( QLatin1String( "<HasZ>true</HasZ>" ) ) )
+						envelope += QStringLiteral( "<ZMin>%1</ZMin><ZMax>%2</ZMax>" ).arg( n( e.MinZ ), n( e.MaxZ ) );
+					envelope += system.match( definition ).captured( 0 ) + QStringLiteral( "</Extent>" );
+					definition.replace( empty, envelope );
+					const QByteArray bytes = definition.toUtf8();
+					OGR_F_SetFieldString( item, field, bytes.constData() );
+					OGR_L_SetFeature( items, item );
+				}
+				OGR_F_Destroy( item );
+			}
+		}
+		GDALClose( ds );
+	}
 }
 
 bool GdbWriter::Available( QString& error )
@@ -304,6 +355,7 @@ bool GdbWriter::Write( const QString& path, const std::vector<Building>& buildin
 	}
 	GDALClose( ds );
 	if ( srs ) OSRDestroySpatialReference( srs );
+	if ( ok ) fillExtents( path );
 	if ( ok )
 	{
 		layers << QStringLiteral( "%1 (%2 polygons at the ground)" ).arg( QString::fromUtf8( flatName ) ).arg( flatCount )
@@ -348,8 +400,10 @@ bool GdbWriter::WriteModel( const QString& path, const Model& model, const char*
 		for ( const auto& t : model.triangles )
 		{
 			if ( t[0] >= n || t[1] >= n || t[2] >= n || t[0] == t[1] || t[1] == t[2] || t[0] == t[2] ) continue;
+			// clockwise: Esri's front side of a multipatch triangle. The model's own are counter-clockwise from outside
+			// (OpenGL's, glTF's): kept so, ArcGIS Pro lit every face from behind and the Yayasan Sarawak model was black
 			OGRGeometryH ring = OGR_G_CreateGeometry( wkbLinearRing );
-			for ( unsigned k : { t[0], t[1], t[2], t[0] } )
+			for ( unsigned k : { t[0], t[2], t[1], t[0] } )
 			{
 				const auto& p = model.vertices[k];
 				OGR_G_AddPoint( ring, p[0], p[1], p[2] );
@@ -375,6 +429,7 @@ bool GdbWriter::WriteModel( const QString& path, const Model& model, const char*
 	}
 	GDALClose( ds );
 	if ( srs ) OSRDestroySpatialReference( srs );
+	if ( ok ) fillExtents( path );
 	return ok;
 }
 
@@ -819,25 +874,54 @@ bool KmzWriter::WriteModel( const QString& path, const QString& title, const Gdb
 		return false;
 	}
 
-	// ---- the KML: the model standing on the ground there, and a view of it ----
+	// ---- the KML: the model standing on the ground there, a view of it, and its footprint ----
 	const double extent = std::max( { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] } ) * metresPerUnit * std::max( { scale[0], scale[1], scale[2] } );
 	auto deg = []( double v ) { return QString::number( v, 'f', 8 ); };
+	const QString lookAt = QStringLiteral( "<LookAt><longitude>%1</longitude><latitude>%2</latitude><altitude>0</altitude><heading>0</heading><tilt>60</tilt>"
+	                                       "<range>%3</range><altitudeMode>relativeToGround</altitudeMode></LookAt>" )
+	                           .arg( deg( lon[0] ), deg( lat[0] ), QString::number( std::max( 60.0, 2.5 * extent ), 'f', 0 ) );
+	// the footprint: the model's box on the ground, turned as the model is (its heading, clockwise from north). A KMZ with
+	// a model only has no extent in ArcGIS Pro (a point): its Zoom To Layer found nowhere to go - the footprint gives it
+	// one. Drawn invisible (no line, no fill)
+	QStringList corners;
+	{
+		const double h = heading * pi / 180.0, toRad = pi / 180.0;
+		const double perLat = 110574.0, perLon = 111320.0 * std::cos( lat[0] * toRad );
+		const double xs[] = { lo[0], hi[0], hi[0], lo[0], lo[0] }, ys[] = { lo[1], lo[1], hi[1], hi[1], lo[1] };
+		for ( int k = 0; k < 5; ++k )
+		{
+			const double e = ( xs[k] - cx ) * metresPerUnit * scale[0], n = ( ys[k] - cy ) * metresPerUnit * scale[1];
+			const double east = e * std::cos( h ) + n * std::sin( h ), north = -e * std::sin( h ) + n * std::cos( h );
+			corners << QStringLiteral( "%1,%2,0" ).arg( deg( lon[0] + east / perLon ), deg( lat[0] + north / perLat ) );
+		}
+	}
+	// the textures beside the model in the KMZ, named as in the model: Google Earth reads them from the model's folder,
+	// readers that look from doc.kml find them there too (the ResourceMap says it as well)
+	QString aliases;
+	for ( size_t i = 0; i < imageUsed.size(); ++i )
+		if ( imageUsed[i] ) aliases += QStringLiteral( "<Alias><targetHref>%1</targetHref><sourceHref>%1</sourceHref></Alias>" ).arg( fileOf( i ) );
 	QString kml;
 	QTextStream out( &kml );
 	out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n"
 	    << "<name>" << xmlText( title ) << "</name>\n"
 	    << "<description>Made by Leica Cloud Mapper from " << xmlText( systemName ) << "</description>\n"
-	    << "<LookAt><longitude>" << deg( lon[0] ) << "</longitude><latitude>" << deg( lat[0] ) << "</latitude><altitude>0</altitude><heading>0</heading>"
-	    << "<tilt>60</tilt><range>" << QString::number( std::max( 60.0, 2.5 * extent ), 'f', 0 ) << "</range><altitudeMode>relativeToGround</altitudeMode></LookAt>\n"
-	    << "<Placemark><name>" << xmlText( title ) << "</name><Model><altitudeMode>relativeToGround</altitudeMode>"
+	    << lookAt << "\n"
+	    << "<Style id=\"footprint\"><LineStyle><color>00ffffff</color><width>0</width></LineStyle><PolyStyle><color>00ffffff</color><fill>0</fill>"
+	    << "<outline>0</outline></PolyStyle></Style>\n"
+	    << "<Placemark><name>" << xmlText( title ) << "</name>" << lookAt << "<Model><altitudeMode>relativeToGround</altitudeMode>"
 	    << "<Location><longitude>" << deg( lon[0] ) << "</longitude><latitude>" << deg( lat[0] ) << "</latitude><altitude>0</altitude></Location>"
 	    << "<Orientation><heading>" << QString::number( heading, 'f', 4 ) << "</heading><tilt>0</tilt><roll>0</roll></Orientation>"
 	    << "<Scale><x>" << QString::number( scale[0], 'f', 6 ) << "</x><y>" << QString::number( scale[1], 'f', 6 ) << "</y><z>"
-	    << QString::number( scale[2], 'f', 6 ) << "</z></Scale><Link><href>models/model.dae</href></Link></Model></Placemark>\n"
+	    << QString::number( scale[2], 'f', 6 ) << "</z></Scale><Link><href>model.dae</href></Link>"
+	    << ( aliases.isEmpty() ? QString() : QStringLiteral( "<ResourceMap>%1</ResourceMap>" ).arg( aliases ) ) << "</Model></Placemark>\n"
+	    << "<Placemark><name>Footprint</name><description>Where the model stands (for Zoom To Layer)</description>" << lookAt
+	    << "<styleUrl>#footprint</styleUrl><Polygon><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><outerBoundaryIs><LinearRing>"
+	    << "<coordinates>" << corners.join( ' ' ) << "</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>\n"
 	    << "</Document>\n</kml>\n";
 	out.flush();
 
-	// ---- the KMZ: doc.kml first (the KML Google Earth reads), the model and its textures in models/ ----
+	// ---- the KMZ: doc.kml first (the KML Google Earth reads), the model and its textures beside it (not in a models
+	// folder: the textures are named from the model's folder, and ArcGIS Pro looked for them from doc.kml's) ----
 	QFile::remove( path );
 	const QByteArray zipName = QDir::fromNativeSeparators( QFileInfo( path ).absoluteFilePath() ).toUtf8();
 	void* zip = CPLCreateZip( zipName.constData(), nullptr );
@@ -856,9 +940,9 @@ bool KmzWriter::WriteModel( const QString& path, const QString& title, const Gdb
 		if ( CPLCloseFileInZip( zip ) != CE_None ) zipped = false;
 	};
 	add( QStringLiteral( "doc.kml" ), kml.toUtf8() );
-	add( QStringLiteral( "models/model.dae" ), dae );
+	add( QStringLiteral( "model.dae" ), dae );
 	for ( size_t i = 0; i < imageUsed.size(); ++i )
-		if ( imageUsed[i] ) add( QStringLiteral( "models/" ) + fileOf( i ), model.images[i] );
+		if ( imageUsed[i] ) add( fileOf( i ), model.images[i] );
 	if ( CPLCloseZip( zip ) != CE_None ) zipped = false;
 	if ( !zipped || !QFileInfo::exists( path ) )
 	{

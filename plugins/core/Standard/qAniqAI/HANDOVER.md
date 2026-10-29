@@ -209,6 +209,20 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     typed (its name shown from PROJ). Requests may name them in words ("peninsula rso", "brso", "cassini selangor",
     "johor grid": `malaysiaCrsIn`); a shapefile's .prj is now written for any code PROJ knows (`LonLat::EsriWkt`), not
     only WGS 84 / UTM; the system prompt lists Malaysia's codes.
+  - **ArcGIS Pro: Zoom To Layer, a black model, no texture** (the user's photo of ArcGIS Pro with the Yayasan Sarawak
+    model, "the kmz file cant be use inside arcgis pro because of zoom to layer cant find where is the building is"):
+    - GDB: GDAL leaves each feature class's extent empty in GDB_Items (`<Extent xsi:nil="true">` - every GDB we wrote,
+      the buildings' too): `fillExtents` reopens the GDB (LIST_ALL_TABLES) and writes the extent (with Z) in.
+    - GDB: Esri's front side of a multipatch triangle is clockwise; the models are counter-clockwise from outside
+      (measured on the Yayasan model: 14,073 of 21,429 sampled triangles, roofs 711 up / 121 down) - ArcGIS Pro lit every
+      face from behind, so the model was black. `WriteModel` writes them clockwise.
+    - KMZ: a model-only KML has no area in ArcGIS Pro: an invisible **Footprint** polygon (the model's box, turned with
+      its heading) and a LookAt on the placemark. The model and its textures now sit beside doc.kml (not in models/):
+      the .dae names its textures from its own folder (Google Earth's rule), ArcGIS Pro looked from doc.kml's; a
+      ResourceMap says it too.
+    - The GDB still has no texture (GDAL cannot write Esri's textured multipatch): the kit (.bat, Import 3D Files) or,
+      in ArcGIS Pro, KML To Layer on the KMZ. Fixed copies of the user's Yayasan KMZ / GDB were made with the same
+      changes ("... - fixed for ArcGIS Pro", in Downloads\mmg FUAK; scratchpad fix_copies.py).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

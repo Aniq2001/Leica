@@ -17738,7 +17738,17 @@ static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh )
 				{
 					// CloudCompare keeps a texture upside down (for its 3D view), its corners' v from the bottom: back the
 					// right way up, as COLLADA reads v up the picture
-					const QImage picture = mat->getTexture().mirrored();
+					QImage picture = mat->getTexture().mirrored();
+					// a power of two each way, 4096 at most (the Yayasan model's was 4096 x 4088): some 3D readers leave
+					// other sizes out; the corners' places on it are fractions, so they stay
+					auto powerOfTwo = []( int n )
+					{
+						int p = 1;
+						while ( p < n && p < 4096 ) p *= 2;
+						return p;
+					};
+					if ( !picture.isNull() && ( powerOfTwo( picture.width() ) != picture.width() || powerOfTwo( picture.height() ) != picture.height() ) )
+						picture = picture.scaled( powerOfTwo( picture.width() ), powerOfTwo( picture.height() ), Qt::IgnoreAspectRatio, Qt::SmoothTransformation );
 					if ( !picture.isNull() )
 					{
 						QByteArray encoded;
