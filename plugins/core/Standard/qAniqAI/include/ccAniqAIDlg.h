@@ -25,10 +25,12 @@
 class ccGenericMesh;
 class ccGLWindowInterface;
 class ccMainAppInterface;
+class ccMapCheckPanel;
 class ccModelPreview;
 class ccPointCloud;
 
 class QCheckBox;
+class QDockWidget;
 class QDragEnterEvent;
 class QDropEvent;
 class QLabel;
@@ -40,6 +42,8 @@ class QNetworkAccessManager;
 class QNetworkReply;
 class QPlainTextEdit;
 class QPushButton;
+class QScrollArea;
+class QSplitter;
 class QStackedWidget;
 class QTextBrowser;
 class QTimer;
@@ -110,6 +114,10 @@ public:
 	Q_INVOKABLE QString testPreviewDump( const QString& folder );
 	//! (test harness, --preview-save) the preview tab's Save, with its request as JSON ({"formats": [...], "placement": {...}})
 	Q_INVOKABLE QString testPreviewSave( const QString& json );
+	//! (test harness, --test-map-check, with LCM_TEST_MAPCHECK set) the Map check of the last model saved as KMZ / GDB:
+	//! opened (the satellite photo waited for), the place in 'json' set ({"lat","lon","turn","scale","png","groundGlb"}),
+	//! what it shows (the model's display matrix, the photo's corners) and a picture of the panel and a GLB of the photo
+	Q_INVOKABLE QString testMapCheck( const QString& json );
 
 	//! A 3D model saved as KMZ or GDB: its preview tab opened in the browser, to check it on a satellite photo (move,
 	//! turn, resize it) before ArcGIS Pro - or the tab already open for it told of the new file
@@ -352,6 +360,13 @@ protected:
 	QPushButton*      m_imageButton = nullptr; //!< adds a picture to the next message
 	QWidget*          m_attachBar   = nullptr; //!< the pictures waiting to go, above the typing box
 	QWidget*          m_quickBar    = nullptr; //!< the quick-job buttons, above the typing box
+	QSplitter*        m_split       = nullptr; //!< the steps above, the controls below, a bar between them to drag
+	QScrollArea*      m_quickScroll = nullptr; //!< the quick-job buttons' room (smaller when the bar is dragged down)
+	QWidget*          m_lower       = nullptr; //!< the controls under the bar
+	//! The quick-job buttons folded away (the steps take their room) or all shown; remembered
+	void foldQuickJobs( bool fold );
+	//! The bar where it was left, else the quick-job buttons all shown
+	void placeSplit();
 	QList<QPair<QString, QString>> m_quickPrompts; //!< their label and prompt
 	bool              m_quickLoaded = false;   //!< (the list read from the settings)
 	unsigned          m_lastCutPart = 0;       //!< the part kept by the last cut_area (lastCutPartID)
@@ -404,10 +419,26 @@ protected:
 	double      m_rasterClipX0 = 0.0, m_rasterClipY0 = 0.0, m_rasterClipX1 = 0.0, m_rasterClipY1 = 0.0;
 
 private:
-	//! The model in the preview tab (its triangles, place, files) and the tab's server (ccModelPreview)
+	//! The model in the Map check (its triangles, place, files) and the web page's server (ccModelPreview, for --preview-dump)
 	struct PreviewSession;
 	std::shared_ptr<PreviewSession> m_preview;
 	ccModelPreview*                 m_previewServer = nullptr;
+	//! The Map check tab beside the assistant: a model saved as KMZ / GDB on a satellite photo in the 3D view, moved, turned
+	//! or resized there before ArcGIS Pro (the user, 29 Oct 2026: "i dont want the thing open the user google chrome i want
+	//! it like AI tab its compact")
+	ccMapCheckPanel*       m_mapPanel    = nullptr;
+	QDockWidget*           m_mapDock     = nullptr;
+	QNetworkAccessManager* m_mapNet      = nullptr;
+	unsigned               m_mapModelId  = 0; //!< the model, shown where the panel puts it (its display only)
+	unsigned               m_mapGroundId = 0; //!< the satellite photo laid under it
+	int                    m_mapFetch    = 0; //!< (the newest photo asked for)
+	void openMapCheck( ccGenericMesh* mesh );
+	void showMapPlacement();
+	void fetchMapPhoto();
+	void layMapPhoto( const QImage& image, int x0, int y0, int cols, int rows, int zoom, int failed );
+	void dropMapPhoto();
+	void releaseMapModel();
+	void saveFromMapCheck( const QStringList& formats );
 	//! The preview tab's Save: the files written again with the place set there
 	QJsonObject previewSave( const QJsonObject& request );
 	QJsonObject previewInfo() const;

@@ -14,7 +14,10 @@
 #include "ccMediaTools.h"
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
+#include "ccMapCheck.h"
 #include "ccModelPreview.h"
+
+#include <QSplitter>
 #include "ccAiTheme.h"
 #include "ccSpellCheck.h"
 #include "ccPictureAI.h"
@@ -1248,6 +1251,34 @@ static std::function<void( ccGenericMesh*, const QString&, const QString&, int, 
 //! menu), not typed: logged as "button", counted apart from the typed prompts in the daily report (28 Oct 2026)
 static bool s_promptFromButton = false;
 
+//! The bar between the steps and the controls: a small grip in its middle to drag (a style sheet draws a bar the
+//! whole width, which looks like a scroll bar), red under the mouse
+class GripHandle : public QSplitterHandle
+{
+public:
+	GripHandle( Qt::Orientation orientation, QSplitter* parent ) : QSplitterHandle( orientation, parent ) { setAttribute( Qt::WA_Hover ); }
+
+protected:
+	void paintEvent( QPaintEvent* ) override
+	{
+		QPainter painter( this );
+		painter.setRenderHint( QPainter::Antialiasing );
+		painter.setPen( Qt::NoPen );
+		painter.setBrush( underMouse() ? QColor( 200, 16, 46, 220 ) : QColor( 128, 128, 128, 140 ) );
+		const QRectF grip( width() / 2.0 - 24.0, height() / 2.0 - 2.0, 48.0, 4.0 );
+		painter.drawRoundedRect( grip, 2.0, 2.0 );
+	}
+};
+
+class GripSplitter : public QSplitter
+{
+public:
+	using QSplitter::QSplitter;
+
+protected:
+	QSplitterHandle* createHandle() override { return new GripHandle( orientation(), this ); }
+};
+
 //! A layout that puts its widgets in a row and wraps onto the next line when the row is full (the quick-job buttons:
 //! the panel is narrow, and the buttons are as many as the user likes)
 class QuickFlowLayout : public QLayout
@@ -1476,7 +1507,28 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_views = new QStackedWidget( this );
 	m_views->addWidget( m_chat );
 	m_views->addWidget( m_steps );
-	layout->addWidget( m_views, 1 );
+	// the steps above, the controls below and a bar between them to drag (the user, 29 Oct 2026: "can you make my ai can
+	// resize so i can see the prompt i type since the bar is too big"): down gives the steps more room - the quick-job
+	// buttons scroll, then have none - up shows the buttons again; a double-click on the bar folds them away or back
+	m_split = new GripSplitter( Qt::Vertical, this );
+	m_split->setObjectName( "aiSplit" );
+	m_split->setChildrenCollapsible( false );
+	m_split->setHandleWidth( 10 );
+	m_split->addWidget( m_views );
+	m_lower = new QWidget( m_split );
+	QVBoxLayout* lowerLayout = new QVBoxLayout( m_lower );
+	lowerLayout->setContentsMargins( 0, 2, 0, 0 );
+	m_split->addWidget( m_lower );
+	m_split->setStretchFactor( 0, 1 );
+	m_split->setStretchFactor( 1, 0 );
+	layout->addWidget( m_split, 1 );
+	if ( QSplitterHandle* bar = m_split->handle( 1 ) )
+	{
+		bar->setToolTip( QStringLiteral( "Drag up or down: more room for the steps or for the quick-job buttons.\nDouble-click: fold the buttons away, or show them." ) );
+		bar->installEventFilter( this );
+	}
+	connect( m_split, &QSplitter::splitterMoved, this, [this]() { QSettings().setValue( "qAniqAI/panelSplit", m_split->saveState() ); } );
+	QTimer::singleShot( 0, this, [this]() { placeSplit(); } );
 	connect( m_steps, &StepReport::View::undoRequested, this, &ccAniqAIDlg::onUndo );
 	connect( m_steps, &StepReport::View::runWaitingRequested, this, &ccAniqAIDlg::onRun );
 	connect( m_steps, &StepReport::View::showRequested, this, &ccAniqAIDlg::showStepResults );
@@ -1498,14 +1550,14 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_runButton->setToolTip( "Run the action described above" );
 	m_runButton->setAutoDefault( false );
 	m_runButton->hide();
-	layout->addWidget( m_runButton );
+	lowerLayout->addWidget( m_runButton );
 
 	m_includeScene = new QCheckBox( "Include the current selection in each question", this );
-	layout->addWidget( m_includeScene );
+	lowerLayout->addWidget( m_includeScene );
 
 	m_statusLabel = new QLabel( this );
 	m_statusLabel->setObjectName( "aiStatus" );
-	layout->addWidget( m_statusLabel );
+	lowerLayout->addWidget( m_statusLabel );
 
 	// the pictures waiting to go with the next message (the Image button, dragged onto the panel, or Ctrl+V)
 	m_attachBar = new QWidget( this );
@@ -1513,14 +1565,24 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_attachBar->setLayout( new QHBoxLayout );
 	m_attachBar->layout()->setContentsMargins( 0, 0, 0, 0 );
 	m_attachBar->hide();
-	layout->addWidget( m_attachBar );
+	lowerLayout->addWidget( m_attachBar );
 	setAcceptDrops( true );
 
-	// the quick-job buttons: one click runs a prompt; typing one by hand below works as before
-	m_quickBar = new QWidget( this );
+	// the quick-job buttons: one click runs a prompt; typing one by hand below works as before. In a room of their own
+	// that the bar above makes smaller (they scroll) or bigger
+	m_quickBar = new QWidget;
 	m_quickBar->setObjectName( "aiQuickBar" );
 	m_quickBar->setLayout( new QuickFlowLayout( 4 ) );
-	layout->addWidget( m_quickBar );
+	m_quickScroll = new QScrollArea( m_lower );
+	m_quickScroll->setObjectName( "aiQuickScroll" );
+	m_quickScroll->viewport()->setObjectName( "aiQuickViewport" );
+	m_quickScroll->setWidgetResizable( true );
+	m_quickScroll->setFrameShape( QFrame::NoFrame );
+	m_quickScroll->setHorizontalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
+	m_quickScroll->setSizePolicy( QSizePolicy::Preferred, QSizePolicy::Ignored ); // (any height, down to none)
+	m_quickScroll->setStyleSheet( QStringLiteral( "#aiQuickScroll, #aiQuickViewport, #aiQuickBar { background: transparent; }" ) );
+	m_quickScroll->setWidget( m_quickBar );
+	lowerLayout->addWidget( m_quickScroll, 1 );
 
 	QHBoxLayout* input = new QHBoxLayout;
 	m_promptEdit = new QPlainTextEdit( this );
@@ -1543,13 +1605,12 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	input->addLayout( buttons );
 	layout->addLayout( input );
 
-	// Shows when this panel was compiled, to spot an old build still being installed.
-	QLabel* buildLabel = new QLabel( QStringLiteral( "footprints, building outlines, DSM to DTM, CSF, ground and vegetation, sections, class filter, volume, slice, "
-	                                                 "command line, display, save, undo / redo  |  built %1 %2" )
-	                                     .arg( QString::fromLatin1( __DATE__ ), QString::fromLatin1( __TIME__ ) ),
-	                                 this );
+	// Shows when this panel was compiled, to spot an old build still being installed (one line: the panel's room is for the
+	// steps; what it does is in its tooltip)
+	QLabel* buildLabel = new QLabel( QStringLiteral( "built %1 %2" ).arg( QString::fromLatin1( __DATE__ ), QString::fromLatin1( __TIME__ ) ), this );
+	buildLabel->setToolTip( QStringLiteral( "footprints, building outlines, DSM to DTM, CSF, ground and vegetation, sections, class filter, volume, slice, "
+	                                        "command line, display, save, undo / redo" ) );
 	buildLabel->setObjectName( "aiBuild" );
-	buildLabel->setWordWrap( true );
 	layout->addWidget( buildLabel );
 
 	connect( m_askButton,      &QPushButton::clicked, this, &ccAniqAIDlg::onAsk );
@@ -7327,8 +7388,42 @@ void ccAniqAIDlg::appendImages( const QList<Attachment>& images )
 	m_chat->verticalScrollBar()->setValue( m_chat->verticalScrollBar()->maximum() );
 }
 
+void ccAniqAIDlg::foldQuickJobs( bool fold )
+{
+	if ( !m_split || !m_lower || !m_quickScroll ) return;
+	const QList<int> sizes = m_split->sizes();
+	const int        total = sizes.value( 0 ) + sizes.value( 1 );
+	// the rows under the bar without the buttons' room, and the buttons all shown at the panel's width
+	const int fixed   = m_lower->minimumSizeHint().height();
+	const int width   = std::max( 120, m_quickScroll->viewport()->width() > 50 ? m_quickScroll->viewport()->width() : m_lower->width() );
+	const int buttons = ( m_quickBar && !m_quickBar->isHidden() ) ? m_quickBar->heightForWidth( width ) : 0;
+	const int lower   = fold ? fixed : fixed + std::max( 0, buttons ) + 4;
+	if ( total > 0 ) m_split->setSizes( { std::max( 80, total - lower ), lower } );
+	QSettings().setValue( "qAniqAI/panelSplit", m_split->saveState() );
+}
+
+void ccAniqAIDlg::placeSplit()
+{
+	if ( !m_split ) return;
+	const QByteArray saved = QSettings().value( "qAniqAI/panelSplit" ).toByteArray();
+	if ( !saved.isEmpty() && m_split->restoreState( saved ) ) return;
+	foldQuickJobs( false );
+}
+
 bool ccAniqAIDlg::eventFilter( QObject* watched, QEvent* event )
 {
+	// the bar between the steps and the controls: a double-click folds the quick-job buttons away, or shows them
+	if ( m_split && watched == m_split->handle( 1 ) && event->type() == QEvent::MouseButtonDblClick )
+	{
+		foldQuickJobs( m_quickScroll && m_quickScroll->height() > 6 );
+		return true;
+	}
+	// the Map check closed with its X: the model back where it is, the satellite photo away
+	if ( m_mapDock && watched == m_mapDock && event->type() == QEvent::Close )
+	{
+		releaseMapModel();
+		dropMapPhoto();
+	}
 	// pictures pasted into the typing box (Ctrl+V of a screenshot, or of picture files copied in Explorer) or dropped on it
 	// go with the next message (the box would take a dropped file as its path in text)
 	if ( m_promptEdit && ( watched == m_promptEdit || watched == m_promptEdit->viewport() ) )
@@ -19248,6 +19343,9 @@ struct ccAniqAIDlg::PreviewSession
 	LonLat::Place    place;
 	int              epsg = 0;
 	QString          wkt, title, folder, base, kmzPath, gdbPath;
+	unsigned         meshId = 0;           //!< the model in the DB tree
+	CCVector3d       shift{ 0.0, 0.0, 0.0 }; //!< its global shift and scale (the 3D view's coordinates)
+	double           globalScale = 1.0;
 };
 
 //! The model moved, turned and resized as set in the preview tab, in the file's X Y Z (for the GDB): turned about its
@@ -19316,47 +19414,274 @@ void ccAniqAIDlg::modelSaved( ccGenericMesh* mesh, const QString& path, const QS
 		QString why;
 		if ( !LonLat::PlaceOf( session->model, epsg, wkt, session->place, why ) )
 		{
-			ccLog::Warning( QStringLiteral( "[Preview] No preview tab: %1" ).arg( why ) );
+			ccLog::Warning( QStringLiteral( "[Map check] Not opened: %1" ).arg( why ) );
 			return;
 		}
-		// the model for the page, as a GLB
-		const QString glbPath = QDir( QDir::tempPath() ).filePath( QStringLiteral( "lcm_preview_%1.glb" ).arg( QCoreApplication::applicationPid() ) );
-		QString note, error;
-		QByteArray glb;
-		if ( writeGlb( ccHObject::Container{ mesh }, glbPath, 0, note, error ) )
+		session->meshId = mesh->getUniqueID();
+		if ( const ccGenericPointCloud* vertices = mesh->getAssociatedCloud() )
 		{
-			QFile in( glbPath );
-			if ( in.open( QIODevice::ReadOnly ) ) glb = in.readAll();
+			session->shift       = vertices->getGlobalShift();
+			session->globalScale = vertices->getGlobalScale() > 0.0 ? vertices->getGlobalScale() : 1.0;
 		}
-		QFile::remove( glbPath );
-		if ( glb.isEmpty() )
-		{
-			ccLog::Warning( QStringLiteral( "[Preview] No preview tab: the model could not be made into a GLB (%1)" ).arg( error ) );
-			return;
-		}
+		releaseMapModel(); // (the model shown before back where it is)
 		m_preview = session; // (the files are written again from the triangles and textures kept here: the model may go)
-		if ( !m_previewServer ) m_previewServer = new ccModelPreview( this );
-		m_previewServer->setContent( glb, QJsonObject(), [this]( const QJsonObject& request ) { return previewSave( request ); } );
 	}
 	( format == "kmz" ? m_preview->kmzPath : m_preview->gdbPath ) = path;
-	m_previewServer->setInfo( previewInfo() );
-	if ( same ) return;
-	// the tab, in the browser (not in the test harness, which has no screen)
-	if ( QGuiApplication::platformName() == QLatin1String( "offscreen" ) || qEnvironmentVariableIsSet( "LCM_NO_BROWSER" ) ) return;
-	const QUrl url = m_previewServer->url();
-	if ( url.isEmpty() || !QDesktopServices::openUrl( url ) )
+	if ( m_previewServer ) m_previewServer->setInfo( previewInfo() );
+	if ( m_mapPanel ) m_mapPanel->setFiles( previewInfo().value( "files" ).toVariant().toStringList() );
+	if ( !same ) openMapCheck( mesh );
+}
+
+void ccAniqAIDlg::openMapCheck( ccGenericMesh* mesh )
+{
+	// (not in the test harness: no screen, no main window)
+	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
+	const bool   test   = qEnvironmentVariableIsSet( "LCM_TEST_MAPCHECK" );
+	if ( !m_preview || !mesh || !window || ( QGuiApplication::platformName() == QLatin1String( "offscreen" ) && !test ) ) return;
+	if ( !m_mapDock )
 	{
-		ccLog::Warning( QStringLiteral( "[Preview] The preview tab could not be opened%1" )
-		                    .arg( url.isEmpty() ? QString() : QStringLiteral( ": open %1 in the browser" ).arg( url.toString() ) ) );
+		m_mapPanel = new ccMapCheckPanel;
+		m_mapPanel->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_mapDock = new QDockWidget( QStringLiteral( "Map check" ), window );
+		m_mapDock->setObjectName( QStringLiteral( "LeicaMapCheckDock" ) );
+		m_mapDock->setWidget( m_mapPanel );
+		window->addDockWidget( Qt::RightDockWidgetArea, m_mapDock );
+		// a tab beside the assistant, as compact as it
+		if ( QDockWidget* assistant = window->findChild<QDockWidget*>( QStringLiteral( "LeicaAIDock" ) ) ) window->tabifyDockWidget( assistant, m_mapDock );
+		m_mapDock->installEventFilter( this ); // (closed: the model back where it is, the photo away)
+		connect( m_mapPanel, &ccMapCheckPanel::placementChanged, this, &ccAniqAIDlg::showMapPlacement );
+		connect( m_mapPanel, &ccMapCheckPanel::saveRequested, this, &ccAniqAIDlg::saveFromMapCheck );
+		connect( m_mapPanel, &ccMapCheckPanel::photoToggled, this, [this]( bool shown )
+		{
+			if ( shown ) fetchMapPhoto();
+			else dropMapPhoto();
+		} );
+		connect( m_mapPanel, &ccMapCheckPanel::topViewRequested, this, [this]()
+		{
+			ccHObject* root  = m_app ? m_app->dbRootObject() : nullptr;
+			ccHObject* model = root && m_preview ? root->find( m_preview->meshId ) : nullptr;
+			if ( !model ) return;
+			m_app->setSelectedInDB( model, true );
+			m_app->setView( CC_TOP_VIEW );
+			m_app->zoomOnSelectedEntities();
+		} );
+	}
+	const PreviewSession& s = *m_preview;
+	m_mapModelId = s.meshId;
+	m_mapPanel->setModel( s.title, s.place.lat, s.place.lon, s.place.east, s.place.north, s.place.up );
+	m_mapPanel->setFiles( previewInfo().value( "files" ).toVariant().toStringList() );
+	m_mapDock->show();
+	m_mapDock->raise();
+	if ( m_mapPanel->photoShown() ) fetchMapPhoto();
+	appendBlock( "Assistant", "#62c462",
+	             QStringLiteral( "Opened the **Map check** tab beside this panel: \"%1\" on a satellite photo in the 3D view - check it before ArcGIS "
+	                             "Pro. Move it (the arrows, or its latitude / longitude), turn it or resize it there, then **Save KMZ** / **Save GDB** "
+	                             "writes the files again with the changes. (The photo comes from Esri over the internet; the model stays on this computer.)" )
+	                 .arg( s.title ),
+	             true );
+}
+
+void ccAniqAIDlg::showMapPlacement()
+{
+	ccHObject* root  = m_app ? m_app->dbRootObject() : nullptr;
+	ccHObject* model = root && m_mapModelId ? root->find( m_mapModelId ) : nullptr;
+	if ( !m_preview || !m_mapPanel || !model ) return;
+	const PreviewSession& s = *m_preview;
+	// the middle where the latitude / longitude put it
+	double nx = s.place.cx, ny = s.place.cy;
+	if ( std::fabs( m_mapPanel->lat() - s.place.lat ) > 1e-10 || std::fabs( m_mapPanel->lon() - s.place.lon ) > 1e-10 )
+	{
+		std::vector<double> x{ m_mapPanel->lon() }, y{ m_mapPanel->lat() };
+		QString error;
+		if ( !LonLat::FromLonLat( x, y, s.epsg, s.wkt, error ) ) return;
+		nx = x[0];
+		ny = y[0];
+	}
+	// shown moved (its display only - the model itself stays): scaled east, north, up from its middle and its lowest corner,
+	// turned clockwise, its middle at the new place
+	auto local = [&]( double x, double y, double z )
+	{ return CCVector3d( ( x + s.shift.x ) * s.globalScale, ( y + s.shift.y ) * s.globalScale, ( z + s.shift.z ) * s.globalScale ); };
+	const CCVector3d c = local( s.place.cx, s.place.cy, s.place.z0 ), n = local( nx, ny, s.place.z0 );
+	const double     t = m_mapPanel->turn() * 3.14159265358979323846 / 180.0, co = std::cos( t ), si = std::sin( t );
+	const double     sx = m_mapPanel->sx(), sy = m_mapPanel->sz(), sz = m_mapPanel->sy(); // (east, north, up)
+	if ( !m_mapPanel->changed() )
+	{
+		model->resetGLTransformation();
+	}
+	else
+	{
+		ccGLMatrix m;
+		float*     d = m.data();
+		d[0] = static_cast<float>( co * sx );  d[1] = static_cast<float>( -si * sx ); d[2] = 0.0f;  d[3] = 0.0f;
+		d[4] = static_cast<float>( si * sy );  d[5] = static_cast<float>( co * sy );  d[6] = 0.0f;  d[7] = 0.0f;
+		d[8] = 0.0f;                           d[9] = 0.0f;                           d[10] = static_cast<float>( sz ); d[11] = 0.0f;
+		d[12] = static_cast<float>( n.x - ( co * sx * c.x + si * sy * c.y ) );
+		d[13] = static_cast<float>( n.y - ( -si * sx * c.x + co * sy * c.y ) );
+		d[14] = static_cast<float>( n.z - sz * c.z );
+		d[15] = 1.0f;
+		model->setGLTransformation( m );
+	}
+	model->prepareDisplayForRefresh_recursive();
+	m_app->refreshAll();
+}
+
+void ccAniqAIDlg::releaseMapModel()
+{
+	ccHObject* root  = m_app ? m_app->dbRootObject() : nullptr;
+	ccHObject* model = root && m_mapModelId ? root->find( m_mapModelId ) : nullptr;
+	m_mapModelId = 0;
+	if ( !model ) return;
+	model->resetGLTransformation();
+	model->prepareDisplayForRefresh_recursive();
+	m_app->refreshAll();
+}
+
+void ccAniqAIDlg::dropMapPhoto()
+{
+	++m_mapFetch; // (a photo still coming is not laid)
+	ccHObject* root   = m_app ? m_app->dbRootObject() : nullptr;
+	ccHObject* ground = root && m_mapGroundId ? root->find( m_mapGroundId ) : nullptr;
+	m_mapGroundId = 0;
+	if ( ground ) m_app->removeFromDB( ground );
+	if ( m_mapPanel ) m_mapPanel->setPhotoNote( QString() );
+}
+
+void ccAniqAIDlg::fetchMapPhoto()
+{
+	dropMapPhoto();
+	if ( !m_preview || !m_mapPanel || !m_mapPanel->photoShown() ) return;
+	const PreviewSession& s  = *m_preview;
+	const double          pi = 3.14159265358979323846;
+	// Esri World Imagery tiles (zoom 19, about 0.3 m a pixel) round the model
+	const int    zoom  = 19;
+	const double n     = std::pow( 2.0, zoom );
+	const double size  = std::max( { s.place.east, s.place.north, s.place.up, 10.0 } );
+	const double range = std::max( 120.0, size * 1.6 );
+	const double r     = s.place.lat * pi / 180.0;
+	const double mLat  = 111132.92 - 559.82 * std::cos( 2.0 * r ) + 1.175 * std::cos( 4.0 * r );
+	const double mLon  = 111412.84 * std::cos( r ) - 93.5 * std::cos( 3.0 * r );
+	auto tileX = [&]( double lon ) { return static_cast<int>( std::floor( ( lon + 180.0 ) / 360.0 * n ) ); };
+	auto tileY = [&]( double lat )
+	{
+		const double a = lat * pi / 180.0;
+		return static_cast<int>( std::floor( ( 1.0 - std::log( std::tan( a ) + 1.0 / std::cos( a ) ) / pi ) / 2.0 * n ) );
+	};
+	int x0 = tileX( s.place.lon - range / mLon ), x1 = tileX( s.place.lon + range / mLon );
+	int y0 = tileY( s.place.lat + range / mLat ), y1 = tileY( s.place.lat - range / mLat );
+	const int cols = std::min( 10, x1 - x0 + 1 ), rows = std::min( 10, y1 - y0 + 1 );
+	auto image  = std::make_shared<QImage>( cols * 256, rows * 256, QImage::Format_RGB32 );
+	auto left   = std::make_shared<int>( cols * rows );
+	auto failed = std::make_shared<int>( 0 );
+	image->fill( QColor( 185, 195, 204 ) );
+	const int fetch = ++m_mapFetch;
+	if ( !m_mapNet ) m_mapNet = new QNetworkAccessManager( this );
+	m_mapPanel->setPhotoNote( QStringLiteral( "loading..." ) );
+	for ( int x = x0; x < x0 + cols; ++x )
+		for ( int y = y0; y < y0 + rows; ++y )
+		{
+			QNetworkRequest request( QUrl( QStringLiteral( "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/%1/%2/%3" )
+			                                   .arg( zoom )
+			                                   .arg( y )
+			                                   .arg( x ) ) );
+			request.setHeader( QNetworkRequest::UserAgentHeader, QStringLiteral( "LeicaCloudMapper" ) );
+			request.setTransferTimeout( 20000 );
+			QNetworkReply* reply = m_mapNet->get( request );
+			connect( reply, &QNetworkReply::finished, this, [=]()
+			{
+				reply->deleteLater();
+				if ( fetch != m_mapFetch ) return; // (dropped, or a newer photo asked for)
+				QImage tile;
+				if ( reply->error() == QNetworkReply::NoError ) tile.loadFromData( reply->readAll() );
+				if ( tile.isNull() ) ++*failed;
+				else
+				{
+					QPainter painter( image.get() );
+					painter.drawImage( ( x - x0 ) * 256, ( y - y0 ) * 256, tile );
+				}
+				if ( --*left == 0 ) layMapPhoto( *image, x0, y0, cols, rows, zoom, *failed );
+			} );
+		}
+}
+
+void ccAniqAIDlg::layMapPhoto( const QImage& image, int x0, int y0, int cols, int rows, int zoom, int failed )
+{
+	ccHObject* root  = m_app ? m_app->dbRootObject() : nullptr;
+	ccHObject* found = root && m_preview ? root->find( m_preview->meshId ) : nullptr;
+	if ( !m_preview || !m_mapPanel || !found || !found->isKindOf( CC_TYPES::MESH ) ) return;
+	if ( failed >= cols * rows )
+	{
+		m_mapPanel->setPhotoNote( QStringLiteral( "no photo (it needs the internet)" ) );
 		return;
 	}
-	appendBlock( "Assistant", "#62c462",
-	             QStringLiteral( "Opened **a preview tab in your browser**: \"%1\" on a satellite photo where it stands - check it before ArcGIS Pro. "
-	                             "Move it (drag it, or type its latitude / longitude), turn it or resize it there, then **Save KMZ** / **Save GDB** "
-	                             "writes the files again with the changes. (The photo and the 3D viewer come over the internet; the model stays on "
-	                             "this computer.)" )
-	                 .arg( mesh->getName() ),
-	             true );
+	const PreviewSession& s  = *m_preview;
+	const double          pi = 3.14159265358979323846, n = std::pow( 2.0, zoom );
+	auto lonOf = [&]( int x ) { return x / n * 360.0 - 180.0; };
+	auto latOf = [&]( int y ) { return std::atan( std::sinh( pi * ( 1.0 - 2.0 * y / n ) ) ) * 180.0 / pi; };
+	// its corners - north-west, north-east, south-east, south-west - in the scan's coordinates, just under the model
+	std::vector<double> x{ lonOf( x0 ), lonOf( x0 + cols ), lonOf( x0 + cols ), lonOf( x0 ) };
+	std::vector<double> y{ latOf( y0 ), latOf( y0 ), latOf( y0 + rows ), latOf( y0 + rows ) };
+	QString error;
+	if ( !LonLat::FromLonLat( x, y, s.epsg, s.wkt, error ) )
+	{
+		m_mapPanel->setPhotoNote( QStringLiteral( "no photo: %1" ).arg( error ) );
+		return;
+	}
+	const ccGenericPointCloud* modelPoints = static_cast<ccGenericMesh*>( found )->getAssociatedCloud();
+	ccPointCloud*              vertices    = new ccPointCloud( QStringLiteral( "vertices" ) );
+	if ( !vertices->reserve( 4 ) )
+	{
+		delete vertices;
+		return;
+	}
+	if ( modelPoints ) vertices->copyGlobalShiftAndScale( *modelPoints );
+	const double z = s.place.z0 - 0.05 / std::max( 1e-9, s.place.metresPerUnit );
+	for ( int k = 0; k < 4; ++k )
+		vertices->addPoint( CCVector3( static_cast<PointCoordinateType>( ( x[k] + s.shift.x ) * s.globalScale ),
+		                               static_cast<PointCoordinateType>( ( y[k] + s.shift.y ) * s.globalScale ),
+		                               static_cast<PointCoordinateType>( ( z + s.shift.z ) * s.globalScale ) ) );
+	ccMesh* ground = new ccMesh( vertices );
+	ground->addChild( vertices );
+	vertices->setEnabled( false );
+	ground->reserve( 2 );
+	ground->addTriangle( 0, 1, 2 );
+	ground->addTriangle( 0, 2, 3 );
+	static int s_photos = 0;
+	ccMaterial::Shared material( new ccMaterial( QStringLiteral( "satellite photo" ) ) );
+	material->setDiffuse( ccColor::Rgbaf( 1.0f, 1.0f, 1.0f, 1.0f ) );
+	material->setAmbient( ccColor::Rgbaf( 1.0f, 1.0f, 1.0f, 1.0f ) );
+	material->setTexture( image, QStringLiteral( "lcm_map_photo_%1_%2.jpg" ).arg( QDateTime::currentMSecsSinceEpoch() ).arg( ++s_photos ), true );
+	ccMaterialSet* materials = new ccMaterialSet( QStringLiteral( "materials" ) );
+	materials->addMaterial( material );
+	TextureCoordsContainer* corners = new TextureCoordsContainer();
+	corners->reserve( 6 );
+	// (v up the photo: its south edge 0, as CloudCompare keeps a texture)
+	const TexCoords2D nw( 0.0f, 1.0f ), ne( 1.0f, 1.0f ), se( 1.0f, 0.0f ), sw( 0.0f, 0.0f );
+	for ( const TexCoords2D& c : { nw, ne, se, nw, se, sw } ) corners->addElement( c );
+	ground->reservePerTriangleTexCoordIndexes();
+	ground->reservePerTriangleMtlIndexes();
+	ground->addTriangleTexCoordIndexes( 0, 1, 2 );
+	ground->addTriangleTexCoordIndexes( 3, 4, 5 );
+	ground->addTriangleMtlIndex( 0 );
+	ground->addTriangleMtlIndex( 0 );
+	ground->setMaterialSet( materials );
+	ground->setTexCoordinatesTable( corners );
+	ground->showMaterials( true );
+	ground->showColors( false );
+	ground->setName( QStringLiteral( "Satellite photo - Map check (Esri World Imagery; goes when the Map check closes)" ) );
+	ground->setMetaData( "LCM.mapPhoto", true );
+	m_app->addToDB( ground, false, false, false, true );
+	m_mapGroundId = ground->getUniqueID();
+	m_mapPanel->setPhotoNote( failed ? QStringLiteral( "some of the photo missing" ) : QStringLiteral( "Esri, Maxar, Earthstar Geographics" ) );
+}
+
+void ccAniqAIDlg::saveFromMapCheck( const QStringList& formats )
+{
+	if ( !m_mapPanel ) return;
+	QJsonObject placement{ { "lat", m_mapPanel->lat() }, { "lon", m_mapPanel->lon() }, { "turn", m_mapPanel->turn() },
+	                       { "sx", m_mapPanel->sx() },   { "sy", m_mapPanel->sy() },   { "sz", m_mapPanel->sz() } };
+	const QJsonObject answer = previewSave( QJsonObject{ { "formats", QJsonArray::fromStringList( formats ) }, { "placement", placement } } );
+	m_mapPanel->setStatus( answer.value( "message" ).toString() );
+	m_mapPanel->setFiles( answer.value( "files" ).toVariant().toStringList() );
 }
 
 QJsonObject ccAniqAIDlg::previewSave( const QJsonObject& request )
@@ -19432,10 +19757,79 @@ QJsonObject ccAniqAIDlg::previewSave( const QJsonObject& request )
 
 QString ccAniqAIDlg::testPreviewDump( const QString& folder )
 {
-	if ( !m_previewServer || !m_preview ) return QStringLiteral( "no preview: save a 3D model as KMZ or GDB first" );
-	QString error;
+	if ( !m_preview ) return QStringLiteral( "no preview: save a 3D model as KMZ or GDB first" );
+	ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
+	ccHObject* mesh = root ? root->find( m_preview->meshId ) : nullptr;
+	if ( !mesh ) return QStringLiteral( "the model is no longer in the DB tree" );
+	// the web page of it (no longer opened by itself: the Map check tab took its place)
+	const QString glbPath = QDir( QDir::tempPath() ).filePath( QStringLiteral( "lcm_preview_%1.glb" ).arg( QCoreApplication::applicationPid() ) );
+	QString    note, error;
+	QByteArray glb;
+	if ( writeGlb( ccHObject::Container{ mesh }, glbPath, 0, note, error ) )
+	{
+		QFile in( glbPath );
+		if ( in.open( QIODevice::ReadOnly ) ) glb = in.readAll();
+	}
+	QFile::remove( glbPath );
+	if ( glb.isEmpty() ) return QStringLiteral( "no GLB of the model: %1" ).arg( error );
+	if ( !m_previewServer ) m_previewServer = new ccModelPreview( this );
+	m_previewServer->setContent( glb, previewInfo(), [this]( const QJsonObject& request ) { return previewSave( request ); } );
 	if ( !m_previewServer->dump( folder, error ) ) return error;
 	return QStringLiteral( "preview written to %1 (served at %2)" ).arg( QDir::toNativeSeparators( folder ), m_previewServer->url().toString() );
+}
+
+QString ccAniqAIDlg::testMapCheck( const QString& json )
+{
+	if ( !m_preview ) return QStringLiteral( "no model: save a 3D model as KMZ or GDB first" );
+	ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
+	ccHObject* mesh = root ? root->find( m_preview->meshId ) : nullptr;
+	if ( !mesh || !mesh->isKindOf( CC_TYPES::MESH ) ) return QStringLiteral( "the model is no longer in the DB tree" );
+	if ( !m_mapPanel ) openMapCheck( static_cast<ccGenericMesh*>( mesh ) );
+	if ( !m_mapPanel ) return QStringLiteral( "the Map check did not open (no main window? LCM_TEST_MAPCHECK not set?)" );
+	QElapsedTimer clock;
+	clock.start();
+	while ( !m_mapGroundId && clock.elapsed() < 30000 && !m_mapPanel->findChildren<QLabel*>().isEmpty() )
+	{
+		QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+		bool noPhoto = false;
+		for ( QLabel* l : m_mapPanel->findChildren<QLabel*>() ) noPhoto = noPhoto || l->text().startsWith( QStringLiteral( "no photo" ) );
+		if ( noPhoto ) break;
+	}
+	const QJsonObject asked = QJsonDocument::fromJson( json.toUtf8() ).object();
+	if ( asked.contains( "lat" ) || asked.contains( "turn" ) || asked.contains( "scale" ) )
+		m_mapPanel->setPlacement( asked.value( "lat" ).toDouble( m_preview->place.lat ), asked.value( "lon" ).toDouble( m_preview->place.lon ),
+		                          asked.value( "turn" ).toDouble( 0.0 ), asked.value( "scale" ).toDouble( 1.0 ) );
+	QStringList lines;
+	const ccGLMatrix& m = mesh->getGLTransformation();
+	const float*      d = m.data();
+	lines << QStringLiteral( "model display matrix (%1): %2 %3 %4 | %5 %6 %7 | %8 %9 %10 | moved %11 %12 %13" )
+	             .arg( mesh->isGLTransEnabled() ? "on" : "off" )
+	             .arg( d[0], 0, 'f', 4 ).arg( d[1], 0, 'f', 4 ).arg( d[2], 0, 'f', 4 )
+	             .arg( d[4], 0, 'f', 4 ).arg( d[5], 0, 'f', 4 ).arg( d[6], 0, 'f', 4 )
+	             .arg( d[8], 0, 'f', 4 ).arg( d[9], 0, 'f', 4 ).arg( d[10], 0, 'f', 4 )
+	             .arg( d[12], 0, 'f', 2 ).arg( d[13], 0, 'f', 2 ).arg( d[14], 0, 'f', 2 );
+	ccHObject* ground = root->find( m_mapGroundId );
+	lines << QStringLiteral( "photo: %1" ).arg( ground ? ground->getName() : QStringLiteral( "none" ) );
+	if ( ground && ground->isKindOf( CC_TYPES::MESH ) )
+	{
+		const ccGenericPointCloud* v = static_cast<ccGenericMesh*>( ground )->getAssociatedCloud();
+		for ( unsigned k = 0; v && k < v->size(); ++k )
+		{
+			const CCVector3d g = v->toGlobal3d( *v->getPoint( k ) );
+			lines << QStringLiteral( "  corner %1: %2 %3 %4" ).arg( k ).arg( g.x, 0, 'f', 2 ).arg( g.y, 0, 'f', 2 ).arg( g.z, 0, 'f', 2 );
+		}
+		if ( asked.contains( "groundGlb" ) )
+		{
+			QString note, error;
+			lines << QStringLiteral( "photo GLB: %1" ).arg( writeGlb( ccHObject::Container{ ground }, asked.value( "groundGlb" ).toString(), 0, note, error ) ? QStringLiteral( "written" ) : error );
+		}
+	}
+	if ( asked.contains( "png" ) )
+	{
+		m_mapPanel->resize( 360, 560 );
+		lines << QStringLiteral( "panel picture: %1" ).arg( m_mapPanel->grab().save( asked.value( "png" ).toString() ) ? QStringLiteral( "saved" ) : QStringLiteral( "not saved" ) );
+	}
+	return lines.join( '\n' );
 }
 
 QString ccAniqAIDlg::testPreviewSave( const QString& json )

@@ -636,6 +636,17 @@ int main( int argc, char** argv )
 			say( QStringLiteral( "WAITED %1 s" ).arg( seconds ) );
 			continue;
 		}
+		if ( arg == "--test-map-check" )
+		{
+			// the Map check tab of the last model saved as KMZ / GDB (needs --window and LCM_TEST_MAPCHECK):
+			// --test-map-check {"lat":..,"lon":..,"turn":30,"scale":1.5,"png":"panel.png","groundGlb":"photo.glb"}
+			const QString value = next();
+			if ( !ensurePlugin() ) return 5;
+			QString result;
+			QMetaObject::invokeMethod( dialog, "testMapCheck", Qt::DirectConnection, Q_RETURN_ARG( QString, result ), Q_ARG( QString, value ) );
+			say( QStringLiteral( "MAP CHECK\n%1" ).arg( result ) );
+			continue;
+		}
 		if ( arg == "--preview-dump" || arg == "--preview-save" )
 		{
 			// the preview tab of the last model saved as KMZ / GDB: --preview-dump <folder> (its page, model and info as

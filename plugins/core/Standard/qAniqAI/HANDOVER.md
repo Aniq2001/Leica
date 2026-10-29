@@ -171,6 +171,21 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     sits on its own roof in the photo (top view); turn 30 + 150 % + a drag in the page; Save both through the server
     rewrote the KMZ (heading 89.98 for a 90 turn) and the GDB (moved, turned, 1.5 x: 36.5 m high, 130 x 105 m as
     worked out); a request without the token 403.
+  - **The Map check tab instead of the browser** (the user, after trying it on the Yayasan Sarawak model: "i dont want
+    the thing open the user google chrome i want it like AI tab its compact"; Leica has no Qt WebEngine - 200 MB to add):
+    `ccMapCheckPanel`, a dock "Map check" tabbed with the assistant's (LeicaMapCheckDock): latitude / longitude, arrows
+    by a step (0.1-10 m), turn and scale sliders, W / H / D, Turn 180, Undo my changes, Top view, the photo on / off,
+    Save KMZ / GDB / both (`previewSave`, as the web page's). In Leica's own 3D view the model is shown where the panel
+    puts it by its GL transformation only (`showMapPlacement`; taken back when the tab closes or another model is
+    checked - nothing in the model changes until Save), on a satellite photo: Esri World Imagery tiles at zoom 19
+    (about 380 x 380 m for kch's block) fetched with Qt Network, laid as a textured 2-triangle mesh just under the
+    model's lowest corner (`fetchMapPhoto` / `layMapPhoto`, removed with the tab). Harness `--test-map-check` (with
+    --window and LCM_TEST_MAPCHECK): the display matrix for turn 30, 150 % (1.299 -0.75 | 0.75 1.299 | 1.5), the photo's
+    corners, its GLB (north-west = the picture's top-left: right way up). The web page stays for --preview-dump only.
+  - **The assistant's panel resizes** ("can you make my ai can resize so i can see the prompt i type since the bar is too
+    big"): the steps and the controls under them split by a bar with a grip (`GripSplitter`); dragged down the quick-job
+    buttons scroll (in a QScrollArea, any height), double-click folds them away or back; remembered (qAniqAI/panelSplit).
+    The footer is one line ("built ..."; what the panel does in its tooltip).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).
