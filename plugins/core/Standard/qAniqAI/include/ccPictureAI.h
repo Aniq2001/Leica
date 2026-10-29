@@ -14,6 +14,11 @@
 
 #include <functional>
 
+namespace AiProvider
+{
+	struct Request;
+}
+
 namespace PictureAI
 {
 	//! Asked a few times a second while a request waits: true stops it (the Cancel button)
@@ -27,6 +32,9 @@ namespace PictureAI
 	//! sent), and the file named by LCM_HARNESS_REPLY_FILE, when set, is the answer
 	bool Call( const QString& url, const QString& apiKey, const QByteArray& body, int timeoutMs, const Cancelled& cancelled,
 	           QByteArray& reply, int& status, QString& error );
+	//! The same for a request to any of the AIs (AiProvider::Build): 'who' names it in the errors ("Claude")
+	bool Call( const AiProvider::Request& request, const QString& who, int timeoutMs, const Cancelled& cancelled, QByteArray& reply,
+	           int& status, QString& error );
 
 	//! The models of this key that make pictures, the best first: Gemini's own picture models (the newest version first,
 	//! Flash before Pro at the same version, released before preview), then Imagen. Empty with 'error' when the list
@@ -47,9 +55,9 @@ namespace PictureAI
 	bool MakePicture( const QString& apiKey, const QString& description, const QList<QByteArray>& references, const QString& aspect,
 	                  const Cancelled& cancelled, const Progress& progress, Picture& out, QString& error );
 
-	//! A question about pictures (JPEG or PNG) that Gemini's 'model' answers with a JSON object, in 'out' ("what size is
-	//! this building": a building from a photo). Google's current Flash model when 'model' is not found. false with
-	//! 'error' in plain words
-	bool AskJson( const QString& apiKey, const QString& model, const QString& question, const QList<QByteArray>& pictures,
-	              const Cancelled& cancelled, QJsonObject& out, QString& error );
+	//! A question about pictures (JPEG or PNG) that 'model' of 'provider' (AiProvider: "gemini", "openai", "claude")
+	//! answers with a JSON object, in 'out' ("what size is this building": a building from a photo). Gemini: Google's
+	//! current Flash model when 'model' is not found. false with 'error' in plain words
+	bool AskJson( const QString& provider, const QString& apiKey, const QString& model, const QString& question,
+	              const QList<QByteArray>& pictures, const Cancelled& cancelled, QJsonObject& out, QString& error );
 }

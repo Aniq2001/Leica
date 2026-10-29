@@ -481,7 +481,8 @@ bool KmzWriter::Write( const QString& path, const QString& title, const std::vec
 	{
 		if ( error.isEmpty() )
 			error = QStringLiteral( "The scan does not say where on Earth it is, so Google Earth could not place it. Ask again with its coordinate "
-			                        "system, for example \"save as kmz, epsg 32649\" (WGS 84 / UTM zone 49N: Kuching and most of Sarawak)." );
+			                        "system, for example \"save as kmz, epsg 32649\" (WGS 84 / UTM 49N, Sarawak), \"epsg 3375\" (GDM2000 / Peninsula RSO) or "
+			                        "\"epsg 3376\" (GDM2000 / East Malaysia BRSO)." );
 		return false;
 	}
 	bool transformed = true;
@@ -659,7 +660,8 @@ bool KmzWriter::WriteModel( const QString& path, const QString& title, const Gdb
 	{
 		if ( error.isEmpty() )
 			error = QStringLiteral( "The scan does not say where on Earth it is, so Google Earth could not place the model. Ask again with its coordinate "
-			                        "system, for example \"save the model as kmz, epsg 32649\" (WGS 84 / UTM zone 49N: Kuching and most of Sarawak)." );
+			                        "system, for example \"save the model as kmz, epsg 32649\" (WGS 84 / UTM 49N, Sarawak), \"epsg 3375\" (GDM2000 / Peninsula "
+			                        "RSO) or \"epsg 3376\" (GDM2000 / East Malaysia BRSO)." );
 		return false;
 	}
 	if ( !( metresPerUnit > 0.0 ) )
@@ -966,7 +968,29 @@ bool LonLat::PlaceOf( const GdbWriter::Model& model, int epsg, const QString& sr
 	return true;
 }
 
+QString LonLat::EsriWkt( int epsg, QString* name )
+{
+	if ( epsg <= 0 || !load() ) return QString();
+	OGRSpatialReferenceH srs = OSRNewSpatialReference( nullptr );
+	QString wkt;
+	if ( OSRImportFromEPSG( srs, epsg ) == OGRERR_NONE )
+	{
+		if ( name ) *name = QString::fromUtf8( OSRGetName( srs ) );
+		char* text = nullptr;
+		const char* const options[] = { "FORMAT=WKT1_ESRI", nullptr };
+		if ( OSRExportToWktEx( srs, &text, options ) == OGRERR_NONE && text ) wkt = QString::fromUtf8( text );
+		CPLFree( text );
+	}
+	OSRDestroySpatialReference( srs );
+	return wkt;
+}
+
 #else // no GDAL in this build
+
+QString LonLat::EsriWkt( int, QString* )
+{
+	return QString();
+}
 
 bool GdbWriter::Available( QString& error )
 {

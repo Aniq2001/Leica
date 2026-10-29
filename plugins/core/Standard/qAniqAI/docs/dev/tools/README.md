@@ -22,7 +22,7 @@ Python: `py -I` (Python 3.13 with numpy, matplotlib, Pillow, OpenCV 5; no scipy)
   `DiscardButton`, `MicrophoneToggleButton`) - the toolbar is hidden from screenshots. Saved in
   `Videos\Screen Recordings`; finished videos go to `Videos\Leica progress videos`.
 - Prepare the scan before recording (open it, LAS dialog, global shift, select the cloud). The user wants the full
-  Leica screen: open the AI panel only to type, then close it (it is a separate window "Gemini AI Assistant": close it
+  Leica screen: open the AI panel only to type, then close it (it is a separate window "AI Assistant": close it
   through UI Automation `WindowPattern.Close()`; its X did not respond to clicks).
 - **Minimize the Claude window first** and check the frames afterwards: computer-use screenshots mask other apps, the
   recording does not (a first take had the chat over the app for 35 s).

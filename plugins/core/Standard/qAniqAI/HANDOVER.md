@@ -186,6 +186,29 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     big"): the steps and the controls under them split by a bar with a grip (`GripSplitter`); dragged down the quick-job
     buttons scroll (in a QScrollArea, any height), double-click folds them away or back; remembered (qAniqAI/panelSplit).
     The footer is one line ("built ..."; what the panel does in its tooltip).
+  - **Gemini, ChatGPT or Claude, chosen from lists** ("i dont want a typing the model ... can be choose either can use
+    chatgpt,gemini,claude etc the only thing that need copy paste is the API key"): Settings has **AI** (a list),
+    **API key**, **Model** (a list: the usual models, then the key's own models read from its provider as soon as the key
+    is pasted - "The key works: 21 models to choose from", or "... did not accept this key") and **Gemini key
+    (pictures)** when the AI is not Gemini (pictures and a building's other sides are drawn by Google's models).
+    Each AI keeps its own key and model (qAniqAI/provider, apiKey + model for Gemini as before, openaiKey /
+    openaiModel, claudeKey / claudeModel). `ccAiProvider` builds each request and reads each answer: Gemini
+    generateContent (unchanged body), OpenAI Chat Completions (`max_completion_tokens` 16000), Anthropic Messages
+    (`anthropic-version: 2026-10-21`, no temperature, the long instructions cached with `cache_control`, pictures before
+    the words, `fallbacks: "default"` + beta `server-side-fallback-2026-07-01` on Fable / Opus 5 / 5.5 / Sonnet 5.5 -
+    asked again without it if refused; `stop_reason: "refusal"` shown as declined). Claude's default model is Claude
+    Opus 5.5, ChatGPT's GPT-5 (the key's newest is offered first). Reading a building off photos (`PictureAI::AskJson`)
+    goes to the chosen AI too. The panel is now "AI Assistant" (its header "Claude AI Assistant" etc.); the console's
+    "[Gemini AI]" lines are "[Leica AI]". The system prompt no longer says "You are Gemini". Harness: `--provider`,
+    `--grab-dialogs <folder>`; `--prompt` waits for a real answer (`--key-from-app`).
+  - **Where on Earth - the whole of Malaysia** ("i dont want it only on kching i want it WHOLE MALAYSIA"): the EPSG box
+    of a KMZ / GDB of a scan without a coordinate system is a list (`kMalaysiaCrs`, `askWhereOnEarth`, codes checked in
+    PROJ's database): the whole country (WGS 84, GDM2000), Peninsular Malaysia (GDM2000 Peninsula RSO 3375, UTM 47N /
+    48N, the nine Cassini state grids 3377-3385, Kertau RSO 3168) and Sabah, Sarawak and Labuan (GDM2000 East Malaysia
+    BRSO 3376, UTM 49N / 50N, Timbalai RSO Sarawak LSD 29874, RSO Borneo 29873, UTM 29849 / 29850), or another code
+    typed (its name shown from PROJ). Requests may name them in words ("peninsula rso", "brso", "cassini selangor",
+    "johor grid": `malaysiaCrsIn`); a shapefile's .prj is now written for any code PROJ knows (`LonLat::EsriWkt`), not
+    only WGS 84 / UTM; the system prompt lists Malaysia's codes.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

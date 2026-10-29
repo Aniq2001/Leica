@@ -34,6 +34,7 @@
 #include <QMenuBar>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QToolButton>
 #include <QCoreApplication>
@@ -88,6 +89,8 @@
 #include <QWheelEvent>
 #include <QSet>
 #include <QSettings>
+#include <QSpinBox>
+#include <QStandardItemModel>
 #include <QShortcut>
 #include <QStandardPaths>
 #include <QTextBlockFormat>
@@ -172,7 +175,6 @@
 #include <utility>
 #include <vector>
 
-static const char* API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 //! CloudCompare's partialClone takes over the source's shown / hidden state, so a result made from a cloud an
 //! earlier step had hidden (the DTM, classification and 3D model hide the scan) came out hidden as well, and
@@ -231,7 +233,7 @@ static QString hiddenMapsNote( const QStringList& hidden )
 static std::function<void( const QString& )> s_stageListener;
 
 static const char* SYSTEM_PROMPT =
-    "You are Gemini, an assistant embedded in Leica Cloud Mapper, a point cloud application built "
+    "You are the AI assistant embedded in Leica Cloud Mapper, a point cloud application built "
     "from Leica Cloud Mapper.\n"
     "\n"
     "The user may attach PICTURES to a message (\"[N pictures attached: ...]\"): a photo of a site or a building, a "
@@ -606,6 +608,12 @@ static const char* SYSTEM_PROMPT =
     "   The footprint already made (the one selected, or the last one), as polygons: its building outlines and shophouse "
     "units filled in the view, and saved as a shapefile (\"shp\"), GeoJSON or DXF (closed polylines) when save_as is given; "
     "epsg (e.g. 32649) writes the shapefile's .prj. "
+    "Coordinate systems in Malaysia (epsg, for any save with one): 3375 GDM2000 / Peninsula RSO (the peninsula), 3376 GDM2000 / "
+    "East Malaysia BRSO (Sabah, Sarawak, Labuan), 32647 / 32648 WGS 84 / UTM 47N / 48N (the peninsula west / east of 102 E), "
+    "32649 UTM 49N (Sarawak: Kuching to Miri), 32650 UTM 50N (Sabah, Labuan, Limbang, Lawas), the states' Cassini grids of "
+    "GDM2000: 3377 Johor, 3378 Negeri Sembilan and Melaka, 3379 Pahang, 3380 Selangor and Kuala Lumpur, 3381 Terengganu, "
+    "3382 Pinang, 3383 Kedah and Perlis, 3384 Perak, 3385 Kelantan; older: 3168 Kertau RSO Malaya, 29873 Timbalai RSO Borneo, "
+    "29874 Timbalai RSO Sarawak LSD; 4742 GDM2000 and 4326 WGS 84 latitude / longitude. "
     "With no footprint yet it makes one first (footprint_lines). Use it for \"polygon\", \"make the footprint polygons\", "
     "\"i want polygons not polylines\", \"save the footprint as a shapefile\", \"footprint shp for QGIS\".\n"
     "{\"operation\": \"building_outlines\", \"mode\": \"footprints\", \"cell_size\": 1.0}\n"
@@ -1115,7 +1123,7 @@ namespace
 		    << "#\n"
 		    << "# 1. EXAMPLES:   what you type  =>  what the AI must do (the json block, exactly as the AI answers)\n"
 		    << "#    A request that matches an example word for word runs it straight away, even without an API key.\n"
-		    << "#    Gemini also reads these examples and learns your wording from them.\n"
+		    << "#    The AI also reads these examples and learns your wording from them.\n"
 		    << "#\n"
 		    << "# segmented contour => {\"operation\": \"building_outlines\", \"mode\": \"buildings\"}\n"
 		    << "# outline all sides => {\"operation\": \"building_outlines\", \"mode\": \"buildings\", \"all_sides\": true, \"save_as\": \"dxf\"}\n"
@@ -1242,6 +1250,179 @@ namespace
 
 //! The application, for the KMZ save filter (File > Save has no assistant): the scan in the DB that covers what is saved
 static ccMainAppInterface* s_kmzApp = nullptr;
+
+//! The coordinate systems of Malaysia (checked against PROJ's EPSG list), for "Where on Earth is the scan?": the whole
+//! country, Peninsular Malaysia (its RSO, UTM zones, the states' Cassini grids), and Sabah, Sarawak and Labuan
+struct MalaysiaCrs
+{
+	int         epsg;
+	const char* name;
+	const char* where;  //!< where it is used
+	const char* region; //!< the heading it is listed under
+};
+static const MalaysiaCrs kMalaysiaCrs[] = {
+	{ 4326, "WGS 84 (latitude / longitude)", "GPS, the whole country", "Whole of Malaysia" },
+	{ 4742, "GDM2000 (latitude / longitude)", "JUPEM's datum, the whole country", "Whole of Malaysia" },
+	{ 3375, "GDM2000 / Peninsula RSO", "the whole peninsula", "Peninsular Malaysia" },
+	{ 32647, "WGS 84 / UTM zone 47N", "west of 102°E: Perlis, Kedah, Penang, Perak, Selangor, Kuala Lumpur", "Peninsular Malaysia" },
+	{ 32648, "WGS 84 / UTM zone 48N", "east of 102°E: Kelantan, Terengganu, Pahang, Melaka, Johor", "Peninsular Malaysia" },
+	{ 3377, "GDM2000 / Johor Grid", "Johor (Cassini)", "Peninsular Malaysia" },
+	{ 3378, "GDM2000 / Sembilan and Melaka Grid", "Negeri Sembilan and Melaka (Cassini)", "Peninsular Malaysia" },
+	{ 3379, "GDM2000 / Pahang Grid", "Pahang (Cassini)", "Peninsular Malaysia" },
+	{ 3380, "GDM2000 / Selangor Grid", "Selangor, Kuala Lumpur, Putrajaya (Cassini)", "Peninsular Malaysia" },
+	{ 3381, "GDM2000 / Terengganu Grid", "Terengganu (Cassini)", "Peninsular Malaysia" },
+	{ 3382, "GDM2000 / Pinang Grid", "Pulau Pinang (Cassini)", "Peninsular Malaysia" },
+	{ 3383, "GDM2000 / Kedah and Perlis Grid", "Kedah and Perlis (Cassini)", "Peninsular Malaysia" },
+	{ 3384, "GDM2000 / Perak Grid", "Perak (Cassini)", "Peninsular Malaysia" },
+	{ 3385, "GDM2000 / Kelantan Grid", "Kelantan (Cassini)", "Peninsular Malaysia" },
+	{ 3168, "Kertau (RSO) / RSO Malaya (m)", "older maps of the peninsula", "Peninsular Malaysia" },
+	{ 3376, "GDM2000 / East Malaysia BRSO", "Sabah, Sarawak and Labuan", "Sabah, Sarawak and Labuan" },
+	{ 32649, "WGS 84 / UTM zone 49N", "Sarawak: Kuching, Sibu, Bintulu, Miri", "Sabah, Sarawak and Labuan" },
+	{ 32650, "WGS 84 / UTM zone 50N", "Sabah, Labuan, Limbang and Lawas", "Sabah, Sarawak and Labuan" },
+	{ 29874, "Timbalai 1948 / RSO Sarawak LSD (m)", "Sarawak Land and Survey", "Sabah, Sarawak and Labuan" },
+	{ 29873, "Timbalai 1948 / RSO Borneo (m)", "older maps of Sabah and Sarawak", "Sabah, Sarawak and Labuan" },
+	{ 29849, "Timbalai 1948 / UTM zone 49N", "older surveys of Sarawak", "Sabah, Sarawak and Labuan" },
+	{ 29850, "Timbalai 1948 / UTM zone 50N", "older surveys of Sabah", "Sabah, Sarawak and Labuan" },
+};
+
+//! A Malaysian coordinate system named in words ("Peninsula RSO", "BRSO", "Cassini Selangor", "Johor grid", "RSO
+//! Sarawak LSD", "Timbalai RSO Borneo"), or 0; 'at' and 'length' say where in 'text'
+static int malaysiaCrsIn( const QString& text, int* at = nullptr, int* length = nullptr )
+{
+	struct Name
+	{
+		const char* pattern;
+		int         epsg;
+	};
+	// (the old datums first: "Timbalai RSO Borneo" is not the BRSO of GDM2000)
+	static const Name names[] = {
+		{ "\\btimbalai\\b[^.,;]{0,24}\\b(?:b?rso|borneo)\\b", 29873 },
+		{ "\\b(?:rso\\s+)?sarawak\\s+lsd\\b", 29874 },
+		{ "\\bkertau\\b[^.,;]{0,24}\\brso\\b|\\brso\\s+malaya\\b", 3168 },
+		{ "\\bbrso\\b|\\bborneo\\s+rso\\b|\\brso\\s+borneo\\b|\\beast\\s+malaysia\\s+rso\\b", 3376 },
+		{ "\\bpeninsula(?:r)?\\s+(?:malaysia\\s+)?rso\\b|\\bprso\\b|\\brso\\s+peninsula(?:r)?\\b|\\bgdm\\s?2000\\s*/\\s*peninsula\\b", 3375 },
+	};
+	for ( const Name& n : names )
+	{
+		const QRegularExpressionMatch m = QRegularExpression( QString::fromLatin1( n.pattern ), QRegularExpression::CaseInsensitiveOption ).match( text );
+		if ( !m.hasMatch() ) continue;
+		if ( at ) *at = static_cast<int>( m.capturedStart() );
+		if ( length ) *length = static_cast<int>( m.capturedLength() );
+		return n.epsg;
+	}
+	// a state's Cassini grid: "cassini selangor", "selangor grid", "state grid of johor"
+	static const QString states = QStringLiteral( "(johor|negeri\\s+sembilan|sembilan|melaka|malacca|pahang|selangor|kuala\\s+lumpur|putrajaya|terengganu|"
+	                                              "pulau\\s+pinang|pinang|penang|kedah|perlis|perak|kelantan)" );
+	static const QRegularExpression before( "\\b(?:cassini|state\\s+grid)\\s+(?:of\\s+|for\\s+)?" + states + "\\b", QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression after( "\\b" + states + "\\s+(?:cassini|state\\s+grid|grid)\\b", QRegularExpression::CaseInsensitiveOption );
+	QRegularExpressionMatch m = before.match( text );
+	if ( !m.hasMatch() ) m = after.match( text );
+	if ( !m.hasMatch() ) return 0;
+	const QString state = m.captured( 1 ).toLower().simplified();
+	int code = 0;
+	if ( state == "johor" ) code = 3377;
+	else if ( state.contains( "sembilan" ) || state == "melaka" || state == "malacca" ) code = 3378;
+	else if ( state == "pahang" ) code = 3379;
+	else if ( state == "selangor" || state == "kuala lumpur" || state == "putrajaya" ) code = 3380;
+	else if ( state == "terengganu" ) code = 3381;
+	else if ( state.contains( "pinang" ) || state == "penang" ) code = 3382;
+	else if ( state == "kedah" || state == "perlis" ) code = 3383;
+	else if ( state == "perak" ) code = 3384;
+	else if ( state == "kelantan" ) code = 3385;
+	if ( code && at ) *at = static_cast<int>( m.capturedStart() );
+	if ( code && length ) *length = static_cast<int>( m.capturedLength() );
+	return code;
+}
+
+//! "Where on Earth is the scan?": Malaysia's coordinate systems to choose from (kMalaysiaCrs, under their regions), or
+//! another EPSG code typed (its name shown). 'offered' is chosen first. The code chosen, 0 when cancelled. With
+//! 'grabTo' the dialog is shown, pictured into that file and closed unanswered (the test harness); 'offer' gets its
+//! list as text
+static int askWhereOnEarth( QWidget* parent, const QString& forWhat, int offered, const QString& grabTo = QString(), QString* offer = nullptr )
+{
+	QDialog dialog( parent );
+	dialog.setWindowTitle( QStringLiteral( "Where on Earth is the scan?" ) );
+	QVBoxLayout* layout = new QVBoxLayout( &dialog );
+	QLabel* text = new QLabel( QStringLiteral( "The scan does not say which coordinate system it is in, so %1 cannot place it.\n"
+	                                           "Choose the one it was surveyed in:" ).arg( forWhat ), &dialog );
+	text->setWordWrap( true );
+	layout->addWidget( text );
+	QComboBox* list = new QComboBox( &dialog );
+	list->setObjectName( "malaysiaCrs" );
+	list->setMaxVisibleItems( 30 );
+	QStandardItemModel* items = qobject_cast<QStandardItemModel*>( list->model() );
+	QString region;
+	for ( const MalaysiaCrs& c : kMalaysiaCrs )
+	{
+		if ( region != QLatin1String( c.region ) )
+		{
+			// a heading, not to be chosen
+			region = QString::fromLatin1( c.region );
+			list->addItem( region, -1 );
+			if ( items )
+			{
+				QStandardItem* heading = items->item( list->count() - 1 );
+				heading->setFlags( Qt::NoItemFlags );
+				QFont bold = heading->font();
+				bold.setBold( true );
+				heading->setFont( bold );
+			}
+		}
+		list->addItem( QStringLiteral( "    %1  -  %2  (EPSG %3)" ).arg( QString::fromUtf8( c.name ), QString::fromUtf8( c.where ) ).arg( c.epsg ), c.epsg );
+	}
+	list->addItem( QStringLiteral( "Another EPSG code..." ), 0 );
+	layout->addWidget( list );
+	QWidget* other = new QWidget( &dialog );
+	QHBoxLayout* otherRow = new QHBoxLayout( other );
+	otherRow->setContentsMargins( 0, 0, 0, 0 );
+	otherRow->addWidget( new QLabel( QStringLiteral( "EPSG code:" ), other ) );
+	QSpinBox* code = new QSpinBox( other );
+	code->setRange( 1024, 999999 );
+	otherRow->addWidget( code );
+	QLabel* codeName = new QLabel( other );
+	otherRow->addWidget( codeName, 1 );
+	layout->addWidget( other );
+	QDialogButtonBox* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog );
+	layout->addWidget( buttons );
+	QObject::connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
+	QObject::connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
+	auto nameCode = [code, codeName, buttons]()
+	{
+		QString name;
+		const bool known = !LonLat::EsriWkt( code->value(), &name ).isEmpty();
+		codeName->setText( known ? name : QStringLiteral( "(not a code this build knows)" ) );
+		buttons->button( QDialogButtonBox::Ok )->setEnabled( known );
+	};
+	auto picked = [list, other, buttons, nameCode]()
+	{
+		const bool typed = list->currentData().toInt() == 0;
+		other->setVisible( typed );
+		if ( typed ) nameCode();
+		else buttons->button( QDialogButtonBox::Ok )->setEnabled( list->currentData().toInt() > 0 );
+	};
+	QObject::connect( list, qOverload<int>( &QComboBox::currentIndexChanged ), &dialog, picked );
+	QObject::connect( code, qOverload<int>( &QSpinBox::valueChanged ), &dialog, nameCode );
+	const int at = list->findData( offered );
+	code->setValue( offered >= 1024 ? offered : 32649 );
+	list->setCurrentIndex( at > 0 ? at : list->count() - 1 );
+	picked();
+	if ( !grabTo.isEmpty() )
+	{
+		dialog.show();
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		dialog.grab().save( grabTo );
+		if ( offer )
+		{
+			QStringList lines;
+			for ( int i = 0; i < list->count(); ++i ) lines << list->itemText( i ).trimmed();
+			*offer = QStringLiteral( "chosen: %1 | list: %2" ).arg( list->currentText().trimmed(), lines.join( "; " ) );
+		}
+		dialog.close();
+		return 0;
+	}
+	if ( dialog.exec() != QDialog::Accepted ) return 0;
+	return list->currentData().toInt() > 0 ? list->currentData().toInt() : code->value();
+}
 
 //! A 3D model saved as KMZ or GDB (the save filters, the assistant's model GDB): the assistant opens its preview tab
 //! (ccAniqAIDlg::modelSaved). Arguments: the model, the file, "kmz" / "gdb", its EPSG code and WKT
@@ -1458,7 +1639,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	{ modelSaved( mesh, path, format, epsg, wkt ); };
 	connect( this, &QObject::destroyed, []() { s_modelSaved = nullptr; } );
 	// a panel that stays open beside the 3D view
-	setWindowTitle( "Gemini AI Assistant" );
+	setWindowTitle( "AI Assistant" );
 	setWindowFlags( windowFlags() | Qt::Tool );
 	setModal( false );
 	resize( 460, 640 );
@@ -1472,7 +1653,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	headerBox->setAttribute( Qt::WA_StyledBackground, true );
 	QHBoxLayout* header = new QHBoxLayout( headerBox );
 	header->setContentsMargins( 10, 6, 6, 6 );
-	QLabel* title = new QLabel( "Gemini AI Assistant", headerBox );
+	QLabel* title = new QLabel( "AI Assistant", headerBox );
 	title->setObjectName( "aiTitle" );
 	header->addWidget( title );
 	header->addStretch( 1 );
@@ -1488,7 +1669,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_clearButton->setAutoDefault( false );
 	header->addWidget( m_clearButton );
 	m_settingsButton = new QPushButton( "Settings", this );
-	m_settingsButton->setToolTip( "Gemini API key, model, and whether actions run straight away" );
+	m_settingsButton->setToolTip( "The AI (Gemini, ChatGPT or Claude), its API key and model, and whether actions run straight away" );
 	m_settingsButton->setAutoDefault( false );
 	header->addWidget( m_settingsButton );
 	// No "Teach" button in the shipped panel: end users would not know what to do with a raw
@@ -1894,8 +2075,12 @@ void ccAniqAIDlg::loadSettings()
 {
 	QSettings settings;
 	settings.beginGroup( "qAniqAI" );
-	m_apiKey    = settings.value( "apiKey", QString() ).toString();
-	m_model     = settings.value( "model", "gemini-3.6-flash" ).toString();
+	// the AI chosen in Settings, its key and model (each AI keeps its own); Gemini's key also makes the pictures
+	m_provider = settings.value( "provider", "gemini" ).toString();
+	if ( !AiProvider::All().contains( m_provider ) ) m_provider = QStringLiteral( "gemini" );
+	m_apiKey    = settings.value( AiProvider::KeySetting( m_provider ), QString() ).toString();
+	m_model     = settings.value( AiProvider::ModelSetting( m_provider ), AiProvider::DefaultModel( m_provider ) ).toString();
+	m_geminiKey = settings.value( AiProvider::KeySetting( "gemini" ), QString() ).toString();
 	m_runAtOnce = settings.value( "runAtOnce", true ).toBool();
 	m_includeScene->setChecked( settings.value( "includeScene", true ).toBool() );
 	m_chatStyle  = settings.value( "chatStyle", "steps" ).toString();
@@ -1910,8 +2095,10 @@ void ccAniqAIDlg::saveSettings()
 {
 	QSettings settings;
 	settings.beginGroup( "qAniqAI" );
-	settings.setValue( "apiKey", m_apiKey );
-	settings.setValue( "model", m_model );
+	settings.setValue( "provider", m_provider );
+	settings.setValue( AiProvider::KeySetting( m_provider ), m_apiKey );
+	settings.setValue( AiProvider::ModelSetting( m_provider ), m_model );
+	if ( m_provider != QLatin1String( "gemini" ) ) settings.setValue( AiProvider::KeySetting( "gemini" ), m_geminiKey );
 	settings.setValue( "runAtOnce", m_runAtOnce );
 	settings.setValue( "includeScene", m_includeScene->isChecked() );
 	settings.setValue( "chatStyle", m_chatStyle );
@@ -1927,9 +2114,11 @@ void ccAniqAIDlg::updateStatus( const QString& text )
 		return;
 	}
 	const QString dot = QStringLiteral( "  " ) + QChar( 0x00B7 ) + QStringLiteral( "  " );
+	const QString who = AiProvider::Name( m_provider );
+	if ( QLabel* title = findChild<QLabel*>( QStringLiteral( "aiTitle" ) ) ) title->setText( QStringLiteral( "%1 AI Assistant" ).arg( who ) );
 	m_statusLabel->setText( m_apiKey.isEmpty()
-	                            ? QStringLiteral( "Ready%1no Gemini API key yet (Settings)" ).arg( dot )
-	                            : QStringLiteral( "Ready%1Gemini (Google)%1%2" ).arg( dot, m_model ) );
+	                            ? QStringLiteral( "Ready%1no %2 API key yet (Settings)" ).arg( dot, who )
+	                            : QStringLiteral( "Ready%1%2 (%3)%1%4" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ) ) );
 }
 
 void ccAniqAIDlg::setBusy( bool busy, const QString& what )
@@ -2051,15 +2240,158 @@ bool ccAniqAIDlg::grabPanel( const QString& path, const QString& style )
 
 void ccAniqAIDlg::onSettings()
 {
+	settingsDialog();
+}
+
+QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provider )
+{
+	// each AI's key and model, as saved (the one in use as it is now); declared before the dialog, whose list
+	// requests outlive nothing of this
+	QMap<QString, QString> keys, models;
+	{
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		for ( const QString& p : AiProvider::All() )
+		{
+			keys[p]   = settings.value( AiProvider::KeySetting( p ) ).toString();
+			models[p] = settings.value( AiProvider::ModelSetting( p ) ).toString();
+		}
+		settings.endGroup();
+	}
+	keys[m_provider]   = m_apiKey;
+	models[m_provider] = m_model;
+	keys["gemini"]     = m_provider == QLatin1String( "gemini" ) ? m_apiKey : m_geminiKey;
+	QString shown;      // the AI shown in the dialog
+	int     asked = 0;  // the list request in flight (an older answer is left)
+
 	QDialog dialog( this );
 	dialog.setWindowTitle( "Assistant settings" );
 	QFormLayout* form = new QFormLayout( &dialog );
-	QLineEdit* key = new QLineEdit( m_apiKey, &dialog );
+	// the AI and its model are chosen from lists: only the key is pasted
+	QComboBox* ai = new QComboBox( &dialog );
+	ai->setObjectName( "aiProvider" );
+	for ( const QString& p : AiProvider::All() ) ai->addItem( QStringLiteral( "%1 (%2)" ).arg( AiProvider::Name( p ), AiProvider::Company( p ) ), p );
+	form->addRow( "AI", ai );
+	QLineEdit* key = new QLineEdit( &dialog );
 	key->setEchoMode( QLineEdit::Password );
-	key->setPlaceholderText( "from Google AI Studio" );
-	form->addRow( "Gemini API key", key );
-	QLineEdit* model = new QLineEdit( m_model, &dialog );
+	form->addRow( "API key", key );
+	QComboBox* model = new QComboBox( &dialog );
+	model->setObjectName( "aiModel" );
+	model->setSizeAdjustPolicy( QComboBox::AdjustToMinimumContentsLengthWithIcon );
+	model->setMinimumContentsLength( 26 );
 	form->addRow( "Model", model );
+	QLabel* modelNote = new QLabel( &dialog );
+	modelNote->setWordWrap( true );
+	modelNote->setEnabled( false ); // (the theme's quiet colour)
+	form->addRow( QString(), modelNote );
+	QLineEdit* pictureKey = new QLineEdit( keys["gemini"], &dialog );
+	pictureKey->setEchoMode( QLineEdit::Password );
+	pictureKey->setPlaceholderText( "optional: pictures are drawn by Google's models" );
+	pictureKey->setToolTip( "\"Make a picture of...\" and the other sides of a building from a photo are drawn by Google's picture models, whichever AI answers" );
+	form->addRow( "Gemini key (pictures)", pictureKey );
+
+	QNetworkAccessManager* net = new QNetworkAccessManager( &dialog );
+	QTimer* settle = new QTimer( &dialog ); // (the list is read once the key has stopped changing)
+	settle->setSingleShot( true );
+	settle->setInterval( 700 );
+	// the models of 'list' in the model list, the one saved kept when it is there ('fromKey': the key's own list)
+	auto fillModels = [&]( const QList<AiProvider::Model>& list, bool fromKey )
+	{
+		const QString want = models[shown].isEmpty() ? AiProvider::DefaultModel( shown ) : models[shown];
+		QSignalBlocker quiet( model );
+		model->clear();
+		for ( const AiProvider::Model& m : list ) model->addItem( m.label, m.id );
+		for ( int i = 0; i < model->count(); ++i ) model->setItemData( i, model->itemData( i ).toString(), Qt::ToolTipRole );
+		int at = model->findData( want );
+		if ( at < 0 && models[shown].isEmpty() ) at = 0; // (nothing chosen yet: the best of the list)
+		if ( at < 0 && fromKey )
+		{
+			// the saved model is not in the key's list: kept at the end, so it is not changed without asking
+			model->addItem( QStringLiteral( "%1 (not in this key's list)" ).arg( AiProvider::ModelLabel( shown, want ) ), want );
+			at = model->count() - 1;
+		}
+		else if ( at < 0 )
+		{
+			model->insertItem( 0, AiProvider::ModelLabel( shown, want ), want ); // (the one in use, first)
+			model->setItemData( 0, want, Qt::ToolTipRole );
+			at = 0;
+		}
+		model->setCurrentIndex( at );
+	};
+	auto askModels = [&]()
+	{
+		const QString p = shown;
+		const QString k = key->text().trimmed();
+		if ( k.isEmpty() )
+		{
+			modelNote->setText( QStringLiteral( "Paste the key from %1: the list then shows the models it can use." ).arg( AiProvider::KeyPage( p ) ) );
+			return;
+		}
+		modelNote->setText( QStringLiteral( "Reading the models of this key..." ) );
+		const int mine = ++asked;
+		QNetworkReply* reply = net->get( AiProvider::NetworkRequest( AiProvider::ModelList( p, k ), 20000 ) );
+		connect( reply, &QNetworkReply::finished, &dialog, [&, reply, p, mine]()
+		{
+			reply->deleteLater();
+			if ( mine != asked || p != shown ) return;
+			const QByteArray payload = reply->readAll();
+			const int status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
+			const QString detail = AiProvider::ErrorDetail( payload );
+			if ( status == 200 )
+			{
+				const QList<AiProvider::Model> list = AiProvider::ReadModelList( p, payload );
+				if ( list.isEmpty() )
+				{
+					modelNote->setText( QStringLiteral( "The key works, but %1 lists no chat models for it: the usual ones are shown." ).arg( AiProvider::Company( p ) ) );
+					return;
+				}
+				fillModels( list, true );
+				modelNote->setText( QStringLiteral( "The key works: %1 models to choose from." ).arg( list.size() ) );
+			}
+			else if ( AiProvider::KeyRefused( status, detail ) )
+				modelNote->setText( QStringLiteral( "%1 did not accept this key - copy it again from %2." ).arg( AiProvider::Company( p ), AiProvider::KeyPage( p ) ) );
+			else if ( status == 0 )
+				modelNote->setText( QStringLiteral( "No answer from %1 (%2): the usual models are shown." ).arg( AiProvider::Company( p ), reply->errorString() ) );
+			else
+				modelNote->setText( QStringLiteral( "The models could not be read (HTTP %1%2): the usual ones are shown." )
+				                        .arg( status ).arg( detail.isEmpty() ? QString() : QStringLiteral( ": " ) + detail.left( 120 ) ) );
+		} );
+	};
+	// an AI shown: its key, its usual models (the key's own once read), the picture key when it is not Gemini
+	auto showAi = [&]( const QString& p )
+	{
+		shown = p;
+		{
+			QSignalBlocker quiet( key );
+			key->setText( keys[p] );
+		}
+		key->setPlaceholderText( QStringLiteral( "paste the key from %1" ).arg( AiProvider::KeyPage( p ) ) );
+		fillModels( AiProvider::KnownModels( p ), false );
+		pictureKey->setText( keys["gemini"] );
+		form->setRowVisible( pictureKey, p != QLatin1String( "gemini" ) );
+		modelNote->clear();
+		askModels();
+	};
+	connect( ai, qOverload<int>( &QComboBox::currentIndexChanged ), &dialog, [&]( int )
+	{
+		models[shown] = model->currentData().toString();
+		showAi( ai->currentData().toString() );
+	} );
+	connect( key, &QLineEdit::textEdited, &dialog, [&]( const QString& text )
+	{
+		keys[shown] = text.trimmed();
+		settle->start();
+	} );
+	connect( pictureKey, &QLineEdit::textEdited, &dialog, [&]( const QString& text ) { keys["gemini"] = text.trimmed(); } );
+	connect( model, qOverload<int>( &QComboBox::activated ), &dialog, [&]( int ) { models[shown] = model->currentData().toString(); } );
+	connect( settle, &QTimer::timeout, &dialog, [&]() { askModels(); } );
+	{
+		const QString first = AiProvider::All().contains( provider ) ? provider : m_provider;
+		QSignalBlocker quiet( ai );
+		ai->setCurrentIndex( std::max( 0, ai->findData( first ) ) );
+		showAi( first );
+	}
+
 	QCheckBox* runAtOnce = new QCheckBox( "Run actions straight away (no Run button)", &dialog );
 	runAtOnce->setChecked( m_runAtOnce );
 	form->addRow( runAtOnce );
@@ -2079,13 +2411,61 @@ void ccAniqAIDlg::onSettings()
 	form->addRow( buttons );
 	connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
 	connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
-	if ( dialog.exec() == QDialog::Accepted )
+	// (no list answer is taken once the dialog is closing)
+	auto closing = [&]()
 	{
-		m_apiKey    = key->text().trimmed();
-		m_model     = model->text().trimmed().isEmpty() ? QStringLiteral( "gemini-3.6-flash" ) : model->text().trimmed();
+		asked = -1;
+		settle->stop();
+		delete net;
+	};
+	if ( !grabTo.isEmpty() )
+	{
+		// the test harness: shown, its list request answered or given up (5 s), pictured, closed unanswered
+		dialog.show();
+		QElapsedTimer clock;
+		clock.start();
+		while ( clock.elapsed() < 5000 && modelNote->text().startsWith( QLatin1String( "Reading" ) ) ) QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		dialog.grab().save( grabTo );
+		QStringList offer;
+		for ( int i = 0; i < model->count(); ++i ) offer << QStringLiteral( "%1 = %2" ).arg( model->itemText( i ), model->itemData( i ).toString() );
+		const QString text = QStringLiteral( "AI: %1 | key: %2 | model: %3 | picture key row: %4 | note: %5 | models: %6" )
+		                         .arg( ai->currentText(), key->placeholderText(), model->currentData().toString(),
+		                               form->isRowVisible( pictureKey ) ? QStringLiteral( "shown" ) : QStringLiteral( "hidden" ), modelNote->text(), offer.join( "; " ) );
+		closing();
+		dialog.close();
+		return text;
+	}
+	const bool accepted = dialog.exec() == QDialog::Accepted;
+	if ( accepted )
+	{
+		keys[shown]   = key->text().trimmed();
+		models[shown] = model->currentData().toString();
+		if ( shown == QLatin1String( "gemini" ) ) keys["gemini"] = keys[shown];
+		else keys["gemini"] = pictureKey->text().trimmed();
+		// every AI keeps its key and model: switching back later needs nothing pasted again
+		{
+			QSettings settings;
+			settings.beginGroup( "qAniqAI" );
+			for ( const QString& p : AiProvider::All() )
+			{
+				settings.setValue( AiProvider::KeySetting( p ), keys[p] );
+				if ( !models[p].isEmpty() ) settings.setValue( AiProvider::ModelSetting( p ), models[p] );
+			}
+			settings.endGroup();
+		}
+		if ( shown != m_provider || models[shown] != m_model ) m_noFallbacks = false;
+		m_provider   = shown;
+		m_apiKey     = keys[shown];
+		m_model      = models[shown].isEmpty() ? AiProvider::DefaultModel( shown ) : models[shown];
+		m_geminiKey  = keys["gemini"];
 		m_runAtOnce  = runAtOnce->isChecked();
 		m_chatStyle  = style->currentData().toString();
 		m_reportName = name->text().trimmed();
+	}
+	closing();
+	if ( accepted )
+	{
 		saveSettings();
 		applyChatStyle();
 		if ( theme->currentData().toString() != AiTheme::Current().key )
@@ -2095,6 +2475,7 @@ void ccAniqAIDlg::onSettings()
 		}
 		updateStatus();
 	}
+	return QString();
 }
 
 // ---------------------------------------------------------------------------
@@ -2241,6 +2622,8 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 	const QRegularExpressionMatch em = epsgAt.match( prompt );
 	if ( em.hasMatch() )
 		action["epsg"] = em.captured( 1 ).isEmpty() ? ( em.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + em.captured( 2 ).toInt() : em.captured( 1 ).toInt();
+	else if ( const int named = malaysiaCrsIn( prompt ) ) // ("peninsula rso", "brso", "cassini selangor")
+		action["epsg"] = named;
 	return action;
 }
 
@@ -2263,7 +2646,11 @@ static bool hasNumbers( const QString& prompt )
 static QString withoutCrsCode( const QString& prompt )
 {
 	static const QRegularExpression crs( "\\bepsg\\s*:?\\s*\\d{4,5}\\b|\\butm\\b[^0-9]{0,12}\\d{1,2}\\s*[ns]?\\b", QRegularExpression::CaseInsensitiveOption );
-	return QString( prompt ).remove( crs );
+	QString rest = QString( prompt ).remove( crs );
+	int at = 0, length = 0;
+	for ( int k = 0; k < 3 && malaysiaCrsIn( rest, &at, &length ); ++k ) rest.remove( at, length );
+	static const QRegularExpression datum( "\\bgdm\\s?2000\\b", QRegularExpression::CaseInsensitiveOption );
+	return rest.remove( datum );
 }
 
 //! Questions ("how do I...") are for Gemini to answer, not for a shortcut
@@ -4068,6 +4455,16 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	{
 		action["epsg"] = em.captured( 1 ).isEmpty() ? ( em.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + em.captured( 2 ).toInt() : em.captured( 1 ).toInt();
 		rest.remove( em.capturedStart(), em.capturedLength() );
+	}
+	else
+	{
+		// Malaysia's systems by name: "peninsula rso", "brso", "cassini selangor", "rso sarawak lsd"
+		int at = 0, length = 0;
+		if ( const int named = malaysiaCrsIn( rest, &at, &length ) )
+		{
+			action["epsg"] = named;
+			rest.remove( at, length );
+		}
 	}
 	const QRegularExpressionMatch sm = cellAt.match( rest );
 	if ( sm.hasMatch() )
@@ -6952,7 +7349,7 @@ void ccAniqAIDlg::onClear()
 	                             "- *make a 3D model of this scan* (a coloured surface that looks like the scan; save it as OBJ or PLY, both keep the colours)\n"
 	                             "- *change the background to black*, *top view*\n"
 	                             "- **Undo** / **Redo** step back and forward one action at a time, like in Word (or type *undo* / *redo*)\n\n%1" )
-	                 .arg( m_apiKey.isEmpty() ? QStringLiteral( "Add your Gemini API key in **Settings** to ask anything. Footprints, "
+	                 .arg( m_apiKey.isEmpty() ? QStringLiteral( "Add an AI key in **Settings** (Gemini, ChatGPT or Claude) to ask anything. Footprints, "
 	                                                            "outlines, CSF, classification, noise cleaning, hillshade and slope maps, class filters, saving and "
 	                                                            "background colours also work without it." )
 	                                          : QString() ),
@@ -8103,7 +8500,7 @@ void ccAniqAIDlg::runPending()
 		if ( !notStarted.isEmpty() ) appendBlock( "Assistant", "#62c462", notStarted, true );
 		if ( !m_apiKey.isEmpty() )
 		{
-			sendToGemini( QStringLiteral( "[The operation failed with this message:]\n%1\n\n"
+			sendToAi( QStringLiteral( "[The operation failed with this message:]\n%1\n\n"
 			                              "Explain briefly what went wrong. If changing the parameters or the commands "
 			                              "would fix it, reply with the corrected json block." ).arg( error ),
 			              FailureReview );
@@ -8132,7 +8529,7 @@ void ccAniqAIDlg::runPending()
 	// a short summary with next steps, for results with something to say
 	if ( !m_apiKey.isEmpty() && report.count( '\n' ) >= 2 )
 	{
-		sendToGemini( QStringLiteral( "[The operation has finished. Its report:]\n%1\n\n"
+		sendToAi( QStringLiteral( "[The operation has finished. Its report:]\n%1\n\n"
 		                              "Tell the user in two to four short lines what was done, using the numbers in the "
 		                              "report, then give a short \"Next steps\" list (for example saving the result, or a "
 		                              "follow-up they can ask you for). Do not reply with a json block." ).arg( report ),
@@ -8639,14 +9036,14 @@ void ccAniqAIDlg::onAsk()
 		if ( m_apiKey.isEmpty() )
 		{
 			appendBlock( "Assistant", "#62c462",
-			             "To look at a picture the AI needs the Gemini API key - add it in **Settings**. (A DSM or DTM GeoTIFF opens in 3D without it: "
+			             "To look at a picture the AI needs its API key - add it in **Settings**. (A DSM or DTM GeoTIFF opens in 3D without it: "
 			             "add it with **Image** and press Send.)",
 			             true );
 			return;
 		}
 		if ( readable.isEmpty() )
 		{
-			appendBlock( "Assistant", "#62c462", "Gemini cannot see inside a GeoTIFF of heights. Ask *open it* (or *show it in 3D*) and Leica opens it.", true );
+			appendBlock( "Assistant", "#62c462", "The AI cannot see inside a GeoTIFF of heights. Ask *open it* (or *show it in 3D*) and Leica opens it.", true );
 			return;
 		}
 		m_sending = readable;
@@ -8720,7 +9117,7 @@ void ccAniqAIDlg::onAsk()
 		{
 			text = QStringLiteral( "%1\n\nFile formats this application can save to: %2\n\nUser: %3" ).arg( m_contextProvider(), savableFormats().join( ", " ), text );
 		}
-		sendToGemini( text, Question );
+		sendToAi( text, Question );
 		m_lastPrompt = QStringLiteral( "%1 [with the picture%2 %3]" ).arg( prompt, readable.size() > 1 ? QStringLiteral( "s" ) : QString(), sentNames.join( ", " ) );
 		m_lastLocalRequest.clear();
 		m_lastLocalOperation.clear();
@@ -9032,7 +9429,7 @@ void ccAniqAIDlg::onAsk()
 	if ( noKey )
 	{
 		appendBlock( "Assistant", "#62c462",
-		             "I need a Gemini API key for that. Add one in **Settings**. (Footprints, building outlines, floor plans, "
+		             "I need an AI key for that (Gemini, ChatGPT or Claude). Add one in **Settings**. (Footprints, building outlines, floor plans, "
 		             "comparing two scans, tiles and batches, CSF, classification, noise cleaning, hillshade and slope maps, "
 		             "class filters, saving and background colours work without one.)",
 		             true );
@@ -9046,87 +9443,58 @@ void ccAniqAIDlg::onAsk()
 		text = QStringLiteral( "%1\n\nFile formats this application can save to: %2\n\nUser: %3" )
 		           .arg( m_contextProvider(), savableFormats().join( ", " ), prompt );
 	}
-	sendToGemini( text, Question );
+	sendToAi( text, Question );
 	m_lastPrompt = prompt; // remembered without the long scene description
 }
 
-void ccAniqAIDlg::sendToGemini( const QString& text, RequestKind kind )
+void ccAniqAIDlg::sendToAi( const QString& text, RequestKind kind )
 {
 	m_requestKind = kind;
 	m_lastPrompt  = text;
 	setBusy( true, kind == Question ? QStringLiteral( "Thinking..." ) : QStringLiteral( "Summing up..." ) );
 
-	// Gemini takes the system prompt separately from the conversation.
-	QJsonObject systemPart;
-	systemPart["text"] = QString( QString::fromUtf8( SYSTEM_PROMPT ) + teachingText( loadTeaching() ) );
-	QJsonObject systemInstruction;
-	systemInstruction["parts"] = QJsonArray{ systemPart };
-
-	// the earlier turns, then this one
-	QJsonArray contents = m_history;
-	QJsonObject userPart;
-	userPart["text"] = text;
-	if ( !contents.isEmpty() && contents.last().toObject().value( "role" ).toString() == "user" )
+	// the earlier turns, then this one, with the pictures of the user's message (sent once: the conversation
+	// remembers them by name only). AiProvider writes them as the chosen AI wants them
+	QList<AiProvider::Turn> turns;
+	for ( const QJsonValue& v : m_history )
+	{
+		const QJsonObject turn = v.toObject();
+		turns.append( { turn.value( "role" ).toString(), turn.value( "parts" ).toArray().at( 0 ).toObject().value( "text" ).toString(), {} } );
+	}
+	AiProvider::Turn now{ QStringLiteral( "user" ), text, {} };
+	if ( !turns.isEmpty() && turns.last().role == QLatin1String( "user" ) )
 	{
 		// keep the turns alternating: fold the waiting user turn into this one
-		const QString earlier = contents.last().toObject().value( "parts" ).toArray().at( 0 ).toObject().value( "text" ).toString();
-		userPart["text"] = QString( earlier + "\n" + text );
-		contents.removeLast();
+		now.text = turns.last().text + "\n" + text;
+		turns.removeLast();
 	}
-	QJsonArray userParts{ userPart };
-	// the pictures of the user's message, after its text (sent once: the conversation remembers them by name only)
 	if ( kind == Question )
-	{
-		for ( const Attachment& a : m_sending )
-		{
-			QJsonObject data;
-			data["mime_type"] = QStringLiteral( "image/jpeg" );
-			data["data"]      = QString::fromLatin1( a.jpeg.toBase64() );
-			QJsonObject part;
-			part["inline_data"] = data;
-			userParts.append( part );
-		}
-	}
+		for ( const Attachment& a : m_sending ) now.pictures << a.jpeg;
 	m_sending.clear();
-	QJsonObject userTurn;
-	userTurn["role"]  = "user";
-	userTurn["parts"] = userParts;
-	contents.append( userTurn );
+	turns.append( now );
 
-	QJsonObject generation;
-	generation["maxOutputTokens"] = 8192;
-
-	QJsonObject body;
-	body["system_instruction"] = systemInstruction;
-	body["contents"]           = contents;
-	body["generationConfig"]   = generation;
-
-	m_lastBody    = QJsonDocument( body ).toJson( QJsonDocument::Compact );
+	m_lastSystem  = QString::fromUtf8( SYSTEM_PROMPT ) + teachingText( loadTeaching() );
+	m_lastTurns   = turns;
+	m_lastRequest = AiProvider::Build( m_provider, m_apiKey, m_model, m_lastSystem, m_lastTurns, AiProvider::Options{ 0, false, !m_noFallbacks } );
 	m_attempt     = 0;
 	m_triedLatest = false;
 	postRequest();
 }
 
-//! Sends the request (again): the model name is part of the URL; 2 minutes at most for the answer
+//! Sends the request (again); 2 minutes at most for Gemini's answer, 5 for the thinking models of OpenAI and Anthropic
 void ccAniqAIDlg::postRequest()
 {
-	// (the test harness: the request written to this file instead of sent - what Gemini would get, pictures included)
+	// (the test harness: the request written to this file instead of sent - what the AI would get, pictures included)
 	const QString harnessFile = qEnvironmentVariable( "LCM_HARNESS_REQUEST_FILE" );
 	if ( !harnessFile.isEmpty() )
 	{
 		QFile out( harnessFile );
-		if ( out.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) out.write( m_lastBody );
+		if ( out.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) out.write( m_lastRequest.body );
 		setBusy( false );
 		updateStatus( QStringLiteral( "(test harness: the request was written to a file, not sent)" ) );
 		return;
 	}
-	const QUrl url( QStringLiteral( "%1/%2:generateContent" ).arg( QString::fromUtf8( API_BASE ), m_model ) );
-	QNetworkRequest request{ url };
-	request.setHeader( QNetworkRequest::ContentTypeHeader, "application/json" );
-	request.setRawHeader( "x-goog-api-key", m_apiKey.toUtf8() );
-	request.setRawHeader( "User-Agent", "LeicaCloudMapper/1.0" );
-	request.setTransferTimeout( 120000 );
-	m_network->post( request, m_lastBody );
+	m_network->post( AiProvider::NetworkRequest( m_lastRequest, AiProvider::Timeout( m_provider ) ), m_lastRequest.body );
 }
 
 void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
@@ -9142,19 +9510,17 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 	const QString networkError = ( reply->error() != QNetworkReply::NoError ) ? reply->errorString() : QString();
 	reply->deleteLater();
 
-	const QJsonDocument doc = QJsonDocument::fromJson( payload );
+	const QString who = AiProvider::Name( m_provider );
 	if ( status != 200 )
 	{
-		QString message = status ? QStringLiteral( "HTTP %1" ).arg( status ) : QStringLiteral( "No answer from Gemini" );
-		const QString detail = doc.isObject() ? doc.object().value( "error" ).toObject().value( "message" ).toString() : QString();
+		QString message = status ? QStringLiteral( "HTTP %1" ).arg( status ) : QStringLiteral( "No answer from %1" ).arg( who );
+		const QString detail = AiProvider::ErrorDetail( payload );
 		if ( !detail.isEmpty() ) message += ": " + detail;
 		else if ( !networkError.isEmpty() ) message += ": " + networkError;
-		// the chosen model was retired or mistyped: Google's alias for its current Flash model instead, once
+		const bool modelGone = AiProvider::ModelMissing( status, detail );
+		// Gemini: the chosen model was retired or mistyped: Google's alias for its current Flash model instead, once
 		static const QString latest = QStringLiteral( "gemini-flash-latest" );
-		const bool modelGone = ( status == 404 || ( status == 400 && detail.contains( "model", Qt::CaseInsensitive ) ) )
-		                       && ( detail.contains( "not found", Qt::CaseInsensitive ) || detail.contains( "not supported", Qt::CaseInsensitive )
-		                            || detail.contains( "is not available", Qt::CaseInsensitive ) || status == 404 );
-		if ( modelGone && !m_triedLatest && m_model != latest && !m_lastBody.isEmpty() )
+		if ( modelGone && m_provider == QLatin1String( "gemini" ) && !m_triedLatest && m_model != latest && !m_lastRequest.empty() )
 		{
 			m_triedLatest = true;
 			appendBlock( "Note", "#b07000", QStringLiteral( "The model \"%1\" is not available (%2). Asking %3 instead - Google's name for its current "
@@ -9163,46 +9529,57 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 			m_model = latest;
 			saveSettings();
 			updateStatus();
+			m_lastRequest = AiProvider::Build( m_provider, m_apiKey, m_model, m_lastSystem, m_lastTurns, AiProvider::Options{ 0, false, !m_noFallbacks } );
 			setBusy( true, QStringLiteral( "Asking %1..." ).arg( latest ) );
 			postRequest();
 			return;
 		}
-		// busy, rate-limited or a dropped connection: twice more, 3 and 8 s later
-		const bool transient = status == 429 || status == 500 || status == 502 || status == 503 || status == 504 || status == 0;
-		if ( transient && m_attempt < 2 && !m_lastBody.isEmpty() )
+		// Claude: a model or an account without Anthropic's fallbacks: asked again without them (and from now on)
+		if ( m_provider == QLatin1String( "claude" ) && !m_noFallbacks && AiProvider::FallbacksRefused( status, detail ) && !m_lastRequest.empty() )
+		{
+			m_noFallbacks = true;
+			m_lastRequest = AiProvider::Build( m_provider, m_apiKey, m_model, m_lastSystem, m_lastTurns, AiProvider::Options{ 0, false, false } );
+			setBusy( true );
+			postRequest();
+			return;
+		}
+		// busy, rate-limited, overloaded (Anthropic's 529) or a dropped connection: twice more, 3 and 8 s later
+		const bool transient = status == 429 || status == 500 || status == 502 || status == 503 || status == 504 || status == 529 || status == 0;
+		if ( transient && m_attempt < 2 && !m_lastRequest.empty() )
 		{
 			const int wait = m_attempt == 0 ? 3000 : 8000;
 			++m_attempt;
-			setBusy( true, QStringLiteral( "Gemini is busy (%1) - trying again in %2 s..." ).arg( status ? QString::number( status ) : networkError ).arg( wait / 1000 ) );
+			setBusy( true, QStringLiteral( "%1 is busy (%2) - trying again in %3 s..." ).arg( who, status ? QString::number( status ) : networkError ).arg( wait / 1000 ) );
 			QTimer::singleShot( wait, this, [this]() { postRequest(); } );
 			return;
 		}
-		if ( status == 400 && detail.contains( "API key", Qt::CaseInsensitive ) )
-			message += QStringLiteral( "\nCheck the API key in Settings (aistudio.google.com gives one free)." );
+		if ( AiProvider::KeyRefused( status, detail ) )
+			message += QStringLiteral( "\nCheck the %1 API key in Settings (%2 gives one)." ).arg( who, AiProvider::KeyPage( m_provider ) );
+		else if ( modelGone )
+			message += QStringLiteral( "\nThe model \"%1\" is not open to this key: choose another in Settings (its list shows the key's own models)." ).arg( m_model );
 		else if ( status == 429 )
-			message += QStringLiteral( "\nThe free quota for this minute or day is used up: wait a little, or use a key with a paid plan." );
+			message += QStringLiteral( "\nThe quota for this minute or day is used up (or the account has no credit left): wait a little, or use a key with a paid plan." );
 		else if ( transient )
 			message += QStringLiteral( "\nTried three times. Check the internet connection, then ask again." );
 		appendBlock( "Error", "#ec1d42", message );
 		return;
 	}
 
-	const QJsonArray candidates = doc.object().value( "candidates" ).toArray();
-	if ( candidates.isEmpty() )
+	AiProvider::Answer got;
+	QString readError;
+	if ( !AiProvider::Read( m_provider, payload, got, readError ) )
 	{
-		// Gemini reports refusals here rather than as an HTTP error.
-		const QString blocked = doc.object().value( "promptFeedback" ).toObject().value( "blockReason" ).toString();
-		appendBlock( "Error", "#ec1d42", blocked.isEmpty() ? QStringLiteral( "The model returned no answer." )
-		                                                   : QStringLiteral( "Blocked: %1" ).arg( blocked ) );
+		appendBlock( "Error", "#ec1d42", readError );
 		return;
 	}
-
-	// Gemini splits a reply across several parts; stitch them back together.
-	QString answer;
-	for ( const QJsonValue& part : candidates.at( 0 ).toObject().value( "content" ).toObject().value( "parts" ).toArray() )
+	if ( !got.declined.isEmpty() )
 	{
-		answer += part.toObject().value( "text" ).toString();
+		// (Gemini: blocked; ChatGPT, Claude: declined)
+		appendBlock( "Error", "#ec1d42", got.declined );
+		return;
 	}
+	QString answer = got.text;
+	if ( got.cut ) answer += QStringLiteral( "\n\n(the answer stopped at its length limit - ask again, or for less at once)" );
 
 	// Reasoning models narrate their thinking into the reply. Strip it.
 	static const QRegularExpression think( "<think>.*?</think>",
@@ -9239,7 +9616,7 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 		m_nudged          = true;
 		m_nudgedFor       = m_lastPrompt;
 		const bool runNow = m_autoRun;
-		sendToGemini( QStringLiteral( "[You answered with menu steps, or said you cannot do it. You run the operations in your "
+		sendToAi( QStringLiteral( "[You answered with menu steps, or said you cannot do it. You run the operations in your "
 		                              "instructions yourself (command_line gives you Leica Cloud Mapper's full command set), and I want "
 		                              "the job done, not explained. If an operation does what I asked, reply now with only its "
 		                              "json block. If none can, say so in one short sentence and name the closest one.]" ),
@@ -10156,9 +10533,9 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 			if ( !v.toString().isEmpty() ) formats << v.toString().toUpper();
 		return QStringLiteral( "About to make a 3D building%1: a textured model and the same building as coloured points%2." )
 		    .arg( photo == "none" ? QStringLiteral( " from the sizes given" )
-		          : photo.startsWith( "attach" ) ? QStringLiteral( " from the photo you sent (Gemini reads its size, storeys, roof and windows)" )
-		          : photo.startsWith( "last" ) ? QStringLiteral( " from the last picture made (Gemini reads its size, storeys, roof and windows)" )
-		                                        : QStringLiteral( " from the photo (Gemini reads its size, storeys, roof and windows)" ),
+		          : photo.startsWith( "attach" ) ? QStringLiteral( " from the photo you sent (the AI reads its size, storeys, roof and windows)" )
+		          : photo.startsWith( "last" ) ? QStringLiteral( " from the last picture made (the AI reads its size, storeys, roof and windows)" )
+		                                        : QStringLiteral( " from the photo (the AI reads its size, storeys, roof and windows)" ),
 		          formats.isEmpty() ? QString() : QStringLiteral( ", saved as %1" ).arg( formats.join( " and " ) ) );
 	}
 	if ( op == "floor_plan" || op == "floor_plans" || op == "floorplan" )
@@ -10605,7 +10982,7 @@ static bool workInMetres( ccPointCloud* cloud, ccMainAppInterface* app )
 	cloud->setGlobalScale( cloud->getGlobalScale() * f );
 	if ( app )
 	{
-		app->dispToConsole( QStringLiteral( "[Gemini AI] \"%1\" is in feet: it is worked on in metres from now on (its coordinates stay the same)." )
+		app->dispToConsole( QStringLiteral( "[Leica AI] \"%1\" is in feet: it is worked on in metres from now on (its coordinates stay the same)." )
 		                        .arg( cloud->getName() ),
 		                    ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	}
@@ -16205,7 +16582,7 @@ void ccAniqAIDlg::showReport( const QString& text )
 	m_lastReport = report; // shown as the Action block once the operation returns
 	if ( m_app )
 	{
-		m_app->dispToConsole( "[Gemini AI] " + QString( report ).replace( "\n", " | " ),
+		m_app->dispToConsole( "[Leica AI] " + QString( report ).replace( "\n", " | " ),
 		                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	}
 }
@@ -17455,13 +17832,9 @@ namespace
 		if ( crs.known() || !parameters.parentWidget ) return true;
 		QSettings settings;
 		settings.beginGroup( "qAniqAI" );
-		bool ok = false;
-		const int code = QInputDialog::getInt( parameters.parentWidget, QStringLiteral( "Where on Earth is the scan?" ),
-		                                       QStringLiteral( "The scan does not say which coordinate system it is in, so %1 cannot place it.\n"
-		                                                       "Its EPSG code (32649 = WGS 84 / UTM zone 49N: Kuching and most of Sarawak):" )
-		                                           .arg( forWhat ),
-		                                       settings.value( "kmzEpsg", 32649 ).toInt(), 1024, 999999, 1, &ok );
-		if ( !ok ) return false;
+		// Malaysia's systems to choose from (the last one given first), or another EPSG code
+		const int code = askWhereOnEarth( parameters.parentWidget, forWhat, settings.value( "kmzEpsg", 32649 ).toInt() );
+		if ( code <= 0 ) return false;
 		crs.epsg = code;
 		settings.setValue( "kmzEpsg", code );
 		return true;
@@ -19776,6 +20149,21 @@ QString ccAniqAIDlg::testPreviewDump( const QString& folder )
 	m_previewServer->setContent( glb, previewInfo(), [this]( const QJsonObject& request ) { return previewSave( request ); } );
 	if ( !m_previewServer->dump( folder, error ) ) return error;
 	return QStringLiteral( "preview written to %1 (served at %2)" ).arg( QDir::toNativeSeparators( folder ), m_previewServer->url().toString() );
+}
+
+QString ccAniqAIDlg::testGrabDialogs( const QString& folder )
+{
+	QDir().mkpath( folder );
+	QStringList lines;
+	for ( const QString& p : AiProvider::All() )
+	{
+		const QString file = QDir( folder ).filePath( QStringLiteral( "settings-%1.png" ).arg( p ) );
+		lines << QStringLiteral( "SETTINGS %1: %2" ).arg( p, settingsDialog( file, p ) );
+	}
+	QString offer;
+	askWhereOnEarth( this, QStringLiteral( "Google Earth" ), 3375, QDir( folder ).filePath( QStringLiteral( "where-on-earth.png" ) ), &offer );
+	lines << QStringLiteral( "WHERE ON EARTH: %1" ).arg( offer );
+	return lines.join( '\n' );
 }
 
 QString ccAniqAIDlg::testMapCheck( const QString& json )
@@ -31263,6 +31651,7 @@ static int epsgIn( const QJsonObject& action )
 		if ( v.isDouble() ) return v.toInt();
 		if ( !v.isString() ) continue;
 		const QString text = v.toString();
+		if ( const int named = malaysiaCrsIn( text ) ) return named; // (before the numbers: "GDM2000 / Peninsula RSO")
 		QRegularExpressionMatch m = QRegularExpression( "(\\d{4,5})" ).match( text );
 		if ( m.hasMatch() ) return m.captured( 1 ).toInt();
 		m = QRegularExpression( "\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?", QRegularExpression::CaseInsensitiveOption ).match( text );
@@ -31271,14 +31660,15 @@ static int epsgIn( const QJsonObject& action )
 	return 0;
 }
 
-//! The .prj text for an EPSG code this build knows (WGS 84 and its UTM zones), else empty
+//! The .prj text for an EPSG code: WGS 84 and its UTM zones written here, any other code PROJ knows (GDM2000 / Peninsula
+//! RSO, East Malaysia BRSO, the states' Cassini grids...) as GDAL writes it for Esri; else empty
 static QString prjTextFor( int epsg )
 {
 	if ( epsg == 4326 )
 		return QStringLiteral( "GEOGCS[\"GCS_WGS_1984\",DATUM[\"D_WGS_1984\",SPHEROID[\"WGS_1984\",6378137.0,298.257223563]],PRIMEM[\"Greenwich\",0.0],"
 		                       "UNIT[\"Degree\",0.0174532925199433]]" );
 	const bool north = epsg > 32600 && epsg <= 32660, south = epsg > 32700 && epsg <= 32760;
-	if ( !north && !south ) return QString();
+	if ( !north && !south ) return LonLat::EsriWkt( epsg );
 	const int zone = epsg - ( north ? 32600 : 32700 );
 	return QStringLiteral( "PROJCS[\"WGS_1984_UTM_Zone_%1%2\",GEOGCS[\"GCS_WGS_1984\",DATUM[\"D_WGS_1984\",SPHEROID[\"WGS_1984\",6378137.0,298.257223563]],"
 	                       "PRIMEM[\"Greenwich\",0.0],UNIT[\"Degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"False_Easting\",500000.0],"
@@ -31295,7 +31685,7 @@ static QString writePrjBeside( const ccHObject* cloud, const QString& shpPath, i
 	if ( epsg > 0 )
 	{
 		proj = prjTextFor( epsg );
-		if ( proj.isEmpty() ) note = QStringLiteral( "no .prj for EPSG:%1 (this build writes one for WGS 84 and its UTM zones): set EPSG:%1 when loading the shapefile" ).arg( epsg );
+		if ( proj.isEmpty() ) note = QStringLiteral( "no .prj for EPSG:%1 (not a coordinate system this build knows): set EPSG:%1 when loading the shapefile" ).arg( epsg );
 	}
 	if ( proj.isEmpty() && cloud )
 	{
@@ -40141,9 +40531,10 @@ bool ccAniqAIDlg::opGeneratePicture( const QJsonObject& action, QString& error )
 		return false;
 	}
 	if ( subject.isEmpty() ) subject = description;
-	if ( m_apiKey.isEmpty() )
+	if ( m_geminiKey.isEmpty() )
 	{
-		error = "Making a picture needs the Gemini API key - add it in Settings (aistudio.google.com gives one).";
+		error = "Making a picture needs a Gemini API key (pictures are drawn by Google's picture models, whichever AI answers) - add it "
+		        "in Settings (aistudio.google.com gives one).";
 		return false;
 	}
 	// the picture to start from: the one sent with the request, the last one made, or a file
@@ -40187,7 +40578,7 @@ bool ccAniqAIDlg::opGeneratePicture( const QJsonObject& action, QString& error )
 	progress.show();
 	QCoreApplication::processEvents();
 	PictureAI::Picture picture;
-	const bool made = PictureAI::MakePicture( m_apiKey, description, references, action.value( "aspect" ).toString().trimmed(),
+	const bool made = PictureAI::MakePicture( m_geminiKey, description, references, action.value( "aspect" ).toString().trimmed(),
 	                                          [&progress]() { return progress.wasCanceled(); },
 	                                          [&progress]( const QString& text ) { progress.setLabelText( text ); },
 	                                          picture, error );
@@ -40215,7 +40606,7 @@ bool ccAniqAIDlg::opGeneratePicture( const QJsonObject& action, QString& error )
 	m_lastReport = QStringLiteral( "Picture of %1 made by %2 (%3 x %4 pixels), saved as %5" )
 	                   .arg( name, picture.model ).arg( picture.image.width() ).arg( picture.image.height() ).arg( m_lastPicture );
 	if ( !picture.words.isEmpty() ) m_lastReport += QStringLiteral( "\nGemini: %1" ).arg( picture.words.simplified().left( 400 ) );
-	if ( m_app ) m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	if ( m_app ) m_app->dispToConsole( "[Leica AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }
 
@@ -40444,7 +40835,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	// ---- a picture the AI made shows one side: the picture model draws the back, the left and the right from it ----
 	QString sidesNote;
 	const QString sidesWanted = action.value( "sides" ).toString().toLower();
-	if ( fromLast && !m_apiKey.isEmpty() && sidesWanted != "one" && sidesWanted != "front" && sidesWanted != "no" )
+	if ( fromLast && !m_geminiKey.isEmpty() && sidesWanted != "one" && sidesWanted != "front" && sidesWanted != "no" )
 	{
 		const QByteArray front = jpegForGemini( photos.first() );
 		static const char* views[] = { nullptr, "from the back (the rear wall), straight on",
@@ -40462,7 +40853,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			const QString wish = QStringLiteral( "The same building as in this picture, seen %1: the whole wall from the ground to the roof in view, the same "
 			                                     "storeys, roof, colours and style, the same time of day. Only this building, nothing in front of it." )
 			                         .arg( QString::fromLatin1( views[side] ) );
-			if ( !PictureAI::MakePicture( m_apiKey, wish, { front }, QString(), cancelled, nullptr, view, viewError ) )
+			if ( !PictureAI::MakePicture( m_geminiKey, wish, { front }, QString(), cancelled, nullptr, view, viewError ) )
 			{
 				if ( viewError == "Cancelled." )
 				{
@@ -40488,26 +40879,26 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	{
 		if ( m_apiKey.isEmpty() )
 		{
-			readNote = QStringLiteral( "Without the Gemini key the photos could not be read: the first is the front, with the usual sizes (add the key in "
+			readNote = QStringLiteral( "Without an AI key the photos could not be read: the first is the front, with the usual sizes (add the key in "
 			                           "Settings for the building's own sizes, roof and windows)." );
 		}
 		else
 		{
-			progress.setLabelText( QStringLiteral( "Gemini is looking at the building (its size, storeys, roof, windows, each side)..." ) );
+			progress.setLabelText( QStringLiteral( "%1 is looking at the building (its size, storeys, roof, windows, each side)..." ).arg( AiProvider::Name( m_provider ) ) );
 			QList<QByteArray> jpegs;
 			for ( const QImage& p : photos ) jpegs << jpegForGemini( p );
 			QString question = QString::fromUtf8( BUILDING_QUESTION );
 			for ( int i = 0; i < knownSide.size(); ++i )
 				if ( knownSide[i] >= 0 ) question += QStringLiteral( "\nPicture %1 is the %2." ).arg( i + 1 ).arg( QString::fromLatin1( sideNames[knownSide[i]] ) );
 			QString askError;
-			if ( !PictureAI::AskJson( m_apiKey, m_model, question, jpegs, cancelled, seen, askError ) )
+			if ( !PictureAI::AskJson( m_provider, m_apiKey, m_model, question, jpegs, cancelled, seen, askError ) )
 			{
 				if ( askError == "Cancelled." )
 				{
 					error = askError;
 					return false;
 				}
-				readNote = QStringLiteral( "Gemini could not read the building (%1): the first photo is the front, with the usual sizes." ).arg( askError );
+				readNote = QStringLiteral( "%1 could not read the building (%2): the first photo is the front, with the usual sizes." ).arg( AiProvider::Name( m_provider ), askError );
 				seen = QJsonObject();
 			}
 		}
@@ -40847,9 +41238,9 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	                     .arg( spec.shopfront ? QStringLiteral( ", a shop front" ) : QString() );
 	if ( !seen.isEmpty() )
 		report += measured.isEmpty()
-		              ? QStringLiteral( "\nRead off the photos by Gemini (the sizes are estimates: say \"make it 15 m wide\" or \"3 storeys\" to change them)." )
-		              : QStringLiteral( "\nSizes measured on the photos (%1); the kind of roof, the windows and the door read off them by Gemini. Give a "
-		                                "size you know to make it exact: \"make it 15 m wide\", \"3 storeys\"." ).arg( measured );
+		              ? QStringLiteral( "\nRead off the photos by %1 (the sizes are estimates: say \"make it 15 m wide\" or \"3 storeys\" to change them)." ).arg( AiProvider::Name( m_provider ) )
+		              : QStringLiteral( "\nSizes measured on the photos (%1); the kind of roof, the windows and the door read off them by %2. Give a "
+		                                "size you know to make it exact: \"make it 15 m wide\", \"3 storeys\"." ).arg( measured, AiProvider::Name( m_provider ) );
 	report += QStringLiteral( "\nModel: %1 triangles with a %2 x %3 texture (%4); points: %5, one every %6 cm, coloured from the model - %7 shown." )
 	              .arg( model.triangleCount() ).arg( texture.width ).arg( texture.height )
 	              .arg( frontNote.isEmpty() ? QStringLiteral( "walls, windows and roof drawn from the sizes" ) : frontNote )
@@ -40864,7 +41255,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	if ( !saved.isEmpty() ) report += "\n" + saved.join( "\n" );
 	else report += QStringLiteral( "\nTo keep it: \"save the points as las\" (select the points) or \"save the model as obj\" / \"glb\"." );
 	m_lastReport = report;
-	m_app->dispToConsole( "[Gemini AI] " + QString( report ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	m_app->dispToConsole( "[Leica AI] " + QString( report ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }
 
@@ -40988,15 +41379,16 @@ bool ccAniqAIDlg::opOpenFile( const QJsonObject& action, QString& error )
 	}
 	m_lastReport = QStringLiteral( "Opened %1" ).arg( opened.join( "\n" ) );
 	if ( !failed.isEmpty() ) m_lastReport += QStringLiteral( "\nNot opened: %1" ).arg( failed.join( "; " ) );
-	m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	m_app->dispToConsole( "[Leica AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }
 
 bool ccAniqAIDlg::opPictureViews( const QJsonObject& action, QString& error )
 {
-	if ( m_apiKey.isEmpty() )
+	if ( m_geminiKey.isEmpty() )
 	{
-		error = "Drawing the other sides needs the Gemini API key - add it in Settings (aistudio.google.com gives one).";
+		error = "Drawing the other sides needs a Gemini API key (pictures are drawn by Google's picture models, whichever AI answers) - "
+		        "add it in Settings (aistudio.google.com gives one).";
 		return false;
 	}
 	// ---- the picture to start from: the one sent with the request, or the last one made (the newer when not said) ----
@@ -41069,7 +41461,7 @@ bool ccAniqAIDlg::opPictureViews( const QJsonObject& action, QString& error )
 		const QString wish = QStringLiteral( "The same building as in this picture, seen %1: the whole wall from the ground to the roof in view, the same "
 		                                     "storeys, roof, colours and style, the same time of day. Only this building, nothing in front of it." )
 		                         .arg( QString::fromLatin1( views[side] ) );
-		if ( !PictureAI::MakePicture( m_apiKey, wish, { frontJpeg }, QString(), [&progress]() { return progress.wasCanceled(); }, nullptr, view, error ) )
+		if ( !PictureAI::MakePicture( m_geminiKey, wish, { frontJpeg }, QString(), [&progress]() { return progress.wasCanceled(); }, nullptr, view, error ) )
 			return false; // (cancelled, no connection, no picture model: said in 'error')
 		model = view.model;
 		const QString path = QStringLiteral( "%1/Picture - %2 - %3 %4.png" ).arg( folder, base, QString::fromLatin1( names[side] ), stamp );
@@ -41124,6 +41516,6 @@ bool ccAniqAIDlg::opPictureViews( const QJsonObject& action, QString& error )
 	                   .arg( subject, model.isEmpty() ? QStringLiteral( "the picture model" ) : model, QDir::toNativeSeparators( sheetPath ) );
 	// ("Next:" keeps it out of the card's table; the paths last, so the card lists every file)
 	m_lastReport += QStringLiteral( "\nNext: \"image to 3d model\" builds the building from these four views. The three drawn - %1" ).arg( drawn.join( ", " ) );
-	if ( m_app ) m_app->dispToConsole( "[Gemini AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	if ( m_app ) m_app->dispToConsole( "[Leica AI] " + QString( m_lastReport ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 	return true;
 }

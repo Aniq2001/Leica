@@ -1,10 +1,12 @@
 # Leica Cloud Mapper AI plugin (qAniqAI) — notes for Claude Code
 
-This folder is the **qAniqAI** plugin: a chat panel ("Gemini AI Assistant") inside **Leica Cloud Mapper**,
+This folder is the **qAniqAI** plugin: a chat panel ("AI Assistant") inside **Leica Cloud Mapper**,
 which is CloudCompare built from source and renamed. The user (Aniq, PhD student) types a request in plain
 words ("separate ground and trees", "get the building outlines and save them as DXF", "dsm to dtm") and the
 plugin runs it on the selected point cloud. Most common requests are recognised locally (no AI call);
-anything else goes to the Google Gemini API, which answers with a JSON action that the plugin runs.
+anything else goes to the AI chosen in Settings - Google Gemini, OpenAI ChatGPT or Anthropic Claude
+(`src/ccAiProvider.cpp` builds each request and reads each answer) - which answers with a JSON action that the
+plugin runs.
 
 Read `HANDOVER.md` (same folder) for what is in progress and what to do next.
 `docs/HISTORY.md` is the full change log of updates 34-87 (long; grep it for a feature name before changing it -

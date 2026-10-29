@@ -5,6 +5,8 @@
 
 #include "ccPictureAI.h"
 
+#include "ccAiProvider.h"
+
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -45,6 +47,17 @@ static bool wait( int ms, const Cancelled& cancelled )
 bool Call( const QString& url, const QString& apiKey, const QByteArray& body, int timeoutMs, const Cancelled& cancelled,
            QByteArray& reply, int& status, QString& error )
 {
+	AiProvider::Request request;
+	request.url  = QUrl( url );
+	request.body = body;
+	request.headers.append( { "x-goog-api-key", apiKey.toUtf8() } );
+	return Call( request, QStringLiteral( "Gemini" ), timeoutMs, cancelled, reply, status, error );
+}
+
+bool Call( const AiProvider::Request& request, const QString& who, int timeoutMs, const Cancelled& cancelled, QByteArray& reply,
+           int& status, QString& error )
+{
+	const QByteArray& body = request.body;
 	reply.clear();
 	status = 0;
 	error.clear();
@@ -75,19 +88,8 @@ bool Call( const QString& url, const QString& apiKey, const QByteArray& body, in
 	}
 
 	QNetworkAccessManager network;
-	QNetworkRequest request{ QUrl( url ) };
-	request.setRawHeader( "x-goog-api-key", apiKey.toUtf8() );
-	request.setRawHeader( "User-Agent", "LeicaCloudMapper/1.0" );
-	QNetworkReply* r = nullptr;
-	if ( body.isEmpty() )
-	{
-		r = network.get( request );
-	}
-	else
-	{
-		request.setHeader( QNetworkRequest::ContentTypeHeader, "application/json" );
-		r = network.post( request, body );
-	}
+	const QNetworkRequest out = AiProvider::NetworkRequest( request, timeoutMs + 5000 );
+	QNetworkReply* r = body.isEmpty() ? network.get( out ) : network.post( out, body );
 	QEventLoop loop;
 	QObject::connect( r, &QNetworkReply::finished, &loop, &QEventLoop::quit );
 	bool stopped = false, late = false;
@@ -115,13 +117,13 @@ bool Call( const QString& url, const QString& apiKey, const QByteArray& body, in
 	}
 	if ( late )
 	{
-		error = QStringLiteral( "No answer from Gemini in %1 s - try again (or ask for a simpler picture)." ).arg( timeoutMs / 1000 );
+		error = QStringLiteral( "No answer from %1 in %2 s - try again (or ask for a simpler picture)." ).arg( who ).arg( timeoutMs / 1000 );
 		return false;
 	}
 	if ( status == 0 )
 	{
-		error = networkError.isEmpty() ? QStringLiteral( "No answer from Gemini - check the internet connection." )
-		                               : QStringLiteral( "No answer from Gemini (%1) - check the internet connection." ).arg( networkError );
+		error = networkError.isEmpty() ? QStringLiteral( "No answer from %1 - check the internet connection." ).arg( who )
+		                               : QStringLiteral( "No answer from %1 (%2) - check the internet connection." ).arg( who, networkError );
 		return false;
 	}
 	return true;
@@ -415,40 +417,32 @@ bool MakePicture( const QString& apiKey, const QString& description, const QList
 	return false;
 }
 
-bool AskJson( const QString& apiKey, const QString& model, const QString& question, const QList<QByteArray>& pictures,
-              const Cancelled& cancelled, QJsonObject& out, QString& error )
+bool AskJson( const QString& provider, const QString& apiKey, const QString& model, const QString& question,
+              const QList<QByteArray>& pictures, const Cancelled& cancelled, QJsonObject& out, QString& error )
 {
 	out = QJsonObject();
 	error.clear();
+	const QString who = AiProvider::Name( provider );
 	if ( apiKey.isEmpty() )
 	{
-		error = QStringLiteral( "This needs the Gemini API key - add it in Settings (aistudio.google.com gives one)." );
+		error = QStringLiteral( "This needs the %1 API key - add it in Settings (%2 gives one)." ).arg( who, AiProvider::KeyPage( provider ) );
 		return false;
 	}
-	QJsonArray parts;
-	parts.append( QJsonObject{ { "text", question } } );
-	for ( const QByteArray& picture : pictures )
-	{
-		QJsonObject data;
-		data["mime_type"] = picture.startsWith( "\x89PNG" ) ? QStringLiteral( "image/png" ) : QStringLiteral( "image/jpeg" );
-		data["data"]      = QString::fromLatin1( picture.toBase64() );
-		parts.append( QJsonObject{ { "inline_data", data } } );
-	}
-	QJsonObject body;
-	body["contents"]         = QJsonArray{ QJsonObject{ { "role", "user" }, { "parts", parts } } };
-	body["generationConfig"] = QJsonObject{ { "responseMimeType", "application/json" }, { "maxOutputTokens", 8192 } };
-	const QByteArray bytes = QJsonDocument( body ).toJson( QJsonDocument::Compact );
-	QStringList models{ model.trimmed().isEmpty() ? QStringLiteral( "gemini-flash-latest" ) : model.trimmed() };
-	if ( !models.contains( "gemini-flash-latest" ) ) models << QStringLiteral( "gemini-flash-latest" );
+	AiProvider::Options options;
+	options.jsonOnly = true;
+	const QList<AiProvider::Turn> turns{ { QStringLiteral( "user" ), question, pictures } };
+	// Gemini: Google's current Flash model when the chosen one is not found; the others say so
+	QStringList models{ model.trimmed().isEmpty() ? AiProvider::DefaultModel( provider ) : model.trimmed() };
+	if ( provider == QLatin1String( "gemini" ) && !models.contains( "gemini-flash-latest" ) ) models << QStringLiteral( "gemini-flash-latest" );
 	for ( const QString& m : models )
 	{
 		int busyTries = 0;
 		for ( ;; )
 		{
-			const QString url = QStringLiteral( "%1/models/%2:generateContent" ).arg( QString::fromUtf8( kApi ), m );
+			const AiProvider::Request request = AiProvider::Build( provider, apiKey, m, QString(), turns, options );
 			QByteArray reply;
 			int status = 0;
-			if ( !Call( url, apiKey, bytes, 120000, cancelled, reply, status, error ) ) return false;
+			if ( !Call( request, who, AiProvider::Timeout( provider ), cancelled, reply, status, error ) ) return false;
 			const QString detail = errorDetail( reply );
 			if ( ( status == 429 || status == 500 || status == 502 || status == 503 || status == 504 ) && busyTries < 2 )
 			{
@@ -460,23 +454,42 @@ bool AskJson( const QString& apiKey, const QString& model, const QString& questi
 				++busyTries;
 				continue;
 			}
-			if ( status == 404 || ( status == 400 && detail.contains( "model", Qt::CaseInsensitive ) && detail.contains( "not", Qt::CaseInsensitive ) ) )
+			if ( status == 529 && busyTries < 2 ) // (Anthropic's "overloaded")
+			{
+				if ( !wait( busyTries == 0 ? 3000 : 8000, cancelled ) )
+				{
+					error = QStringLiteral( "Cancelled." );
+					return false;
+				}
+				++busyTries;
+				continue;
+			}
+			if ( AiProvider::FallbacksRefused( status, detail ) && options.fallbacks )
+			{
+				options.fallbacks = false; // (asked again without Claude's fallbacks)
+				continue;
+			}
+			if ( AiProvider::ModelMissing( status, detail ) )
 				break; // (the next model)
 			if ( status != 200 )
 			{
-				error = QStringLiteral( "Gemini answered HTTP %1%2" ).arg( status ).arg( detail.isEmpty() ? QString() : QStringLiteral( ": " ) + detail );
+				error = QStringLiteral( "%1 answered HTTP %2%3" ).arg( who ).arg( status ).arg( detail.isEmpty() ? QString() : QStringLiteral( ": " ) + detail );
 				return false;
 			}
-			QString text;
-			const QJsonArray candidates = QJsonDocument::fromJson( reply ).object().value( "candidates" ).toArray();
-			for ( const QJsonValue& v : candidates.at( 0 ).toObject().value( "content" ).toObject().value( "parts" ).toArray() )
-				if ( !v.toObject().value( "thought" ).toBool() ) text += v.toObject().value( "text" ).toString();
+			AiProvider::Answer answer;
+			if ( !AiProvider::Read( provider, reply, answer, error ) ) return false;
+			if ( !answer.declined.isEmpty() )
+			{
+				error = QStringLiteral( "%1 would not answer: %2" ).arg( who, answer.declined );
+				return false;
+			}
+			const QString& text = answer.text;
 			const int from = static_cast<int>( text.indexOf( '{' ) ), to = static_cast<int>( text.lastIndexOf( '}' ) );
 			const QJsonDocument doc = ( from >= 0 && to > from ) ? QJsonDocument::fromJson( text.mid( from, to - from + 1 ).toUtf8() ) : QJsonDocument();
 			if ( !doc.isObject() )
 			{
-				error = text.trimmed().isEmpty() ? QStringLiteral( "Gemini gave no answer." )
-				                                 : QStringLiteral( "Gemini's answer could not be read: \"%1\"" ).arg( text.simplified().left( 200 ) );
+				error = text.trimmed().isEmpty() ? QStringLiteral( "%1 gave no answer." ).arg( who )
+				                                 : QStringLiteral( "%1's answer could not be read: \"%2\"" ).arg( who, text.simplified().left( 200 ) );
 				return false;
 			}
 			out = doc.object();

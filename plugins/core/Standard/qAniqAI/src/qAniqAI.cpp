@@ -59,7 +59,7 @@ QList<QAction*> qAniqAI::getActions()
 {
 	if ( !m_action )
 	{
-		m_action = new QAction( "Gemini AI Assistant", this );
+		m_action = new QAction( "AI Assistant", this );
 		m_action->setToolTip( "<b>AI Assistant</b> - chat with the AI and it does the work for you: building outlines, classify, DTM and contours, "
 		                      "long and cross sections, volumes, trees, floor plans, save as / convert to any format..." );
 		m_action->setStatusTip( "AI Assistant: chat with the AI and it does the work for you" );

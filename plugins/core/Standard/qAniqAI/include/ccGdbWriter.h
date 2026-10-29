@@ -121,4 +121,8 @@ namespace LonLat
 		QString system;
 	};
 	bool PlaceOf( const GdbWriter::Model& model, int epsg, const QString& srsWkt, Place& place, QString& error );
+
+	//! The coordinate system 'epsg' as Esri writes it in a shapefile's .prj (any code PROJ knows: GDM2000 / Peninsula
+	//! RSO, a state's Cassini grid...), and its 'name'. Empty when not known or GDAL is not there
+	QString EsriWkt( int epsg, QString* name = nullptr );
 }

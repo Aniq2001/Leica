@@ -22,6 +22,8 @@
 //qCC_db
 #include <ccHObject.h>
 
+#include "ccAiProvider.h"
+
 class ccGenericMesh;
 class ccGLWindowInterface;
 class ccMainAppInterface;
@@ -118,6 +120,9 @@ public:
 	//! opened (the satellite photo waited for), the place in 'json' set ({"lat","lon","turn","scale","png","groundGlb"}),
 	//! what it shows (the model's display matrix, the photo's corners) and a picture of the panel and a GLB of the photo
 	Q_INVOKABLE QString testMapCheck( const QString& json );
+	//! (test harness, --grab-dialogs) pictures in 'folder' of Settings with each AI chosen and of "Where on Earth is the
+	//! scan?" (shown, not answered); what they offer, as text
+	Q_INVOKABLE QString testGrabDialogs( const QString& folder );
 
 	//! A 3D model saved as KMZ or GDB: its preview tab opened in the browser, to check it on a satellite photo (move,
 	//! turn, resize it) before ArcGIS Pro - or the tab already open for it told of the new file
@@ -141,6 +146,10 @@ protected slots:
 	void onRun();
 	void onClear();
 	void onSettings();
+	//! Settings: the AI (Gemini, ChatGPT, Claude), its key and model (a list: the key's own models once it is read),
+	//! the picture key, and the panel's own choices. With 'grabTo' it is shown with 'provider' chosen, pictured into
+	//! that file and closed (the test harness); its offer is returned as text
+	QString settingsDialog( const QString& grabTo = QString(), const QString& provider = QString() );
 	void onReplyFinished( QNetworkReply* reply );
 
 protected:
@@ -200,8 +209,8 @@ protected:
 	//! Adds one block ("You", "Action", "Assistant"...) to the conversation
 	void appendBlock( const QString& who, const QString& colour, const QString& text, bool markdown = false );
 
-	//! Sends a user turn (plus the remembered conversation) to Gemini
-	void sendToGemini( const QString& text, RequestKind kind );
+	//! Sends a user turn (plus the remembered conversation) to the AI chosen in Settings
+	void sendToAi( const QString& text, RequestKind kind );
 
 	//! Runs an action now, or waits for Run when running straight away is switched off
 	void handleAction( const QJsonObject& action, bool runNow );
@@ -382,8 +391,10 @@ protected:
 	QList<QByteArray> m_lastViews;             //!< the last 4 views made (front, back, left, right): "image to 3d model" takes them
 	bool              m_viewsNewer = false;    //!< ... and they are the newest pictures
 
-	QString m_apiKey;
-	QString m_model;
+	QString m_provider = QStringLiteral( "gemini" ); //!< the AI that answers: "gemini", "openai", "claude" (AiProvider)
+	QString m_apiKey;    //!< ... its key
+	QString m_model;     //!< ... its model
+	QString m_geminiKey; //!< the Gemini key: pictures are made by Google's models whichever AI answers
 	bool    m_runAtOnce = true; //!< run actions straight away (no Run button)
 	QString m_chatStyle;          //!< "steps" (the step report) or "classic" (the text chat)
 	QString m_reportName;         //!< the name on the PDF report
@@ -397,7 +408,10 @@ protected:
 	RequestKind              m_requestKind = Question;
 	QJsonArray             m_history;       //!< recent turns, so "run it" or "make it white instead" make sense
 	QString                m_lastPrompt;    //!< the question waiting for an answer
-	QByteArray             m_lastBody;      //!< the request sent, for a retry
+	AiProvider::Request          m_lastRequest; //!< the request sent, for a retry
+	QString                      m_lastSystem;  //!< ... what it told the AI
+	QList<AiProvider::Turn>      m_lastTurns;   //!< ... and the conversation it sent (asked again with another model)
+	bool                         m_noFallbacks = false; //!< Claude's fallbacks were refused: asked without them
 	int                    m_attempt = 0;   //!< retries of the request in flight
 	bool                   m_triedLatest = false; //!< the model alias was tried after the chosen model was not found
 	void postRequest();

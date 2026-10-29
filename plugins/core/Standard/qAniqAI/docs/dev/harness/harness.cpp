@@ -21,7 +21,8 @@
 //                             minus the first point's rounded coordinates) with names.txt
 //   --every <n>               (before --clouds) write only every n-th point
 //   --gui                     use the normal window system (default: offscreen)
-//   --with-key                recognise requests as the app does with a Gemini key (for --route; nothing is sent)
+//   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
+//   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
 //   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
 //   --attach <file>           a picture added to the next message (the panel's Image button)
@@ -32,6 +33,7 @@
 //   --preview-dump <folder>   the preview tab of the last model saved as KMZ / GDB as files (page, model, info) and its address
 //   --preview-save <json|@f>  the preview tab's Save: {"formats":["kmz","gdb"],"placement":{"lat","lon","turn","sx","sy","sz"}}
 //   --wait <seconds>          keep running that long (the preview tab's server answers a browser meanwhile)
+//   --grab-dialogs <folder>   pictures of Settings with each AI chosen and of "Where on Earth is the scan?", and what they offer
 
 #include <QAction>
 #include <QApplication>
@@ -95,7 +97,7 @@ class HarnessApp : public ccMainAppInterface
 public:
 	ccHObject*            root = new ccHObject( "DB Tree" );
 	ccHObject::Container  selected;
-	QStringList           reports; //!< what the assistant reported ("[Gemini AI] ..." console lines)
+	QStringList           reports; //!< what the assistant reported ("[Leica AI] ..." console lines)
 
 	QMainWindow*                window = nullptr; //!< (--window) a stand-in for Leica's window, for the panel's dock
 	QMainWindow*                getMainWindow() override { return window; }
@@ -175,7 +177,7 @@ public:
 	const ccHObject::Container& getSelectedEntities() const override { return selected; }
 	void dispToConsole( QString message, ConsoleMessageLevel level ) override
 	{
-		if ( message.startsWith( "[Gemini AI] " ) )
+		if ( message.startsWith( "[Leica AI] " ) || message.startsWith( "[Gemini AI] " ) )
 		{
 			reports << message.mid( 12 ).replace( " | ", "\n" );
 			return;
@@ -273,21 +275,29 @@ int main( int argc, char** argv )
 		// --with-key: a stand-in key, so the requests are recognised as in the app with a key (routes only: nothing
 		// is sent with it); without it, as with no key
 		bool withKey = false, keyFromApp = false;
+		QString provider = QStringLiteral( "gemini" );
 		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--with-key" ) withKey = true;
-		// --key-from-app: Leica's own Gemini key and model (its settings), for a live test - the requests really go to
-		// Google (never printed)
+		for ( int i = 1; i + 1 < argc; ++i ) if ( QString( argv[i] ) == "--provider" ) provider = QString( argv[i + 1] ).toLower();
+		// --key-from-app: Leica's own AI, key and model (its settings), for a live test - the requests really go to
+		// Google, OpenAI or Anthropic (never printed)
 		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--key-from-app" ) keyFromApp = true;
 		QString key = withKey ? QStringLiteral( "harness-stand-in" ) : QString(), model;
+		// (the settings of each AI's key and model, as the plugin's AiProvider names them)
+		auto keySetting   = []( const QString& p ) { return p == "openai" ? QStringLiteral( "openaiKey" ) : p == "claude" ? QStringLiteral( "claudeKey" ) : QStringLiteral( "apiKey" ); };
+		auto modelSetting = []( const QString& p ) { return p == "openai" ? QStringLiteral( "openaiModel" ) : p == "claude" ? QStringLiteral( "claudeModel" ) : QStringLiteral( "model" ); };
 		if ( keyFromApp )
 		{
 			QSettings app( QStringLiteral( "CCCorp" ), QStringLiteral( "Leica Cloud Mapper" ) );
-			key   = app.value( "qAniqAI/apiKey" ).toString();
-			model = app.value( "qAniqAI/model" ).toString();
+			provider = app.value( "qAniqAI/provider", "gemini" ).toString();
+			key      = app.value( "qAniqAI/" + keySetting( provider ) ).toString();
+			model    = app.value( "qAniqAI/" + modelSetting( provider ) ).toString();
 		}
 		QSettings settings;
 		settings.beginGroup( "qAniqAI" );
-		settings.setValue( "apiKey", key );
-		if ( !model.isEmpty() ) settings.setValue( "model", model );
+		for ( const char* k : { "apiKey", "openaiKey", "claudeKey" } ) settings.remove( k ); // (no key left from an earlier run)
+		settings.setValue( "provider", provider );
+		settings.setValue( keySetting( provider ), key );
+		if ( !model.isEmpty() ) settings.setValue( modelSetting( provider ), model );
 		settings.endGroup();
 	}
 	setvbuf( stdout, nullptr, _IOFBF, 1 << 16 );
@@ -457,6 +467,7 @@ int main( int argc, char** argv )
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
 		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--progress" ) continue;
+		if ( arg == "--provider" ) { next(); continue; }
 		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
 		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }
@@ -537,6 +548,9 @@ int main( int argc, char** argv )
 			edit->setPlainText( text );
 			QMetaObject::invokeMethod( dialog, "onAsk", Qt::DirectConnection );
 			for ( int k = 0; k < 20; ++k ) QCoreApplication::processEvents();
+			// a request really sent (--key-from-app): its answer waited for, 5 minutes at most (Send is off meanwhile)
+			if ( QPushButton* send = dialog->findChild<QPushButton*>( QStringLiteral( "aiSend" ) ) )
+				while ( !send->isEnabled() && clock.elapsed() < 300000 ) { QCoreApplication::processEvents( QEventLoop::AllEvents, 50 ); QThread::msleep( 10 ); }
 			say( QStringLiteral( "CHAT:\n%1\nEND CHAT" ).arg( newChat() ) );
 			printReports( clock.elapsed(), QString() );
 			continue;
@@ -634,6 +648,16 @@ int main( int argc, char** argv )
 			clock.start();
 			while ( clock.elapsed() < seconds * 1000LL ) { QCoreApplication::processEvents( QEventLoop::AllEvents, 50 ); QThread::msleep( 10 ); }
 			say( QStringLiteral( "WAITED %1 s" ).arg( seconds ) );
+			continue;
+		}
+		if ( arg == "--grab-dialogs" )
+		{
+			// Settings with each AI chosen and "Where on Earth is the scan?": pictures in the folder, and what they offer
+			const QString value = next();
+			if ( !ensurePlugin() ) return 5;
+			QString result;
+			QMetaObject::invokeMethod( dialog, "testGrabDialogs", Qt::DirectConnection, Q_RETURN_ARG( QString, result ), Q_ARG( QString, value ) );
+			say( QStringLiteral( "DIALOGS\n%1" ).arg( result ) );
 			continue;
 		}
 		if ( arg == "--test-map-check" )
