@@ -900,7 +900,8 @@ make a light 3d model for the web and save as glb => {"operation": "make_model",
 3d model for arcgis pro with 200000 triangles => {"operation": "make_model", "detail": "low", "web": true, "triangles": 200000, "save_as": "glb"}
 make a 3d model and save as gdb => {"operation": "make_model", "save_as": "gdb"}
 save the model as gdb with its texture, epsg 2154 => {"operation": "save", "format": "gdb", "epsg": 2154}
-save the buildings as a file geodatabase for arcgis, epsg 3375 => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb", "epsg": 3375}
+save the 3d model as kmz for google earth or sketchup, epsg 32649 => {"operation": "save", "format": "kmz", "epsg": 32649}
+)TEACH" R"TEACH(save the buildings as a file geodatabase for arcgis, epsg 3375 => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb", "epsg": 3375}
 filter all the trees => {"operation": "filter_trees", "mode": "remove"}
 remove all the trees => {"operation": "filter_trees", "mode": "remove"}
 trees only => {"operation": "filter_trees", "mode": "keep"}
@@ -3349,14 +3350,20 @@ static QJsonObject localModelAction( const QString& prompt )
 	}
 	// (glb / gltf: the 3D model for the web and for city builders that make an ArcGIS multipatch of it - it was left out,
 	// so "make a 3d model and save as glb" made the model and saved nothing)
-	// (gdb: the textured model for ArcGIS Pro to put into a File Geodatabase - writeModelForArcGis)
-	static const QRegularExpression saveAs( "\\b(obj|ply|fbx|stl|off|dxf|vtk|glb|gltf|gdb|geo ?database|file geodatabase|fgdb)\\b",
+	// (gdb: the model in a File Geodatabase and its textured version for ArcGIS Pro - writeModelForArcGis; kmz: the
+	// model for Google Earth and SketchUp, light - they slow down with a heavy one - with its colours as a texture)
+	static const QRegularExpression saveAs( "\\b(obj|ply|fbx|stl|off|dxf|vtk|glb|gltf|kmz|gdb|geo ?database|file geodatabase|fgdb)\\b",
 	                                        QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch m = saveAs.match( prompt );
 	if ( m.hasMatch() )
 	{
 		const QString format = m.captured( 1 ).toLower();
 		action["save_as"] = format == "gltf" ? QStringLiteral( "glb" ) : ( format.contains( "data" ) || format == "fgdb" ) ? QStringLiteral( "gdb" ) : format;
+		if ( format == "kmz" )
+		{
+			action["web"] = true;
+			if ( action.value( "detail" ).toString() == "medium" ) action["detail"] = "low";
+		}
 		// the coordinate system for ArcGIS when the scan's file has none ArcGIS can read: "epsg 2154", "utm 49n"
 		const QRegularExpressionMatch epsg = QRegularExpression( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b",
 		                                                         QRegularExpression::CaseInsensitiveOption ).match( prompt );
@@ -8287,6 +8294,8 @@ static QJsonObject localCasualAction( const QString& prompt )
 	return QJsonObject();
 }
 
+static ccGenericMesh* meshIn( const ccHObject::Container& selection );
+
 QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 {
 	// the polite words round a request are not part of it: "please remove the trees for me", "can you make a dtm?",
@@ -8357,10 +8366,9 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
 	if ( local.isEmpty() )
 	{
-		// "save the model as gdb": the selected model for ArcGIS Pro's GDB ("save as gdb" alone when a model is selected)
-		bool meshSelected = false;
-		if ( m_app )
-			for ( ccHObject* e : m_app->getSelectedEntities() ) meshSelected = meshSelected || ( e && e->isKindOf( CC_TYPES::MESH ) );
+		// "save the model as gdb": the selected model for ArcGIS Pro's GDB ("save as gdb" alone when a model is selected,
+		// or its own points - "vertices" under it in the tree)
+		const bool meshSelected = m_app && meshIn( m_app->getSelectedEntities() );
 		local = localModelGdbAction( request, meshSelected );
 	}
 	// "auto classify and save as laz", "export the dtm as asc", "remove the trees and save as laz": a job whose
@@ -10724,27 +10732,48 @@ static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud
 }
 
 static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccHObject* scan, int epsgGiven, const QString& baseName,
-                                 QStringList& written, QString& coordinates, QString& error );
+                                 QStringList& written, QString& coordinates, QString& error, QString* gdbMade = nullptr );
 
-//! What was saved for ArcGIS Pro and what to do next, for the report
-static QString arcGisKitReport( const QStringList& written, const QString& coordinates )
+//! What was saved for ArcGIS Pro and what to do next, for the report ('gdbMade': the GDB written with the model, when it was)
+static QString arcGisKitReport( const QStringList& written, const QString& coordinates, QString gdbMade = QString() )
 {
-	QString bat, obj = written.isEmpty() ? QString() : written.first();
+	QString notWritten;
+	if ( gdbMade.startsWith( QLatin1String( "Not written: " ) ) )
+	{
+		notWritten = gdbMade.mid( 13 );
+		gdbMade.clear();
+	}
+	QString bat;
 	for ( const QString& f : written )
 		if ( f.endsWith( ".bat", Qt::CaseInsensitive ) ) bat = f;
 	QString gdb = QFileInfo( bat ).fileName();
 	gdb.remove( QRegularExpression( " - make the GDB in ArcGIS Pro\\.bat$" ) );
 	QStringList lines;
-	lines << QStringLiteral( "Saved for ArcGIS Pro - the textured 3D model, ready to go into a GDB:" );
+	if ( !gdbMade.isEmpty() )
+	{
+		lines << QStringLiteral( "Saved for ArcGIS Pro - a GDB with the 3D model in it, and its textured version ready to go in:" );
+		lines << QStringLiteral( "  %1" ).arg( gdbMade );
+	}
+	else
+	{
+		lines << QStringLiteral( "Saved for ArcGIS Pro - the textured 3D model, ready to go into a GDB:" );
+	}
 	for ( const QString& f : written ) lines << QStringLiteral( "  %1" ).arg( f );
 	if ( !coordinates.isEmpty() ) lines << QStringLiteral( "  Coordinate system: %1" ).arg( coordinates );
+	if ( !notWritten.isEmpty() ) lines << QStringLiteral( "  The GDB itself was not written: %1" ).arg( notWritten );
 	lines << QString();
-	lines << QStringLiteral( "Next, on a computer with ArcGIS Pro: double-click \"%1\". It makes %2.gdb in the same folder (or adds to it, if it is "
-	                         "already there - the building outlines' GDB, for one) with the model as the layer model_3d, its texture included, "
-	                         "in the scan's coordinate system. Then in ArcGIS Pro: Add Data > %2.gdb > model_3d, in a local or global scene." )
-	             .arg( QFileInfo( bat ).fileName(), gdb );
+	if ( !gdbMade.isEmpty() )
+		lines << QStringLiteral( "The GDB opens in ArcGIS Pro now: Add Data > %1.gdb > Model_3D, in a local or global scene (the model's shape, grey). "
+		                         "For its texture too, on a computer with ArcGIS Pro double-click \"%2\": it adds the layer Model_3D_textured to the same GDB." )
+		             .arg( gdb, QFileInfo( bat ).fileName() );
+	else
+		lines << QStringLiteral( "Next, on a computer with ArcGIS Pro: double-click \"%1\". It makes %2.gdb in the same folder (or adds to it, if it is "
+		                         "already there - the building outlines' GDB, for one) with the model as the layer Model_3D_textured, its texture "
+		                         "included, in the scan's coordinate system. Then in ArcGIS Pro: Add Data > %2.gdb > Model_3D_textured, in a local or "
+		                         "global scene." )
+		             .arg( QFileInfo( bat ).fileName(), gdb );
 	lines << QStringLiteral( "(A GDB keeps a texture only in ArcGIS's own textured multipatch, which only ArcGIS writes - so ArcGIS Pro's Import 3D Files "
-	                         "makes it, from the OBJ and its texture. Without ArcGIS Pro, the OBJ opens in Blender, SketchUp, CityEngine, QGIS 3D...)" );
+	                         "makes it, from the OBJ and its texture. For Google Earth and SketchUp, save the model as KMZ: it keeps the texture.)" );
 	return lines.join( "\n" );
 }
 
@@ -10928,12 +10957,9 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	}
 	if ( op == "save" && action.value( "format" ).toString().compare( "gdb", Qt::CaseInsensitive ) == 0 )
 	{
-		// the textured 3D model for an ArcGIS Pro GDB (the building outlines go into a GDB with their own job's "save_as": "gdb")
-		ccGenericMesh* mesh = nullptr;
-		for ( ccHObject* e : resolvedSelection() )
-		{
-			if ( e->isKindOf( CC_TYPES::MESH ) ) { mesh = static_cast<ccGenericMesh*>( e ); break; }
-		}
+		// the 3D model in a GDB, and its textured version for ArcGIS Pro to add (the building outlines go into a GDB with
+		// their own job's "save_as": "gdb")
+		ccGenericMesh* mesh = meshIn( resolvedSelection() );
 		if ( !mesh )
 		{
 			error = "Select the 3D model to put in a GDB (make one with \"make a 3d model\", or ask \"make a 3d model and save as gdb\"). "
@@ -10955,9 +10981,9 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		base.remove( QRegularExpression( "\\.(las|laz|e57|ply|bin|xyz|txt|pts|ptx)$", QRegularExpression::CaseInsensitiveOption ) );
 		base.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
 		QStringList written;
-		QString coordinates;
-		if ( !writeModelForArcGis( this, mesh, scan, action.value( "epsg" ).toInt( 0 ), base + "_model", written, coordinates, error ) ) return false;
-		showReport( arcGisKitReport( written, coordinates ) );
+		QString coordinates, gdbMade;
+		if ( !writeModelForArcGis( this, mesh, scan, action.value( "epsg" ).toInt( 0 ), base + "_model", written, coordinates, error, &gdbMade ) ) return false;
+		showReport( arcGisKitReport( written, coordinates, gdbMade ) );
 		return true;
 	}
 	if ( op == "save" )
@@ -17128,6 +17154,109 @@ static bool writeGlb( const ccHObject::Container& roots, const QString& path, si
 	return true;
 }
 
+//! A model up to this many triangles goes into a KMZ or a GDB: more is too heavy for Google Earth, SketchUp and one
+//! multipatch in ArcGIS ("make the model lighter" first)
+static const unsigned kMaxModelTriangles = 1000000;
+
+//! Why a model is too heavy for a KMZ (empty: it is not)
+static QString tooHeavyForKmz( const ccGenericMesh* mesh )
+{
+	if ( !mesh || mesh->size() <= kMaxModelTriangles ) return QString();
+	const QLocale english( QLocale::English );
+	return QStringLiteral( "\"%1\" has %2 triangles - too heavy for Google Earth and SketchUp (up to %3 go in a KMZ). Ask \"make the model lighter\" "
+	                       "(150,000 triangles, its colours painted on as a texture), then save that one as KMZ." )
+	    .arg( mesh->getName(), english.toString( static_cast<qulonglong>( mesh->size() ) ), english.toString( static_cast<qulonglong>( kMaxModelTriangles ) ) );
+}
+
+//! The 3D model selected: a mesh, or the mesh whose own points are selected (its "vertices" under it in the tree)
+static ccGenericMesh* meshIn( const ccHObject::Container& selection )
+{
+	for ( ccHObject* e : selection )
+	{
+		if ( !e ) continue;
+		if ( e->isKindOf( CC_TYPES::MESH ) ) return static_cast<ccGenericMesh*>( e );
+		ccHObject* parent = e->getParent();
+		if ( e->isKindOf( CC_TYPES::POINT_CLOUD ) && parent && parent->isKindOf( CC_TYPES::MESH )
+		     && static_cast<ccGenericMesh*>( parent )->getAssociatedCloud() == e )
+			return static_cast<ccGenericMesh*>( parent );
+	}
+	return nullptr;
+}
+
+//! The model's corners in real-world coordinates and its triangles, for a GDB or a KMZ (ccGdbWriter), with its
+//! textures (the light model's) the right way up and each corner's place on them
+static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh )
+{
+	GdbWriter::Model model;
+	ccGenericPointCloud* verts = mesh ? mesh->getAssociatedCloud() : nullptr;
+	if ( !verts ) return model;
+	model.name = mesh->getName();
+	model.vertices.reserve( verts->size() );
+	for ( unsigned i = 0; i < verts->size(); ++i )
+	{
+		const CCVector3d g = verts->toGlobal3d( *verts->getPoint( i ) );
+		model.vertices.push_back( { g.x, g.y, g.z } );
+	}
+	const unsigned nt = mesh->size();
+	model.triangles.reserve( nt );
+	for ( unsigned t = 0; t < nt; ++t )
+	{
+		const CCCoreLib::VerticesIndexes* tri = mesh->getTriangleVertIndexes( t );
+		model.triangles.push_back( { tri->i1, tri->i2, tri->i3 } );
+	}
+	if ( !( mesh->hasMaterials() && mesh->hasTextures() && mesh->getMaterialSet() ) ) return model;
+	const ccMaterialSet* set = mesh->getMaterialSet();
+	std::map<int, int>     imageOfMaterial;
+	std::map<QString, int> imageOfTexture; // (two materials on one picture: it goes in once)
+	model.uv.reserve( static_cast<size_t>( nt ) * 3 );
+	model.texture.reserve( nt );
+	for ( unsigned t = 0; t < nt; ++t )
+	{
+		TexCoords2D *a = nullptr, *b = nullptr, *c = nullptr;
+		mesh->getTriangleTexCoordinates( t, a, b, c );
+		for ( TexCoords2D* tc : { a, b, c } ) model.uv.push_back( { tc ? tc->tx : 0.0f, tc ? tc->ty : 0.0f } );
+		const int mtl = mesh->getTriangleMtlIndex( t );
+		auto known = imageOfMaterial.find( mtl );
+		if ( known == imageOfMaterial.end() )
+		{
+			int image = -1;
+			if ( mtl >= 0 && static_cast<size_t>( mtl ) < set->size() )
+			{
+				const ccMaterial::CShared& mat = set->at( static_cast<size_t>( mtl ) );
+				const QString key = mat->getTextureFilename().isEmpty() ? mat->getName() : mat->getTextureFilename();
+				auto same = imageOfTexture.find( key );
+				if ( same != imageOfTexture.end() ) image = same->second;
+				else
+				{
+					// CloudCompare keeps a texture upside down (for its 3D view), its corners' v from the bottom: back the
+					// right way up, as COLLADA reads v up the picture
+					const QImage picture = mat->getTexture().mirrored();
+					if ( !picture.isNull() )
+					{
+						QByteArray encoded;
+						QBuffer buffer( &encoded );
+						buffer.open( QIODevice::WriteOnly );
+						const bool alpha = picture.hasAlphaChannel();
+						picture.save( &buffer, alpha ? "PNG" : "JPG", alpha ? -1 : 92 );
+						model.images.push_back( encoded );
+						model.imageTypes.push_back( alpha ? QStringLiteral( "png" ) : QStringLiteral( "jpg" ) );
+						image = static_cast<int>( model.images.size() ) - 1;
+					}
+					imageOfTexture[key] = image;
+				}
+			}
+			known = imageOfMaterial.emplace( mtl, image ).first;
+		}
+		model.texture.push_back( known->second );
+	}
+	if ( model.images.empty() )
+	{
+		model.uv.clear();
+		model.texture.clear();
+	}
+	return model;
+}
+
 namespace
 {
 	//! "Save as" GLB for the whole program (File > Save, and the assistant's save): the writer above as a file filter
@@ -17184,7 +17313,8 @@ namespace
 		{
 			multiple  = true;
 			exclusive = false;
-			return type == CC_TYPES::POLY_LINE || type == CC_TYPES::HIERARCHY_OBJECT; // (a group: the lines in it)
+			// (a group: the lines in it; a 3D model: the model, in Google Earth and SketchUp)
+			return type == CC_TYPES::POLY_LINE || type == CC_TYPES::HIERARCHY_OBJECT || ( type & CC_TYPES::MESH ) == CC_TYPES::MESH;
 		}
 		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
 		{
@@ -17256,6 +17386,40 @@ namespace
 			QStringList notes;
 			QString title = entity ? entity->getName() : QStringLiteral( "Leica Cloud Mapper" );
 			title.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) ); // (a file's group: "<name> (<its folder>)")
+			// a 3D model (or a group with one and no lines): the model itself, textured, standing where it is
+			ccGenericMesh* mesh = entity && entity->isKindOf( CC_TYPES::MESH ) ? static_cast<ccGenericMesh*>( entity ) : nullptr;
+			if ( !mesh && entity && polylines.empty() )
+			{
+				ccHObject::Container meshes;
+				entity->filterChildren( meshes, true, CC_TYPES::MESH, false );
+				if ( !meshes.empty() ) mesh = static_cast<ccGenericMesh*>( meshes.front() );
+			}
+			if ( mesh )
+			{
+				if ( filename.endsWith( QLatin1String( ".kml" ), Qt::CaseInsensitive ) )
+				{
+					s_lastError = QStringLiteral( "A 3D model goes in a KMZ, not a KML: the KML file alone cannot carry the model and its texture. Save it as KMZ." );
+					return CC_FERR_WRITING;
+				}
+				s_lastError = tooHeavyForKmz( mesh );
+				if ( !s_lastError.isEmpty() )
+				{
+					ccLog::Warning( QStringLiteral( "[KMZ] %1" ).arg( s_lastError ) );
+					return CC_FERR_WRITING;
+				}
+				if ( !KmzWriter::WriteModel( filename, title, gdbModelOf( mesh ), crs.epsg, crs.wkt, notes, s_lastError ) )
+				{
+					ccLog::Warning( QStringLiteral( "[KMZ] %1" ).arg( s_lastError ) );
+					return CC_FERR_WRITING;
+				}
+				s_lastNote = QStringLiteral( "For Google Earth and SketchUp (File > Import > KMZ): %1" ).arg( notes.join( "; " ) );
+				const bool textured = mesh->hasMaterials() && mesh->hasTextures();
+				if ( !textured && mesh->getAssociatedCloud() && mesh->getAssociatedCloud()->hasColors() )
+					s_lastNote += QStringLiteral( ". Its colours are on its points, which Google Earth and SketchUp do not show: for them in the KMZ, ask "
+					                              "\"make the model lighter\" (the colours painted on as a texture) and save that one" );
+				ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+				return CC_FERR_NO_ERROR;
+			}
 			if ( !KmzWriter::Write( filename, title, buildings, lines, crs.epsg, crs.wkt, notes, s_lastError ) )
 			{
 				ccLog::Warning( QStringLiteral( "[KMZ] %1" ).arg( s_lastError ) );
@@ -17398,6 +17562,15 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	else if ( format == "bin" || format == "kmz" || format == "kml" )
 	{
 		entities = m_app->getSelectedEntities(); // BIN keeps groups and their contents as they are; a KMZ takes the lines in them
+		// a model's own points selected ("vertices" under it in the tree): the model, for a KMZ
+		if ( format != "bin" )
+			for ( ccHObject*& e : entities )
+				if ( ccGenericMesh* m = meshIn( ccHObject::Container{ e } ) )
+				{
+					e     = m;
+					error = tooHeavyForKmz( m ); // (said before the save window, not after it)
+					if ( !error.isEmpty() ) return false;
+				}
 	}
 	else
 	{
@@ -18686,10 +18859,13 @@ static bool writeOutlinesShp( const QString& path, const std::vector<OutlineReco
 //! beside the GDB's place go the model as OBJ with its texture (real-world coordinates; a model coloured per point gets
 //! its colours as a texture, writeColouredObj), the scan's coordinate system (.prj), a Python script for ArcGIS Pro's
 //! "Import 3D Files" and a .bat that runs it with ArcGIS Pro's own Python - a double-click makes the GDB (or adds the
-//! model to the GDB already there, the building outlines' for one) with the model as a textured layer "model_3d".
+//! model to the GDB already there, the building outlines' for one) with the model as a textured layer "Model_3D_textured".
+//! With 'gdbMade' the GDB is also written here at once (GdbWriter::WriteModel: the layer "Model_3D", the model's shape
+//! as a multipatch without its texture - ArcGIS Pro opens it straight away); 'gdbMade' gets what it holds for the report,
+//! or "Not written: <why>".
 //! 'written' gets the files made (the OBJ first). False with error "Save cancelled." when the dialog is cancelled.
 static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccHObject* scan, int epsgGiven, const QString& baseName,
-                                 QStringList& written, QString& coordinates, QString& error )
+                                 QStringList& written, QString& coordinates, QString& error, QString* gdbMade )
 {
 	if ( !mesh || mesh->size() == 0 )
 	{
@@ -18785,6 +18961,27 @@ static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccH
 		}
 	}
 
+	// ---- the GDB itself with the model's shape (a multipatch, grey): ArcGIS Pro opens it at once ----
+	if ( gdbMade )
+	{
+		const QLocale english( QLocale::English );
+		if ( mesh->size() > kMaxModelTriangles )
+		{
+			*gdbMade = QStringLiteral( "Not written: the model has %1 triangles, over %2 for one multipatch - ask \"make the model lighter\" for a GDB "
+			                           "ArcGIS Pro opens at once" )
+			               .arg( english.toString( static_cast<qulonglong>( mesh->size() ) ), english.toString( static_cast<qulonglong>( kMaxModelTriangles ) ) );
+		}
+		else
+		{
+			QStringList layers, notes;
+			QString     gdbError;
+			if ( GdbWriter::WriteModel( chosen, gdbModelOf( mesh ), "Model_3D", epsg, wkt, layers, notes, gdbError ) )
+				*gdbMade = QDir::toNativeSeparators( chosen ) + QStringLiteral( " - layer %1; %2" ).arg( layers.join( ", " ), notes.join( "; " ) );
+			else
+				*gdbMade = QStringLiteral( "Not written: %1" ).arg( gdbError );
+		}
+	}
+
 	// ---- the script for ArcGIS Pro and the .bat that runs it ----
 	const QString pyName  = stem + "_to_arcgis.py";
 	const QString batName = stem + " - make the GDB in ArcGIS Pro.bat";
@@ -18804,7 +19001,7 @@ except ImportError:
 here  = os.path.dirname(os.path.abspath(__file__))
 model = os.path.join(here, u"{OBJ}")
 gdb   = os.path.join(here, u"{GDB}")
-layer = u"model_3d"
+layer = u"Model_3D_textured"
 epsg  = {EPSG}
 prj   = os.path.join(here, u"{PRJ}") if u"{PRJ}" else ""
 
@@ -29815,9 +30012,9 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		{
 			// a GDB: the textured model and the files ArcGIS Pro makes the GDB with (writeModelForArcGis)
 			QStringList written;
-			QString coordinates;
-			if ( writeModelForArcGis( this, mesh, cloud, action.value( "epsg" ).toInt( 0 ), base, written, coordinates, saveError ) )
-				arcGisKit = arcGisKitReport( written, coordinates );
+			QString coordinates, gdbMade;
+			if ( writeModelForArcGis( this, mesh, cloud, action.value( "epsg" ).toInt( 0 ), base, written, coordinates, saveError, &gdbMade ) )
+				arcGisKit = arcGisKitReport( written, coordinates, gdbMade );
 			else if ( saveError != "Save cancelled." ) saveNote = saveError;
 		}
 		else if ( !saveOneEntity( this, mesh, saveAs, base, savedPath, saveError ) ) saveNote = saveError;

@@ -1,10 +1,16 @@
 #include "ccGdbWriter.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLocale>
 #include <QTextStream>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 #ifdef LCM_WITH_GDAL
 
@@ -111,6 +117,61 @@ namespace
 		CSLDestroy( options );
 		return layer;
 	}
+
+	//! The GDB at 'path' opened to add to (when it is one already) or made; null: 'error' says why
+	GDALDatasetH openGdb( const QString& path, QString& error )
+	{
+		const QByteArray file = QDir::toNativeSeparators( path ).toUtf8();
+		GDALDatasetH ds = nullptr;
+		if ( QFileInfo( path ).isDir() )
+		{
+			ds = GDALOpenEx( file.constData(), GDAL_OF_VECTOR | GDAL_OF_UPDATE, nullptr, nullptr, nullptr ); // a GDB already: added to
+		}
+		else
+		{
+			GDALDriverH driver = GDALGetDriverByName( "OpenFileGDB" );
+			if ( !driver )
+			{
+				error = QStringLiteral( "This GDAL cannot write File Geodatabases (its OpenFileGDB driver is missing)." );
+				return nullptr;
+			}
+			ds = GDALCreate( driver, file.constData(), 0, 0, 0, GDT_Unknown, nullptr );
+		}
+		if ( !ds ) error = QStringLiteral( "Could not write the GDB %1: %2" ).arg( QDir::toNativeSeparators( path ), lastGdalError() );
+		return ds;
+	}
+
+	//! The coordinate system asked for, else the scan's own; null when neither (the note says so, with 'askWith' - the
+	//! request that names it)
+	OGRSpatialReferenceH srsFor( int epsg, const QString& srsWkt, const QString& askWith, QStringList& notes )
+	{
+		OGRSpatialReferenceH srs = OSRNewSpatialReference( nullptr );
+		bool srsSet = false;
+		if ( epsg > 0 )
+		{
+			srsSet = OSRImportFromEPSG( srs, epsg ) == OGRERR_NONE;
+			if ( !srsSet ) notes << QStringLiteral( "EPSG:%1 is not a coordinate system GDAL knows" ).arg( epsg );
+		}
+		if ( !srsSet && !srsWkt.isEmpty() )
+		{
+			const QByteArray wkt = srsWkt.toUtf8();
+			srsSet = OSRSetFromUserInput( srs, wkt.constData() ) == OGRERR_NONE;
+		}
+		if ( srsSet )
+		{
+			OSRSetAxisMappingStrategy( srs, OAMS_TRADITIONAL_GIS_ORDER );
+			const char* name = OSRGetName( srs );
+			const char* authority = OSRGetAuthorityCode( srs, nullptr );
+			notes << QStringLiteral( "coordinate system %1%2" ).arg( name ? QString::fromUtf8( name ) : QStringLiteral( "(no name)" ),
+			                                                          authority ? QStringLiteral( " (EPSG:%1)" ).arg( authority ) : QString() );
+			return srs;
+		}
+		OSRDestroySpatialReference( srs );
+		notes << QStringLiteral( "no coordinate system in the GDB (the scan did not say which; ask again with it, for example \"%1\") - set it in "
+		                         "ArcGIS Pro with Define Projection" )
+		             .arg( askWith );
+		return nullptr;
+	}
 }
 
 bool GdbWriter::Available( QString& error )
@@ -129,56 +190,11 @@ bool GdbWriter::Write( const QString& path, const std::vector<Building>& buildin
 		return false;
 	}
 	CPLErrorReset();
-	const QByteArray file = QDir::toNativeSeparators( path ).toUtf8();
-	GDALDatasetH ds = nullptr;
-	if ( QFileInfo( path ).isDir() )
-	{
-		ds = GDALOpenEx( file.constData(), GDAL_OF_VECTOR | GDAL_OF_UPDATE, nullptr, nullptr, nullptr ); // a GDB already: added to
-	}
-	else
-	{
-		GDALDriverH driver = GDALGetDriverByName( "OpenFileGDB" );
-		if ( !driver )
-		{
-			error = QStringLiteral( "This GDAL cannot write File Geodatabases (its OpenFileGDB driver is missing)." );
-			return false;
-		}
-		ds = GDALCreate( driver, file.constData(), 0, 0, 0, GDT_Unknown, nullptr );
-	}
-	if ( !ds )
-	{
-		error = QStringLiteral( "Could not write the GDB %1: %2" ).arg( QDir::toNativeSeparators( path ), lastGdalError() );
-		return false;
-	}
+	GDALDatasetH ds = openGdb( path, error );
+	if ( !ds ) return false;
 
 	// ---- the coordinate system: the one asked for, else the scan's own ----
-	OGRSpatialReferenceH srs = OSRNewSpatialReference( nullptr );
-	bool srsSet = false;
-	if ( epsg > 0 )
-	{
-		srsSet = OSRImportFromEPSG( srs, epsg ) == OGRERR_NONE;
-		if ( !srsSet ) notes << QStringLiteral( "EPSG:%1 is not a coordinate system GDAL knows" ).arg( epsg );
-	}
-	if ( !srsSet && !srsWkt.isEmpty() )
-	{
-		const QByteArray wkt = srsWkt.toUtf8();
-		srsSet = OSRSetFromUserInput( srs, wkt.constData() ) == OGRERR_NONE;
-	}
-	if ( srsSet )
-	{
-		OSRSetAxisMappingStrategy( srs, OAMS_TRADITIONAL_GIS_ORDER );
-		const char* name = OSRGetName( srs );
-		const char* authority = OSRGetAuthorityCode( srs, nullptr );
-		notes << QStringLiteral( "coordinate system %1%2" ).arg( name ? QString::fromUtf8( name ) : QStringLiteral( "(no name)" ),
-		                                                          authority ? QStringLiteral( " (EPSG:%1)" ).arg( authority ) : QString() );
-	}
-	else
-	{
-		OSRDestroySpatialReference( srs );
-		srs = nullptr;
-		notes << QStringLiteral( "no coordinate system in the GDB (the scan did not say which; ask again with it, for example \"save the buildings as "
-		                         "gdb, EPSG 3375\") - set it in ArcGIS Pro with Define Projection" );
-	}
+	OGRSpatialReferenceH srs = srsFor( epsg, srsWkt, QStringLiteral( "save the buildings as gdb, EPSG 3375" ), notes );
 
 	// ---- the layers ----
 	const char* flatName  = footprints ? "Footprints" : "Buildings";
@@ -296,6 +312,72 @@ bool GdbWriter::Write( const QString& path, const std::vector<Building>& buildin
 	return ok;
 }
 
+bool GdbWriter::WriteModel( const QString& path, const Model& model, const char* layerName, int epsg, const QString& srsWkt, QStringList& layers,
+                            QStringList& notes, QString& error )
+{
+	if ( !load() )
+	{
+		error = s_why;
+		return false;
+	}
+	if ( model.triangles.empty() )
+	{
+		error = QStringLiteral( "The model has no triangles to put in the GDB." );
+		return false;
+	}
+	CPLErrorReset();
+	GDALDatasetH ds = openGdb( path, error );
+	if ( !ds ) return false;
+	OGRSpatialReferenceH srs = srsFor( epsg, srsWkt, QStringLiteral( "save the model as gdb, EPSG 32649" ), notes );
+	bool ok = true;
+	OGRLayerH layer = newLayer( ds, layerName, srs, true );
+	if ( !layer )
+	{
+		error = QStringLiteral( "Could not make the layer %1 in the GDB: %2" ).arg( QString::fromUtf8( layerName ), lastGdalError() );
+		ok = false;
+	}
+	else
+	{
+		addField( layer, "NAME", OFTString );
+		addField( layer, "TRIANGLES", OFTInteger );
+		// the whole model one feature: a TIN, which the multipatch keeps as triangles (as rings - the buildings' blocks -
+		// a reader sorting rings into outlines and holes merged overlapping triangles: 29,295 of 49,999 read back)
+		OGRGeometryH multi = OGR_G_CreateGeometry( wkbTINZ );
+		size_t parts = 0;
+		const size_t n = model.vertices.size();
+		for ( const auto& t : model.triangles )
+		{
+			if ( t[0] >= n || t[1] >= n || t[2] >= n || t[0] == t[1] || t[1] == t[2] || t[0] == t[2] ) continue;
+			OGRGeometryH ring = OGR_G_CreateGeometry( wkbLinearRing );
+			for ( unsigned k : { t[0], t[1], t[2], t[0] } )
+			{
+				const auto& p = model.vertices[k];
+				OGR_G_AddPoint( ring, p[0], p[1], p[2] );
+			}
+			OGRGeometryH triangle = OGR_G_CreateGeometry( wkbTriangleZ );
+			OGR_G_AddGeometryDirectly( triangle, ring );
+			if ( OGR_G_AddGeometryDirectly( multi, triangle ) == OGRERR_NONE ) ++parts;
+		}
+		OGRFeatureH feature = OGR_F_Create( OGR_L_GetLayerDefn( layer ) );
+		const QByteArray name = model.name.toUtf8();
+		OGR_F_SetFieldString( feature, OGR_F_GetFieldIndex( feature, "NAME" ), name.constData() );
+		OGR_F_SetFieldInteger( feature, OGR_F_GetFieldIndex( feature, "TRIANGLES" ), static_cast<int>( parts ) );
+		OGR_F_SetGeometryDirectly( feature, multi );
+		if ( parts == 0 || OGR_L_CreateFeature( layer, feature ) != OGRERR_NONE )
+		{
+			error = QStringLiteral( "Could not write the model into the GDB: %1" ).arg( parts ? lastGdalError() : QStringLiteral( "no whole triangle in it" ) );
+			ok = false;
+		}
+		OGR_F_Destroy( feature );
+		if ( ok )
+			layers << QStringLiteral( "%1 (the model in 3D - multipatch, %2 triangles, without its texture)" )
+			              .arg( QString::fromUtf8( layerName ), QLocale( QLocale::English ).toString( static_cast<qulonglong>( parts ) ) );
+	}
+	GDALClose( ds );
+	if ( srs ) OSRDestroySpatialReference( srs );
+	return ok;
+}
+
 int GdbWriter::EpsgOfWkt( const QString& wkt )
 {
 	if ( wkt.trimmed().isEmpty() || !load() ) return 0;
@@ -328,8 +410,9 @@ namespace
 	}
 
 	//! The transformation from 'epsg' (or 'srsWkt') to longitude / latitude (WGS 84, x = longitude, y = latitude); null when
-	//! the system is not known - 'error' says why, or stays empty when no system was given at all. 'systemName': its name
-	OGRCoordinateTransformationH toLonLatFrom( int epsg, const QString& srsWkt, QString& systemName, QString& error )
+	//! the system is not known - 'error' says why, or stays empty when no system was given at all. 'systemName': its name;
+	//! 'metresPerUnit' (if given): a projected system's unit in metres, 0 for longitude / latitude
+	OGRCoordinateTransformationH toLonLatFrom( int epsg, const QString& srsWkt, QString& systemName, QString& error, double* metresPerUnit = nullptr )
 	{
 		OGRSpatialReferenceH from = OSRNewSpatialReference( nullptr );
 		bool known = epsg > 0 && OSRImportFromEPSG( from, epsg ) == OGRERR_NONE;
@@ -351,6 +434,7 @@ namespace
 		OGRCoordinateTransformationH toLonLat = OCTNewCoordinateTransformation( from, wgs84 );
 		const char* fromName = OSRGetName( from );
 		systemName = fromName ? QString::fromUtf8( fromName ) : QStringLiteral( "the scan's coordinate system" );
+		if ( metresPerUnit ) *metresPerUnit = OSRIsProjected( from ) ? OSRGetLinearUnits( from, nullptr ) : 0.0;
 		OSRDestroySpatialReference( from );
 		OSRDestroySpatialReference( wgs84 );
 		if ( !toLonLat ) error = QStringLiteral( "Could not turn %1 into longitude / latitude: %2" ).arg( systemName, lastGdalError() );
@@ -547,6 +631,234 @@ bool KmzWriter::Write( const QString& path, const QString& title, const std::vec
 	return true;
 }
 
+bool KmzWriter::WriteModel( const QString& path, const QString& title, const GdbWriter::Model& model, int epsg, const QString& srsWkt,
+                            QStringList& notes, QString& error )
+{
+	if ( !load() )
+	{
+		error = s_why;
+		error.replace( QStringLiteral( "Saving a GDB (Esri File Geodatabase)" ), QStringLiteral( "Saving a KMZ (Google Earth)" ) );
+		return false;
+	}
+	if ( model.triangles.empty() || model.vertices.empty() )
+	{
+		error = QStringLiteral( "The model has no triangles to put in the KMZ." );
+		return false;
+	}
+	CPLErrorReset();
+	// ---- where on Earth: the model's middle, at its lowest corner (that corner stands on Google Earth's ground) ----
+	double lo[3], hi[3];
+	for ( int k = 0; k < 3; ++k ) { lo[k] = std::numeric_limits<double>::max(); hi[k] = -lo[k]; }
+	for ( const auto& p : model.vertices )
+		for ( int k = 0; k < 3; ++k ) { lo[k] = std::min( lo[k], p[k] ); hi[k] = std::max( hi[k], p[k] ); }
+	const double cx = 0.5 * ( lo[0] + hi[0] ), cy = 0.5 * ( lo[1] + hi[1] ), z0 = lo[2];
+	QString systemName;
+	double metresPerUnit = 0.0;
+	OGRCoordinateTransformationH toLonLat = toLonLatFrom( epsg, srsWkt, systemName, error, &metresPerUnit );
+	if ( !toLonLat )
+	{
+		if ( error.isEmpty() )
+			error = QStringLiteral( "The scan does not say where on Earth it is, so Google Earth could not place the model. Ask again with its coordinate "
+			                        "system, for example \"save the model as kmz, epsg 32649\" (WGS 84 / UTM zone 49N: Kuching and most of Sarawak)." );
+		return false;
+	}
+	if ( !( metresPerUnit > 0.0 ) )
+	{
+		OCTDestroyCoordinateTransformation( toLonLat );
+		error = QStringLiteral( "%1 is in degrees: a 3D model is placed from a coordinate system in metres or feet (UTM, for one)." ).arg( systemName );
+		return false;
+	}
+	// the middle and a point 100 m up the grid from it: where the grid's north points, from true north (east of a zone's
+	// middle meridian it turns east)
+	double lon[2] = { cx, cx }, lat[2] = { cy, cy + 100.0 / metresPerUnit };
+	const bool placed = OCTTransform( toLonLat, 2, lon, lat, nullptr ) != 0;
+	OCTDestroyCoordinateTransformation( toLonLat );
+	if ( !placed )
+	{
+		error = QStringLiteral( "The model's place could not be turned into longitude / latitude from %1 - is that the scan's coordinate system?" ).arg( systemName );
+		return false;
+	}
+	const double pi = 3.14159265358979323846;
+	double heading = std::atan2( ( lon[1] - lon[0] ) * std::cos( lat[0] * pi / 180.0 ), lat[1] - lat[0] ) * 180.0 / pi;
+	if ( heading < 0.0 ) heading += 360.0;
+
+	// ---- the model in COLLADA 1.4.1: x east, y north (the grid's), z up, in the file's units, from that corner ----
+	const size_t nv = model.vertices.size(), nt = model.triangles.size();
+	const bool textured = !model.images.empty() && model.uv.size() == 3 * nt && model.texture.size() == nt;
+	std::vector<char> imageUsed( model.images.size(), 0 );
+	bool plainUsed = !textured;
+	if ( textured )
+		for ( int image : model.texture )
+		{
+			if ( image >= 0 && static_cast<size_t>( image ) < model.images.size() ) imageUsed[static_cast<size_t>( image )] = 1;
+			else plainUsed = true;
+		}
+	auto fileOf = [&]( size_t i )
+	{
+		const QString type = i < model.imageTypes.size() && !model.imageTypes[i].isEmpty() ? model.imageTypes[i] : QStringLiteral( "jpg" );
+		return QStringLiteral( "texture%1.%2" ).arg( i + 1 ).arg( type );
+	};
+	QByteArray dae;
+	dae.reserve( static_cast<int>( std::min<size_t>( 1u << 30, nv * 36 + nt * ( textured ? 64 : 24 ) + 4096 ) ) );
+	auto num = [&]( double v, int decimals ) { dae.append( QByteArray::number( v, 'f', decimals ) ); };
+	const QByteArray now = QDateTime::currentDateTimeUtc().toString( Qt::ISODate ).toUtf8();
+	const QByteArray name = xmlText( title.isEmpty() ? QStringLiteral( "model" ) : title ).toUtf8();
+	dae.append( "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\n"
+	            "<asset><contributor><authoring_tool>Leica Cloud Mapper</authoring_tool></contributor><created>" + now + "</created><modified>" + now +
+	            "</modified><unit meter=\"" );
+	num( metresPerUnit, 7 );
+	dae.append( "\" name=\"" + QByteArray( std::fabs( metresPerUnit - 1.0 ) < 1e-9 ? "meter" : "unit" ) + "\"/><up_axis>Z_UP</up_axis></asset>\n" );
+	// a lambert material each texture (and a grey one), shown from both sides in Google Earth
+	static const QByteArray twoSided = "<extra><technique profile=\"GOOGLEEARTH\"><double_sided>1</double_sided></technique></extra>";
+	dae.append( "<library_images>" );
+	for ( size_t i = 0; i < imageUsed.size(); ++i )
+		if ( imageUsed[i] ) dae.append( "<image id=\"image" + QByteArray::number( qulonglong( i ) ) + "\"><init_from>" + fileOf( i ).toUtf8() + "</init_from></image>" );
+	dae.append( "</library_images>\n<library_effects>" );
+	for ( size_t i = 0; i < imageUsed.size(); ++i )
+	{
+		if ( !imageUsed[i] ) continue;
+		const QByteArray n = QByteArray::number( qulonglong( i ) );
+		dae.append( "<effect id=\"effect" + n + "\"><profile_COMMON><newparam sid=\"surface" + n + "\"><surface type=\"2D\"><init_from>image" + n +
+		            "</init_from></surface></newparam><newparam sid=\"sampler" + n + "\"><sampler2D><source>surface" + n +
+		            "</source></sampler2D></newparam><technique sid=\"common\"><lambert><diffuse><texture texture=\"sampler" + n +
+		            "\" texcoord=\"UVSET0\"/></diffuse></lambert></technique>" + twoSided + "</profile_COMMON></effect>" );
+	}
+	if ( plainUsed )
+		dae.append( "<effect id=\"effectPlain\"><profile_COMMON><technique sid=\"common\"><lambert><diffuse><color>0.8 0.8 0.8 1</color></diffuse></lambert>"
+		            "</technique>" + twoSided + "</profile_COMMON></effect>" );
+	dae.append( "</library_effects>\n<library_materials>" );
+	for ( size_t i = 0; i < imageUsed.size(); ++i )
+		if ( imageUsed[i] )
+			dae.append( "<material id=\"material" + QByteArray::number( qulonglong( i ) ) + "\"><instance_effect url=\"#effect" + QByteArray::number( qulonglong( i ) ) +
+			            "\"/></material>" );
+	if ( plainUsed ) dae.append( "<material id=\"materialPlain\"><instance_effect url=\"#effectPlain\"/></material>" );
+	dae.append( "</library_materials>\n<library_geometries><geometry id=\"model\" name=\"" + name + "\"><mesh>\n<source id=\"model-positions\"><float_array id=\"model-positions-array\" count=\"" +
+	            QByteArray::number( qulonglong( 3 * nv ) ) + "\">" );
+	for ( const auto& p : model.vertices )
+	{
+		num( p[0] - cx, 3 ); dae.append( ' ' );
+		num( p[1] - cy, 3 ); dae.append( ' ' );
+		num( p[2] - z0, 3 ); dae.append( ' ' );
+	}
+	dae.append( "</float_array><technique_common><accessor source=\"#model-positions-array\" count=\"" + QByteArray::number( qulonglong( nv ) ) +
+	            "\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/></accessor></technique_common></source>\n" );
+	if ( textured )
+	{
+		dae.append( "<source id=\"model-uv\"><float_array id=\"model-uv-array\" count=\"" + QByteArray::number( qulonglong( 2 * model.uv.size() ) ) + "\">" );
+		for ( const auto& uv : model.uv )
+		{
+			num( uv[0], 5 ); dae.append( ' ' );
+			num( uv[1], 5 ); dae.append( ' ' );
+		}
+		dae.append( "</float_array><technique_common><accessor source=\"#model-uv-array\" count=\"" + QByteArray::number( qulonglong( model.uv.size() ) ) +
+		            "\" stride=\"2\"><param name=\"S\" type=\"float\"/><param name=\"T\" type=\"float\"/></accessor></technique_common></source>\n" );
+	}
+	dae.append( "<vertices id=\"model-vertices\"><input semantic=\"POSITION\" source=\"#model-positions\"/></vertices>\n" );
+	size_t written = 0;
+	// the triangles, a list each material: a texture's with its corners' places on it
+	auto triangles = [&]( int image )
+	{
+		std::vector<size_t> list;
+		for ( size_t t = 0; t < nt; ++t )
+		{
+			const auto& tri = model.triangles[t];
+			if ( tri[0] >= nv || tri[1] >= nv || tri[2] >= nv ) continue;
+			const int own = textured ? model.texture[t] : -1;
+			const bool plain = own < 0 || static_cast<size_t>( own ) >= model.images.size();
+			if ( image < 0 ? plain : own == image ) list.push_back( t );
+		}
+		if ( list.empty() ) return;
+		const bool withUv = image >= 0;
+		dae.append( "<triangles material=\"" + ( withUv ? "material" + QByteArray::number( image ) : QByteArray( "materialPlain" ) ) + "\" count=\"" +
+		            QByteArray::number( qulonglong( list.size() ) ) + "\"><input semantic=\"VERTEX\" source=\"#model-vertices\" offset=\"0\"/>" );
+		if ( withUv ) dae.append( "<input semantic=\"TEXCOORD\" source=\"#model-uv\" offset=\"1\" set=\"0\"/>" );
+		dae.append( "<p>" );
+		for ( size_t t : list )
+			for ( int k = 0; k < 3; ++k )
+			{
+				dae.append( QByteArray::number( model.triangles[t][static_cast<size_t>( k )] ) );
+				dae.append( ' ' );
+				if ( withUv )
+				{
+					dae.append( QByteArray::number( qulonglong( 3 * t + static_cast<size_t>( k ) ) ) );
+					dae.append( ' ' );
+				}
+			}
+		dae.append( "</p></triangles>\n" );
+		written += list.size();
+	};
+	for ( size_t i = 0; i < imageUsed.size(); ++i )
+		if ( imageUsed[i] ) triangles( static_cast<int>( i ) );
+	if ( plainUsed ) triangles( -1 );
+	dae.append( "</mesh></geometry></library_geometries>\n<library_visual_scenes><visual_scene id=\"scene\"><node id=\"node\" name=\"" + name +
+	            "\"><instance_geometry url=\"#model\"><bind_material><technique_common>" );
+	for ( size_t i = 0; i < imageUsed.size(); ++i )
+		if ( imageUsed[i] )
+			dae.append( "<instance_material symbol=\"material" + QByteArray::number( qulonglong( i ) ) + "\" target=\"#material" + QByteArray::number( qulonglong( i ) ) +
+			            "\"><bind_vertex_input semantic=\"UVSET0\" input_semantic=\"TEXCOORD\" input_set=\"0\"/></instance_material>" );
+	if ( plainUsed ) dae.append( "<instance_material symbol=\"materialPlain\" target=\"#materialPlain\"/>" );
+	dae.append( "</technique_common></bind_material></instance_geometry></node></visual_scene></library_visual_scenes>\n"
+	            "<scene><instance_visual_scene url=\"#scene\"/></scene>\n</COLLADA>\n" );
+	if ( written == 0 )
+	{
+		error = QStringLiteral( "The model has no whole triangle to put in the KMZ." );
+		return false;
+	}
+
+	// ---- the KML: the model standing on the ground there, and a view of it ----
+	const double extent = std::max( { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] } ) * metresPerUnit;
+	auto deg = []( double v ) { return QString::number( v, 'f', 8 ); };
+	QString kml;
+	QTextStream out( &kml );
+	out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n"
+	    << "<name>" << xmlText( title ) << "</name>\n"
+	    << "<description>Made by Leica Cloud Mapper from " << xmlText( systemName ) << "</description>\n"
+	    << "<LookAt><longitude>" << deg( lon[0] ) << "</longitude><latitude>" << deg( lat[0] ) << "</latitude><altitude>0</altitude><heading>0</heading>"
+	    << "<tilt>60</tilt><range>" << QString::number( std::max( 60.0, 2.5 * extent ), 'f', 0 ) << "</range><altitudeMode>relativeToGround</altitudeMode></LookAt>\n"
+	    << "<Placemark><name>" << xmlText( title ) << "</name><Model><altitudeMode>relativeToGround</altitudeMode>"
+	    << "<Location><longitude>" << deg( lon[0] ) << "</longitude><latitude>" << deg( lat[0] ) << "</latitude><altitude>0</altitude></Location>"
+	    << "<Orientation><heading>" << QString::number( heading, 'f', 4 ) << "</heading><tilt>0</tilt><roll>0</roll></Orientation>"
+	    << "<Scale><x>1</x><y>1</y><z>1</z></Scale><Link><href>models/model.dae</href></Link></Model></Placemark>\n"
+	    << "</Document>\n</kml>\n";
+	out.flush();
+
+	// ---- the KMZ: doc.kml first (the KML Google Earth reads), the model and its textures in models/ ----
+	QFile::remove( path );
+	const QByteArray zipName = QDir::fromNativeSeparators( QFileInfo( path ).absoluteFilePath() ).toUtf8();
+	void* zip = CPLCreateZip( zipName.constData(), nullptr );
+	if ( !zip )
+	{
+		error = QStringLiteral( "Could not write the KMZ %1: %2" ).arg( QDir::toNativeSeparators( path ), lastGdalError() );
+		return false;
+	}
+	bool zipped = true;
+	auto add = [&]( const QString& inside, const QByteArray& bytes )
+	{
+		if ( !zipped ) return;
+		const QByteArray entry = inside.toUtf8();
+		zipped = CPLCreateFileInZip( zip, entry.constData(), nullptr ) == CE_None
+		         && ( bytes.isEmpty() || CPLWriteFileInZip( zip, bytes.constData(), static_cast<int>( bytes.size() ) ) == CE_None );
+		if ( CPLCloseFileInZip( zip ) != CE_None ) zipped = false;
+	};
+	add( QStringLiteral( "doc.kml" ), kml.toUtf8() );
+	add( QStringLiteral( "models/model.dae" ), dae );
+	for ( size_t i = 0; i < imageUsed.size(); ++i )
+		if ( imageUsed[i] ) add( QStringLiteral( "models/" ) + fileOf( i ), model.images[i] );
+	if ( CPLCloseZip( zip ) != CE_None ) zipped = false;
+	if ( !zipped || !QFileInfo::exists( path ) )
+	{
+		QFile::remove( path );
+		error = QStringLiteral( "Could not write the KMZ %1: %2" ).arg( QDir::toNativeSeparators( path ), lastGdalError() );
+		return false;
+	}
+	const int textures = static_cast<int>( std::count( imageUsed.begin(), imageUsed.end(), 1 ) );
+	notes << QStringLiteral( "the 3D model (%1 triangles, %2) standing on the ground at %3, %4" )
+	             .arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( written ) ),
+	                   textures > 0 ? QStringLiteral( "its texture" ) : QStringLiteral( "no texture: grey" ), deg( lat[0] ), deg( lon[0] ) );
+	notes << QStringLiteral( "placed from %1" ).arg( systemName );
+	return true;
+}
+
 #else // no GDAL in this build
 
 bool GdbWriter::Available( QString& error )
@@ -571,6 +883,17 @@ bool KmzWriter::Write( const QString&, const QString&, const std::vector<GdbWrit
 {
 	error = QStringLiteral( "This version of Leica Cloud Mapper cannot save a KMZ (Google Earth)." );
 	return false;
+}
+
+bool KmzWriter::WriteModel( const QString&, const QString&, const GdbWriter::Model&, int, const QString&, QStringList&, QString& error )
+{
+	error = QStringLiteral( "This version of Leica Cloud Mapper cannot save a KMZ (Google Earth)." );
+	return false;
+}
+
+bool GdbWriter::WriteModel( const QString&, const Model&, const char*, int, const QString&, QStringList&, QStringList&, QString& error )
+{
+	return Available( error );
 }
 
 bool LonLat::Transform( std::vector<double>&, std::vector<double>&, int, const QString&, QString&, QString& error )

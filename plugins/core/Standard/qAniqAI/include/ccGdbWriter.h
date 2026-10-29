@@ -43,6 +43,25 @@ namespace GdbWriter
 
 	//! The EPSG code a coordinate system's WKT names (its own AUTHORITY, or one PROJ recognises); 0 when none
 	int EpsgOfWkt( const QString& wkt );
+
+	//! A 3D model (a mesh) for a GDB or a KMZ: its corners in real-world X Y Z (the file's units) and its triangles; for
+	//! a KMZ also its textures (encoded images) and where each triangle's corners sit on them
+	struct Model
+	{
+		QString name;
+		std::vector<std::array<double, 3>>   vertices;
+		std::vector<std::array<unsigned, 3>> triangles;  // indexes into vertices
+		std::vector<std::array<float, 2>>    uv;         // 3 per triangle, v from the image's bottom (empty: no texture)
+		std::vector<int>                     texture;    // per triangle: its image (-1: none)
+		std::vector<QByteArray>              images;     // JPEG or PNG bytes
+		std::vector<QString>                 imageTypes; // "jpg" / "png"
+	};
+
+	//! Writes 'model' into the GDB at 'path' (made, or added to) as one multipatch feature of the layer 'layer' (replaced
+	//! when there): its triangles in 3D, without the texture - a textured multipatch only ArcGIS writes. 'layers' gets
+	//! the layer written, for the report
+	bool WriteModel( const QString& path, const Model& model, const char* layer, int epsg, const QString& srsWkt, QStringList& layers,
+	                 QStringList& notes, QString& error );
 }
 
 // Google Earth's KMZ (a zipped KML) - through the same GDAL: the coordinates turned to longitude / latitude (WGS 84), the
@@ -63,6 +82,11 @@ namespace KmzWriter
 	//! either the file cannot be placed and nothing is written. 'notes' gets what the file holds, for the report.
 	bool Write( const QString& path, const QString& title, const std::vector<GdbWriter::Building>& buildings, const std::vector<Line>& lines,
 	            int epsg, const QString& srsWkt, QStringList& notes, QString& error );
+
+	//! Writes a KMZ of a 3D model: a COLLADA model with its textures, its lowest corner on Google Earth's ground where
+	//! X Y in 'epsg' (or 'srsWkt', a projected system) put it - for Google Earth, and SketchUp's File > Import (KMZ)
+	bool WriteModel( const QString& path, const QString& title, const GdbWriter::Model& model, int epsg, const QString& srsWkt,
+	                 QStringList& notes, QString& error );
 }
 
 // Longitude / latitude (WGS 84) through the same GDAL - for a GeoJSON, which ArcGIS Online, QGIS and web maps read as

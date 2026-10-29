@@ -304,6 +304,9 @@ building outlines for google earth	building_outlines
 get the building outlines and save as kmz	building_outlines
 building outlines and save as kmz and gdb	building_outlines
 building outlines and save as kmz and gdb, epsg 32649	building_outlines
+save the 3d model as kmz	save
+save the model as kmz for sketchup	save
+make a 3d model and save as kmz	make_model
 save as kmz	save
 save as kml, epsg 32649	save
 simpan kmz	save

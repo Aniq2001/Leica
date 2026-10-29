@@ -137,6 +137,18 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     says so. kch_cbd_1: Building 1 to the 8th decimal the same as in the KMZ; the KMZ byte for byte as before.
   - Free ArcGIS Online (a public account): the KMZ opens in Map Viewer on the right roofs; a GDB uploads but cannot be
     published; a GLB is not a file type it takes. The 3D view (Scene Viewer) takes a GeoJSON by URL, extruded by height_m.
+  - **The 3D model as KMZ and GDB** ("why i cant save as kmz and gdb" - a model was refused as KMZ, and its GDB was only
+    the OBJ + .bat kit for ArcGIS Pro): `KmzWriter::WriteModel` writes a KMZ with a COLLADA model (models/model.dae and
+    its texture, the light model's, right way up; x east, y the grid's north, z up from the lowest corner, which stands on
+    Google Earth's ground - relativeToGround; heading = the grid's north from true north, 359.98 deg at Kuching) - for
+    Google Earth and SketchUp's File > Import. `GdbWriter::WriteModel` writes the model into the GDB itself as one
+    multipatch feature (layer Model_3D, a TIN - as rings, a reader sorting rings into holes read back 29,295 of 49,999
+    triangles; as a TIN all of them), grey; the kit beside it adds Model_3D_textured to the same GDB in ArcGIS Pro.
+    Up to 1,000,000 triangles (`kMaxModelTriangles`; heavier: "make the model lighter" first, said before the save
+    window). A model's own points selected ("vertices" in the tree) count as the model (`meshIn`). "make a 3d model and
+    save as kmz" makes the light model. Checked on kch_cbd_1's long block (50,000 triangles): KMZ 5.6 MB, the COLLADA
+    parsed and drawn from above with its texture (the roof, the blue tanks); GDB 1 MB read back whole. Not yet opened
+    in Google Earth, SketchUp or ArcGIS Pro.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).
