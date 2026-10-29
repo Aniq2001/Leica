@@ -326,6 +326,53 @@ namespace
 	{
 		return text.toHtmlEscaped();
 	}
+
+	//! The transformation from 'epsg' (or 'srsWkt') to longitude / latitude (WGS 84, x = longitude, y = latitude); null when
+	//! the system is not known - 'error' says why, or stays empty when no system was given at all. 'systemName': its name
+	OGRCoordinateTransformationH toLonLatFrom( int epsg, const QString& srsWkt, QString& systemName, QString& error )
+	{
+		OGRSpatialReferenceH from = OSRNewSpatialReference( nullptr );
+		bool known = epsg > 0 && OSRImportFromEPSG( from, epsg ) == OGRERR_NONE;
+		if ( !known && !srsWkt.isEmpty() )
+		{
+			const QByteArray wkt = srsWkt.toUtf8();
+			known = OSRSetFromUserInput( from, wkt.constData() ) == OGRERR_NONE;
+		}
+		if ( !known )
+		{
+			OSRDestroySpatialReference( from );
+			if ( epsg > 0 ) error = QStringLiteral( "EPSG:%1 is not a coordinate system GDAL knows." ).arg( epsg );
+			return nullptr;
+		}
+		OGRSpatialReferenceH wgs84 = OSRNewSpatialReference( nullptr );
+		OSRImportFromEPSG( wgs84, 4326 );
+		OSRSetAxisMappingStrategy( from, OAMS_TRADITIONAL_GIS_ORDER );
+		OSRSetAxisMappingStrategy( wgs84, OAMS_TRADITIONAL_GIS_ORDER ); // x = longitude, y = latitude
+		OGRCoordinateTransformationH toLonLat = OCTNewCoordinateTransformation( from, wgs84 );
+		const char* fromName = OSRGetName( from );
+		systemName = fromName ? QString::fromUtf8( fromName ) : QStringLiteral( "the scan's coordinate system" );
+		OSRDestroySpatialReference( from );
+		OSRDestroySpatialReference( wgs84 );
+		if ( !toLonLat ) error = QStringLiteral( "Could not turn %1 into longitude / latitude: %2" ).arg( systemName, lastGdalError() );
+		return toLonLat;
+	}
+}
+
+bool LonLat::Transform( std::vector<double>& x, std::vector<double>& y, int epsg, const QString& srsWkt, QString& systemName, QString& error )
+{
+	if ( !load() )
+	{
+		error = s_why;
+		error.replace( QStringLiteral( "Saving a GDB (Esri File Geodatabase)" ), QStringLiteral( "Placing it in longitude / latitude" ) );
+		return false;
+	}
+	CPLErrorReset();
+	OGRCoordinateTransformationH toLonLat = toLonLatFrom( epsg, srsWkt, systemName, error );
+	if ( !toLonLat ) return false;
+	const bool ok = x.empty() || OCTTransform( toLonLat, static_cast<int>( x.size() ), x.data(), y.data(), nullptr );
+	OCTDestroyCoordinateTransformation( toLonLat );
+	if ( !ok ) error = QStringLiteral( "Some points could not be turned into longitude / latitude from %1 - is that the scan's coordinate system?" ).arg( systemName );
+	return ok;
 }
 
 bool KmzWriter::Write( const QString& path, const QString& title, const std::vector<GdbWriter::Building>& buildings, const std::vector<Line>& lines,
@@ -344,33 +391,13 @@ bool KmzWriter::Write( const QString& path, const QString& title, const std::vec
 	}
 	CPLErrorReset();
 	// ---- from the scan's coordinate system to longitude / latitude ----
-	OGRSpatialReferenceH from = OSRNewSpatialReference( nullptr );
-	bool known = epsg > 0 && OSRImportFromEPSG( from, epsg ) == OGRERR_NONE;
-	if ( !known && !srsWkt.isEmpty() )
-	{
-		const QByteArray wkt = srsWkt.toUtf8();
-		known = OSRSetFromUserInput( from, wkt.constData() ) == OGRERR_NONE;
-	}
-	if ( !known )
-	{
-		OSRDestroySpatialReference( from );
-		error = epsg > 0 ? QStringLiteral( "EPSG:%1 is not a coordinate system GDAL knows." ).arg( epsg )
-		                 : QStringLiteral( "The scan does not say where on Earth it is, so Google Earth could not place it. Ask again with its coordinate "
-		                                   "system, for example \"save as kmz, epsg 32649\" (WGS 84 / UTM zone 49N: Kuching and most of Sarawak)." );
-		return false;
-	}
-	OGRSpatialReferenceH wgs84 = OSRNewSpatialReference( nullptr );
-	OSRImportFromEPSG( wgs84, 4326 );
-	OSRSetAxisMappingStrategy( from, OAMS_TRADITIONAL_GIS_ORDER );
-	OSRSetAxisMappingStrategy( wgs84, OAMS_TRADITIONAL_GIS_ORDER ); // x = longitude, y = latitude
-	OGRCoordinateTransformationH toLonLat = OCTNewCoordinateTransformation( from, wgs84 );
-	const char* fromName = OSRGetName( from );
-	const QString systemName = fromName ? QString::fromUtf8( fromName ) : QStringLiteral( "the scan's coordinate system" );
-	OSRDestroySpatialReference( from );
-	OSRDestroySpatialReference( wgs84 );
+	QString systemName;
+	OGRCoordinateTransformationH toLonLat = toLonLatFrom( epsg, srsWkt, systemName, error );
 	if ( !toLonLat )
 	{
-		error = QStringLiteral( "Could not turn %1 into longitude / latitude: %2" ).arg( systemName, lastGdalError() );
+		if ( error.isEmpty() )
+			error = QStringLiteral( "The scan does not say where on Earth it is, so Google Earth could not place it. Ask again with its coordinate "
+			                        "system, for example \"save as kmz, epsg 32649\" (WGS 84 / UTM zone 49N: Kuching and most of Sarawak)." );
 		return false;
 	}
 	bool transformed = true;
@@ -543,6 +570,12 @@ bool KmzWriter::Write( const QString&, const QString&, const std::vector<GdbWrit
                        QString& error )
 {
 	error = QStringLiteral( "This version of Leica Cloud Mapper cannot save a KMZ (Google Earth)." );
+	return false;
+}
+
+bool LonLat::Transform( std::vector<double>&, std::vector<double>&, int, const QString&, QString&, QString& error )
+{
+	error = QStringLiteral( "This version of Leica Cloud Mapper cannot turn coordinates into longitude / latitude." );
 	return false;
 }
 

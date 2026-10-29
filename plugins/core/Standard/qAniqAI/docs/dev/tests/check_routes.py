@@ -1,14 +1,18 @@
 """Runs the harness's --routes on routes.txt and lists the requests that went to the wrong job.
-python check_routes.py [harness dir] [scan]"""
+python check_routes.py [--with-key] [harness dir] [scan]
+--with-key: routes_key.txt instead, recognised as in the app with a Gemini key (numbers and long requests go to Gemini)"""
 import json
 import os
 import subprocess
 import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
-hdir = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(here, "h-sweep")
-scan = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser(r"~\Downloads\LCM test datasets (public)\11_Zurich_city_block.laz")
-routes = os.path.join(here, "routes.txt")
+args = sys.argv[1:]
+with_key = "--with-key" in args
+args = [a for a in args if a != "--with-key"]
+hdir = os.path.abspath(args[0]) if len(args) > 0 else os.path.join(here, "h-sweep")
+scan = args[1] if len(args) > 1 else os.path.expanduser(r"~\Downloads\LCM test datasets (public)\11_Zurich_city_block.laz")
+routes = os.path.join(here, "routes_key.txt" if with_key else "routes.txt")
 expected = {}
 order = []
 for line in open(routes, encoding="utf-8"):
@@ -23,7 +27,7 @@ env = dict(os.environ)
 env["PATH"] = r"C:\CloudCompare\CloudCompare;C:\Qt\6.11.2\msvc2022_64\bin;" + env["PATH"]
 env["QT_PLUGIN_PATH"] = r"C:\Qt\6.11.2\msvc2022_64\plugins"
 cmd = [os.path.join(hdir, "QANIQAI_HARNESS.exe"), "--dll", os.path.join(hdir, "QANIQAI_PLUGIN.dll"),
-       "--io", r"C:\CloudCompare\CloudCompare\plugins", "--open", scan, "--routes", routes]
+       "--io", r"C:\CloudCompare\CloudCompare\plugins", "--open", scan, "--routes", routes] + (["--with-key"] if with_key else [])
 out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env).stdout
 got = {}
 for line in out.splitlines():

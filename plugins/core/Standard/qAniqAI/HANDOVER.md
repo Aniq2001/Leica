@@ -123,6 +123,20 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   outlines unchanged (kch 23, Zurich 9). Left: rows of trees along a road stay (they are above the ground); a building
   joined to trees that touch it at the same height is one smooth shape (Zurich's west block).
   Pictures: `Documents\Leica Cloud Mapper\Test results\Footprints made cleaner - 2026-10-26`.
+- **29 Oct, the boss's ArcGIS test** (KMZ / GDB / GLB made in the app, opened in ArcGIS Online; screenshots in
+  `Documents\Leica Cloud Mapper\Exports\Boss test 2026-10-29`) found two faults, both fixed:
+  - **A stray "Save" step**: with a Gemini key, "building outlines and save as kmz and gdb, epsg 32649" went to Gemini
+    (localOutlineAction sends requests with numbers there), on the way the plain save took "save as kmz" for the scan
+    (ran first, failed), and Gemini's fix waited for Run. An EPSG / UTM code no longer counts as a number there
+    (`withoutCrsCode`), and a request naming the outline job never becomes a save of the scan (`namesOutlineJob`).
+    The harness had no key, so its routes never showed it: `check_routes.py --with-key` runs `routes_key.txt` (11 of 11);
+    routes.txt 626 of 626, and with a key all 626 route as before but that one.
+  - **GeoJSON in longitude / latitude**: it was written in the scan's X Y (UTM), which ArcGIS Online and web maps read
+    as degrees (RFC 7946) - nowhere. Now `LonLat::Transform` (ccGdbWriter, the KMZ's own GDAL transformation, shared)
+    turns it to WGS 84 when the system is known (the epsg asked, else the scan's); else the scan's X Y and the report
+    says so. kch_cbd_1: Building 1 to the 8th decimal the same as in the KMZ; the KMZ byte for byte as before.
+  - Free ArcGIS Online (a public account): the KMZ opens in Map Viewer on the right roofs; a GDB uploads but cannot be
+    published; a GLB is not a file type it takes. The 3D view (Scene Viewer) takes a GeoJSON by URL, extruded by height_m.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

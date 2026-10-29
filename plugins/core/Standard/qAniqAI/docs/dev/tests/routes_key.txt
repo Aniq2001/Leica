@@ -1,0 +1,14 @@
+# Requests as the app recognises them WITH a Gemini key (check_routes.py --with-key): numbers and long requests go
+# to Gemini, so these are the ones a key changes. GEMINI = sent to Gemini whole (it reads the details).
+# 29 Oct 2026: "building outlines and save as kmz and gdb, epsg 32649" went to a save of the scan in the app
+building outlines and save as kmz and gdb, epsg 32649	building_outlines
+building outlines, save as kmz, epsg 32649	building_outlines
+get the building outlines and save as gdb, utm 49n	building_outlines
+building outlines and save as kmz and gdb	building_outlines
+get the building outlines and save as geojson, epsg 32649	building_outlines
+building outlines at 0.5 m grid and save as kmz	GEMINI
+building outlines with a 2 m gap and save as gdb	GEMINI
+save as kmz, epsg 32649	save
+save the building outlines as dxf	save
+save as las	save
+make contours every 2 m and save as kmz, epsg 32649	dsm_to_dtm

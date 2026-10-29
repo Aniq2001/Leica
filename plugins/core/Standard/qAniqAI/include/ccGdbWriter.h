@@ -64,3 +64,13 @@ namespace KmzWriter
 	bool Write( const QString& path, const QString& title, const std::vector<GdbWriter::Building>& buildings, const std::vector<Line>& lines,
 	            int epsg, const QString& srsWkt, QStringList& notes, QString& error );
 }
+
+// Longitude / latitude (WGS 84) through the same GDAL - for a GeoJSON, which ArcGIS Online, QGIS and web maps read as
+// longitude / latitude (RFC 7946)
+namespace LonLat
+{
+	//! Turns real-world X Y in 'epsg' (or 'srsWkt') into longitude / latitude in place (x = longitude). False when the
+	//! system is not known or GDAL is not there: 'error' says why, or stays empty when no system was given at all.
+	//! 'systemName': the system's own name, for the report
+	bool Transform( std::vector<double>& x, std::vector<double>& y, int epsg, const QString& srsWkt, QString& systemName, QString& error );
+}

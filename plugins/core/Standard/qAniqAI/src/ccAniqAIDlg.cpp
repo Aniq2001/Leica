@@ -2187,6 +2187,14 @@ static bool hasNumbers( const QString& prompt )
 	return digits.match( text ).hasMatch();
 }
 
+//! The request without its coordinate system ("epsg 32649", "utm 49n"): a code the outline job reads itself, not a
+//! number of its own
+static QString withoutCrsCode( const QString& prompt )
+{
+	static const QRegularExpression crs( "\\bepsg\\s*:?\\s*\\d{4,5}\\b|\\butm\\b[^0-9]{0,12}\\d{1,2}\\s*[ns]?\\b", QRegularExpression::CaseInsensitiveOption );
+	return QString( prompt ).remove( crs );
+}
+
 //! Questions ("how do I...") are for Gemini to answer, not for a shortcut
 static bool looksLikeQuestion( const QString& prompt )
 {
@@ -2431,9 +2439,10 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		return QJsonObject(); // "all sides" of something else
 	}
-	// with a key, longer or numeric requests go to Gemini, which reads the details
+	// with a key, longer or numeric requests go to Gemini, which reads the details (an EPSG / UTM code is read below:
+	// "building outlines and save as kmz and gdb, epsg 32649" went to Gemini, then to a save of the scan - 29 Oct 2026)
 	const int words = static_cast<int>( prompt.split( QRegularExpression( "\\s+" ), Qt::SkipEmptyParts ).size() );
-	if ( !noApiKey && ( ( looksLikeQuestion( prompt ) && !countFloors ) || hasNumbers( prompt ) || words > 16 ) )
+	if ( !noApiKey && ( ( looksLikeQuestion( prompt ) && !countFloors ) || hasNumbers( withoutCrsCode( prompt ) ) || words > 16 ) )
 	{
 		return QJsonObject();
 	}
@@ -8372,8 +8381,14 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	static const QRegularExpression gridFormat( "\\b(asc|ascii grid|tiff?|geotiff|png)\\b", QRegularExpression::CaseInsensitiveOption );
 	const bool saveOfAJob = namesJob.match( request ).hasMatch()
 	                        && ( !startsWithSave.match( request ).hasMatch() || gridFormat.match( request ).hasMatch() );
+	// "building outlines and save as kmz, 0.5 m grid" that the outline job left to Gemini: the outlines' own save, never a
+	// save of the scan as it is (in the app on 29 Oct 2026 that ran first, failed, and left the outlines waiting for Run)
+	static const QRegularExpression outlineJob( "\\b(?:buildings?|bangunan|houses?|roofs?)\\b.{0,40}\\b(?:outlines?|outlining|footprints?)\\b"
+	                                            "|\\b(?:outlines?|outlining|footprints?)\\b.{0,40}\\b(?:buildings?|bangunan|houses?|roofs?)\\b",
+	                                            QRegularExpression::CaseInsensitiveOption );
+	const bool namesOutlineJob = outlineJob.match( request ).hasMatch() && !startsWithSave.match( request ).hasMatch();
 	if ( local.isEmpty() ) local = localConvertAction( request, savableFormats() );
-	if ( local.isEmpty() && !saveOfAJob ) local = localSaveAction( request, savableFormats() );
+	if ( local.isEmpty() && !saveOfAJob && !namesOutlineJob ) local = localSaveAction( request, savableFormats() );
 	if ( local.isEmpty() ) local = localDisplayAction( request );
 	if ( local.isEmpty() ) local = localOutlineAction( request, noKey );
 	if ( local.isEmpty() ) local = localSetClassAction( request );
@@ -8392,7 +8407,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 		local = localEverydayAction( request, cloud && scalarFieldIndex( cloud, "Classification" ) >= 0 );
 	}
 	if ( local.isEmpty() ) local = localCasualAction( request ); // everyday wordings the matchers above missed
-	if ( local.isEmpty() && saveOfAJob ) local = localSaveAction( request, savableFormats() ); // no job matched after all
+	if ( local.isEmpty() && saveOfAJob && !namesOutlineJob ) local = localSaveAction( request, savableFormats() ); // no job matched after all
 	// "... and save as laz" on a cloud job: the cloud it shows is saved (runPending)
 	static const QStringList cloudJobs = { "filter_trees", "clean_noise", "ground_filter", "slice", "subsample", "set_class", "reclassify",
 	                                       "filter_by_value", "color_by_height" };
@@ -18911,23 +18926,57 @@ static bool writeOutlinesKmz( const QString& path, const std::vector<OutlineReco
 	return KmzWriter::Write( path, title, gdbBuildingsOf( records ), {}, epsg > 0 ? epsg : crs.epsg, epsg > 0 ? QString() : crs.wkt, notes, error );
 }
 
-//! GeoJSON feature collection (projected coordinates, as in the cloud)
-static bool writeOutlinesGeoJson( const QString& path, const std::vector<OutlineRecord>& records, QString& error )
+//! GeoJSON feature collection: in longitude / latitude (WGS 84) when the coordinate system is known ('epsg', else the
+//! scan's), as ArcGIS Online, QGIS and web maps read a GeoJSON (RFC 7946); else in the scan's own X Y. 'placed' (if
+//! given) says which, for the report
+static bool writeOutlinesGeoJson( const QString& path, const std::vector<OutlineRecord>& records, const ccHObject* cloud, int epsg, QString* placed,
+                                  QString& error )
 {
-	auto mm = []( double v ) { return std::round( v * 1000.0 ) / 1000.0; };
+	auto mm  = []( double v ) { return std::round( v * 1000.0 ) / 1000.0; };
+	auto deg = []( double v ) { return std::round( v * 1e8 ) / 1e8; }; // (about 1 mm)
+	// every corner, in the order they are written below, turned into longitude / latitude in one go
+	std::vector<double> xs, ys;
+	auto collect = [&]( const BuildingOutlines::Ring& ring )
+	{
+		for ( const BuildingOutlines::Point& p : ring ) { xs.push_back( p.x ); ys.push_back( p.y ); }
+	};
+	for ( const OutlineRecord& record : records )
+	{
+		for ( const BuildingOutlines::Ring& ring : record.rings ) if ( !ring.empty() ) collect( ring );
+		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l ) if ( record.levelRings[l].size() >= 3 ) collect( record.levelRings[l] );
+		for ( const BuildingOutlines::Ring& column : record.columns ) if ( column.size() >= 3 ) collect( column );
+	}
+	bool lonLat = false;
+	QString systemName, why;
+	if ( epsg > 0 || cloud )
+	{
+		const ScanCrs crs = crsOf( cloud, nullptr );
+		lonLat = LonLat::Transform( xs, ys, epsg > 0 ? epsg : crs.epsg, epsg > 0 ? QString() : crs.wkt, systemName, why );
+	}
+	if ( placed )
+		*placed = lonLat ? QStringLiteral( "in longitude / latitude (WGS 84) from %1: ArcGIS Online, QGIS and web maps place it" ).arg( systemName )
+		                 : QStringLiteral( "in the scan's own X Y (%1): ask again with its coordinate system, for example \"epsg 32649\", to have it in "
+		                                   "longitude / latitude for ArcGIS Online and web maps" )
+		                       .arg( why.isEmpty() ? QStringLiteral( "no coordinate system known" ) : why );
+	size_t next = 0;
+	auto ringOf = [&]( const BuildingOutlines::Ring& ring )
+	{
+		QJsonArray coordinates;
+		for ( const BuildingOutlines::Point& p : ring )
+		{
+			coordinates.append( lonLat ? QJsonArray{ deg( xs[next] ), deg( ys[next] ) } : QJsonArray{ mm( p.x ), mm( p.y ) } );
+			++next;
+		}
+		coordinates.append( coordinates.at( 0 ) ); // (closed)
+		return coordinates;
+	};
 	QJsonArray features;
 	for ( const OutlineRecord& record : records )
 	{
 		QJsonArray polygon;
 		for ( const BuildingOutlines::Ring& ring : record.rings )
 		{
-			QJsonArray coordinates;
-			for ( const BuildingOutlines::Point& p : ring )
-			{
-				coordinates.append( QJsonArray{ mm( p.x ), mm( p.y ) } );
-			}
-			coordinates.append( QJsonArray{ mm( ring.front().x ), mm( ring.front().y ) } );
-			polygon.append( coordinates );
+			if ( !ring.empty() ) polygon.append( ringOf( ring ) );
 		}
 		QJsonObject geometry;
 		geometry["type"]        = "Polygon";
@@ -18961,12 +19010,9 @@ static bool writeOutlinesGeoJson( const QString& path, const std::vector<Outline
 		{
 			const BuildingOutlines::Ring& ring = record.levelRings[l];
 			if ( ring.size() < 3 ) continue;
-			QJsonArray coordinates;
-			for ( const BuildingOutlines::Point& p : ring ) coordinates.append( QJsonArray{ mm( p.x ), mm( p.y ) } );
-			coordinates.append( QJsonArray{ mm( ring.front().x ), mm( ring.front().y ) } );
 			QJsonObject levelGeometry;
 			levelGeometry["type"]        = "Polygon";
-			levelGeometry["coordinates"] = QJsonArray{ coordinates };
+			levelGeometry["coordinates"] = QJsonArray{ ringOf( ring ) };
 			QJsonObject levelProperties;
 			levelProperties["kind"]     = "level";
 			levelProperties["building"] = record.id;
@@ -18984,12 +19030,9 @@ static bool writeOutlinesGeoJson( const QString& path, const std::vector<Outline
 		for ( const BuildingOutlines::Ring& column : record.columns )
 		{
 			if ( column.size() < 3 ) continue;
-			QJsonArray coordinates;
-			for ( const BuildingOutlines::Point& p : column ) coordinates.append( QJsonArray{ mm( p.x ), mm( p.y ) } );
-			coordinates.append( QJsonArray{ mm( column.front().x ), mm( column.front().y ) } );
 			QJsonObject columnGeometry;
 			columnGeometry["type"]        = "Polygon";
-			columnGeometry["coordinates"] = QJsonArray{ coordinates };
+			columnGeometry["coordinates"] = QJsonArray{ ringOf( column ) };
 			QJsonObject columnProperties;
 			columnProperties["kind"]     = "column";
 			columnProperties["building"] = record.id;
@@ -23923,7 +23966,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                                                       footprints ? QStringLiteral( "FOOTPRINTS_SQUARED" ) : QStringLiteral( "TRUE_EDGES" ),
 				                                                       writeError );
 				else if ( format == "shp" )     ok = writeOutlinesShp( path, savedRecords, writeError );
-				else if ( format == "geojson" ) ok = writeOutlinesGeoJson( path, savedRecords, writeError );
+				else if ( format == "geojson" )
+				{
+					QString placed;
+					ok = writeOutlinesGeoJson( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), &placed, writeError );
+					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - " ) + placed;
+				}
 				else if ( format == "gdb" )
 				{
 					QStringList layers, notes;
@@ -23940,7 +23988,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					else      kmzProblem = writeError;
 				}
 				else                            ok = writeOutlinesCsv( path, savedRecords, writeError );
-				if ( ok && format != "gdb" && format != "kmz" && format != "kml" )
+				if ( ok && format != "gdb" && format != "kmz" && format != "kml" && format != "geojson" )
 				{
 					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? QStringLiteral( " (+ .shx, .dbf)" ) : QString() );
 				}
@@ -31685,10 +31733,11 @@ bool ccAniqAIDlg::opFootprintPolygons( const QJsonObject& action, QString& error
 			for ( const Part& part : { Part{ &buildings, path }, Part{ &units, stem + "_units." + format } } )
 			{
 				if ( part.records->empty() ) continue;
-				QString writeError;
-				const bool ok = ( format == "shp" ) ? writeOutlinesShp( part.path, *part.records, writeError ) : writeOutlinesGeoJson( part.path, *part.records, writeError );
+				QString writeError, placed;
+				const bool ok = ( format == "shp" ) ? writeOutlinesShp( part.path, *part.records, writeError )
+				                                    : writeOutlinesGeoJson( part.path, *part.records, cloudOf, epsgIn( action ), &placed, writeError );
 				if ( !ok ) { saveNotes << writeError; continue; }
-				savedFiles << QDir::toNativeSeparators( part.path );
+				savedFiles << QDir::toNativeSeparators( part.path ) + ( placed.isEmpty() ? QString() : QStringLiteral( " - " ) + placed );
 				if ( format == "shp" )
 				{
 					QString       prjNote;
@@ -32170,10 +32219,11 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 			const QString path = askPath( QStringLiteral( "Save the polygons as %1" ).arg( format.toUpper() ), stemName + "." + format,
 			                              format == "shp" ? QStringLiteral( "ESRI Shapefile (*.shp)" ) : QStringLiteral( "GeoJSON (*.geojson)" ) );
 			if ( path.isEmpty() ) continue;
-			QString writeError;
-			const bool ok = ( format == "shp" ) ? writeOutlinesShp( path, records, writeError ) : writeOutlinesGeoJson( path, records, writeError );
+			QString writeError, placed;
+			const bool ok = ( format == "shp" ) ? writeOutlinesShp( path, records, writeError )
+			                                    : writeOutlinesGeoJson( path, records, scan ? scan : firstSelectedCloud(), epsgIn( action ), &placed, writeError );
 			if ( !ok ) { saveNotes << writeError; continue; }
-			savedFiles << QDir::toNativeSeparators( path );
+			savedFiles << QDir::toNativeSeparators( path ) + ( placed.isEmpty() ? QString() : QStringLiteral( " - " ) + placed );
 			if ( format == "shp" )
 			{
 				QString       prjNote;
@@ -34409,10 +34459,11 @@ bool ccAniqAIDlg::opFootprintLines( ccPointCloud* cloud, const QJsonObject& acti
 			for ( const Part& part : { Part{ &buildings, path }, Part{ &units, stem + "_units." + format } } )
 			{
 				if ( part.records->empty() ) continue;
-				QString writeError;
-				const bool ok = ( format == "shp" ) ? writeOutlinesShp( part.path, *part.records, writeError ) : writeOutlinesGeoJson( part.path, *part.records, writeError );
+				QString writeError, placed;
+				const bool ok = ( format == "shp" ) ? writeOutlinesShp( part.path, *part.records, writeError )
+				                                    : writeOutlinesGeoJson( part.path, *part.records, cloud, epsgIn( action ), &placed, writeError );
 				if ( !ok ) { saveNotes << writeError; continue; }
-				savedFiles << QDir::toNativeSeparators( part.path );
+				savedFiles << QDir::toNativeSeparators( part.path ) + ( placed.isEmpty() ? QString() : QStringLiteral( " - " ) + placed );
 				if ( format == "shp" )
 				{
 					QString       prjNote;

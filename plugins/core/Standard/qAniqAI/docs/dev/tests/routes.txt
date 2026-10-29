@@ -303,6 +303,7 @@ save the cloud without noise as las	save
 building outlines for google earth	building_outlines
 get the building outlines and save as kmz	building_outlines
 building outlines and save as kmz and gdb	building_outlines
+building outlines and save as kmz and gdb, epsg 32649	building_outlines
 save as kmz	save
 save as kml, epsg 32649	save
 simpan kmz	save
