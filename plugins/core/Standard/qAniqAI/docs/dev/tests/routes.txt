@@ -670,3 +670,5 @@ cut a slice	slice
 save the model as shp	save
 save the 3d model as a shapefile, epsg 32649	save
 save the footprint as a shapefile	footprint_polygons
+make this model light3er	optimize_model
+make this model ligther	optimize_model

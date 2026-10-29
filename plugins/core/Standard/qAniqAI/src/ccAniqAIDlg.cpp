@@ -8641,10 +8641,28 @@ static QString sizesInMetres( const QString& text )
 //! one of the request words, starts with the same letter as one and is one slip from it (a letter wrong, missing, added, or
 //! two swapped; two slips for 8 letters and more) - and from no other - is taken for it. Names with digits, dots or
 //! underscores (file and scan names) and quoted text are left as they are. 'fixed' lists "slip > word".
-static QString fixTypos( const QString& text, QStringList* fixed = nullptr )
+static QString fixTypos( const QString& typed, QStringList* fixed = nullptr )
 {
 	static const QStringList words = QString::fromLatin1( kRequestWords ).split( ' ', Qt::SkipEmptyParts );
 	static const QSet<QString> known( words.begin(), words.end() );
+	// a digit slipped into a word ("make this model light3er"): taken out when that leaves a word the assistant knows
+	QString cleaned = typed;
+	{
+		static const QRegularExpression slipped( "(?<![\\w.\\-])([A-Za-z]{2,})[0-9]([A-Za-z]{2,})(?![\\w.\\-])" );
+		QRegularExpressionMatchIterator s = slipped.globalMatch( typed );
+		std::vector<QRegularExpressionMatch> found;
+		while ( s.hasNext() ) found.push_back( s.next() );
+		for ( auto m = found.rbegin(); m != found.rend(); ++m )
+		{
+			const QString joined = m->captured( 1 ) + m->captured( 2 );
+			if ( known.contains( joined.toLower() ) )
+			{
+				cleaned.replace( m->capturedStart(), m->capturedLength(), joined );
+				if ( fixed ) *fixed << QStringLiteral( "%1 -> %2" ).arg( m->captured( 0 ), joined );
+			}
+		}
+	}
+	const QString& text = cleaned;
 	// optimal string alignment distance, stopping early past 'limit'
 	auto distance = []( const QString& a, const QString& b, int limit ) -> int
 	{
@@ -11396,6 +11414,18 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		{
 			error = "Select the point cloud (or its file) to make a model of first. For a 3D building from a picture instead, send the picture with "
 			        "the Image button and say \"make a 3d model of this building\".";
+			return false;
+		}
+		// the points of a 3D model ("vertices" under it): a lighter one of that model when one is asked for, else the scan
+		// to make a model of
+		if ( ccGenericMesh* owner = meshIn( ccHObject::Container{ cloud } ) )
+		{
+			const QString detail = action.value( "detail" ).toString().toLower();
+			if ( detail == QLatin1String( "low" ) || action.value( "web" ).toBool( false ) || action.contains( "triangles" ) )
+				return opOptimizeModel( action, error );
+			error = QStringLiteral( "\"%1\" is the points of the 3D model \"%2\", not a scan. To make that model lighter, select it and ask \"make the model "
+			                        "lighter\"; for a new model, select the scan it was made from." )
+			            .arg( cloud->getName(), owner->getName() );
 			return false;
 		}
 		return opMakeModel( cloud, action, error );
@@ -31938,6 +31968,11 @@ bool ccAniqAIDlg::opOptimizeModel( const QJsonObject& action, QString& error )
 {
 	ccHObject* picked = firstSelected();
 	ccMesh*    source = ( picked && picked->isA( CC_TYPES::MESH ) ) ? static_cast<ccMesh*>( picked ) : nullptr;
+	// the model's own points selected ("vertices" under it in the tree): that model - it was refused, and the fix made a
+	// new model of the points instead ("3D model - vertices (light)", McDougall Hall, 29 Oct 2026)
+	if ( !source && picked )
+		if ( ccGenericMesh* owner = meshIn( ccHObject::Container{ picked } ) )
+			if ( owner->isA( CC_TYPES::MESH ) ) source = static_cast<ccMesh*>( owner );
 	if ( !source && picked )
 	{
 		ccHObject::Container meshes;
