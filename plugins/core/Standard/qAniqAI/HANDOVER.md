@@ -220,9 +220,18 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
       its heading) and a LookAt on the placemark. The model and its textures now sit beside doc.kml (not in models/):
       the .dae names its textures from its own folder (Google Earth's rule), ArcGIS Pro looked from doc.kml's; a
       ResourceMap says it too.
-    - The GDB still has no texture (GDAL cannot write Esri's textured multipatch): the kit (.bat, Import 3D Files) or,
-      in ArcGIS Pro, KML To Layer on the KMZ. Fixed copies of the user's Yayasan KMZ / GDB were made with the same
-      changes ("... - fixed for ArcGIS Pro", in Downloads\mmg FUAK; scratchpad fix_copies.py).
+    - The GDB still has no texture (GDAL cannot write Esri's textured multipatch): the kit (.bat -> ArcGIS Pro's
+      Import 3D Files on the OBJ, in real-world X Y; the assistant's "save the model as gdb" writes it). KML To Layer is
+      no way: it makes points, lines and polygons only. The user confirmed the KMZ's Zoom To Layer works.
+    - Textures go into the KMZ a power of two each way, 4096 at most (the Yayasan model's was 4096 x 4088).
+  - **A 3D model as SHP** ("for shp how about that?"): CloudCompare's own SHP writes a model only when it is one
+    triangle strip or fan - never a scan's model - and "save the model as shp" went to the footprint job ("There is no
+    footprint ..."). Now `ShpWriter::WriteModel` (ccGdbWriter): a MultiPatch shapefile, each triangle a 3-point strip
+    (the 1998 specification's own), clockwise, the box and heights in the header, NAME / TRIANGLES in the .dbf, the .prj
+    for any EPSG code (or the scan's WKT); no texture (a shapefile has none). `ShpModelFilter` in File > Save
+    ("Shapefile 3D model - ArcGIS MultiPatch (*.shp)", Where on Earth asked as for the KMZ); "save the model as shp" /
+    "the 3d model as a shapefile" route to it, and "save as shp" with a model selected (no footprint) runs it too.
+    Read back by GDAL: one feature, 50,000 triangles, UTM 49N, Z 33.6-57.9 m, clockwise.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

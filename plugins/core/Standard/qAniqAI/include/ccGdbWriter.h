@@ -64,6 +64,16 @@ namespace GdbWriter
 	                 QStringList& notes, QString& error );
 }
 
+// A 3D model as an Esri shapefile: a MultiPatch (.shp, .shx, .dbf, and the .prj of its coordinate system). Written here
+// byte by byte (the .prj from GDAL / PROJ for codes other than WGS 84 and UTM)
+namespace ShpWriter
+{
+	//! 'model' (real-world X Y Z) at 'path': one feature, each triangle a part (a 3-point triangle strip, the 1998
+	//! shapefile specification's own), clockwise - Esri's front side. 'epsg' / 'srsWkt': the .prj (none when neither is
+	//! known: 'notes' says so). A shapefile keeps no texture. False with 'error'
+	bool WriteModel( const QString& path, const GdbWriter::Model& model, int epsg, const QString& srsWkt, QStringList& notes, QString& error );
+}
+
 // Google Earth's KMZ (a zipped KML) - through the same GDAL: the coordinates turned to longitude / latitude (WGS 84), the
 // KML zipped
 namespace KmzWriter

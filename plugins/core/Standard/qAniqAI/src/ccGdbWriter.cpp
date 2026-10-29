@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 #ifdef LCM_WITH_GDAL
@@ -1130,3 +1131,158 @@ bool LonLat::Transform( std::vector<double>&, std::vector<double>&, int, const Q
 }
 
 #endif
+
+// ---------------------------------------------------------------------------
+// The 3D model as a MultiPatch shapefile (no GDAL needed but for the .prj)
+// ---------------------------------------------------------------------------
+namespace
+{
+	void bigEndian32( QByteArray& b, qint32 v )
+	{
+		for ( int s = 24; s >= 0; s -= 8 ) b.append( static_cast<char>( ( static_cast<quint32>( v ) >> s ) & 0xFF ) );
+	}
+	void littleEndian32( QByteArray& b, qint32 v )
+	{
+		for ( int s = 0; s <= 24; s += 8 ) b.append( static_cast<char>( ( static_cast<quint32>( v ) >> s ) & 0xFF ) );
+	}
+	void littleEndianDouble( QByteArray& b, double v )
+	{
+		quint64 bits = 0;
+		std::memcpy( &bits, &v, sizeof bits );
+		for ( int s = 0; s < 64; s += 8 ) b.append( static_cast<char>( ( bits >> s ) & 0xFF ) );
+	}
+	bool writeFile( const QString& path, const QByteArray& data, QString& error )
+	{
+		QFile file( path );
+		if ( !file.open( QIODevice::WriteOnly | QIODevice::Truncate ) || file.write( data ) != data.size() )
+		{
+			error = QStringLiteral( "Could not write %1." ).arg( QDir::toNativeSeparators( path ) );
+			return false;
+		}
+		return true;
+	}
+}
+
+bool ShpWriter::WriteModel( const QString& path, const GdbWriter::Model& model, int epsg, const QString& srsWkt, QStringList& notes, QString& error )
+{
+	// the whole triangles, each a part: its corners clockwise (Esri's front side; the model's are counter-clockwise from
+	// outside - kept so, ArcGIS Pro lit every face from behind)
+	const size_t n = model.vertices.size();
+	std::vector<std::array<unsigned, 3>> triangles;
+	triangles.reserve( model.triangles.size() );
+	for ( const auto& t : model.triangles )
+		if ( t[0] < n && t[1] < n && t[2] < n && t[0] != t[1] && t[1] != t[2] && t[0] != t[2] ) triangles.push_back( { t[0], t[2], t[1] } );
+	if ( triangles.empty() )
+	{
+		error = QStringLiteral( "The model has no whole triangle to put in the shapefile." );
+		return false;
+	}
+	const qint64 parts = static_cast<qint64>( triangles.size() ), points = 3 * parts;
+	// content: type, box, parts, points, part starts, part types, X Y, Z range, Z (no M)
+	const qint64 contentBytes = 4 + 32 + 8 + 8 * parts + 16 * points + 16 + 8 * points;
+	if ( 100 + 8 + contentBytes > std::numeric_limits<qint32>::max() )
+	{
+		error = QStringLiteral( "The model is too big for a shapefile (2 GB at most): ask \"make the model lighter\" first." );
+		return false;
+	}
+	double lo[3], hi[3];
+	for ( int k = 0; k < 3; ++k ) { lo[k] = std::numeric_limits<double>::max(); hi[k] = -lo[k]; }
+	for ( const auto& t : triangles )
+		for ( unsigned v : t )
+			for ( int k = 0; k < 3; ++k ) { lo[k] = std::min( lo[k], model.vertices[v][k] ); hi[k] = std::max( hi[k], model.vertices[v][k] ); }
+
+	QByteArray content;
+	content.reserve( static_cast<int>( contentBytes ) );
+	littleEndian32( content, 31 ); // MultiPatch
+	for ( double v : { lo[0], lo[1], hi[0], hi[1] } ) littleEndianDouble( content, v );
+	littleEndian32( content, static_cast<qint32>( parts ) );
+	littleEndian32( content, static_cast<qint32>( points ) );
+	for ( qint64 p = 0; p < parts; ++p ) littleEndian32( content, static_cast<qint32>( 3 * p ) );
+	for ( qint64 p = 0; p < parts; ++p ) littleEndian32( content, 0 ); // a triangle strip of 3 points: one triangle
+	for ( const auto& t : triangles )
+		for ( unsigned v : t )
+		{
+			littleEndianDouble( content, model.vertices[v][0] );
+			littleEndianDouble( content, model.vertices[v][1] );
+		}
+	littleEndianDouble( content, lo[2] );
+	littleEndianDouble( content, hi[2] );
+	for ( const auto& t : triangles )
+		for ( unsigned v : t ) littleEndianDouble( content, model.vertices[v][2] );
+
+	// the main file and its index: the 100-byte header (lengths in 16-bit words), with the model's box and heights
+	auto header = [&]( qint64 bytes )
+	{
+		QByteArray h;
+		bigEndian32( h, 9994 );
+		for ( int i = 0; i < 5; ++i ) bigEndian32( h, 0 );
+		bigEndian32( h, static_cast<qint32>( bytes / 2 ) );
+		littleEndian32( h, 1000 );
+		littleEndian32( h, 31 );
+		for ( double v : { lo[0], lo[1], hi[0], hi[1], lo[2], hi[2], 0.0, 0.0 } ) littleEndianDouble( h, v );
+		return h;
+	};
+	QByteArray shp = header( 100 + 8 + content.size() );
+	bigEndian32( shp, 1 );
+	bigEndian32( shp, static_cast<qint32>( content.size() / 2 ) );
+	shp.append( content );
+	content.clear();
+	QByteArray shx = header( 100 + 8 );
+	bigEndian32( shx, 50 );
+	bigEndian32( shx, static_cast<qint32>( ( shp.size() - 108 ) / 2 ) );
+
+	// its attributes (dBase III): NAME, TRIANGLES
+	QByteArray dbf;
+	const QDate today = QDate::currentDate();
+	dbf.append( static_cast<char>( 0x03 ) );
+	dbf.append( static_cast<char>( today.year() - 1900 ) );
+	dbf.append( static_cast<char>( today.month() ) );
+	dbf.append( static_cast<char>( today.day() ) );
+	littleEndian32( dbf, 1 );
+	const int nameWidth = 80, countWidth = 10, headerLength = 32 + 2 * 32 + 1, recordLength = 1 + nameWidth + countWidth;
+	dbf.append( static_cast<char>( headerLength & 0xFF ) );
+	dbf.append( static_cast<char>( headerLength >> 8 ) );
+	dbf.append( static_cast<char>( recordLength & 0xFF ) );
+	dbf.append( static_cast<char>( recordLength >> 8 ) );
+	dbf.append( QByteArray( 20, '\0' ) );
+	auto field = [&]( const char* name, char type, int width )
+	{
+		QByteArray f( name );
+		f.append( QByteArray( 11 - f.size(), '\0' ) );
+		f.append( type );
+		f.append( QByteArray( 4, '\0' ) );
+		f.append( static_cast<char>( width ) );
+		f.append( '\0' );
+		f.append( QByteArray( 14, '\0' ) );
+		dbf.append( f );
+	};
+	field( "NAME", 'C', nameWidth );
+	field( "TRIANGLES", 'N', countWidth );
+	dbf.append( static_cast<char>( 0x0D ) );
+	dbf.append( ' ' );
+	QByteArray name = model.name.toLatin1().left( nameWidth );
+	dbf.append( name + QByteArray( nameWidth - name.size(), ' ' ) );
+	const QByteArray count = QByteArray::number( parts ).right( countWidth );
+	dbf.append( QByteArray( countWidth - count.size(), ' ' ) + count );
+	dbf.append( static_cast<char>( 0x1A ) );
+
+	const QString base = QFileInfo( path ).path() + "/" + QFileInfo( path ).completeBaseName();
+	if ( !writeFile( base + ".shp", shp, error ) || !writeFile( base + ".shx", shx, error ) || !writeFile( base + ".dbf", dbf, error ) ) return false;
+
+	// the coordinate system: the code asked for (any PROJ knows, as Esri writes it), else the scan's own WKT
+	QString systemName;
+	QString prj = epsg > 0 ? LonLat::EsriWkt( epsg, &systemName ) : QString();
+	if ( prj.isEmpty() && !srsWkt.trimmed().isEmpty() && srsWkt.contains( '[' ) ) prj = srsWkt.trimmed();
+	QFile::remove( base + ".prj" );
+	if ( prj.isEmpty() )
+		notes << ( epsg > 0 ? QStringLiteral( "no .prj: EPSG:%1 is not a coordinate system this build knows - set it in ArcGIS Pro with Define Projection" ).arg( epsg )
+		                    : QStringLiteral( "no .prj (the scan did not say its coordinate system) - set it in ArcGIS Pro with Define Projection, or save again "
+		                                      "with it, e.g. \"save the model as shp, epsg 32649\"" ) );
+	else if ( writeFile( base + ".prj", prj.toUtf8(), error ) )
+		notes << QStringLiteral( "coordinate system %1 (the .prj)" ).arg( systemName.isEmpty() ? ( epsg > 0 ? QStringLiteral( "EPSG:%1" ).arg( epsg ) : QStringLiteral( "of the scan" ) ) : systemName );
+	else
+		return false;
+	notes << QStringLiteral( "%1 triangles in one MultiPatch feature, grey (a shapefile keeps no texture: the KMZ does)" )
+	             .arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( parts ) ) );
+	return true;
+}

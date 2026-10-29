@@ -667,3 +667,6 @@ put it back	undo
 cross section	sections
 profile	sections
 cut a slice	slice
+save the model as shp	save
+save the 3d model as a shapefile, epsg 32649	save
+save the footprint as a shapefile	footprint_polygons

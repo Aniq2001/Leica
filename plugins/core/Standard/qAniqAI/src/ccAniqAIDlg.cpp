@@ -4595,6 +4595,15 @@ static QJsonObject localFootprintPolygonsAction( const QString& prompt )
 	const bool shapefile = rx( "\\bshape\\s*files?\\b|\\bshp\\b|\\bgeo\\s*json\\b" ).hasMatch();
 	if ( !polygon && !shapefile ) return QJsonObject();
 	if ( rx( "\\bwhat(?:'s| is| are)\\b|\\bmeans?\\b|\\bdifference\\b|\\bexplain\\b" ).hasMatch() ) return QJsonObject(); // "what is a polygon?"
+	// "save the model as shp", "the 3d model as a shapefile for arcgis": the model itself, a MultiPatch shapefile
+	if ( shapefile && !polygon && rx( "\\b(?:3d\\s*)?(?:models?|mesh(?:es)?|building model)\\b" ).hasMatch() && !rx( "\\bfootprints?\\b|\\boutlines?\\b" ).hasMatch() )
+	{
+		QJsonObject save{ { "operation", "save" }, { "format", "shp" } };
+		const QRegularExpressionMatch code = rx( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b" );
+		if ( code.hasMatch() ) save["epsg"] = code.captured( 1 ).toInt();
+		else if ( const int named = malaysiaCrsIn( prompt ) ) save["epsg"] = named;
+		return save;
+	}
 	// a job of its own that happens to mention polygons (crop inside the polygon, building outlines as shp, the
 	// volume / points / classes inside the selected polygon)
 	if ( rx( "\\bcrop\\b|\\bsegment\\b|\\bclip\\b|\\bbuilding outlines?\\b|\\bcontours?\\b|\\bfloor plan\\b" ).hasMatch() ) return QJsonObject();
@@ -17657,7 +17666,7 @@ static const unsigned kMaxGdbTriangles = 5000000;
 //! Why a model is too heavy for a KMZ or a GDB (empty: it is not)
 static QString tooHeavyFor( const ccGenericMesh* mesh, const char* format )
 {
-	const bool    gdb = QByteArray( format ) == "GDB";
+	const bool    gdb = QByteArray( format ) == "GDB" || QByteArray( format ) == "SHP";
 	const unsigned max = gdb ? kMaxGdbTriangles : kMaxModelTriangles;
 	if ( !mesh || mesh->size() <= max ) return QString();
 	const QLocale english( QLocale::English );
@@ -18068,6 +18077,61 @@ namespace
 	QString GdbFilter::s_lastNote;
 	QString GdbFilter::s_lastError;
 	int     GdbFilter::s_epsg = 0;
+
+	//! "Save as" a 3D model as an Esri shapefile for ArcGIS Pro: a MultiPatch (ShpWriter), its .prj from where on Earth it
+	//! is (as for the KMZ). CloudCompare's own SHP takes a model only when it is one triangle strip or fan - never a
+	//! scan's model - so "save the model as shp" made nothing (29 Oct 2026)
+	class ShpModelFilter : public FileIOFilter
+	{
+	public:
+		ShpModelFilter()
+			: FileIOFilter( { "_Leica SHP 3D Model Filter", DEFAULT_PRIORITY, QStringList(), "shp", QStringList(),
+			                  QStringList{ "Shapefile 3D model - ArcGIS MultiPatch (*.shp)" }, Export } )
+		{
+		}
+		bool canSave( CC_CLASS_ENUM type, bool& multiple, bool& exclusive ) const override
+		{
+			multiple  = false;
+			exclusive = true;
+			return ( type & CC_TYPES::MESH ) == CC_TYPES::MESH || type == CC_TYPES::HIERARCHY_OBJECT;
+		}
+		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
+		{
+			s_lastNote.clear();
+			s_lastError.clear();
+			ccGenericMesh* mesh = entity ? meshIn( ccHObject::Container{ entity } ) : nullptr;
+			if ( !mesh && entity )
+			{
+				ccHObject::Container meshes;
+				entity->filterChildren( meshes, true, CC_TYPES::MESH, false );
+				if ( !meshes.empty() ) mesh = static_cast<ccGenericMesh*>( meshes.front() );
+			}
+			if ( !mesh )
+				return refusedSave( "SHP", s_lastError = QStringLiteral( "This shapefile takes a 3D model. Building outlines and footprints are saved as a "
+				                                                         "shapefile by the assistant: \"save the building outlines as shp\"." ),
+				                    parameters );
+			s_lastError = tooHeavyFor( mesh, "SHP" );
+			if ( !s_lastError.isEmpty() ) return refusedSave( "SHP", s_lastError, parameters );
+			ScanCrs crs;
+			if ( !whereOnEarth( entity, s_epsg, QStringLiteral( "ArcGIS" ), parameters, crs ) )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			QString path = filename;
+			if ( !path.endsWith( QLatin1String( ".shp" ), Qt::CaseInsensitive ) ) path += QStringLiteral( ".shp" );
+			QStringList notes;
+			if ( !ShpWriter::WriteModel( path, gdbModelOf( mesh ), crs.epsg, crs.wkt, notes, s_lastError ) ) return refusedSave( "SHP", s_lastError, parameters );
+			s_lastNote = QStringLiteral( "Shapefile for ArcGIS Pro (+ .shx, .dbf, .prj): %1" ).arg( notes.join( "; " ) );
+			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+			return CC_FERR_NO_ERROR;
+		}
+		static QString s_lastNote, s_lastError;
+		static int     s_epsg; //!< asked for by the assistant, for one save
+	};
+	QString ShpModelFilter::s_lastNote;
+	QString ShpModelFilter::s_lastError;
+	int     ShpModelFilter::s_epsg = 0;
 }
 
 //! Adds "glTF binary (*.glb)" to the program's save formats (once)
@@ -18086,6 +18150,9 @@ void ccAniqAIDlg::registerGlbFilter()
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.gdb", Qt::CaseInsensitive ) && f->exportSupported() ) haveGdb = true;
 	if ( !haveGdb ) FileIOFilter::Register( FileIOFilter::Shared( new GdbFilter ) );
+	// ... and "Shapefile 3D model - ArcGIS MultiPatch (*.shp)": the program's own SHP saves lines and points, a model
+	// only as one triangle strip
+	FileIOFilter::Register( FileIOFilter::Shared( new ShpModelFilter ) );
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.glb", Qt::CaseInsensitive ) ) return; // the program has one already
 	FileIOFilter::Register( FileIOFilter::Shared( new GlbFilter ) );
@@ -18263,6 +18330,24 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		}
 	}
 
+	// a 3D model as SHP: the MultiPatch shapefile for ArcGIS Pro (the program's own SHP writes a model only when it is one
+	// triangle strip - never a scan's model - and "save the model as shp" made nothing, 29 Oct 2026)
+	const bool shpModel = format == "shp" && !saveAll && meshIn( entities ) != nullptr;
+	if ( shpModel )
+	{
+		ccGenericMesh* model = meshIn( entities );
+		error = tooHeavyFor( model, "SHP" );
+		if ( !error.isEmpty() ) return false;
+		entities = ccHObject::Container{ model };
+		for ( const FileIOFilter::Shared& filter : FileIOFilter::GetFilters() )
+			if ( filter && filter->getFileFilters( false ).join( ";" ).contains( QLatin1String( "MultiPatch" ) ) )
+			{
+				chosen           = filter;
+				chosenFileFilter = filter->getFileFilters( false ).front();
+				break;
+			}
+	}
+
 	if ( !chosen )
 	{
 		possible.removeDuplicates();
@@ -18350,18 +18435,18 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	}
 	const bool kmz = ( format == "kmz" || format == "kml" );
 	const bool gdb = ( format == "gdb" );
-	if ( kmz || gdb )
+	if ( kmz || gdb || shpModel )
 	{
-		KmzFilter::s_epsg = GdbFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
+		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
 	s_saveFromAssistant = false;
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
-	KmzFilter::s_epsg = GdbFilter::s_epsg = 0;
-	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : QString();
-	if ( ( kmz || gdb ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
+	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = 0;
+	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : QString();
+	if ( ( kmz || gdb || shpModel ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
 	{
 		if ( entities.size() > 1 ) group.detachAllChildren();
 		error = refusal;
@@ -18389,6 +18474,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	if ( format == "glb" && !GlbFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + GlbFilter::s_lastNote;
 	if ( kmz && !KmzFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + KmzFilter::s_lastNote;
 	if ( gdb && !GdbFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + GdbFilter::s_lastNote;
+	if ( shpModel && !ShpModelFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + ShpModelFilter::s_lastNote;
 	const QString colourNote = meshColourNote( toSave, path );
 	if ( !colourNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + colourNote;
 	showReport( QStringLiteral( "Saved %1 as %2:\n  %3%4" )
@@ -32969,6 +33055,13 @@ bool ccAniqAIDlg::opFootprintPolygons( const QJsonObject& action, QString& error
 	for ( ccHObject* e : m_app->getSelectedEntities() )
 		for ( ccHObject* o = e; o && !group; o = o->getParent() )
 			if ( isFootprint( o ) ) group = o;
+	// "save as shp" with a 3D model selected (not a footprint's polygons): the model itself, a MultiPatch shapefile
+	if ( !group && formats == QStringList{ QStringLiteral( "shp" ) } && meshIn( m_app->getSelectedEntities() ) )
+	{
+		QJsonObject save{ { "operation", "save" }, { "format", "shp" } };
+		if ( action.contains( "epsg" ) ) save["epsg"] = action.value( "epsg" );
+		return opSave( save, error );
+	}
 	if ( !group && m_app->dbRootObject() )
 	{
 		ccHObject::Container all;
