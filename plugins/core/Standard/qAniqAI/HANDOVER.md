@@ -231,7 +231,21 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     for any EPSG code (or the scan's WKT); no texture (a shapefile has none). `ShpModelFilter` in File > Save
     ("Shapefile 3D model - ArcGIS MultiPatch (*.shp)", Where on Earth asked as for the KMZ); "save the model as shp" /
     "the 3d model as a shapefile" route to it, and "save as shp" with a model selected (no footprint) runs it too.
-    Read back by GDAL: one feature, 50,000 triangles, UTM 49N, Z 33.6-57.9 m, clockwise.
+    Read back by GDAL: one feature, 50,000 triangles, UTM 49N, Z 33.6-57.9 m, clockwise. The ArcGIS kit ("save the
+    model as gdb") now writes the shapefile beside the GDB too ("where is shp format?").
+  - **The texture inside the GDB** ("make like this for GDB format ... it can saved the texture inside arcgis pro make it
+    as ONE FOLDER", with a GDB ArcGIS Pro wrote from a SketchUp KMZ by a procedural rule): `GdbWriter::WriteModel` adds
+    **Model_3D_textured** beside Model_3D - Esri's textured multipatch, which GDAL cannot write: GDAL makes the layer
+    with a stand-in feature (the model's box), then `replaceGeometry` writes the row again at the table's end with the
+    textured geometry (`texturedGeometry`) and points the .gdbtablx at it (header: largest row, file size). The layout,
+    read off the user's sample (scratchpad esri_sample, fgdb_read.py / check_textured.py) and GDAL's filegdbtable.cpp:
+    type 54 | 0x80000000 Z | 0x04000000 textures | 0x01000000 materials (0x08000000 normals - left out); GDAL's varint
+    geometry; then the texture coordinates (varuint count, 2, each part's count but the last, u v float32) and the
+    materials (varuint count, 3, 0 extra bytes, each length, then each: 01 RGB, 02 bpp w h size 3 JPEG, 04 01); a
+    part's material is its type >> 16. The uncompressed size: GDAL's + 4 (2 + parts) + 8 texture coordinates +
+    4 (7 + materials) + the materials' bytes - it gives both of the sample's sizes exactly. Not known yet, to check in
+    ArcGIS Pro: Esri's v (taken as from the top: v turned over), the header's "3" and the 4 extra bytes Esri wrote
+    (85 40 44 00 for 287 materials, none for one). The kit's own layer is now Model_3D_textured_ArcGIS (to compare).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

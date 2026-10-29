@@ -11252,18 +11252,23 @@ static QString arcGisKitReport( const QStringList& written, const QString& coord
 	if ( !coordinates.isEmpty() ) lines << QStringLiteral( "  Coordinate system: %1" ).arg( coordinates );
 	if ( !notWritten.isEmpty() ) lines << QStringLiteral( "  The GDB itself was not written: %1" ).arg( notWritten );
 	lines << QString();
-	if ( !gdbMade.isEmpty() )
+	if ( !gdbMade.isEmpty() && gdbMade.contains( QLatin1String( "Model_3D_textured" ) ) )
+		lines << QStringLiteral( "The GDB opens in ArcGIS Pro now, the texture inside it: Add Data > %1.gdb > Model_3D_textured, in a local or global "
+		                         "scene (Model_3D is the same model, grey). The shapefile beside it is the model too, grey. If ArcGIS Pro shows the "
+		                         "texture wrong, double-click \"%2\" on that computer: ArcGIS Pro makes its own textured layer, Model_3D_textured_ArcGIS, "
+		                         "from the OBJ, to compare." )
+		             .arg( gdb, QFileInfo( bat ).fileName() );
+	else if ( !gdbMade.isEmpty() )
 		lines << QStringLiteral( "The GDB opens in ArcGIS Pro now: Add Data > %1.gdb > Model_3D, in a local or global scene (the model's shape, grey). "
-		                         "For its texture too, on a computer with ArcGIS Pro double-click \"%2\": it adds the layer Model_3D_textured to the same GDB." )
+		                         "For its texture too, on a computer with ArcGIS Pro double-click \"%2\": it adds the layer Model_3D_textured_ArcGIS to the same GDB." )
 		             .arg( gdb, QFileInfo( bat ).fileName() );
 	else
 		lines << QStringLiteral( "Next, on a computer with ArcGIS Pro: double-click \"%1\". It makes %2.gdb in the same folder (or adds to it, if it is "
-		                         "already there - the building outlines' GDB, for one) with the model as the layer Model_3D_textured, its texture "
-		                         "included, in the scan's coordinate system. Then in ArcGIS Pro: Add Data > %2.gdb > Model_3D_textured, in a local or "
-		                         "global scene." )
+		                         "already there - the building outlines' GDB, for one) with the model as the layer Model_3D_textured_ArcGIS, its texture "
+		                         "included, in the scan's coordinate system. Then in ArcGIS Pro: Add Data > %2.gdb > Model_3D_textured_ArcGIS, in a "
+		                         "local or global scene." )
 		             .arg( QFileInfo( bat ).fileName(), gdb );
-	lines << QStringLiteral( "(A GDB keeps a texture only in ArcGIS's own textured multipatch, which only ArcGIS writes - so ArcGIS Pro's Import 3D Files "
-	                         "makes it, from the OBJ and its texture. For Google Earth and SketchUp, save the model as KMZ: it keeps the texture.)" );
+	lines << QStringLiteral( "(For Google Earth and SketchUp, save the model as KMZ: it keeps the texture too.)" );
 	return lines.join( "\n" );
 }
 
@@ -18063,8 +18068,9 @@ namespace
 			s_lastNote = QStringLiteral( "Esri File Geodatabase for ArcGIS Pro: layers %1; %2" ).arg( layers.join( ", " ), notes.join( "; " ) );
 			if ( mesh )
 			{
-				s_lastNote += QStringLiteral( ". The model's shape, grey: for its texture too, ask the assistant \"save the model as gdb\" (it adds the textured "
-				                              "layer in ArcGIS Pro)" );
+				s_lastNote += layers.join( ";" ).contains( QLatin1String( "Model_3D_textured" ) )
+				                  ? QStringLiteral( ". In ArcGIS Pro add Model_3D_textured: the model with its texture (Model_3D is the same, grey)" )
+				                  : QStringLiteral( ". The model's shape, grey (it has no texture)" );
 				const QString heavy = heavyForGdbNote( mesh );
 				if ( !heavy.isEmpty() ) s_lastNote += QStringLiteral( ". " ) + heavy;
 			}
@@ -19714,6 +19720,21 @@ static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccH
 		}
 	}
 
+	// ---- the same model as a shapefile (a MultiPatch, grey) beside it: ArcGIS Pro opens it too ("where is shp format?",
+	// 29 Oct 2026) ----
+	if ( tooHeavyFor( mesh, "SHP" ).isEmpty() )
+	{
+		QStringList   shpNotes;
+		QString       shpError;
+		const QString shpPath = folder + "/" + stem + ".shp";
+		if ( ShpWriter::WriteModel( shpPath, gdbModelOf( mesh ), epsg, wkt, shpNotes, shpError ) )
+			written << QDir::toNativeSeparators( shpPath ) +
+			               QStringLiteral( " (+ .shx, .dbf%1: the model as a shapefile, grey - ArcGIS Pro opens it as it is)" )
+			                   .arg( QFile::exists( folder + "/" + stem + ".prj" ) ? QStringLiteral( ", .prj" ) : QString() );
+		else
+			written << QStringLiteral( "(no shapefile: %1)" ).arg( shpError );
+	}
+
 	// ---- the script for ArcGIS Pro and the .bat that runs it ----
 	const QString pyName  = stem + "_to_arcgis.py";
 	const QString batName = stem + " - make the GDB in ArcGIS Pro.bat";
@@ -19733,7 +19754,7 @@ except ImportError:
 here  = os.path.dirname(os.path.abspath(__file__))
 model = os.path.join(here, u"{OBJ}")
 gdb   = os.path.join(here, u"{GDB}")
-layer = u"Model_3D_textured"
+layer = u"Model_3D_textured_ArcGIS"
 epsg  = {EPSG}
 prj   = os.path.join(here, u"{PRJ}") if u"{PRJ}" else ""
 

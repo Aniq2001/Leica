@@ -5,6 +5,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QBuffer>
+#include <QImage>
+#include <QImageReader>
 #include <QLocale>
 #include <QMap>
 #include <QRegularExpression>
@@ -365,6 +368,469 @@ bool GdbWriter::Write( const QString& path, const std::vector<Building>& buildin
 	return ok;
 }
 
+// ---------------------------------------------------------------------------
+// The model with its texture: Esri's textured multipatch (a "general multipatch" with texture coordinates and
+// materials, the JPEGs inside the GDB), which GDAL cannot write. GDAL writes the layer with a stand-in feature (the
+// model's box); the feature's geometry is then replaced in the table by the textured one. The layout was read off a
+// GDB ArcGIS Pro wrote itself (the user's procedural multipatches: 287 materials, 285 JPEGs, 29 Oct 2026) and
+// GDAL's reader (filegdbtable.cpp): the geometry as varints like GDAL's, then the texture coordinates (their count,
+// 2, the count of each part but the last, then u v as floats) and the materials (their count, 3, 0, the length of
+// each, then each: 01 R G B, 02 3 width height size 3 JPEG, 04 01); a part's material is its type >> 16
+// ---------------------------------------------------------------------------
+namespace
+{
+	void putVarUInt( QByteArray& b, quint64 v )
+	{
+		while ( v >= 0x80 )
+		{
+			b.append( static_cast<char>( ( v & 0x7F ) | 0x80 ) );
+			v >>= 7;
+		}
+		b.append( static_cast<char>( v ) );
+	}
+	//! the File Geodatabase's signed varint: 6 bits and the sign (0x40) in the first byte, 7 bits in the others
+	void putVarInt( QByteArray& b, qint64 v )
+	{
+		quint64 u     = static_cast<quint64>( v < 0 ? -v : v );
+		quint8  first = static_cast<quint8>( ( u & 0x3F ) | ( v < 0 ? 0x40 : 0 ) );
+		u >>= 6;
+		if ( u ) first |= 0x80;
+		b.append( static_cast<char>( first ) );
+		while ( u )
+		{
+			quint8 c = static_cast<quint8>( u & 0x7F );
+			u >>= 7;
+			if ( u ) c |= 0x80;
+			b.append( static_cast<char>( c ) );
+		}
+	}
+	bool getVarUInt( const QByteArray& b, qint64& i, quint64& v )
+	{
+		v = 0;
+		for ( int s = 0; i < b.size() && s < 64; s += 7 )
+		{
+			const quint8 c = static_cast<quint8>( b[static_cast<int>( i++ )] );
+			v |= static_cast<quint64>( c & 0x7F ) << s;
+			if ( !( c & 0x80 ) ) return true;
+		}
+		return false;
+	}
+	template <typename T> void putLE( QByteArray& b, T v )
+	{
+		char raw[sizeof( T )];
+		std::memcpy( raw, &v, sizeof( T ) );
+		b.append( raw, static_cast<int>( sizeof( T ) ) );
+	}
+	template <typename T> T getLE( const QByteArray& b, qint64 at )
+	{
+		T v{};
+		if ( at >= 0 && at + static_cast<qint64>( sizeof( T ) ) <= b.size() ) std::memcpy( &v, b.constData() + at, sizeof( T ) );
+		return v;
+	}
+
+	//! What a row needs from a table's field descriptions: the geometry's origin and scale, the nullable fields
+	struct TableLayout
+	{
+		double xo = 0.0, yo = 0.0, xys = 1.0, zo = 0.0, zs = 1.0;
+		int    nullable      = 0;
+		bool   geometryFirst = false; //!< the geometry is the first field stored in a row (OBJECTID is not stored)
+		bool   ok            = false;
+	};
+	TableLayout layoutOf( const QByteArray& t )
+	{
+		TableLayout l;
+		qint64 i = getLE<qint64>( t, 32 ) + 8; // (the section's size and version)
+		i += 4;                                  // layer flags
+		const int fields = getLE<qint16>( t, i );
+		i += 2;
+		bool stored = false;
+		for ( int f = 0; f < fields && i < t.size(); ++f )
+		{
+			i += 1 + 2 * static_cast<quint8>( t[static_cast<int>( i )] ); // name
+			i += 1 + 2 * static_cast<quint8>( t[static_cast<int>( i )] ); // alias
+			const int type = static_cast<quint8>( t[static_cast<int>( i++ )] );
+			bool nullable = false;
+			if ( type == 4 ) // string: max length, flag, default
+			{
+				i += 4;
+				const quint8 flag = static_cast<quint8>( t[static_cast<int>( i++ )] );
+				nullable = flag & 1;
+				if ( flag & 4 )
+				{
+					quint64 n = 0;
+					getVarUInt( t, i, n );
+					i += static_cast<qint64>( n );
+				}
+			}
+			else if ( type == 6 ) // OBJECTID
+			{
+				i += 2;
+			}
+			else if ( type == 7 ) // geometry
+			{
+				++i;
+				nullable = static_cast<quint8>( t[static_cast<int>( i++ )] ) & 1;
+				i += 2 + getLE<qint16>( t, i ); // its coordinate system
+				const quint8 g    = static_cast<quint8>( t[static_cast<int>( i++ )] );
+				const bool   hasM = g & 2, hasZ = g & 4;
+				l.xo  = getLE<double>( t, i );
+				l.yo  = getLE<double>( t, i + 8 );
+				l.xys = getLE<double>( t, i + 16 );
+				i += 24;
+				if ( hasM ) i += 16;
+				if ( hasZ )
+				{
+					l.zo = getLE<double>( t, i );
+					l.zs = getLE<double>( t, i + 8 );
+					i += 16;
+				}
+				i += 8 + ( hasM ? 8 : 0 ) + ( hasZ ? 8 : 0 ); // tolerances
+				i += 32 + ( hasZ ? 16 : 0 );                   // extent
+				const quint32 grid = getLE<quint32>( t, i + 1 );
+				if ( hasM && !( t[static_cast<int>( i )] == 0 && grid >= 1 && grid <= 3 ) ) i += 16;
+				++i;
+				i += 4 + 8 * static_cast<qint64>( getLE<quint32>( t, i ) );
+				l.geometryFirst = !stored;
+				l.ok            = hasZ && l.xys > 0.0 && l.zs > 0.0;
+			}
+			else // the fixed ones: width, flag, a default
+			{
+				const quint8 flag = static_cast<quint8>( t[static_cast<int>( i + 1 )] );
+				i += 2;
+				nullable = flag & 1;
+				if ( flag & 4 ) i += 1 + static_cast<quint8>( t[static_cast<int>( i )] );
+			}
+			if ( type != 6 ) stored = true;
+			if ( nullable ) ++l.nullable;
+		}
+		return l;
+	}
+
+	//! The table of the layer 'layerName' in the GDB at 'gdbPath' ("a00000009"), from GDB_SystemCatalog; empty if none
+	QString tableOf( const QString& gdbPath, const char* layerName )
+	{
+		const QByteArray file = QDir::toNativeSeparators( gdbPath ).toUtf8();
+		const char* const options[] = { "LIST_ALL_TABLES=YES", nullptr };
+		GDALDatasetH ds = GDALOpenEx( file.constData(), GDAL_OF_VECTOR, nullptr, options, nullptr );
+		if ( !ds ) return QString();
+		QString table;
+		if ( OGRLayerH catalog = GDALDatasetGetLayerByName( ds, "GDB_SystemCatalog" ) )
+		{
+			OGR_L_ResetReading( catalog );
+			while ( OGRFeatureH f = OGR_L_GetNextFeature( catalog ) )
+			{
+				if ( QString::fromUtf8( OGR_F_GetFieldAsString( f, OGR_F_GetFieldIndex( f, "Name" ) ) ).compare( QString::fromUtf8( layerName ), Qt::CaseInsensitive ) == 0 )
+					table = QDir( gdbPath ).filePath( QString::asprintf( "a%08llx", static_cast<long long>( OGR_F_GetFID( f ) ) ) ); // (its ID is the FID)
+				OGR_F_Destroy( f );
+			}
+		}
+		GDALClose( ds );
+		return table;
+	}
+
+	//! A JPEG of 'image' (JPEG or PNG bytes) and its size; false when it cannot be read
+	bool jpegOf( const QByteArray& image, QByteArray& jpeg, int& width, int& height )
+	{
+		QBuffer in;
+		in.setData( image );
+		in.open( QIODevice::ReadOnly );
+		QImageReader reader( &in );
+		const QSize size = reader.size();
+		if ( image.startsWith( "\xFF\xD8\xFF" ) && size.isValid() )
+		{
+			jpeg   = image;
+			width  = size.width();
+			height = size.height();
+			return width > 0 && height > 0 && width <= 65535 && height <= 65535;
+		}
+		QImage picture = QImage::fromData( image );
+		if ( picture.isNull() ) return false;
+		picture = picture.convertToFormat( QImage::Format_RGB888 );
+		QBuffer out( &jpeg );
+		out.open( QIODevice::WriteOnly );
+		if ( !picture.save( &out, "JPG", 92 ) ) return false;
+		width  = picture.width();
+		height = picture.height();
+		return width <= 65535 && height <= 65535;
+	}
+
+	//! The textured multipatch of 'model' for a table laid out as 'l' (its geometry's origin and scale): one part of
+	//! triangles each material, clockwise, a texture's corners as Esri reads them ((0,0) its top left: v turned over)
+	QByteArray texturedGeometry( const GdbWriter::Model& model, const TableLayout& l, size_t& triangles, int& pictures )
+	{
+		const size_t nv = model.vertices.size(), nt = model.triangles.size();
+		// the materials: each picture used (white, the picture on it), and a grey one for triangles without a picture
+		std::vector<int> materialOfImage( model.images.size(), -1 );
+		std::vector<QByteArray> records;
+		std::vector<bool> textured;
+		std::vector<std::vector<size_t>> trianglesOf;
+		int grey = -1;
+		for ( size_t t = 0; t < nt; ++t )
+		{
+			const auto& tri = model.triangles[t];
+			if ( tri[0] >= nv || tri[1] >= nv || tri[2] >= nv || tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] ) continue;
+			const int image = t < model.texture.size() ? model.texture[t] : -1;
+			int m = -1;
+			if ( image >= 0 && static_cast<size_t>( image ) < model.images.size() )
+			{
+				if ( materialOfImage[static_cast<size_t>( image )] == -1 )
+				{
+					QByteArray jpeg;
+					int        w = 0, h = 0;
+					if ( jpegOf( model.images[static_cast<size_t>( image )], jpeg, w, h ) )
+					{
+						QByteArray r;
+						r.append( "\x01\xFF\xFF\xFF", 4 ); // the colour: white (the picture as it is)
+						r.append( "\x02\x03", 2 );         // the texture: 3 bytes a pixel
+						putLE<quint16>( r, static_cast<quint16>( w ) );
+						putLE<quint16>( r, static_cast<quint16>( h ) );
+						putLE<quint32>( r, static_cast<quint32>( jpeg.size() ) );
+						putLE<quint32>( r, 3 ); // (JPEG)
+						r.append( jpeg );
+						r.append( "\x04\x01", 2 );
+						materialOfImage[static_cast<size_t>( image )] = static_cast<int>( records.size() );
+						records.push_back( r );
+						textured.push_back( true );
+						trianglesOf.emplace_back();
+					}
+					else
+						materialOfImage[static_cast<size_t>( image )] = -2; // (unreadable: grey)
+				}
+				m = materialOfImage[static_cast<size_t>( image )];
+			}
+			if ( m < 0 )
+			{
+				if ( grey < 0 )
+				{
+					grey = static_cast<int>( records.size() );
+					records.push_back( QByteArray( "\x01\xB4\xB4\xB4\x04\x01", 6 ) );
+					textured.push_back( false );
+					trianglesOf.emplace_back();
+				}
+				m = grey;
+			}
+			trianglesOf[static_cast<size_t>( m )].push_back( t );
+		}
+		// the parts (the materials that have triangles), their points clockwise (Esri's front side)
+		struct Part
+		{
+			int    material;
+			size_t first, count; // its points
+			bool   textured;
+		};
+		std::vector<Part> parts;
+		std::vector<std::array<double, 3>> points;
+		std::vector<std::array<float, 2>>  uv;
+		triangles = 0;
+		pictures  = 0;
+		for ( size_t m = 0; m < trianglesOf.size(); ++m )
+		{
+			if ( trianglesOf[m].empty() ) continue;
+			parts.push_back( { static_cast<int>( m ), points.size(), 3 * trianglesOf[m].size(), textured[m] } );
+			if ( textured[m] ) ++pictures;
+			for ( size_t t : trianglesOf[m] )
+				for ( int k : { 0, 2, 1 } )
+				{
+					points.push_back( model.vertices[model.triangles[t][static_cast<size_t>( k )]] );
+					if ( textured[m] )
+					{
+						const auto& c = model.uv[3 * t + static_cast<size_t>( k )];
+						uv.push_back( { c[0], 1.0f - c[1] } );
+					}
+				}
+			triangles += trianglesOf[m].size();
+		}
+		if ( parts.empty() ) return QByteArray();
+		// the materials actually used, numbered in the parts' order
+		std::vector<int> number( records.size(), -1 );
+		std::vector<QByteArray> used;
+		for ( Part& p : parts )
+		{
+			number[static_cast<size_t>( p.material )] = static_cast<int>( used.size() );
+			used.push_back( records[static_cast<size_t>( p.material )] );
+			p.material = number[static_cast<size_t>( p.material )];
+		}
+
+		double lo[3], hi[3];
+		for ( int k = 0; k < 3; ++k ) { lo[k] = std::numeric_limits<double>::max(); hi[k] = -lo[k]; }
+		for ( const auto& p : points )
+			for ( int k = 0; k < 3; ++k ) { lo[k] = std::min( lo[k], p[k] ); hi[k] = std::max( hi[k], p[k] ); }
+		const quint64 np = points.size(), nparts = parts.size(), ntex = uv.size();
+		quint64 materialBytes = 0;
+		for ( const QByteArray& r : used ) materialBytes += static_cast<quint64>( r.size() );
+		// the size of the same geometry as an (uncompressed) extended shape buffer, which the table also holds
+		const quint64 shapeBuffer = 4 + 32 + 4 + 4 + 8 * nparts + 16 * np + 16 + 8 * np + 4 * ( 2 + nparts ) + 8 * ntex + 4 * ( 7 + used.size() ) + materialBytes;
+
+		QByteArray b;
+		b.reserve( static_cast<int>( std::min<quint64>( 1u << 30, 12 * np + 8 * ntex + materialBytes + 4096 ) ) );
+		putVarUInt( b, 0x80000000u | 0x04000000u | 0x01000000u | 54u ); // a general multipatch: Z, texture coordinates, materials
+		putVarUInt( b, np );
+		putVarUInt( b, shapeBuffer );
+		putVarUInt( b, nparts );
+		putVarUInt( b, static_cast<quint64>( ( lo[0] - l.xo ) * l.xys + 0.5 ) );
+		putVarUInt( b, static_cast<quint64>( ( lo[1] - l.yo ) * l.xys + 0.5 ) );
+		putVarUInt( b, static_cast<quint64>( ( hi[0] - lo[0] ) * l.xys + 0.5 ) );
+		putVarUInt( b, static_cast<quint64>( ( hi[1] - lo[1] ) * l.xys + 0.5 ) );
+		for ( size_t p = 0; p + 1 < parts.size(); ++p ) putVarUInt( b, parts[p].count );
+		for ( const Part& p : parts ) putVarUInt( b, 6u | ( static_cast<quint64>( p.material ) << 16 ) ); // triangles, its material
+		qint64 lastX = 0, lastY = 0, lastZ = 0;
+		for ( const auto& p : points )
+		{
+			const qint64 x = static_cast<qint64>( std::round( ( p[0] - l.xo ) * l.xys ) );
+			const qint64 y = static_cast<qint64>( std::round( ( p[1] - l.yo ) * l.xys ) );
+			putVarInt( b, x - lastX );
+			putVarInt( b, y - lastY );
+			lastX = x;
+			lastY = y;
+		}
+		for ( const auto& p : points )
+		{
+			const qint64 z = static_cast<qint64>( std::round( ( p[2] - l.zo ) * l.zs ) );
+			putVarInt( b, z - lastZ );
+			lastZ = z;
+		}
+		// the texture coordinates: their count, 2 a corner, each part's count (0 without a picture) but the last
+		putVarUInt( b, ntex );
+		putVarUInt( b, 2 );
+		for ( size_t p = 0; p + 1 < parts.size(); ++p ) putVarUInt( b, parts[p].textured ? parts[p].count : 0 );
+		for ( const auto& c : uv )
+		{
+			putLE<float>( b, c[0] );
+			putLE<float>( b, c[1] );
+		}
+		// the materials: their count, 3, 0, each one's length, then each
+		putVarUInt( b, used.size() );
+		putVarUInt( b, 3 );
+		putVarUInt( b, 0 );
+		for ( const QByteArray& r : used ) putVarUInt( b, static_cast<quint64>( r.size() ) );
+		for ( const QByteArray& r : used ) b.append( r );
+		return b;
+	}
+
+	//! The geometry of the first row of the layer 'layerName' replaced by 'geometry' (a File Geodatabase geometry blob):
+	//! the row written again at the end of its table, the index pointed at it, the header's largest row and size updated
+	bool replaceGeometry( const QString& gdbPath, const char* layerName, const QByteArray& geometry, QString& error )
+	{
+		const QString base = tableOf( gdbPath, layerName );
+		QFile tableFile( base + ".gdbtable" ), indexFile( base + ".gdbtablx" );
+		if ( base.isEmpty() || !tableFile.open( QIODevice::ReadOnly ) || !indexFile.open( QIODevice::ReadOnly ) )
+		{
+			error = QStringLiteral( "the layer's table was not found in the GDB" );
+			return false;
+		}
+		QByteArray t = tableFile.readAll(), x = indexFile.readAll();
+		tableFile.close();
+		indexFile.close();
+		const TableLayout l = layoutOf( t );
+		const int offsetSize = getLE<qint32>( x, 12 );
+		if ( !l.ok || !l.geometryFirst || getLE<qint32>( t, 0 ) != 3 || offsetSize < 4 || offsetSize > 6 || x.size() < 16 + offsetSize )
+		{
+			error = QStringLiteral( "the layer's table is not laid out as expected" );
+			return false;
+		}
+		qint64 rowAt = 0;
+		for ( int k = 0; k < offsetSize; ++k ) rowAt |= static_cast<qint64>( static_cast<quint8>( x[16 + k] ) ) << ( 8 * k );
+		const qint64 rowLength = getLE<qint32>( t, rowAt );
+		const int    bitmap    = l.nullable > 0 ? ( l.nullable + 7 ) / 8 : 0;
+		qint64       i         = rowAt + 4 + bitmap;
+		quint64      oldLength = 0;
+		if ( rowAt <= 0 || rowAt + 4 + rowLength > t.size() || !getVarUInt( t, i, oldLength ) || i + static_cast<qint64>( oldLength ) > rowAt + 4 + rowLength )
+		{
+			error = QStringLiteral( "the layer's row could not be read" );
+			return false;
+		}
+		const qint64 afterGeometry = i + static_cast<qint64>( oldLength );
+		QByteArray row = t.mid( static_cast<int>( rowAt + 4 ), bitmap );
+		putVarUInt( row, static_cast<quint64>( geometry.size() ) );
+		row.append( geometry );
+		row.append( t.mid( static_cast<int>( afterGeometry ), static_cast<int>( rowAt + 4 + rowLength - afterGeometry ) ) );
+		const qint64 newAt = t.size();
+		putLE<qint32>( t, static_cast<qint32>( row.size() ) );
+		t.append( row );
+		for ( int k = 0; k < offsetSize; ++k ) x[16 + k] = static_cast<char>( ( newAt >> ( 8 * k ) ) & 0xFF );
+		const quint32 largest = std::max( getLE<quint32>( t, 8 ), static_cast<quint32>( row.size() ) );
+		std::memcpy( t.data() + 8, &largest, 4 );
+		const qint64 size = t.size();
+		std::memcpy( t.data() + 24, &size, 8 );
+		if ( !tableFile.open( QIODevice::WriteOnly | QIODevice::Truncate ) || tableFile.write( t ) != t.size() || !indexFile.open( QIODevice::WriteOnly | QIODevice::Truncate )
+		     || indexFile.write( x ) != x.size() )
+		{
+			error = QStringLiteral( "the layer's table could not be written" );
+			return false;
+		}
+		return true;
+	}
+
+	//! The layer 'layerName' (made anew) with 'model' and its texture, in the GDB at 'path' (closed); 'layers' gets it.
+	//! False with 'error' (the GDB keeps its other layers)
+	bool writeTexturedLayer( const QString& path, const GdbWriter::Model& model, const char* layerName, int epsg, const QString& srsWkt,
+	                         QStringList& layers, QString& error )
+	{
+		// the stand-in: two triangles over the model's box (the layer's extent), with the model's name
+		double lo[3], hi[3];
+		for ( int k = 0; k < 3; ++k ) { lo[k] = std::numeric_limits<double>::max(); hi[k] = -lo[k]; }
+		for ( const auto& p : model.vertices )
+			for ( int k = 0; k < 3; ++k ) { lo[k] = std::min( lo[k], p[k] ); hi[k] = std::max( hi[k], p[k] ); }
+		GDALDatasetH ds = openGdb( path, error );
+		if ( !ds ) return false;
+		QStringList ignored;
+		OGRSpatialReferenceH srs = srsFor( epsg, srsWkt, QString(), ignored );
+		OGRLayerH layer = newLayer( ds, layerName, srs, true );
+		bool ok = layer != nullptr;
+		if ( ok )
+		{
+			addField( layer, "NAME", OFTString );
+			addField( layer, "TRIANGLES", OFTInteger );
+			OGRGeometryH tin = OGR_G_CreateGeometry( wkbTINZ );
+			const double corners[4][3] = { { lo[0], lo[1], lo[2] }, { hi[0], lo[1], hi[2] }, { hi[0], hi[1], lo[2] }, { lo[0], hi[1], hi[2] } };
+			for ( const auto& tri : { std::array<int, 3>{ 0, 2, 1 }, std::array<int, 3>{ 0, 3, 2 } } )
+			{
+				OGRGeometryH ring = OGR_G_CreateGeometry( wkbLinearRing );
+				for ( int k : { tri[0], tri[1], tri[2], tri[0] } ) OGR_G_AddPoint( ring, corners[k][0], corners[k][1], corners[k][2] );
+				OGRGeometryH triangle = OGR_G_CreateGeometry( wkbTriangleZ );
+				OGR_G_AddGeometryDirectly( triangle, ring );
+				OGR_G_AddGeometryDirectly( tin, triangle );
+			}
+			OGRFeatureH feature = OGR_F_Create( OGR_L_GetLayerDefn( layer ) );
+			const QByteArray name = model.name.toUtf8();
+			OGR_F_SetFieldString( feature, OGR_F_GetFieldIndex( feature, "NAME" ), name.constData() );
+			OGR_F_SetFieldInteger( feature, OGR_F_GetFieldIndex( feature, "TRIANGLES" ), static_cast<int>( model.triangles.size() ) );
+			OGR_F_SetGeometryDirectly( feature, tin );
+			ok = OGR_L_CreateFeature( layer, feature ) == OGRERR_NONE;
+			OGR_F_Destroy( feature );
+		}
+		if ( !ok ) error = QStringLiteral( "the layer %1 could not be made: %2" ).arg( QString::fromUtf8( layerName ), lastGdalError() );
+		GDALClose( ds );
+		if ( srs ) OSRDestroySpatialReference( srs );
+		if ( !ok ) return false;
+
+		// the textured geometry in its place
+		const QString base = tableOf( path, layerName );
+		QFile tableFile( base + ".gdbtable" );
+		if ( base.isEmpty() || !tableFile.open( QIODevice::ReadOnly ) )
+		{
+			error = QStringLiteral( "the layer's table was not found in the GDB" );
+			return false;
+		}
+		const TableLayout l = layoutOf( tableFile.readAll() );
+		tableFile.close();
+		size_t triangles = 0;
+		int    pictures  = 0;
+		const QByteArray geometry = l.ok ? texturedGeometry( model, l, triangles, pictures ) : QByteArray();
+		if ( geometry.isEmpty() )
+		{
+			error = QStringLiteral( "the textured model could not be made" );
+			return false;
+		}
+		if ( !replaceGeometry( path, layerName, geometry, error ) ) return false;
+		layers << QStringLiteral( "%1 (the model with its texture inside the GDB - %2 triangles, %3 picture%4)" )
+		              .arg( QString::fromUtf8( layerName ), QLocale( QLocale::English ).toString( static_cast<qulonglong>( triangles ) ) )
+		              .arg( pictures )
+		              .arg( pictures == 1 ? "" : "s" );
+		return true;
+	}
+}
+
 bool GdbWriter::WriteModel( const QString& path, const Model& model, const char* layerName, int epsg, const QString& srsWkt, QStringList& layers,
                             QStringList& notes, QString& error )
 {
@@ -425,11 +891,20 @@ bool GdbWriter::WriteModel( const QString& path, const Model& model, const char*
 		}
 		OGR_F_Destroy( feature );
 		if ( ok )
-			layers << QStringLiteral( "%1 (the model in 3D - multipatch, %2 triangles, without its texture)" )
+			layers << QStringLiteral( "%1 (the model in 3D - multipatch, %2 triangles, grey)" )
 			              .arg( QString::fromUtf8( layerName ), QLocale( QLocale::English ).toString( static_cast<qulonglong>( parts ) ) );
 	}
 	GDALClose( ds );
 	if ( srs ) OSRDestroySpatialReference( srs );
+	// ... and the model with its texture, in a layer of its own beside it ("Model_3D_textured"): the GDB alone carries
+	// it, nothing to run in ArcGIS Pro first ("make like this for GDB format ... it can saved the texture", 29 Oct 2026)
+	if ( ok && !model.images.empty() && model.uv.size() == 3 * model.triangles.size() && model.texture.size() == model.triangles.size() )
+	{
+		QString texturedError;
+		const QByteArray texturedName = QByteArray( layerName ) + "_textured";
+		if ( !writeTexturedLayer( path, model, texturedName.constData(), epsg, srsWkt, layers, texturedError ) )
+			notes << QStringLiteral( "the textured layer was not written (%1)" ).arg( texturedError );
+	}
 	if ( ok ) fillExtents( path );
 	return ok;
 }
