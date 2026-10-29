@@ -243,9 +243,11 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     geometry; then the texture coordinates (varuint count, 2, each part's count but the last, u v float32) and the
     materials (varuint count, 3, 0 extra bytes, each length, then each: 01 RGB, 02 bpp w h size 3 JPEG, 04 01); a
     part's material is its type >> 16. The uncompressed size: GDAL's + 4 (2 + parts) + 8 texture coordinates +
-    4 (7 + materials) + the materials' bytes - it gives both of the sample's sizes exactly. Not known yet, to check in
-    ArcGIS Pro: Esri's v (taken as from the top: v turned over), the header's "3" and the 4 extra bytes Esri wrote
-    (85 40 44 00 for 287 materials, none for one). The kit's own layer is now Model_3D_textured_ArcGIS (to compare).
+    4 (7 + materials) + the materials' bytes - it gives both of the sample's sizes exactly. **Confirmed by the user in
+    ArcGIS Pro (29 Oct 2026): the texture shows, the right way up** - so v from the top (turned over), no normals, the
+    header's "3", 0 extra bytes and one triangles part per material are all fine; leave them. (Still unexplained, not
+    needed: the 4 extra bytes Esri wrote for its 287 materials, 85 40 44 00.) The kit's own layer is now
+    Model_3D_textured_ArcGIS (to compare).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).
