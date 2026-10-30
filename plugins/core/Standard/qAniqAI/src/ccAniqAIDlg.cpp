@@ -19932,6 +19932,12 @@ static GdbWriter::Model placedModel( const GdbWriter::Model& model, const LonLat
 	GdbWriter::Model moved;
 	moved.name      = model.name;
 	moved.triangles = model.triangles;
+	// its texture as it is (moving the corners does not change where they are on the pictures): without it, the GDB
+	// saved from the Map check had no Model_3D_textured (30 Oct 2026)
+	moved.uv         = model.uv;
+	moved.texture    = model.texture;
+	moved.images     = model.images;
+	moved.imageTypes = model.imageTypes;
 	moved.vertices.reserve( model.vertices.size() );
 	double nx = place.cx, ny = place.cy;
 	if ( std::fabs( p.lat - place.lat ) > 1e-10 || std::fabs( p.lon - place.lon ) > 1e-10 )
@@ -19942,10 +19948,11 @@ static GdbWriter::Model placedModel( const GdbWriter::Model& model, const LonLat
 		ny = y[0];
 	}
 	const double t = p.turn * 3.14159265358979323846 / 180.0, c = std::cos( t ), s = std::sin( t );
+	const double base = std::isfinite( p.base ) ? p.base : place.z0; // (its lowest corner: ArcGIS's ground, as set in the tab)
 	for ( const auto& v : model.vertices )
 	{
 		const double lx = ( v[0] - place.cx ) * p.sx, ly = ( v[1] - place.cy ) * p.sz, lz = ( v[2] - place.z0 ) * p.sy;
-		moved.vertices.push_back( { nx + lx * c + ly * s, ny - lx * s + ly * c, place.z0 + lz } );
+		moved.vertices.push_back( { nx + lx * c + ly * s, ny - lx * s + ly * c, base + lz } );
 	}
 	return moved;
 }
@@ -20091,7 +20098,14 @@ void ccAniqAIDlg::openMapCheck( ccGenericMesh* mesh )
 		m_mapPanel->setStyleSheet( AiTheme::PanelStyleSheet() );
 		m_mapDock = new QDockWidget( QStringLiteral( "Map check" ), window );
 		m_mapDock->setObjectName( QStringLiteral( "LeicaMapCheckDock" ) );
-		m_mapDock->setWidget( m_mapPanel );
+		// (in a scroll area: on a small screen it scrolls, its rows are not squeezed)
+		QScrollArea* scroll = new QScrollArea( m_mapDock );
+		scroll->setWidgetResizable( true );
+		scroll->setFrameShape( QFrame::NoFrame );
+		scroll->setHorizontalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
+		scroll->setWidget( m_mapPanel );
+		scroll->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_mapDock->setWidget( scroll );
 		window->addDockWidget( Qt::RightDockWidgetArea, m_mapDock );
 		// a tab beside the assistant, as compact as it
 		if ( QDockWidget* assistant = window->findChild<QDockWidget*>( QStringLiteral( "LeicaAIDock" ) ) ) window->tabifyDockWidget( assistant, m_mapDock );
@@ -20117,9 +20131,11 @@ void ccAniqAIDlg::openMapCheck( ccGenericMesh* mesh )
 	m_mapModelId = s.meshId;
 	m_mapPanel->setModel( s.title, s.place.lat, s.place.lon, s.place.east, s.place.north, s.place.up );
 	m_mapPanel->setFiles( previewInfo().value( "files" ).toVariant().toStringList() );
+	m_mapPanel->setScanBase( s.place.z0 * s.place.metresPerUnit );
 	m_mapDock->show();
 	m_mapDock->raise();
 	if ( m_mapPanel->photoShown() ) fetchMapPhoto();
+	fetchMapGround();
 	appendBlock( "Assistant", "#62c462",
 	             QStringLiteral( "Opened the **Map check** tab beside this panel: \"%1\" on a satellite photo in the 3D view - check it before ArcGIS "
 	                             "Pro. Move it (the arrows, or its latitude / longitude), turn it or resize it there, choose the **folder** and the "
@@ -20251,6 +20267,43 @@ void ccAniqAIDlg::fetchMapPhoto()
 		}
 }
 
+void ccAniqAIDlg::fetchMapGround()
+{
+	if ( !m_preview || !m_mapPanel ) return;
+	const PreviewSession& s  = *m_preview;
+	// the model's footprint in longitude / latitude, and the heights there as a small GeoTIFF (8 x 8)
+	const double pi   = 3.14159265358979323846, r = s.place.lat * pi / 180.0;
+	const double mLat = 111132.92 - 559.82 * std::cos( 2.0 * r ) + 1.175 * std::cos( 4.0 * r );
+	const double mLon = 111412.84 * std::cos( r ) - 93.5 * std::cos( 3.0 * r );
+	const double half = 0.5 * std::max( { s.place.east, s.place.north, 10.0 } );
+	const double dLat = half / mLat, dLon = half / mLon;
+	const QUrl   url( QStringLiteral( "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer/exportImage?bbox=%1,%2,%3,%4"
+	                                  "&bboxSR=4326&imageSR=4326&size=8,8&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image" )
+	                      .arg( s.place.lon - dLon, 0, 'f', 7 )
+	                      .arg( s.place.lat - dLat, 0, 'f', 7 )
+	                      .arg( s.place.lon + dLon, 0, 'f', 7 )
+	                      .arg( s.place.lat + dLat, 0, 'f', 7 ) );
+	if ( !m_mapNet ) m_mapNet = new QNetworkAccessManager( this );
+	QNetworkRequest request( url );
+	request.setHeader( QNetworkRequest::UserAgentHeader, QStringLiteral( "LeicaCloudMapper" ) );
+	request.setTransferTimeout( 20000 );
+	QNetworkReply* reply = m_mapNet->get( request );
+	const std::weak_ptr<PreviewSession> asked = m_preview;
+	connect( reply, &QNetworkReply::finished, this, [=]()
+	{
+		reply->deleteLater();
+		if ( asked.lock() != m_preview || !m_mapPanel ) return; // (another model since)
+		double     ground = 0.0;
+		QString    error;
+		const QByteArray data = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+		if ( !data.isEmpty() && LonLat::RasterMean( data, ground, error ) )
+			m_mapPanel->setGround( ground );
+		else
+			m_mapPanel->setGroundNote( QStringLiteral( "ArcGIS's ground could not be looked up (no internet?): the scan's height is kept - if the model floats in "
+			                                           "ArcGIS Pro, set the base height by hand." ) );
+	} );
+}
+
 void ccAniqAIDlg::layMapPhoto( const QImage& image, int x0, int y0, int cols, int rows, int zoom, int failed )
 {
 	ccHObject* root  = m_app ? m_app->dbRootObject() : nullptr;
@@ -20348,6 +20401,7 @@ void ccAniqAIDlg::saveFromMapCheck( const QStringList& formats )
 	}
 	QJsonObject placement{ { "lat", m_mapPanel->lat() }, { "lon", m_mapPanel->lon() }, { "turn", m_mapPanel->turn() },
 	                       { "sx", m_mapPanel->sx() },   { "sy", m_mapPanel->sy() },   { "sz", m_mapPanel->sz() } };
+	if ( m_preview && m_preview->place.metresPerUnit > 0.0 ) placement["base"] = m_mapPanel->base() / m_preview->place.metresPerUnit;
 	const QJsonObject answer = previewSave( QJsonObject{ { "formats", QJsonArray::fromStringList( formats ) }, { "placement", placement },
 	                                                     { "folder", folder }, { "name", name }, { "shp", m_mapPanel->shpWanted() } } );
 	m_mapPanel->setStatus( answer.value( "message" ).toString() );
@@ -20372,6 +20426,7 @@ QJsonObject ccAniqAIDlg::previewSave( const QJsonObject& request )
 	placement.sx   = scaleOf( "sx" );
 	placement.sy   = scaleOf( "sy" );
 	placement.sz   = scaleOf( "sz" );
+	if ( p.contains( "base" ) && std::isfinite( p.value( "base" ).toDouble( std::numeric_limits<double>::quiet_NaN() ) ) ) placement.base = p.value( "base" ).toDouble();
 	if ( !std::isfinite( placement.lat ) || !std::isfinite( placement.lon ) || std::fabs( placement.lat ) > 85.0 || std::fabs( placement.lon ) > 180.0 )
 	{
 		answer["message"] = QStringLiteral( "That latitude / longitude is not on the map." );
@@ -20426,8 +20481,9 @@ QJsonObject ccAniqAIDlg::previewSave( const QJsonObject& request )
 			{
 				s.gdbPath = path;
 				saved << QDir::toNativeSeparators( path ) +
-				             ( layers.join( ";" ).contains( QLatin1String( "Model_3D_textured" ) ) ? QStringLiteral( " (Model_3D_textured with its texture, Model_3D grey)" )
-				                                                                                 : QStringLiteral( " (layer Model_3D)" ) );
+				             ( layers.join( ";" ).contains( QLatin1String( "Model_3D_textured" ) ) ? QStringLiteral( " (Model_3D_textured with its texture, Model_3D grey" )
+				                                                                                 : QStringLiteral( " (layer Model_3D" ) ) +
+				             QStringLiteral( ", its base at %1 m)" ).arg( ( std::isfinite( placement.base ) ? placement.base : s.place.z0 ) * s.place.metresPerUnit, 0, 'f', 1 );
 				// ... and the shapefile beside it (a MultiPatch, grey)
 				if ( shp )
 				{
@@ -20506,6 +20562,15 @@ QString ccAniqAIDlg::testMapCheck( const QString& json )
 		for ( QLabel* l : m_mapPanel->findChildren<QLabel*>() ) noPhoto = noPhoto || l->text().startsWith( QStringLiteral( "no photo" ) );
 		if ( noPhoto ) break;
 	}
+	{
+		QElapsedTimer waited;
+		waited.start();
+		while ( !std::isfinite( m_mapPanel->ground() ) || ( m_mapPanel->ground() == 0.0 && waited.elapsed() < 15000 ) )
+		{
+			QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+			if ( waited.elapsed() > 15000 ) break;
+		}
+	}
 	const QJsonObject asked = QJsonDocument::fromJson( json.toUtf8() ).object();
 	if ( asked.contains( "lat" ) || asked.contains( "turn" ) || asked.contains( "scale" ) )
 		m_mapPanel->setPlacement( asked.value( "lat" ).toDouble( m_preview->place.lat ), asked.value( "lon" ).toDouble( m_preview->place.lon ),
@@ -20521,6 +20586,18 @@ QString ccAniqAIDlg::testMapCheck( const QString& json )
 	             .arg( d[12], 0, 'f', 2 ).arg( d[13], 0, 'f', 2 ).arg( d[14], 0, 'f', 2 );
 	ccHObject* ground = root->find( m_mapGroundId );
 	lines << QStringLiteral( "photo: %1" ).arg( ground ? ground->getName() : QStringLiteral( "none" ) );
+	lines << QStringLiteral( "base height: %1 m (the scan's %2 m, ArcGIS's ground %3 m)" )
+	             .arg( m_mapPanel->base(), 0, 'f', 2 )
+	             .arg( m_mapPanel->scanBase(), 0, 'f', 2 )
+	             .arg( m_mapPanel->ground(), 0, 'f', 2 );
+	// the tab's own Save, as if pressed: {"folder": ..., "name": ..., "save": ["gdb", "kmz"]}
+	if ( asked.contains( "folder" ) ) m_mapPanel->setSaveTo( asked.value( "folder" ).toString(), asked.value( "name" ).toString() );
+	if ( asked.contains( "save" ) )
+	{
+		saveFromMapCheck( asked.value( "save" ).toVariant().toStringList() );
+		for ( QLabel* l : m_mapPanel->findChildren<QLabel*>() )
+			if ( l->objectName() == QLatin1String( "aiMapFiles" ) ) lines << QStringLiteral( "saved files: %1" ).arg( QString( l->text() ).replace( '\n', QStringLiteral( " | " ) ) );
+	}
 	if ( ground && ground->isKindOf( CC_TYPES::MESH ) )
 	{
 		const ccGenericPointCloud* v = static_cast<ccGenericMesh*>( ground )->getAssociatedCloud();

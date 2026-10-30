@@ -1545,11 +1545,60 @@ QString LonLat::EsriWkt( int epsg, QString* name )
 	return wkt;
 }
 
+bool LonLat::RasterMean( const QByteArray& raster, double& mean, QString& error )
+{
+	if ( !load() )
+	{
+		error = s_why;
+		return false;
+	}
+	static int count = 0;
+	const QByteArray name = QStringLiteral( "/vsimem/lcm_raster_%1.tif" ).arg( ++count ).toUtf8();
+	VSILFILE* f = VSIFileFromMemBuffer( name.constData(), reinterpret_cast<GByte*>( const_cast<char*>( raster.constData() ) ), static_cast<vsi_l_offset>( raster.size() ), FALSE );
+	if ( !f )
+	{
+		error = QStringLiteral( "the raster could not be read" );
+		return false;
+	}
+	VSIFCloseL( f );
+	bool ok = false;
+	if ( GDALDatasetH ds = GDALOpen( name.constData(), GA_ReadOnly ) )
+	{
+		GDALRasterBandH band = GDALGetRasterBand( ds, 1 );
+		const int w = GDALGetRasterXSize( ds ), h = GDALGetRasterYSize( ds );
+		int hasNoData = 0;
+		const double noData = band ? GDALGetRasterNoDataValue( band, &hasNoData ) : 0.0;
+		std::vector<double> cells( static_cast<size_t>( std::max( 0, w ) ) * static_cast<size_t>( std::max( 0, h ) ) );
+		if ( band && !cells.empty() && GDALRasterIO( band, GF_Read, 0, 0, w, h, cells.data(), w, h, GDT_Float64, 0, 0 ) == CE_None )
+		{
+			double sum = 0.0;
+			size_t n   = 0;
+			for ( double v : cells )
+				if ( std::isfinite( v ) && !( hasNoData && v == noData ) && v > -1000.0 && v < 10000.0 ) { sum += v; ++n; }
+			if ( n > 0 )
+			{
+				mean = sum / static_cast<double>( n );
+				ok   = true;
+			}
+		}
+		GDALClose( ds );
+	}
+	VSIUnlink( name.constData() );
+	if ( !ok ) error = QStringLiteral( "no height in the raster" );
+	return ok;
+}
+
 #else // no GDAL in this build
 
 QString LonLat::EsriWkt( int, QString* )
 {
 	return QString();
+}
+
+bool LonLat::RasterMean( const QByteArray&, double&, QString& error )
+{
+	error = QStringLiteral( "This version of Leica Cloud Mapper cannot read rasters." );
+	return false;
 }
 
 bool GdbWriter::Available( QString& error )

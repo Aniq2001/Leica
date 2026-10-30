@@ -8,6 +8,7 @@
 #include <QStringList>
 
 #include <array>
+#include <limits>
 #include <vector>
 
 namespace GdbWriter
@@ -99,6 +100,9 @@ namespace KmzWriter
 	{
 		double lat = 0.0, lon = 0.0, turn = 0.0;
 		double sx = 1.0, sy = 1.0, sz = 1.0;
+		//! the model's lowest corner at this height, in the file's units (the GDB and the shapefile - a KMZ stands on
+		//! Google Earth's ground by itself); NaN: as the scan has it
+		double base = std::numeric_limits<double>::quiet_NaN();
 	};
 
 	//! Writes a KMZ of a 3D model: a COLLADA model with its textures, its lowest corner on Google Earth's ground where
@@ -135,4 +139,8 @@ namespace LonLat
 	//! The coordinate system 'epsg' as Esri writes it in a shapefile's .prj (any code PROJ knows: GDM2000 / Peninsula
 	//! RSO, a state's Cassini grid...), and its 'name'. Empty when not known or GDAL is not there
 	QString EsriWkt( int epsg, QString* name = nullptr );
+
+	//! The mean of a raster's first band (a GeoTIFF in memory, e.g. heights from Esri's World Elevation), its no-data
+	//! cells left out. False with 'error' when it cannot be read (or GDAL is not there)
+	bool RasterMean( const QByteArray& raster, double& mean, QString& error );
 }

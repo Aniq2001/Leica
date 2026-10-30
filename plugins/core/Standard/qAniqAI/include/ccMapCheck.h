@@ -33,6 +33,16 @@ public:
 	QString fileName() const;
 	//! A shapefile beside the GDB too (Save GDB)
 	bool shpWanted() const;
+	//! The height of the model's lowest corner (metres) as the scan has it: the base offered until ArcGIS's ground is known
+	void setScanBase( double metres );
+	//! ArcGIS's ground under the model (Esri's World Elevation, metres): the base set to it, unless set by hand already
+	void setGround( double metres );
+	//! About the ground (looking it up, not found)
+	void setGroundNote( const QString& text );
+	//! Where the GDB and the shapefile put the model's lowest corner (metres); the scan's, ArcGIS's ground (NaN: unknown)
+	double base() const { return m_base; }
+	double scanBase() const { return m_scanBase; }
+	double ground() const { return m_ground; }
 	//! What the last save said
 	void setStatus( const QString& text );
 	//! About the satellite photo (loading, shown, not there)
@@ -81,6 +91,12 @@ private:
 	QLabel*         m_photoNote  = nullptr;
 	QLabel*         m_changes    = nullptr;
 	QLabel*         m_files      = nullptr;
+	QDoubleSpinBox* m_baseBox    = nullptr;
+	QPushButton*    m_onGround   = nullptr;
+	QLabel*         m_groundNote = nullptr;
+	double          m_scanBase   = 0.0, m_base = 0.0, m_ground = 0.0;
+	bool            m_groundKnown = false, m_baseByHand = false;
+	void showGround();
 	QLineEdit*      m_folder     = nullptr;
 	QLineEdit*      m_name       = nullptr;
 	QCheckBox*      m_shp        = nullptr;

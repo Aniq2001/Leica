@@ -259,6 +259,16 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     LCM_TEST_MAPCHECK - or the model not placed) the files are written as before. Tested on the external drive's
     English Tea House.las (D:\LAS FILES\las; kch_cbd_1.las is gone from Downloads): nothing written by "save as kmz",
     then my model.kmz / .gdb / .shp in the folder chosen.
+  - **The model on ArcGIS's ground** (30 Oct, "do number 6"): the Kuching scans' heights are GPS ones - the ground of
+    yayasan_sarawak 36.3 m, English Tea House 36.8 m, DUN Kuching 31.3 m, where Esri's World Elevation (ArcGIS Pro's
+    ground) has 11.1 m: a GDB / SHP model floated 20-26 m. The Map check now has **Base height** (`ccMapCheckPanel`
+    setScanBase / setGround, buttons "ArcGIS's ground" / "As scanned", a note): `fetchMapGround` asks Esri's Terrain3D
+    ImageServer exportImage (8 x 8 Float32 GeoTIFF over the footprint, no sign-in; its getSamples / identify give only
+    the coarsest level) and `LonLat::RasterMean` reads it; the base is set to that ground unless set by hand.
+    `placedModel` puts the lowest corner at Placement::base (GDB, SHP); the KMZ keeps relativeToGround. Tested on DUN
+    Kuching.las (Documents\Leica Cloud Mapper\Test results): ground 11.06 m found, the GDB / SHP Z 11.06-121.1 m.
+  - Fixed on the way: `placedModel` dropped the texture, so a GDB saved from the Map check had no Model_3D_textured;
+    the Map check is in a scroll area (its rows were squeezed on a small dock).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

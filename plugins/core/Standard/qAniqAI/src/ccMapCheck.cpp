@@ -175,6 +175,51 @@ ccMapCheckPanel::ccMapCheckPanel( QWidget* parent )
 	m_changes->setWordWrap( true );
 	layout->addWidget( m_changes );
 
+	// the height the GDB and the shapefile stand at: ArcGIS's ground when it is known (the scans' heights are GPS ones,
+	// about 25 m over the sea level ArcGIS Pro uses in Kuching: the models floated - 30 Oct 2026)
+	{
+		QHBoxLayout* height = new QHBoxLayout;
+		height->setSpacing( 4 );
+		height->addWidget( caption( QStringLiteral( "Base height" ), this ) );
+		m_baseBox = new QDoubleSpinBox( this );
+		m_baseBox->setRange( -1000.0, 9000.0 );
+		m_baseBox->setDecimals( 2 );
+		m_baseBox->setSingleStep( 0.5 );
+		m_baseBox->setSuffix( QStringLiteral( " m" ) );
+		m_baseBox->setToolTip( QStringLiteral( "Where the model's lowest point stands in the GDB and the shapefile (above sea level, as ArcGIS Pro's ground)" ) );
+		height->addWidget( m_baseBox, 1 );
+		m_onGround = new QPushButton( QStringLiteral( "ArcGIS's ground" ), this );
+		m_onGround->setAutoDefault( false );
+		m_onGround->setEnabled( false );
+		connect( m_onGround, &QPushButton::clicked, this, [this]()
+		{
+			m_base       = m_ground;
+			m_baseByHand = false;
+			showGround();
+		} );
+		height->addWidget( m_onGround );
+		QPushButton* asScanned = new QPushButton( QStringLiteral( "As scanned" ), this );
+		asScanned->setAutoDefault( false );
+		connect( asScanned, &QPushButton::clicked, this, [this]()
+		{
+			m_base       = m_scanBase;
+			m_baseByHand = true;
+			showGround();
+		} );
+		height->addWidget( asScanned );
+		layout->addLayout( height );
+		m_groundNote = new QLabel( this );
+		m_groundNote->setObjectName( "aiMapDim" );
+		m_groundNote->setWordWrap( true );
+		layout->addWidget( m_groundNote );
+		connect( m_baseBox, qOverload<double>( &QDoubleSpinBox::valueChanged ), this, [this]( double v )
+		{
+			m_base       = v;
+			m_baseByHand = true;
+			showGround();
+		} );
+	}
+
 	// where Save writes: the folder (typed, or Browse...) and the name, the user's choice (30 Oct 2026: "i want the user
 	// manually change the path file for that")
 	layout->addWidget( caption( QStringLiteral( "Save to" ), this ) );
@@ -298,6 +343,51 @@ QString ccMapCheckPanel::fileName() const
 bool ccMapCheckPanel::shpWanted() const
 {
 	return m_shp && m_shp->isChecked();
+}
+
+void ccMapCheckPanel::setScanBase( double metres )
+{
+	m_scanBase    = metres;
+	m_base        = metres;
+	m_groundKnown = false;
+	m_baseByHand  = false;
+	m_onGround->setEnabled( false );
+	showGround();
+	m_groundNote->setText( QStringLiteral( "As scanned for now - ArcGIS's ground here is being looked up (Esri's World Elevation)..." ) );
+}
+
+void ccMapCheckPanel::setGround( double metres )
+{
+	m_ground      = metres;
+	m_groundKnown = true;
+	m_onGround->setEnabled( true );
+	if ( !m_baseByHand ) m_base = metres;
+	showGround();
+}
+
+void ccMapCheckPanel::setGroundNote( const QString& text )
+{
+	m_groundNote->setText( text );
+}
+
+void ccMapCheckPanel::showGround()
+{
+	{
+		const QSignalBlocker quiet( m_baseBox );
+		m_baseBox->setValue( m_base );
+	}
+	const double moved = m_base - m_scanBase;
+	QString how = std::fabs( moved ) < 0.005 ? QStringLiteral( "as scanned" )
+	                                          : QStringLiteral( "%1 %2 m from the scan's height" ).arg( moved < 0 ? "lowered" : "raised" ).arg( std::fabs( moved ), 0, 'f', 1 );
+	if ( m_groundKnown )
+		m_groundNote->setText( QStringLiteral( "ArcGIS's ground here: %1 m (Esri's World Elevation); the scan's: %2 m. The GDB and the shapefile: %3%4. "
+		                                       "(The KMZ stands on Google Earth's ground by itself.)" )
+		                           .arg( m_ground, 0, 'f', 1 )
+		                           .arg( m_scanBase, 0, 'f', 1 )
+		                           .arg( how )
+		                           .arg( std::fabs( m_base - m_ground ) < 0.005 ? QStringLiteral( ", on ArcGIS's ground" ) : QString() ) );
+	else
+		m_groundNote->setText( QStringLiteral( "The GDB and the shapefile: %1 (ArcGIS's ground not known)." ).arg( how ) );
 }
 
 void ccMapCheckPanel::setStatus( const QString& text )

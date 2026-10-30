@@ -460,6 +460,8 @@ private:
 	void openMapCheck( ccGenericMesh* mesh );
 	void showMapPlacement();
 	void fetchMapPhoto();
+	//! ArcGIS's ground under the model (Esri's World Elevation, over the internet) for the panel's base height
+	void fetchMapGround();
 	void layMapPhoto( const QImage& image, int x0, int y0, int cols, int rows, int zoom, int failed );
 	void dropMapPhoto();
 	void releaseMapModel();
