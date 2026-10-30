@@ -28,6 +28,8 @@ class ccGenericMesh;
 class ccGLWindowInterface;
 class ccMainAppInterface;
 class ccMapCheckPanel;
+class ccMeasurePanel;
+class QAction;
 class ccModelPreview;
 class ccPointCloud;
 
@@ -120,6 +122,15 @@ public:
 	//! opened (the satellite photo waited for), the place in 'json' set ({"lat","lon","turn","scale","png","groundGlb"}),
 	//! what it shows (the model's display matrix, the photo's corners) and a picture of the panel and a GLB of the photo
 	Q_INVOKABLE QString testMapCheck( const QString& json );
+	//! (test harness, --test-measure, with LCM_TEST_MAPCHECK set) the Measure tab: {"mode": "distance" | "height" |
+	//! "area", "points": [[x, y, z], ...], "finish": true, "csv": path} - points clicked at real-world X Y Z on the
+	//! selected entity; the results (and the table written) returned
+	Q_INVOKABLE QString testMeasure( const QString& json );
+
+	//! The Measure tab (distances, heights, areas clicked in the 3D view - no AI): opened beside the assistant
+	void openMeasure();
+	//! Its button (the plugin's toolbar, Leica's everyday toolbar, the 3D view's right-click menu)
+	QAction* measureAction();
 	//! (test harness, --grab-dialogs) pictures in 'folder' of Settings with each AI chosen and of "Where on Earth is the
 	//! scan?" (shown, not answered); what they offer, as text
 	Q_INVOKABLE QString testGrabDialogs( const QString& folder );
@@ -451,6 +462,9 @@ private:
 	//! The Map check tab beside the assistant: a model saved as KMZ / GDB on a satellite photo in the 3D view, moved, turned
 	//! or resized there before ArcGIS Pro (the user, 29 Oct 2026: "i dont want the thing open the user google chrome i want
 	//! it like AI tab its compact")
+	ccMeasurePanel*        m_measurePanel  = nullptr;
+	QDockWidget*           m_measureDock   = nullptr;
+	QAction*               m_measureAction = nullptr;
 	ccMapCheckPanel*       m_mapPanel    = nullptr;
 	QDockWidget*           m_mapDock     = nullptr;
 	QNetworkAccessManager* m_mapNet      = nullptr;

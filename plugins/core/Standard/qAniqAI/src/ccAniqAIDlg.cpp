@@ -15,6 +15,7 @@
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
 #include "ccMapCheck.h"
+#include "ccMeasure.h"
 #include "ccModelPreview.h"
 
 #include <QSplitter>
@@ -20528,6 +20529,89 @@ QString ccAniqAIDlg::testPreviewDump( const QString& folder )
 	m_previewServer->setContent( glb, previewInfo(), [this]( const QJsonObject& request ) { return previewSave( request ); } );
 	if ( !m_previewServer->dump( folder, error ) ) return error;
 	return QStringLiteral( "preview written to %1 (served at %2)" ).arg( QDir::toNativeSeparators( folder ), m_previewServer->url().toString() );
+}
+
+QAction* ccAniqAIDlg::measureAction()
+{
+	if ( !m_measureAction )
+	{
+		// a ruler, drawn here (Leica red)
+		QPixmap ruler( 32, 32 );
+		ruler.fill( Qt::transparent );
+		{
+			QPainter p( &ruler );
+			p.setRenderHint( QPainter::Antialiasing );
+			p.translate( 16, 16 );
+			p.rotate( -35 );
+			p.setPen( QPen( QColor( 120, 10, 30 ), 1.5 ) );
+			p.setBrush( QColor( 236, 29, 66 ) );
+			p.drawRoundedRect( QRectF( -14, -5, 28, 10 ), 2, 2 );
+			p.setPen( QPen( Qt::white, 1.6 ) );
+			for ( int k = 0; k < 6; ++k ) p.drawLine( QPointF( -11 + 4.4 * k, -5 ), QPointF( -11 + 4.4 * k, k % 2 ? -1.5 : 0.5 ) );
+		}
+		m_measureAction = new QAction( QIcon( ruler ), QStringLiteral( "Measure" ), this );
+		m_measureAction->setToolTip( QStringLiteral( "<b>Measure</b> - click points in the 3D view: a distance, a height (the ground, then the top) or an "
+		                                             "area (its corners); the values stay in the view and save to Excel" ) );
+		m_measureAction->setStatusTip( QStringLiteral( "Measure distances, heights and areas by clicking in the 3D view" ) );
+		connect( m_measureAction, &QAction::triggered, this, &ccAniqAIDlg::openMeasure );
+	}
+	return m_measureAction;
+}
+
+void ccAniqAIDlg::openMeasure()
+{
+	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
+	if ( !window ) return;
+	if ( !m_measureDock )
+	{
+		m_measurePanel = new ccMeasurePanel( m_app );
+		m_measurePanel->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_measureDock = new QDockWidget( QStringLiteral( "Measure" ), window );
+		m_measureDock->setObjectName( QStringLiteral( "LeicaMeasureDock" ) );
+		QScrollArea* scroll = new QScrollArea( m_measureDock );
+		scroll->setWidgetResizable( true );
+		scroll->setFrameShape( QFrame::NoFrame );
+		scroll->setHorizontalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
+		scroll->setWidget( m_measurePanel );
+		scroll->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_measureDock->setWidget( scroll );
+		window->addDockWidget( Qt::RightDockWidgetArea, m_measureDock );
+		// a tab beside the assistant, as the Map check
+		if ( QDockWidget* assistant = window->findChild<QDockWidget*>( QStringLiteral( "LeicaAIDock" ) ) ) window->tabifyDockWidget( assistant, m_measureDock );
+		// clicking in the 3D view measures only while the tab is shown
+		connect( m_measureDock, &QDockWidget::visibilityChanged, this, [this]( bool shown ) { if ( m_measurePanel ) m_measurePanel->setActive( shown ); } );
+	}
+	m_measureDock->show();
+	m_measureDock->raise();
+	m_measurePanel->setActive( true );
+}
+
+QString ccAniqAIDlg::testMeasure( const QString& json )
+{
+	openMeasure();
+	if ( !m_measurePanel ) return QStringLiteral( "the Measure tab did not open (no main window?)" );
+	const QJsonObject asked = QJsonDocument::fromJson( json.toUtf8() ).object();
+	const QString     mode  = asked.value( "mode" ).toString( "distance" ).toLower();
+	m_measurePanel->setMode( mode == "height" ? ccMeasurePanel::Mode::Height : mode == "area" ? ccMeasurePanel::Mode::Area : ccMeasurePanel::Mode::Distance );
+	ccHObject* on = firstSelected();
+	for ( const QJsonValue& v : asked.value( "points" ).toArray() )
+	{
+		const QJsonArray p = v.toArray();
+		m_measurePanel->pickGlobal( CCVector3d( p.at( 0 ).toDouble(), p.at( 1 ).toDouble(), p.at( 2 ).toDouble() ), on );
+	}
+	if ( asked.value( "finish" ).toBool( false ) ) m_measurePanel->finishArea();
+	QStringList lines = m_measurePanel->results();
+	if ( asked.contains( "csv" ) )
+	{
+		QString error;
+		lines << ( m_measurePanel->saveCsv( asked.value( "csv" ).toString(), error ) ? QStringLiteral( "table written" ) : error );
+	}
+	if ( asked.contains( "png" ) )
+	{
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		lines << ( m_measurePanel->grab().save( asked.value( "png" ).toString() ) ? QStringLiteral( "picture written" ) : QStringLiteral( "no picture" ) );
+	}
+	return lines.join( '\n' );
 }
 
 QString ccAniqAIDlg::testGrabDialogs( const QString& folder )

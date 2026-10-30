@@ -269,6 +269,14 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     Kuching.las (Documents\Leica Cloud Mapper\Test results): ground 11.06 m found, the GDB / SHP Z 11.06-121.1 m.
   - Fixed on the way: `placedModel` dropped the texture, so a GDB saved from the Map check had no Model_3D_textured;
     the Map check is in a scroll area (its rows were squeezed on a small dock).
+  - **The Measure tab** (30 Oct, "what other things ... very very useful for the user instead using AI" - number 3):
+    `ccMeasurePanel` (ccMeasure.h/.cpp), a picking-hub listener while its tab is shown: Distance (two clicks: the
+    distance, flat and up), Height (the ground, then the top), Area (the corners, Finish area: on the map, as drawn,
+    the perimeter); Undo last point; each one a coloured line in the view with its value shown in 3D (group
+    "Measurements"), a row in the list, "Save to Excel (CSV)" (Documents\Leica Cloud Mapper\Measurements, UTF-8 with
+    a BOM). Its button (a ruler) on the plugin's toolbar and Leica's everyday toolbar (in place of Leica's point picking,
+    which stays in Expert), the 3D view's right-click "Measure" and the cut card's "Measure first". Harness:
+    `--test-measure {"mode","points","finish","csv","png"}` (3-4-5 = 5.00 m, 7.50 m, a 10 m square 100.00 m2).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

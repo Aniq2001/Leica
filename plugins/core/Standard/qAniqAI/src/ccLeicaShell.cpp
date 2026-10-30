@@ -295,7 +295,9 @@ QToolBar* LeicaShell::buildEssentials()
 	add( "actionGlobalZoom" );
 	bar->addSeparator();
 	add( "actionSegment" );
-	add( "actionPointPicking" );
+	// measuring: the Measure tab (Leica's point picking stays in Expert)
+	if ( m_ai ) bar->addAction( m_ai->measureAction() );
+	else add( "actionPointPicking" );
 	bar->addSeparator();
 	if ( m_aiAction ) bar->addAction( m_aiAction );
 	return bar;
@@ -609,7 +611,8 @@ void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const 
 	cutHand->setToolTip( QStringLiteral( "Leica's cut tool (the scissors, T): draw the area yourself" ) );
 	if ( QAction* a = mainAction( "actionSegment" ) ) { cutHand->setIcon( a->icon() ); cutArea->setIcon( a->icon() ); }
 	QAction* measure = menu.addAction( QStringLiteral( "Measure" ) );
-	if ( QAction* a = mainAction( "actionPointPicking" ) ) measure->setIcon( a->icon() );
+	if ( m_ai ) measure->setIcon( m_ai->measureAction()->icon() );
+	else if ( QAction* a = mainAction( "actionPointPicking" ) ) measure->setIcon( a->icon() );
 	menu.addSeparator();
 	QAction* outline = menu.addAction( QStringLiteral( "Outline the buildings" ) );
 	QAction* askAI   = menu.addAction( QStringLiteral( "Ask the AI about this" ) );
@@ -650,7 +653,8 @@ void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const 
 	}
 	else if ( chosen == measure )
 	{
-		selectOnly( entity, [this]() { if ( QAction* a = mainAction( "actionPointPicking" ) ) a->trigger(); } );
+		if ( m_ai ) m_ai->openMeasure(); // (the Measure tab: click the points in the view)
+		else selectOnly( entity, [this]() { if ( QAction* a = mainAction( "actionPointPicking" ) ) a->trigger(); } );
 	}
 	else if ( chosen == outline && m_ai )
 	{
@@ -978,7 +982,7 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 	QPushButton* outline = new QPushButton( QStringLiteral( "Keep the outline" ), m_card );
 	QPushButton* bigger  = new QPushButton( QStringLiteral( "Bigger area" ), m_card );
 	QPushButton* cancel  = new QPushButton( QStringLiteral( "Cancel" ), m_card );
-	measure->setToolTip( QStringLiteral( "Leica's point picking: click points on the scan to measure between them, then close it to come back here" ) );
+	measure->setToolTip( QStringLiteral( "The Measure tab: click points on the scan for a distance, a height or an area, then come back here" ) );
 	keepIn->setToolTip( QStringLiteral( "Keep what is inside the red line (the rest hidden, nothing deleted; Ctrl+Z puts it back)" ) );
 	keepOut->setToolTip( QStringLiteral( "Take out what is inside the red line, keep the rest (nothing deleted; Ctrl+Z puts it back)" ) );
 	save->setToolTip( QStringLiteral( "Keep what is inside the red line and save it to a file in one go" ) );
@@ -1024,6 +1028,12 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 	} );
 	connect( measure, &QPushButton::clicked, this, [this]()
 	{
+		// the Measure tab beside the assistant: the card stays (the points are clicked in the view meanwhile)
+		if ( m_ai )
+		{
+			m_ai->openMeasure();
+			return;
+		}
 		QAction* picking = mainAction( "actionPointPicking" );
 		if ( !picking || !m_card ) return;
 		m_card->hide();

@@ -660,6 +660,17 @@ int main( int argc, char** argv )
 			say( QStringLiteral( "DIALOGS\n%1" ).arg( result ) );
 			continue;
 		}
+		if ( arg == "--test-measure" )
+		{
+			// the Measure tab (needs --window and LCM_TEST_MAPCHECK): --test-measure {"mode":"area","points":[[x,y,z],...],
+			// "finish":true,"csv":"out.csv","png":"panel.png"} - the points clicked at real-world X Y Z on the selection
+			const QString value = next();
+			if ( !ensurePlugin() ) return 5;
+			QString result;
+			QMetaObject::invokeMethod( dialog, "testMeasure", Qt::DirectConnection, Q_RETURN_ARG( QString, result ), Q_ARG( QString, value ) );
+			say( QStringLiteral( "MEASURE\n%1" ).arg( result ) );
+			continue;
+		}
 		if ( arg == "--test-map-check" )
 		{
 			// the Map check tab of the last model saved as KMZ / GDB (needs --window and LCM_TEST_MAPCHECK):
