@@ -280,11 +280,19 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   - **The colours of a model made from the scan in its KMZ / GDB** (30 Oct, "the texture didnt save like before.
     before this its saved gdb and gdb(texture)"): only a textured model (made lighter) got a texture; the user's
     English Tea House model (274,463 triangles, colours on its corners) went into the KMZ and the GDB grey, the GDB
-    without Model_3D_textured. `gdbModelOf` now paints a model's corner colours on pictures when it has no texture
+    without Model_3D_textured. Then "i want it to be everytime i saved others file to gdb and kmz its has textures":
+    `gdbModelOf` gives every triangle a picture - the model's own textures; a one-colour material (an OBJ's Kd, no
+    picture) an 8 x 8 picture of its colour (when the view shows the materials, or the corners have no colours: a white
+    default material does not hide the scan's colours); the rest its corners' colours painted on pictures
     (`paintCornerColours`, as `writeColouredObj`: a square of up to 8 x 8 texels a triangle, 4096 x 4096 at most a
-    picture, JPEG); not for the shapefile (`gdbModelOf( mesh, false )`). Tested on D:\LAS FILES\las\English Tea
-    House.las: KMZ 12.4 MB with texture1.jpg (4096 x 4096), the colours where they belong (red roof, grey walls); the GDB
-    Model_3D + Model_3D_textured (823,212 texture corners, decoded to the end); the same from the Map check's Save.
+    picture, JPEG) - the colours the view shows: the colour scale's when a scalar field is shown (a DTM surface by
+    height), else the RGB. Not for the shapefile (`gdbModelOf( mesh, false )`). Grey only when a model has no colours
+    at all. Tested (harness, D:\LAS FILES\las): English Tea House, McDougallHall (617,470 triangles), Round Tower, Museum
+    Sarawak - KMZ with a 4096 x 4096 texture, the colours where they belong (roofs, walls, grass, cars), the GDB
+    Model_3D + Model_3D_textured (decoded to the end); a light model (its own texture); two boxes with Kd red / blue
+    (two 8 x 8 pictures, 230,26,27 and 26,51,231; the GDB's two materials); a DTM surface by height (512 x 512); the
+    same from the Map check's Save. Seen on the way: "save it as kmz, epsg 32649" with the DTM surface selected ran the
+    DTM again instead of saving (the save op itself saves it).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

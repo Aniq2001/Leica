@@ -17756,20 +17756,45 @@ static ccGenericMesh* meshIn( const ccHObject::Container& selection )
 	return nullptr;
 }
 
-//! A model whose colours are on its corners (made from the scan, not made lighter) with no texture: its colours
-//! painted on pictures for the KMZ and the GDB, which leave corner colours out (Google Earth, SketchUp and ArcGIS Pro
-//! showed it grey: the user's English Tea House GDB had no Model_3D_textured, 30 Oct 2026). As the coloured OBJ
-//! (writeColouredObj): each triangle a little square, the colours between its corners as the 3D view draws them, its
-//! corners on texel centres - here up to 8 x 8 texels (JPEG's blocks blur less across bigger ones), a power of two
-//! each way and 4096 at most (as the light model's textures), more pictures beyond
+//! The triangles of a model still without a picture (all of them when it has no texture: made from the scan, not made
+//! lighter) get its corners' colours painted on pictures, for the KMZ and the GDB, which leave corner colours out
+//! (Google Earth, SketchUp and ArcGIS Pro showed it grey: the user's English Tea House GDB had no Model_3D_textured,
+//! 30 Oct 2026 - "i want it to be everytime i saved others file to gdb and kmz its has textures"). The colours the 3D
+//! view shows: its colour scale's when it shows a scalar field (a surface coloured by height or slope), else its own.
+//! As the coloured OBJ (writeColouredObj): each triangle a little square, the colours between its corners as the 3D
+//! view draws them, its corners on texel centres - here up to 8 x 8 texels (JPEG's blocks blur less across bigger
+//! ones), a power of two each way and 4096 at most (as the light model's textures), more pictures beyond
 static void paintCornerColours( ccGenericMesh* mesh, GdbWriter::Model& model )
 {
 	ccGenericPointCloud* verts = mesh ? mesh->getAssociatedCloud() : nullptr;
 	const size_t         nt    = model.triangles.size();
-	if ( !verts || !verts->hasColors() || nt == 0 ) return;
+	if ( !verts || nt == 0 ) return;
+	const bool scale = mesh->sfShown() && verts->hasDisplayedScalarField();
+	if ( !scale && !verts->hasColors() ) return;
+	if ( model.texture.size() != nt || model.uv.size() != 3 * nt )
+	{
+		model.uv.assign( 3 * nt, { 0.0f, 0.0f } );
+		model.texture.assign( nt, -1 );
+	}
+	std::vector<size_t> todo;
+	for ( size_t t = 0; t < nt; ++t )
+		if ( model.texture[t] < 0 ) todo.push_back( t );
+	if ( todo.empty() ) return;
+	const unsigned nv   = verts->size();
+	auto           rgbOf = [&]( unsigned i ) -> ccColor::Rgb
+	{
+		if ( scale )
+		{
+			const ccColor::Rgb* c = verts->getPointScalarValueColor( i );
+			return c ? *c : ccColor::Rgb( 128, 128, 128 ); // (no value there: grey, as the view draws it)
+		}
+		const ccColor::Rgba& c = verts->getPointColor( i );
+		return ccColor::Rgb( c.r, c.g, c.b );
+	};
+
 	const int maxSide = 4096;
 	int       s       = 8;
-	while ( s > 3 && static_cast<size_t>( maxSide / s ) * static_cast<size_t>( maxSide / s ) < nt ) --s;
+	while ( s > 3 && static_cast<size_t>( maxSide / s ) * static_cast<size_t>( maxSide / s ) < todo.size() ) --s;
 	const size_t perPicture = static_cast<size_t>( maxSide / s ) * static_cast<size_t>( maxSide / s );
 	auto powerOfTwo = []( int n )
 	{
@@ -17777,16 +17802,21 @@ static void paintCornerColours( ccGenericMesh* mesh, GdbWriter::Model& model )
 		while ( p < n ) p *= 2;
 		return p;
 	};
-	const unsigned nv = verts->size();
-	model.uv.clear();
-	model.texture.clear();
-	model.images.clear();
-	model.imageTypes.clear();
-	model.uv.reserve( 3 * nt );
-	model.texture.reserve( nt );
-	for ( size_t first = 0; first < nt; first += perPicture )
+	// (the pictures made here only, when one cannot be made: the model's own textures stay)
+	const size_t ownImages = model.images.size();
+	auto         undo      = [&]()
 	{
-		const size_t n    = std::min( perPicture, nt - first );
+		for ( size_t t : todo )
+		{
+			model.texture[t] = -1;
+			for ( int k = 0; k < 3; ++k ) model.uv[3 * t + k] = { 0.0f, 0.0f };
+		}
+		model.images.resize( ownImages );
+		model.imageTypes.resize( std::min( model.imageTypes.size(), ownImages ) );
+	};
+	for ( size_t first = 0; first < todo.size(); first += perPicture )
+	{
+		const size_t n    = std::min( perPicture, todo.size() - first );
 		const int    W    = std::min( maxSide, powerOfTwo( static_cast<int>( std::ceil( std::sqrt( static_cast<double>( n ) ) ) ) * s ) );
 		const size_t cols = static_cast<size_t>( W / s );
 		const int    H    = std::min( maxSide, powerOfTwo( static_cast<int>( ( n + cols - 1 ) / cols ) * s ) );
@@ -17800,23 +17830,19 @@ static void paintCornerColours( ccGenericMesh* mesh, GdbWriter::Model& model )
 		}
 		if ( image.isNull() ) // (no memory for it: grey, as before)
 		{
-			model.uv.clear();
-			model.texture.clear();
-			model.images.clear();
-			model.imageTypes.clear();
+			undo();
 			return;
 		}
 		image.fill( QColor( 128, 128, 128 ) );
 		const int picture = static_cast<int>( model.images.size() );
 		for ( size_t k = 0; k < n; ++k )
 		{
-			const auto& t = model.triangles[first + k];
+			const size_t t   = todo[first + k];
+			const auto&  tri = model.triangles[t];
 			const int x0 = static_cast<int>( k % cols ) * s, y0 = static_cast<int>( k / cols ) * s;
-			if ( t[0] < nv && t[1] < nv && t[2] < nv )
+			if ( tri[0] < nv && tri[1] < nv && tri[2] < nv )
 			{
-				const ccColor::Rgba& A = verts->getPointColor( t[0] );
-				const ccColor::Rgba& B = verts->getPointColor( t[1] );
-				const ccColor::Rgba& C = verts->getPointColor( t[2] );
+				const ccColor::Rgb A = rgbOf( tri[0] ), B = rgbOf( tri[1] ), C = rgbOf( tri[2] );
 				for ( int j = 0; j < s; ++j )
 				{
 					uchar*       row = image.scanLine( y0 + j );
@@ -17835,23 +17861,28 @@ static void paintCornerColours( ccGenericMesh* mesh, GdbWriter::Model& model )
 			// the last of its first column (v from the picture's bottom, as COLLADA and the light model's)
 			const float ua = static_cast<float>( ( x0 + 0.5 ) / W ), ub = static_cast<float>( ( x0 + s - 0.5 ) / W );
 			const float va = static_cast<float>( 1.0 - ( y0 + 0.5 ) / H ), vc = static_cast<float>( 1.0 - ( y0 + s - 0.5 ) / H );
-			model.uv.push_back( { ua, va } );
-			model.uv.push_back( { ub, va } );
-			model.uv.push_back( { ua, vc } );
-			model.texture.push_back( picture );
+			model.uv[3 * t]     = { ua, va };
+			model.uv[3 * t + 1] = { ub, va };
+			model.uv[3 * t + 2] = { ua, vc };
+			model.texture[t]    = picture;
 		}
 		QByteArray encoded;
 		QBuffer    buffer( &encoded );
 		buffer.open( QIODevice::WriteOnly );
-		image.save( &buffer, "JPG", 92 );
+		if ( !image.save( &buffer, "JPG", 92 ) )
+		{
+			undo();
+			return;
+		}
 		model.images.push_back( encoded );
 		model.imageTypes.push_back( QStringLiteral( "jpg" ) );
 	}
 }
 
 //! The model's corners in real-world coordinates and its triangles, for a GDB or a KMZ (ccGdbWriter), with its
-//! textures (the light model's) the right way up and each corner's place on them - or its corners' colours painted
-//! on pictures ('paint': not for a shapefile, which has no textures)
+//! textures (the light model's, a model opened from a file) the right way up and each corner's place on them; a
+//! material of one colour (no picture: an OBJ's Kd) a little picture of that colour; the rest its corners' colours
+//! painted on pictures ('paint': not for a shapefile, which has no textures)
 static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh, bool paint = true )
 {
 	GdbWriter::Model model;
@@ -17871,70 +17902,99 @@ static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh, bool paint = true )
 		const CCCoreLib::VerticesIndexes* tri = mesh->getTriangleVertIndexes( t );
 		model.triangles.push_back( { tri->i1, tri->i2, tri->i3 } );
 	}
-	if ( !( mesh->hasMaterials() && mesh->hasTextures() && mesh->getMaterialSet() ) )
+	const ccMaterialSet* set = mesh->hasMaterials() ? mesh->getMaterialSet() : nullptr;
+	if ( set && paint )
 	{
-		if ( paint ) paintCornerColours( mesh, model );
-		return model;
-	}
-	const ccMaterialSet* set = mesh->getMaterialSet();
-	std::map<int, int>     imageOfMaterial;
-	std::map<QString, int> imageOfTexture; // (two materials on one picture: it goes in once)
-	model.uv.reserve( static_cast<size_t>( nt ) * 3 );
-	model.texture.reserve( nt );
-	for ( unsigned t = 0; t < nt; ++t )
-	{
-		TexCoords2D *a = nullptr, *b = nullptr, *c = nullptr;
-		mesh->getTriangleTexCoordinates( t, a, b, c );
-		for ( TexCoords2D* tc : { a, b, c } ) model.uv.push_back( { tc ? tc->tx : 0.0f, tc ? tc->ty : 0.0f } );
-		const int mtl = mesh->getTriangleMtlIndex( t );
-		auto known = imageOfMaterial.find( mtl );
-		if ( known == imageOfMaterial.end() )
+		const bool texcoords = mesh->hasTextures();
+		// a one-colour material over the corners' own colours only when the view shows the materials (a white default
+		// material would hide the scan's colours)
+		ccGenericPointCloud* corners = mesh->getAssociatedCloud();
+		const bool flatColours = mesh->materialsShown() || !corners || ( !corners->hasColors() && !corners->hasDisplayedScalarField() );
+		struct Picture
 		{
-			int image = -1;
-			if ( mtl >= 0 && static_cast<size_t>( mtl ) < set->size() )
+			int  image = -1;
+			bool flat  = false;
+		};
+		std::map<int, Picture> pictureOfMaterial;
+		std::map<QString, int> imageOfTexture; // (two materials on one picture: it goes in once)
+		auto encode = [&model]( const QImage& picture ) -> int
+		{
+			QByteArray encoded;
+			QBuffer buffer( &encoded );
+			buffer.open( QIODevice::WriteOnly );
+			const bool alpha = picture.hasAlphaChannel();
+			if ( !picture.save( &buffer, alpha ? "PNG" : "JPG", alpha ? -1 : 92 ) ) return -1;
+			model.images.push_back( encoded );
+			model.imageTypes.push_back( alpha ? QStringLiteral( "png" ) : QStringLiteral( "jpg" ) );
+			return static_cast<int>( model.images.size() ) - 1;
+		};
+		model.uv.assign( static_cast<size_t>( nt ) * 3, { 0.0f, 0.0f } );
+		model.texture.assign( nt, -1 );
+		for ( unsigned t = 0; t < nt; ++t )
+		{
+			const int mtl = mesh->getTriangleMtlIndex( t );
+			auto known = pictureOfMaterial.find( mtl );
+			if ( known == pictureOfMaterial.end() )
 			{
-				const ccMaterial::CShared& mat = set->at( static_cast<size_t>( mtl ) );
-				const QString key = mat->getTextureFilename().isEmpty() ? mat->getName() : mat->getTextureFilename();
-				auto same = imageOfTexture.find( key );
-				if ( same != imageOfTexture.end() ) image = same->second;
-				else
+				Picture p;
+				if ( mtl >= 0 && static_cast<size_t>( mtl ) < set->size() )
 				{
-					// CloudCompare keeps a texture upside down (for its 3D view), its corners' v from the bottom: back the
-					// right way up, as COLLADA reads v up the picture
-					QImage picture = mat->getTexture().mirrored();
-					// a power of two each way, 4096 at most (the Yayasan model's was 4096 x 4088): some 3D readers leave
-					// other sizes out; the corners' places on it are fractions, so they stay
-					auto powerOfTwo = []( int n )
+					const ccMaterial::CShared& mat = set->at( static_cast<size_t>( mtl ) );
+					if ( texcoords && mat->hasTexture() )
 					{
-						int p = 1;
-						while ( p < n && p < 4096 ) p *= 2;
-						return p;
-					};
-					if ( !picture.isNull() && ( powerOfTwo( picture.width() ) != picture.width() || powerOfTwo( picture.height() ) != picture.height() ) )
-						picture = picture.scaled( powerOfTwo( picture.width() ), powerOfTwo( picture.height() ), Qt::IgnoreAspectRatio, Qt::SmoothTransformation );
-					if ( !picture.isNull() )
-					{
-						QByteArray encoded;
-						QBuffer buffer( &encoded );
-						buffer.open( QIODevice::WriteOnly );
-						const bool alpha = picture.hasAlphaChannel();
-						picture.save( &buffer, alpha ? "PNG" : "JPG", alpha ? -1 : 92 );
-						model.images.push_back( encoded );
-						model.imageTypes.push_back( alpha ? QStringLiteral( "png" ) : QStringLiteral( "jpg" ) );
-						image = static_cast<int>( model.images.size() ) - 1;
+						const QString key = mat->getTextureFilename().isEmpty() ? mat->getName() : mat->getTextureFilename();
+						auto same = imageOfTexture.find( key );
+						if ( same != imageOfTexture.end() ) p.image = same->second;
+						else
+						{
+							// CloudCompare keeps a texture upside down (for its 3D view), its corners' v from the bottom: back
+							// the right way up, as COLLADA reads v up the picture
+							QImage picture = mat->getTexture().mirrored();
+							// a power of two each way, 4096 at most (the Yayasan model's was 4096 x 4088): some 3D readers
+							// leave other sizes out; the corners' places on it are fractions, so they stay
+							auto powerOfTwo = []( int n )
+							{
+								int q = 1;
+								while ( q < n && q < 4096 ) q *= 2;
+								return q;
+							};
+							if ( !picture.isNull() && ( powerOfTwo( picture.width() ) != picture.width() || powerOfTwo( picture.height() ) != picture.height() ) )
+								picture = picture.scaled( powerOfTwo( picture.width() ), powerOfTwo( picture.height() ), Qt::IgnoreAspectRatio, Qt::SmoothTransformation );
+							if ( !picture.isNull() ) p.image = encode( picture );
+							imageOfTexture[key] = p.image;
+						}
 					}
-					imageOfTexture[key] = image;
+					else if ( flatColours )
+					{
+						// its colour, a picture of 8 x 8 (every corner at its middle)
+						const ccColor::Rgbaf& d = mat->getDiffuseFront();
+						QImage picture( 8, 8, QImage::Format_RGB888 );
+						picture.fill( QColor::fromRgbF( std::clamp( d.r, 0.0f, 1.0f ), std::clamp( d.g, 0.0f, 1.0f ), std::clamp( d.b, 0.0f, 1.0f ) ) );
+						p.image = encode( picture );
+						p.flat  = true;
+					}
 				}
+				known = pictureOfMaterial.emplace( mtl, p ).first;
 			}
-			known = imageOfMaterial.emplace( mtl, image ).first;
+			const Picture& p = known->second;
+			if ( p.image < 0 ) continue; // (its corners' colours, below)
+			model.texture[t] = p.image;
+			if ( p.flat )
+			{
+				for ( int k = 0; k < 3; ++k ) model.uv[3 * static_cast<size_t>( t ) + k] = { 0.5f, 0.5f };
+				continue;
+			}
+			TexCoords2D *a = nullptr, *b = nullptr, *c = nullptr;
+			mesh->getTriangleTexCoordinates( t, a, b, c );
+			int k = 0;
+			for ( TexCoords2D* tc : { a, b, c } ) model.uv[3 * static_cast<size_t>( t ) + k++] = { tc ? tc->tx : 0.0f, tc ? tc->ty : 0.0f };
 		}
-		model.texture.push_back( known->second );
 	}
+	if ( paint ) paintCornerColours( mesh, model ); // (the triangles still without a picture)
 	if ( model.images.empty() )
 	{
 		model.uv.clear();
 		model.texture.clear();
-		if ( paint ) paintCornerColours( mesh, model );
 	}
 	return model;
 }
