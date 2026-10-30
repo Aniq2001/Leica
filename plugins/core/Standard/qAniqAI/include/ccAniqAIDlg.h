@@ -444,6 +444,7 @@ protected:
 	QString                m_lastLocalRequest;   //!< the last request recognised here (a follow-up "include the windows" is added to it)
 	QString                m_lastLocalOperation; //!< ... and the job it made
 	unsigned               m_lastLocalCloud = 0; //!< ... and the cloud it ran on (a follow-up runs on it again)
+	std::vector<unsigned>  m_selectionAfterJob;  //!< what was selected when the last job was done (picked since: "save it" saves that)
 	QStringList            m_queuedRequests;     //!< the jobs still to run of a request that asked for several, one after the other
 
 	// set by a batch while its steps run: where operations that write files put them (no dialogs),

@@ -291,8 +291,16 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     Sarawak - KMZ with a 4096 x 4096 texture, the colours where they belong (roofs, walls, grass, cars), the GDB
     Model_3D + Model_3D_textured (decoded to the end); a light model (its own texture); two boxes with Kd red / blue
     (two 8 x 8 pictures, 230,26,27 and 26,51,231; the GDB's two materials); a DTM surface by height (512 x 512); the
-    same from the Map check's Save. Seen on the way: "save it as kmz, epsg 32649" with the DTM surface selected ran the
-    DTM again instead of saving (the save op itself saves it).
+    same from the Map check's Save.
+  - **"save it as kmz" after a DTM** (30 Oct, "yes fix it"): with the DTM's surface clicked in the tree it ran the DTM
+    again (the follow-up rule: a drawing job's own file) and saved nothing. Now `runPending` keeps what is selected when
+    a job is done (`m_selectionAfterJob`, `selectedIds`); a save of something picked since that can be saved so is
+    saved as asked (`pickedSince` in onAsk's follow-ups). Without picking, the DTM job's KMZ is its contour lines as
+    before, and when it has none (flat ground, none asked for) its surface as a 3D model in its height colours
+    (`<scan>_DTM_<n>m_surface.kmz`); "save it as gdb" / "make a dtm and save as gdb" (the DTM job now takes gdb - it
+    refused it, and its points went to a GDB that takes none) its surface in a GDB, layers DTM_3D + DTM_3D_textured.
+    Tested (harness, Museum Sarawak): picked + kmz / gdb, not picked + kmz / gdb, contours every 0.1 m + kmz (the contours'
+    KMZ), outlines + "and save as dxf" (the outlines' DXF, unchanged), a model's KMZ + GDB; routes 635 of 635.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

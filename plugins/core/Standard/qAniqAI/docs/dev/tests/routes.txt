@@ -347,6 +347,7 @@ make me a terrain model	dsm_to_dtm
 bare ground model please	dsm_to_dtm
 dtm 50cm	dsm_to_dtm
 make a dtm and contours every 2m	dsm_to_dtm
+make a dtm and save as gdb	dsm_to_dtm
 buat dtm	dsm_to_dtm
 contour lines every half a metre	dsm_to_dtm
 make contours	dsm_to_dtm

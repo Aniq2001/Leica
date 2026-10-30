@@ -4404,6 +4404,7 @@ static QJsonObject localDsmFilterAction( const QString& prompt )
 	else if ( rx( "\\b(save|export|simpan)\\b.*\\blas\\b" ).hasMatch() ) action["save_as"] = "las";
 	else if ( rx( "\\b(dxf|autocad)\\b" ).hasMatch() ) action["save_as"] = "dxf"; // the contour lines (every metre unless given)
 	else if ( rx( "\\b(kmz|google ?earth)\\b" ).hasMatch() ) action["save_as"] = "kmz"; // ... for Google Earth
+	else if ( rx( "\\b(gdb|geodatabase)\\b" ).hasMatch() ) action["save_as"] = "gdb"; // the surface as a 3D model, for ArcGIS Pro
 	return action;
 }
 
@@ -4493,6 +4494,7 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	else if ( wants( "\\b(dxf|autocad|dwg)\\b" ) )                     action["save_as"] = "dxf"; // the contour lines (every metre unless given)
 	else if ( wants( "\\b(kmz|google ?earth)\\b" ) )                   action["save_as"] = "kmz"; // ... for Google Earth
 	else if ( wants( "\\bkml\\b" ) )                                   action["save_as"] = "kml";
+	else if ( wants( "\\b(gdb|geodatabase)\\b" ) )                     action["save_as"] = "gdb"; // the surface as a 3D model, for ArcGIS Pro
 	if ( wants( "\\bheights? above (?:the )?ground\\b|\\bnormali[sz]ed (?:heights?|dsm|z)\\b" ) ) action["height_above_ground"] = true;
 	return action;
 }
@@ -8056,11 +8058,29 @@ void ccAniqAIDlg::runNextQueued()
 	handleAction( action, true ); // (asked for with the first one: it runs without a second Run)
 }
 
+//! The unique IDs of what is selected, in order (whether the user picked something else since)
+static std::vector<unsigned> selectedIds( ccMainAppInterface* app )
+{
+	std::vector<unsigned> ids;
+	if ( app )
+		for ( ccHObject* e : app->getSelectedEntities() )
+			if ( e ) ids.push_back( e->getUniqueID() );
+	std::sort( ids.begin(), ids.end() );
+	return ids;
+}
+
 void ccAniqAIDlg::runPending()
 {
 	const QJsonObject action = m_pendingAction;
 	m_pendingAction = QJsonObject();
 	m_runButton->hide();
+	// what is selected once the job is done, however it ends: a save asked for after it, of something picked since,
+	// saves that (see the follow-ups in onAsk)
+	struct SelectionAfterJob
+	{
+		ccAniqAIDlg* dlg;
+		~SelectionAfterJob() { dlg->m_selectionAfterJob = selectedIds( dlg->m_app ); }
+	} selectionAfterJob{ this };
 	// the cloud the job runs on, as it is now (the next request works on what the job shows - see below)
 	unsigned targetBefore = 0;
 	if ( const ccPointCloud* target = firstSelectedCloud() ) targetBefore = target->isEnabled() ? target->getUniqueID() : 0;
@@ -9416,7 +9436,11 @@ void ccAniqAIDlg::onAsk()
 		QString format = isSave ? local.value( "format" ).toString().trimmed().toLower().remove( '.' ) : only.captured( 1 ).toLower();
 		if ( format == "shapefile" ) format = QStringLiteral( "shp" );
 		const bool drawing = drawingJobs.contains( m_lastLocalOperation ) && !cloudFormats.contains( format ) && ( isSave || only.hasMatch() );
-		if ( !format.isEmpty() && format != "auto"
+		// ... but not when the user picked something else since that can be saved so: that is saved, as asked ("save it as
+		// kmz" with the DTM's surface clicked in the tree made the DTM again and saved nothing, 30 Oct 2026)
+		const bool pickedSince = ( isSave || only.hasMatch() ) && !format.isEmpty() && selectedIds( m_app ) != m_selectionAfterJob
+		                         && savableAs( format == "bin" ? m_app->getSelectedEntities() : resolvedSelection(), format );
+		if ( !format.isEmpty() && format != "auto" && !pickedSince
 		     && ( drawing || ( isSave && andThen.match( prompt ).hasMatch() && !savableAs( format == "bin" ? m_app->getSelectedEntities() : resolvedSelection(), format ) ) ) )
 		{
 			for ( const QString& both : { QString( m_lastLocalRequest + QStringLiteral( ", " ) + prompt ), QString( prompt + QStringLiteral( ", " ) + m_lastLocalRequest ) } )
@@ -15561,6 +15585,9 @@ static bool writeComparisonPng( const QString& path, const std::vector<double>& 
 	return img.save( path, "PNG" );
 }
 
+static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh, bool paint = true ); // (with the KMZ / GDB filters)
+static QString tooHeavyFor( const ccGenericMesh* mesh, const char* format );
+
 bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
 	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
@@ -15768,9 +15795,9 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	}
 	if ( saveAs == "geotiff" || saveAs == "tiff" || saveAs == "geotif" ) saveAs = "tif";
 	if ( !saveAs.isEmpty() && saveAs != "asc" && saveAs != "las" && saveAs != "laz" && saveAs != "tif"
-	     && saveAs != "e57" && saveAs != "dxf" && saveAs != "kmz" && saveAs != "kml" && saveAs != "both" && saveAs != "none" )
+	     && saveAs != "e57" && saveAs != "dxf" && saveAs != "kmz" && saveAs != "kml" && saveAs != "gdb" && saveAs != "both" && saveAs != "none" )
 	{
-		error = "A DTM can be saved as GeoTIFF (tif), ASCII grid (asc), LAS, LAZ or E57, and its contour lines as DXF or KMZ (Google Earth).";
+		error = "A DTM can be saved as GeoTIFF (tif), ASCII grid (asc), LAS, LAZ or E57, and its contour lines as DXF or KMZ (Google Earth); its surface as a 3D model in a GDB (ArcGIS Pro).";
 		return false;
 	}
 
@@ -15938,6 +15965,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	QStringList       savedFiles;
 	std::vector<ccHObject*> contourGroups; // each grid's contour lines (or null), for a DXF
 	QString           kmzProblem; // why the contours were not saved as KMZ, for the report
+	QString           surfaceProblem; // why the DTM's surface was not saved as a KMZ / GDB model
 
 	for ( double size : cellSizes )
 	{
@@ -16339,7 +16367,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		const bool wantTif   = ( saveAs == "tif" );
 		const bool wantDxf   = ( saveAs == "dxf" );
 		const bool wantKmz   = ( saveAs == "kmz" || saveAs == "kml" );
-		const bool wantCloud = ( saveAs != "asc" && saveAs != "tif" && !wantDxf && !wantKmz );
+		const bool wantGdb   = ( saveAs == "gdb" ); // (the surface as a 3D model: a GDB takes no points)
+		const bool wantCloud = ( saveAs != "asc" && saveAs != "tif" && !wantDxf && !wantKmz && !wantGdb );
 		int epsg = action.value( "epsg" ).toInt( 0 );
 		if ( epsg <= 0 && cloud->hasMetaData( "LCM.epsg" ) ) epsg = cloud->getMetaData( "LCM.epsg" ).toInt();
 		const QString cloudFormat = ( saveAs == "both" || saveAs == "none" ) ? QStringLiteral( "las" ) : saveAs;
@@ -16416,6 +16445,49 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 						kmzProblem = kmzError;
 				}
 				settings.endGroup();
+			}
+			// ... the DTM's surface as a 3D model in its colours, when the KMZ has no contour lines to take (flat ground, or
+			// none asked for) or a GDB is asked for (it takes no points): "save it as kmz" after a DTM saved nothing, and as
+			// GDB its points were refused (30 Oct 2026)
+			const bool noContours = index >= contourGroups.size() || !contourGroups[index];
+			if ( result.surface && ( ( saveAs == "kmz" && noContours ) || wantGdb ) )
+			{
+				const QString heavy = tooHeavyFor( result.surface, wantGdb ? "GDB" : "KMZ" );
+				if ( !heavy.isEmpty() ) surfaceProblem = heavy;
+				else
+				{
+					QSettings settings;
+					settings.beginGroup( "qAniqAI" );
+					const QString lastDir = settings.value( "dtmDir", QString() ).toString();
+					QString path = QFileDialog::getSaveFileName( this,
+					                                             wantGdb ? QStringLiteral( "Save the %1 m DTM's surface for ArcGIS Pro" ).arg( result.cellSize / unitScale )
+					                                                     : QStringLiteral( "Save the %1 m DTM's surface for Google Earth" ).arg( result.cellSize / unitScale ),
+					                                             lastDir + "/" + base + "_surface." + ( wantGdb ? "gdb" : "kmz" ),
+					                                             wantGdb ? QStringLiteral( "Esri File Geodatabase (*.gdb)" ) : QStringLiteral( "Google Earth KMZ (*.kmz)" ) );
+					if ( path.isEmpty() ) s_saveCancelled = true;
+					else
+					{
+						settings.setValue( "dtmDir", QFileInfo( path ).absolutePath() );
+						if ( wantGdb && !path.endsWith( QLatin1String( ".gdb" ), Qt::CaseInsensitive ) ) path += QStringLiteral( ".gdb" );
+						const ScanCrs          crs       = crsOf( cloud, m_app );
+						const int              epsgAsked = action.value( "epsg" ).toInt( 0 );
+						const GdbWriter::Model model     = gdbModelOf( result.surface );
+						QStringList            layers, notes;
+						QString                writeError;
+						const bool ok = wantGdb ? GdbWriter::WriteModel( path, model, "DTM_3D", epsgAsked > 0 ? epsgAsked : crs.epsg, epsgAsked > 0 ? QString() : crs.wkt,
+						                                                 layers, notes, writeError )
+						                        : KmzWriter::WriteModel( path, cloud->getName() + QStringLiteral( " - %1 m DTM" ).arg( result.cellSize / unitScale ), model,
+						                                                 epsgAsked > 0 ? epsgAsked : crs.epsg, epsgAsked > 0 ? QString() : crs.wkt, notes, writeError );
+						if ( ok )
+							savedFiles << QDir::toNativeSeparators( path )
+							                  + ( wantGdb ? QStringLiteral( " - the DTM's surface for ArcGIS Pro, layers %1" ).arg( layers.join( ", " ) )
+							                              : QStringLiteral( " - the DTM's surface for Google Earth%1: %2" )
+							                                    .arg( contourStep > 0.0 ? QStringLiteral( " (no contour lines to save)" ) : QString(), notes.join( "; " ) ) );
+						else
+							surfaceProblem = writeError;
+					}
+					settings.endGroup();
+				}
 			}
 
 			if ( wantAsc )
@@ -16625,6 +16697,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		}
 	}
 	if ( !kmzProblem.isEmpty() ) report << QStringLiteral( "Not saved as KMZ: %1" ).arg( kmzProblem );
+	if ( !surfaceProblem.isEmpty() ) report << QStringLiteral( "The DTM's surface not saved: %1" ).arg( surfaceProblem );
 
 	if ( !hiddenMaps.isEmpty() ) report << hiddenMapsNote( hiddenMaps );
 	showReport( report.join( "\n" ) );
@@ -17883,7 +17956,7 @@ static void paintCornerColours( ccGenericMesh* mesh, GdbWriter::Model& model )
 //! textures (the light model's, a model opened from a file) the right way up and each corner's place on them; a
 //! material of one colour (no picture: an OBJ's Kd) a little picture of that colour; the rest its corners' colours
 //! painted on pictures ('paint': not for a shapefile, which has no textures)
-static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh, bool paint = true )
+static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh, bool paint )
 {
 	GdbWriter::Model model;
 	ccGenericPointCloud* verts = mesh ? mesh->getAssociatedCloud() : nullptr;
