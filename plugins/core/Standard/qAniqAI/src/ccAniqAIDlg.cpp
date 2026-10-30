@@ -17756,9 +17756,103 @@ static ccGenericMesh* meshIn( const ccHObject::Container& selection )
 	return nullptr;
 }
 
+//! A model whose colours are on its corners (made from the scan, not made lighter) with no texture: its colours
+//! painted on pictures for the KMZ and the GDB, which leave corner colours out (Google Earth, SketchUp and ArcGIS Pro
+//! showed it grey: the user's English Tea House GDB had no Model_3D_textured, 30 Oct 2026). As the coloured OBJ
+//! (writeColouredObj): each triangle a little square, the colours between its corners as the 3D view draws them, its
+//! corners on texel centres - here up to 8 x 8 texels (JPEG's blocks blur less across bigger ones), a power of two
+//! each way and 4096 at most (as the light model's textures), more pictures beyond
+static void paintCornerColours( ccGenericMesh* mesh, GdbWriter::Model& model )
+{
+	ccGenericPointCloud* verts = mesh ? mesh->getAssociatedCloud() : nullptr;
+	const size_t         nt    = model.triangles.size();
+	if ( !verts || !verts->hasColors() || nt == 0 ) return;
+	const int maxSide = 4096;
+	int       s       = 8;
+	while ( s > 3 && static_cast<size_t>( maxSide / s ) * static_cast<size_t>( maxSide / s ) < nt ) --s;
+	const size_t perPicture = static_cast<size_t>( maxSide / s ) * static_cast<size_t>( maxSide / s );
+	auto powerOfTwo = []( int n )
+	{
+		int p = 1;
+		while ( p < n ) p *= 2;
+		return p;
+	};
+	const unsigned nv = verts->size();
+	model.uv.clear();
+	model.texture.clear();
+	model.images.clear();
+	model.imageTypes.clear();
+	model.uv.reserve( 3 * nt );
+	model.texture.reserve( nt );
+	for ( size_t first = 0; first < nt; first += perPicture )
+	{
+		const size_t n    = std::min( perPicture, nt - first );
+		const int    W    = std::min( maxSide, powerOfTwo( static_cast<int>( std::ceil( std::sqrt( static_cast<double>( n ) ) ) ) * s ) );
+		const size_t cols = static_cast<size_t>( W / s );
+		const int    H    = std::min( maxSide, powerOfTwo( static_cast<int>( ( n + cols - 1 ) / cols ) * s ) );
+		QImage image;
+		try
+		{
+			image = QImage( W, H, QImage::Format_RGB888 );
+		}
+		catch ( const std::bad_alloc& )
+		{
+		}
+		if ( image.isNull() ) // (no memory for it: grey, as before)
+		{
+			model.uv.clear();
+			model.texture.clear();
+			model.images.clear();
+			model.imageTypes.clear();
+			return;
+		}
+		image.fill( QColor( 128, 128, 128 ) );
+		const int picture = static_cast<int>( model.images.size() );
+		for ( size_t k = 0; k < n; ++k )
+		{
+			const auto& t = model.triangles[first + k];
+			const int x0 = static_cast<int>( k % cols ) * s, y0 = static_cast<int>( k / cols ) * s;
+			if ( t[0] < nv && t[1] < nv && t[2] < nv )
+			{
+				const ccColor::Rgba& A = verts->getPointColor( t[0] );
+				const ccColor::Rgba& B = verts->getPointColor( t[1] );
+				const ccColor::Rgba& C = verts->getPointColor( t[2] );
+				for ( int j = 0; j < s; ++j )
+				{
+					uchar*       row = image.scanLine( y0 + j );
+					const double v   = static_cast<double>( j ) / ( s - 1 );
+					for ( int i = 0; i < s; ++i )
+					{
+						const double u  = static_cast<double>( i ) / ( s - 1 );
+						uchar*       px = row + 3 * ( x0 + i );
+						px[0] = static_cast<uchar>( std::max( 0.0, std::min( 255.0, std::round( A.r + ( B.r - A.r ) * u + ( C.r - A.r ) * v ) ) ) );
+						px[1] = static_cast<uchar>( std::max( 0.0, std::min( 255.0, std::round( A.g + ( B.g - A.g ) * u + ( C.g - A.g ) * v ) ) ) );
+						px[2] = static_cast<uchar>( std::max( 0.0, std::min( 255.0, std::round( A.b + ( B.b - A.b ) * u + ( C.b - A.b ) * v ) ) ) );
+					}
+				}
+			}
+			// the corners: the first at the square's first texel, the second at the last of its first row, the third at
+			// the last of its first column (v from the picture's bottom, as COLLADA and the light model's)
+			const float ua = static_cast<float>( ( x0 + 0.5 ) / W ), ub = static_cast<float>( ( x0 + s - 0.5 ) / W );
+			const float va = static_cast<float>( 1.0 - ( y0 + 0.5 ) / H ), vc = static_cast<float>( 1.0 - ( y0 + s - 0.5 ) / H );
+			model.uv.push_back( { ua, va } );
+			model.uv.push_back( { ub, va } );
+			model.uv.push_back( { ua, vc } );
+			model.texture.push_back( picture );
+		}
+		QByteArray encoded;
+		QBuffer    buffer( &encoded );
+		buffer.open( QIODevice::WriteOnly );
+		image.save( &buffer, "JPG", 92 );
+		model.images.push_back( encoded );
+		model.imageTypes.push_back( QStringLiteral( "jpg" ) );
+	}
+}
+
 //! The model's corners in real-world coordinates and its triangles, for a GDB or a KMZ (ccGdbWriter), with its
-//! textures (the light model's) the right way up and each corner's place on them
-static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh )
+//! textures (the light model's) the right way up and each corner's place on them - or its corners' colours painted
+//! on pictures ('paint': not for a shapefile, which has no textures)
+static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh, bool paint = true )
 {
 	GdbWriter::Model model;
 	ccGenericPointCloud* verts = mesh ? mesh->getAssociatedCloud() : nullptr;
@@ -17777,7 +17871,11 @@ static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh )
 		const CCCoreLib::VerticesIndexes* tri = mesh->getTriangleVertIndexes( t );
 		model.triangles.push_back( { tri->i1, tri->i2, tri->i3 } );
 	}
-	if ( !( mesh->hasMaterials() && mesh->hasTextures() && mesh->getMaterialSet() ) ) return model;
+	if ( !( mesh->hasMaterials() && mesh->hasTextures() && mesh->getMaterialSet() ) )
+	{
+		if ( paint ) paintCornerColours( mesh, model );
+		return model;
+	}
 	const ccMaterialSet* set = mesh->getMaterialSet();
 	std::map<int, int>     imageOfMaterial;
 	std::map<QString, int> imageOfTexture; // (two materials on one picture: it goes in once)
@@ -17836,6 +17934,7 @@ static GdbWriter::Model gdbModelOf( ccGenericMesh* mesh )
 	{
 		model.uv.clear();
 		model.texture.clear();
+		if ( paint ) paintCornerColours( mesh, model );
 	}
 	return model;
 }
@@ -18045,12 +18144,12 @@ namespace
 			}
 			if ( mesh )
 			{
-				if ( !KmzWriter::WriteModel( filename, title, gdbModelOf( mesh ), crs.epsg, crs.wkt, notes, s_lastError ) )
+				const GdbWriter::Model model = gdbModelOf( mesh ); // (its points' colours painted on a texture when it has none)
+				if ( !KmzWriter::WriteModel( filename, title, model, crs.epsg, crs.wkt, notes, s_lastError ) )
 					return refusedSave( "KMZ", s_lastError, parameters );
 				if ( s_modelSaved ) s_modelSaved( mesh, filename, QStringLiteral( "kmz" ), crs.epsg, crs.wkt );
 				s_lastNote = QStringLiteral( "For Google Earth and SketchUp (File > Import > KMZ): %1" ).arg( notes.join( "; " ) );
-				const bool textured = mesh->hasMaterials() && mesh->hasTextures();
-				if ( !textured && mesh->getAssociatedCloud() && mesh->getAssociatedCloud()->hasColors() )
+				if ( model.images.empty() && mesh->getAssociatedCloud() && mesh->getAssociatedCloud()->hasColors() )
 					s_lastNote += QStringLiteral( ". Its colours are on its points, which Google Earth and SketchUp do not show: for them in the KMZ, ask "
 					                              "\"make the model lighter\" (the colours painted on as a texture) and save that one" );
 				ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
@@ -18194,7 +18293,7 @@ namespace
 			QString path = filename;
 			if ( !path.endsWith( QLatin1String( ".shp" ), Qt::CaseInsensitive ) ) path += QStringLiteral( ".shp" );
 			QStringList notes;
-			if ( !ShpWriter::WriteModel( path, gdbModelOf( mesh ), crs.epsg, crs.wkt, notes, s_lastError ) ) return refusedSave( "SHP", s_lastError, parameters );
+			if ( !ShpWriter::WriteModel( path, gdbModelOf( mesh, false ), crs.epsg, crs.wkt, notes, s_lastError ) ) return refusedSave( "SHP", s_lastError, parameters );
 			s_lastNote = QStringLiteral( "Shapefile for ArcGIS Pro (+ .shx, .dbf, .prj): %1" ).arg( notes.join( "; " ) );
 			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
 			return CC_FERR_NO_ERROR;
@@ -19814,7 +19913,7 @@ static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccH
 		QStringList   shpNotes;
 		QString       shpError;
 		const QString shpPath = folder + "/" + stem + ".shp";
-		if ( ShpWriter::WriteModel( shpPath, gdbModelOf( mesh ), epsg, wkt, shpNotes, shpError ) )
+		if ( ShpWriter::WriteModel( shpPath, gdbModelOf( mesh, false ), epsg, wkt, shpNotes, shpError ) )
 			written << QDir::toNativeSeparators( shpPath ) +
 			               QStringLiteral( " (+ .shx, .dbf%1: the model as a shapefile, grey - ArcGIS Pro opens it as it is)" )
 			                   .arg( QFile::exists( folder + "/" + stem + ".prj" ) ? QStringLiteral( ", .prj" ) : QString() );

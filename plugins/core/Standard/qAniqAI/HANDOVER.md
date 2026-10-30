@@ -277,6 +277,14 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     a BOM). Its button (a ruler) on the plugin's toolbar and Leica's everyday toolbar (in place of Leica's point picking,
     which stays in Expert), the 3D view's right-click "Measure" and the cut card's "Measure first". Harness:
     `--test-measure {"mode","points","finish","csv","png"}` (3-4-5 = 5.00 m, 7.50 m, a 10 m square 100.00 m2).
+  - **The colours of a model made from the scan in its KMZ / GDB** (30 Oct, "the texture didnt save like before.
+    before this its saved gdb and gdb(texture)"): only a textured model (made lighter) got a texture; the user's
+    English Tea House model (274,463 triangles, colours on its corners) went into the KMZ and the GDB grey, the GDB
+    without Model_3D_textured. `gdbModelOf` now paints a model's corner colours on pictures when it has no texture
+    (`paintCornerColours`, as `writeColouredObj`: a square of up to 8 x 8 texels a triangle, 4096 x 4096 at most a
+    picture, JPEG); not for the shapefile (`gdbModelOf( mesh, false )`). Tested on D:\LAS FILES\las\English Tea
+    House.las: KMZ 12.4 MB with texture1.jpg (4096 x 4096), the colours where they belong (red roof, grey walls); the GDB
+    Model_3D + Model_3D_textured (823,212 texture corners, decoded to the end); the same from the Map check's Save.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).
