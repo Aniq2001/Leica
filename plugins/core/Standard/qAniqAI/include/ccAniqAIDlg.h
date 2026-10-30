@@ -127,6 +127,17 @@ public:
 	//! A 3D model saved as KMZ or GDB: its preview tab opened in the browser, to check it on a satellite photo (move,
 	//! turn, resize it) before ArcGIS Pro - or the tab already open for it told of the new file
 	void modelSaved( ccGenericMesh* mesh, const QString& path, const QString& format, int epsg, const QString& wkt );
+	//! A 3D model to save as KMZ / GDB: shown in the Map check tab first, nothing written - the folder and the name set
+	//! there ('path' offered), and the tab's Save KMZ / Save GDB / Save both writes the files once (the user, 30 Oct 2026:
+	//! "instead saving twice i want it save by using that only for KMZ AND GDB"). False when the tab cannot open (no
+	//! main window, the model not placed on Earth): the file is then written as before
+	bool saveViaMapCheck( ccGenericMesh* mesh, const QString& path, int epsg, const QString& wkt );
+	//! Where on Earth a model is for the Map check: 'asked' (an EPSG code), else its scan's system, else the user is
+	//! asked (Malaysia's systems). False when cancelled
+	bool mapCheckCrs( ccGenericMesh* mesh, int asked, int& epsg, QString& wkt );
+	//! The assistant's "save the model as kmz / gdb": the model in the Map check tab, offered 'name' in the last save
+	//! folder (saveViaMapCheck). 1: there; 0: the tab cannot open (written as before); -1: cancelled (where on Earth)
+	int mapCheckOffer( ccGenericMesh* mesh, const QString& name, const QString& format, int askedEpsg );
 
 	//! Makes this panel's Undo / Redo the application's: Ctrl+Z / Ctrl+Y anywhere in the main
 	//! window, and CloudCompare's Delete (toolbar, Del key, DB tree menu) made undoable. Called

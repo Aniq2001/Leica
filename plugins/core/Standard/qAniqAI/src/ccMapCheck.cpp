@@ -2,11 +2,15 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QVBoxLayout>
@@ -55,7 +59,7 @@ ccMapCheckPanel::ccMapCheckPanel( QWidget* parent )
 	m_title->setWordWrap( true );
 	layout->addWidget( m_title );
 	QLabel* about = new QLabel( QStringLiteral( "Check it before ArcGIS Pro: the 3D view shows it on a satellite photo. Move, turn or resize it here, "
-	                                            "then Save writes the files again." ),
+	                                            "choose the folder and the name, then Save writes the files (nothing is saved before)." ),
 	                            this );
 	about->setObjectName( "aiMapDim" );
 	about->setWordWrap( true );
@@ -171,12 +175,34 @@ ccMapCheckPanel::ccMapCheckPanel( QWidget* parent )
 	m_changes->setWordWrap( true );
 	layout->addWidget( m_changes );
 
-	m_files = new QLabel( QStringLiteral( "-" ), this );
-	m_files->setObjectName( "aiMapFiles" );
-	m_files->setWordWrap( true );
-	m_files->setTextInteractionFlags( Qt::TextSelectableByMouse );
-	layout->addWidget( caption( QStringLiteral( "Saved from Leica" ), this ) );
-	layout->addWidget( m_files );
+	// where Save writes: the folder (typed, or Browse...) and the name, the user's choice (30 Oct 2026: "i want the user
+	// manually change the path file for that")
+	layout->addWidget( caption( QStringLiteral( "Save to" ), this ) );
+	{
+		QGridLayout* where = new QGridLayout;
+		where->setHorizontalSpacing( 4 );
+		where->addWidget( caption( QStringLiteral( "Folder" ), this ), 0, 0 );
+		m_folder = new QLineEdit( this );
+		m_folder->setPlaceholderText( QStringLiteral( "the folder to save in" ) );
+		where->addWidget( m_folder, 0, 1 );
+		QPushButton* browse = new QPushButton( QStringLiteral( "Browse..." ), this );
+		browse->setAutoDefault( false );
+		connect( browse, &QPushButton::clicked, this, [this]()
+		{
+			const QString chosen = QFileDialog::getExistingDirectory( this, QStringLiteral( "Folder to save the model in" ), m_folder->text() );
+			if ( !chosen.isEmpty() ) m_folder->setText( QDir::toNativeSeparators( chosen ) );
+		} );
+		where->addWidget( browse, 0, 2 );
+		where->addWidget( caption( QStringLiteral( "Name" ), this ), 1, 0 );
+		m_name = new QLineEdit( this );
+		m_name->setPlaceholderText( QStringLiteral( "the file's name (.kmz / .gdb added)" ) );
+		where->addWidget( m_name, 1, 1, 1, 2 );
+		where->setColumnStretch( 1, 1 );
+		layout->addLayout( where );
+	}
+	m_shp = new QCheckBox( QStringLiteral( "and a shapefile (SHP) beside the GDB" ), this );
+	m_shp->setChecked( true );
+	layout->addWidget( m_shp );
 
 	{
 		QHBoxLayout* save = new QHBoxLayout;
@@ -200,6 +226,13 @@ ccMapCheckPanel::ccMapCheckPanel( QWidget* parent )
 	m_status->setWordWrap( true );
 	m_status->setTextInteractionFlags( Qt::TextSelectableByMouse );
 	layout->addWidget( m_status );
+
+	m_files = new QLabel( QStringLiteral( "not saved yet" ), this );
+	m_files->setObjectName( "aiMapFiles" );
+	m_files->setWordWrap( true );
+	m_files->setTextInteractionFlags( Qt::TextSelectableByMouse );
+	layout->addWidget( caption( QStringLiteral( "Saved files" ), this ) );
+	layout->addWidget( m_files );
 	layout->addStretch( 1 );
 
 	// typed or slid: the numbers kept, the 3D view told
@@ -241,7 +274,30 @@ void ccMapCheckPanel::setModel( const QString& name, double lat, double lon, dou
 
 void ccMapCheckPanel::setFiles( const QStringList& files )
 {
-	m_files->setText( files.isEmpty() ? QStringLiteral( "-" ) : files.join( '\n' ) );
+	m_files->setText( files.isEmpty() ? QStringLiteral( "not saved yet" ) : files.join( '\n' ) );
+}
+
+void ccMapCheckPanel::setSaveTo( const QString& folder, const QString& name )
+{
+	m_folder->setText( folder );
+	m_name->setText( name );
+}
+
+QString ccMapCheckPanel::folder() const
+{
+	return QDir::fromNativeSeparators( m_folder->text().trimmed() );
+}
+
+QString ccMapCheckPanel::fileName() const
+{
+	QString name = m_name->text().trimmed();
+	name.remove( QRegularExpression( "\\.(kmz|kml|gdb|shp)$", QRegularExpression::CaseInsensitiveOption ) );
+	return name;
+}
+
+bool ccMapCheckPanel::shpWanted() const
+{
+	return m_shp && m_shp->isChecked();
 }
 
 void ccMapCheckPanel::setStatus( const QString& text )
@@ -315,5 +371,5 @@ void ccMapCheckPanel::showValues( QObject* except )
 	                                    .arg( std::lround( sx() * 100.0 ) )
 	                                    .arg( std::lround( sy() * 100.0 ) )
 	                                    .arg( std::lround( sz() * 100.0 ) )
-	                              : QStringLiteral( "As Leica saved it." ) );
+	                              : QStringLiteral( "Where Leica has it (not moved, turned or resized)." ) );
 }

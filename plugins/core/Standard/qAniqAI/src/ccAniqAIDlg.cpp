@@ -1427,6 +1427,9 @@ static int askWhereOnEarth( QWidget* parent, const QString& forWhat, int offered
 //! A 3D model saved as KMZ or GDB (the save filters, the assistant's model GDB): the assistant opens its preview tab
 //! (ccAniqAIDlg::modelSaved). Arguments: the model, the file, "kmz" / "gdb", its EPSG code and WKT
 static std::function<void( ccGenericMesh*, const QString&, const QString&, int, const QString& )> s_modelSaved;
+//! A 3D model to save as KMZ / GDB from File > Save: put in the Map check tab first, written from there (true), or not
+//! (false: the save filter writes it). Arguments: the model, the file chosen, its EPSG code and WKT
+static std::function<bool( ccGenericMesh*, const QString&, int, const QString& )> s_modelToSave;
 
 //! The request being sent came from a button (a quick-job button, the tool search's AI jobs, the 3D view's right-click
 //! menu), not typed: logged as "button", counted apart from the typed prompts in the daily report (28 Oct 2026)
@@ -1637,7 +1640,8 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	// a 3D model saved as KMZ / GDB: its preview tab in the browser (to check it before ArcGIS Pro)
 	s_modelSaved = [this]( ccGenericMesh* mesh, const QString& path, const QString& format, int epsg, const QString& wkt )
 	{ modelSaved( mesh, path, format, epsg, wkt ); };
-	connect( this, &QObject::destroyed, []() { s_modelSaved = nullptr; } );
+	s_modelToSave = [this]( ccGenericMesh* mesh, const QString& path, int epsg, const QString& wkt ) { return saveViaMapCheck( mesh, path, epsg, wkt ); };
+	connect( this, &QObject::destroyed, []() { s_modelSaved = nullptr; s_modelToSave = nullptr; } );
 	// a panel that stays open beside the 3D view
 	setWindowTitle( "AI Assistant" );
 	setWindowFlags( windowFlags() | Qt::Tool );
@@ -11517,6 +11521,22 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		QString base = scanName;
 		base.remove( QRegularExpression( "\\.(las|laz|e57|ply|bin|xyz|txt|pts|ptx)$", QRegularExpression::CaseInsensitiveOption ) );
 		base.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
+		// in the Map check tab first: the folder and name chosen there, its Save GDB writes the GDB (the texture inside)
+		// and the shapefile beside it - once; where the tab cannot open, the GDB and its ArcGIS kit as before
+		const int offered = mapCheckOffer( mesh, base + "_model", QStringLiteral( "gdb" ), action.value( "epsg" ).toInt( 0 ) );
+		if ( offered < 0 )
+		{
+			error = "Save cancelled.";
+			return false;
+		}
+		if ( offered > 0 )
+		{
+			showReport( QStringLiteral( "\"%1\" is in the Map check tab, not saved yet: check where it stands on the satellite photo, choose the folder and "
+			                            "the name there, then press Save GDB - the GDB (Model_3D_textured with its texture, Model_3D grey) and, ticked, the "
+			                            "shapefile beside it. Nothing is written before." )
+			                .arg( mesh->getName() ) );
+			return true;
+		}
 		QStringList written;
 		QString coordinates, gdbMade;
 		if ( !writeModelForArcGis( this, mesh, scan, action.value( "epsg" ).toInt( 0 ), base + "_model", written, coordinates, error, &gdbMade ) ) return false;
@@ -18013,7 +18033,15 @@ namespace
 			QStringList notes;
 			QString title = entity ? entity->getName() : QStringLiteral( "Leica Cloud Mapper" );
 			title.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) ); // (a file's group: "<name> (<its folder>)")
-			// a 3D model (or a group with one and no lines): the model itself, textured, standing where it is
+			// a 3D model (or a group with one and no lines): the model itself, textured, standing where it is - from File >
+			// Save, first in the Map check tab, where the folder and name are set and Save writes it (once)
+			if ( mesh && !s_saveFromAssistant && s_modelToSave && s_modelToSave( mesh, filename, crs.epsg, crs.wkt ) )
+			{
+				ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] Not saved yet: \"%1\" is in the Map check tab - check where it stands, choose the "
+				                              "folder and the name there, then press Save KMZ (or Save GDB, Save both)" ).arg( mesh->getName() ) );
+				s_lastError.clear();
+				return CC_FERR_CANCELED_BY_USER;
+			}
 			if ( mesh )
 			{
 				if ( !KmzWriter::WriteModel( filename, title, gdbModelOf( mesh ), crs.epsg, crs.wkt, notes, s_lastError ) )
@@ -18088,6 +18116,14 @@ namespace
 			if ( !whereOnEarth( entity, s_epsg, QStringLiteral( "ArcGIS" ), parameters, crs ) )
 			{
 				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			// a 3D model from File > Save: first in the Map check tab, where the folder and name are set and Save writes it (once)
+			if ( mesh && !s_saveFromAssistant && s_modelToSave && s_modelToSave( mesh, path, crs.epsg, crs.wkt ) )
+			{
+				ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] Not saved yet: \"%1\" is in the Map check tab - check where it stands, choose the "
+				                              "folder and the name there, then press Save GDB (or Save KMZ, Save both)" ).arg( mesh->getName() ) );
+				s_lastError.clear();
 				return CC_FERR_CANCELED_BY_USER;
 			}
 			QStringList layers, notes;
@@ -18322,6 +18358,26 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		error = "Select what you want to save first (a cloud, mesh, polyline...).";
 		return false;
 	}
+
+	// ---- a 3D model as KMZ / GDB: in the Map check tab first, the folder and name chosen there, its Save writes the
+	// files (once - "instead saving twice", 30 Oct 2026); where the tab cannot open, saved here as before ----
+	if ( ( format == "kmz" || format == "gdb" ) && !saveAll )
+		if ( ccGenericMesh* model = meshIn( entities ) )
+		{
+			const int offered = mapCheckOffer( model, QString(), format, action.value( "epsg" ).toInt( 0 ) );
+			if ( offered < 0 )
+			{
+				error = "Save cancelled.";
+				return false;
+			}
+			if ( offered > 0 )
+			{
+				showReport( QStringLiteral( "\"%1\" is in the Map check tab, not saved yet: check where it stands on the satellite photo, choose the folder "
+				                            "and the name there, then press Save %2 (or Save both). Nothing is written before." )
+				                .arg( model->getName(), format.toUpper() ) );
+				return true;
+			}
+		}
 
 	// ---- find a filter that can write this format for this kind of entity ----
 	FileIOFilter::Shared chosen;
@@ -19952,6 +20008,77 @@ void ccAniqAIDlg::modelSaved( ccGenericMesh* mesh, const QString& path, const QS
 	if ( !same ) openMapCheck( mesh );
 }
 
+bool ccAniqAIDlg::saveViaMapCheck( ccGenericMesh* mesh, const QString& path, int epsg, const QString& wkt )
+{
+	// (not in the test harness: no screen, no main window)
+	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
+	const bool   test   = qEnvironmentVariableIsSet( "LCM_TEST_MAPCHECK" );
+	if ( !mesh || !window || ( QGuiApplication::platformName() == QLatin1String( "offscreen" ) && !test ) ) return false;
+	auto session   = std::make_shared<PreviewSession>();
+	session->model = gdbModelOf( mesh );
+	session->epsg  = epsg;
+	session->wkt   = wkt;
+	session->title = mesh->getName();
+	const QFileInfo file( path );
+	session->folder = file.absolutePath();
+	session->base   = file.completeBaseName();
+	QString why;
+	if ( session->model.triangles.empty() || !LonLat::PlaceOf( session->model, epsg, wkt, session->place, why ) )
+	{
+		ccLog::Warning( QStringLiteral( "[Map check] Not opened, the file is written as it is: %1" ).arg( why ) );
+		return false;
+	}
+	session->meshId = mesh->getUniqueID();
+	if ( const ccGenericPointCloud* vertices = mesh->getAssociatedCloud() )
+	{
+		session->shift       = vertices->getGlobalShift();
+		session->globalScale = vertices->getGlobalScale() > 0.0 ? vertices->getGlobalScale() : 1.0;
+	}
+	releaseMapModel(); // (the model shown before back where it is)
+	m_preview = session;
+	openMapCheck( mesh );
+	if ( !m_mapPanel ) return false;
+	m_mapPanel->setSaveTo( QDir::toNativeSeparators( session->folder ), session->base );
+	m_mapPanel->setFiles( QStringList() );
+	m_mapPanel->setStatus( QStringLiteral( "Not saved yet: check where it stands, choose the folder and the name, then press Save KMZ, Save GDB or Save both." ) );
+	return true;
+}
+
+bool ccAniqAIDlg::mapCheckCrs( ccGenericMesh* mesh, int asked, int& epsg, QString& wkt )
+{
+	ScanCrs crs;
+	if ( asked > 0 ) crs.epsg = asked;
+	else crs = crsOf( mesh, m_app );
+	if ( !crs.known() )
+	{
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		const int code = askWhereOnEarth( this, QStringLiteral( "Google Earth and ArcGIS" ), settings.value( "kmzEpsg", 32649 ).toInt() );
+		if ( code <= 0 ) return false;
+		settings.setValue( "kmzEpsg", code );
+		crs.epsg = code;
+	}
+	epsg = crs.epsg;
+	wkt  = crs.wkt;
+	return true;
+}
+
+int ccAniqAIDlg::mapCheckOffer( ccGenericMesh* mesh, const QString& name, const QString& format, int askedEpsg )
+{
+	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
+	if ( !mesh || !window || ( QGuiApplication::platformName() == QLatin1String( "offscreen" ) && !qEnvironmentVariableIsSet( "LCM_TEST_MAPCHECK" ) ) ) return 0;
+	int     epsg = 0;
+	QString wkt;
+	if ( !mapCheckCrs( mesh, askedEpsg, epsg, wkt ) ) return -1;
+	QSettings settings;
+	settings.beginGroup( "qAniqAI" );
+	const QString folder = settings.value( "saveDir", QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) ).toString();
+	QString file = name.isEmpty() ? mesh->getName() : name;
+	file.remove( QRegularExpression( "\\.(las|laz|e57|ply|bin|xyz|txt|pts|ptx|obj)\\b", QRegularExpression::CaseInsensitiveOption ) ); // ("... Tea House (light)")
+	file.replace( QRegularExpression( "[\\\\/:*?\"<>|]+" ), "_" );
+	return saveViaMapCheck( mesh, folder + "/" + file + "." + format, epsg, wkt ) ? 1 : 0;
+}
+
 void ccAniqAIDlg::openMapCheck( ccGenericMesh* mesh )
 {
 	// (not in the test harness: no screen, no main window)
@@ -19995,8 +20122,9 @@ void ccAniqAIDlg::openMapCheck( ccGenericMesh* mesh )
 	if ( m_mapPanel->photoShown() ) fetchMapPhoto();
 	appendBlock( "Assistant", "#62c462",
 	             QStringLiteral( "Opened the **Map check** tab beside this panel: \"%1\" on a satellite photo in the 3D view - check it before ArcGIS "
-	                             "Pro. Move it (the arrows, or its latitude / longitude), turn it or resize it there, then **Save KMZ** / **Save GDB** "
-	                             "writes the files again with the changes. (The photo comes from Esri over the internet; the model stays on this computer.)" )
+	                             "Pro. Move it (the arrows, or its latitude / longitude), turn it or resize it there, choose the **folder** and the "
+	                             "**name**, then **Save KMZ**, **Save GDB** or **Save both** writes the files - once, nothing is saved before. (The photo "
+	                             "comes from Esri over the internet; the model stays on this computer.)" )
 	                 .arg( s.title ),
 	             true );
 }
@@ -20197,9 +20325,31 @@ void ccAniqAIDlg::layMapPhoto( const QImage& image, int x0, int y0, int cols, in
 void ccAniqAIDlg::saveFromMapCheck( const QStringList& formats )
 {
 	if ( !m_mapPanel ) return;
+	const QString folder = m_mapPanel->folder(), name = m_mapPanel->fileName();
+	if ( folder.isEmpty() || name.isEmpty() )
+	{
+		m_mapPanel->setStatus( QStringLiteral( "Choose the folder (Browse...) and type the name first." ) );
+		return;
+	}
+	QStringList there;
+	QStringList endings = formats;
+	if ( formats.contains( "gdb" ) && m_mapPanel->shpWanted() ) endings << QStringLiteral( "shp" );
+	for ( const QString& e : endings )
+	{
+		const QString path = QDir( folder ).filePath( name + "." + e );
+		if ( QFileInfo::exists( path ) ) there << QDir::toNativeSeparators( path );
+	}
+	if ( !there.isEmpty()
+	     && QMessageBox::question( m_mapPanel, QStringLiteral( "Map check" ), QStringLiteral( "Already there:\n%1\n\nReplace it?" ).arg( there.join( "\n" ) ) )
+	            != QMessageBox::Yes )
+	{
+		m_mapPanel->setStatus( QStringLiteral( "Not saved: change the name or the folder, or press Save again and replace it." ) );
+		return;
+	}
 	QJsonObject placement{ { "lat", m_mapPanel->lat() }, { "lon", m_mapPanel->lon() }, { "turn", m_mapPanel->turn() },
 	                       { "sx", m_mapPanel->sx() },   { "sy", m_mapPanel->sy() },   { "sz", m_mapPanel->sz() } };
-	const QJsonObject answer = previewSave( QJsonObject{ { "formats", QJsonArray::fromStringList( formats ) }, { "placement", placement } } );
+	const QJsonObject answer = previewSave( QJsonObject{ { "formats", QJsonArray::fromStringList( formats ) }, { "placement", placement },
+	                                                     { "folder", folder }, { "name", name }, { "shp", m_mapPanel->shpWanted() } } );
 	m_mapPanel->setStatus( answer.value( "message" ).toString() );
 	m_mapPanel->setFiles( answer.value( "files" ).toVariant().toStringList() );
 }
@@ -20234,13 +20384,31 @@ QJsonObject ccAniqAIDlg::previewSave( const QJsonObject& request )
 		answer["message"] = QStringLiteral( "Nothing asked for: KMZ or GDB." );
 		return answer;
 	}
+	// where: the folder and name set in the tab (the request's), else the model's own
+	QString folder = QDir::fromNativeSeparators( request.value( "folder" ).toString( s.folder ).trimmed() );
+	QString base   = request.value( "name" ).toString( s.base ).trimmed();
+	base.remove( QRegularExpression( "\\.(kmz|kml|gdb|shp)$", QRegularExpression::CaseInsensitiveOption ) );
+	base.replace( QRegularExpression( "[\\\\/:*?\"<>|]+" ), "_" );
+	if ( folder.isEmpty() || base.isEmpty() )
+	{
+		answer["message"] = QStringLiteral( "Choose the folder and the name first." );
+		return answer;
+	}
+	if ( !QDir().mkpath( folder ) )
+	{
+		answer["message"] = QStringLiteral( "The folder %1 could not be made." ).arg( QDir::toNativeSeparators( folder ) );
+		return answer;
+	}
+	s.folder = folder;
+	s.base   = base;
+	const bool shp = request.value( "shp" ).toBool( false );
 	QStringList saved, problems;
 	for ( const QString& format : formats )
 	{
 		QString error;
 		if ( format == "kmz" )
 		{
-			const QString path = s.kmzPath.isEmpty() ? s.folder + "/" + s.base + ".kmz" : s.kmzPath;
+			const QString path = folder + "/" + base + ".kmz";
 			QStringList   notes;
 			if ( KmzWriter::WriteModel( path, s.title, s.model, s.epsg, s.wkt, notes, error, &placement ) )
 			{
@@ -20251,27 +20419,35 @@ QJsonObject ccAniqAIDlg::previewSave( const QJsonObject& request )
 		}
 		else if ( format == "gdb" )
 		{
-			const QString          path  = s.gdbPath.isEmpty() ? s.folder + "/" + s.base + ".gdb" : s.gdbPath;
+			const QString          path  = folder + "/" + base + ".gdb";
 			const GdbWriter::Model moved = placedModel( s.model, s.place, s.epsg, s.wkt, placement, error );
 			QStringList            layers, notes;
 			if ( !moved.vertices.empty() && GdbWriter::WriteModel( path, moved, "Model_3D", s.epsg, s.wkt, layers, notes, error ) )
 			{
 				s.gdbPath = path;
-				saved << QDir::toNativeSeparators( path ) + QStringLiteral( " (layer Model_3D)" );
+				saved << QDir::toNativeSeparators( path ) +
+				             ( layers.join( ";" ).contains( QLatin1String( "Model_3D_textured" ) ) ? QStringLiteral( " (Model_3D_textured with its texture, Model_3D grey)" )
+				                                                                                 : QStringLiteral( " (layer Model_3D)" ) );
+				// ... and the shapefile beside it (a MultiPatch, grey)
+				if ( shp )
+				{
+					QStringList shpNotes;
+					QString     shpError;
+					const QString shpPath = folder + "/" + base + ".shp";
+					if ( ShpWriter::WriteModel( shpPath, moved, s.epsg, s.wkt, shpNotes, shpError ) ) saved << QDir::toNativeSeparators( shpPath );
+					else problems << QStringLiteral( "SHP: %1" ).arg( shpError );
+				}
 			}
 			else problems << QStringLiteral( "GDB: %1" ).arg( error );
 		}
 	}
-	QString message = saved.isEmpty() ? QString() : QStringLiteral( "Written again with the place set in the preview: %1" ).arg( saved.join( ", " ) );
+	QString message = saved.isEmpty() ? QString() : QStringLiteral( "Saved: %1" ).arg( saved.join( ", " ) );
 	if ( !problems.isEmpty() ) message += ( message.isEmpty() ? QString() : QStringLiteral( ". Not saved - " ) ) + problems.join( "; " );
-	// (the textured layer the .bat makes in ArcGIS Pro comes from the OBJ beside it, as Leica first saved it)
-	if ( formats.contains( "gdb" ) && !saved.isEmpty() && !QDir( s.folder ).entryList( { s.base + " - make the GDB in ArcGIS Pro.bat" }, QDir::Files ).isEmpty() )
-		message += QStringLiteral( ". The textured layer the .bat beside it makes in ArcGIS Pro keeps the place Leica first saved" );
 	answer["ok"]      = !saved.isEmpty() && problems.isEmpty();
 	answer["message"] = message;
 	answer["files"]   = previewInfo().value( "files" );
 	if ( m_previewServer ) m_previewServer->setInfo( previewInfo() );
-	appendBlock( "Assistant", "#62c462", QStringLiteral( "From the preview tab - %1." ).arg( message ) );
+	appendBlock( "Assistant", "#62c462", QStringLiteral( "From the Map check - %1." ).arg( message ) );
 	return answer;
 }
 
@@ -31307,7 +31483,13 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		QString base = scanName + QStringLiteral( "_model" );
 		base.replace( QRegularExpression( "[^A-Za-z0-9_.-]+" ), "_" );
 		QString saveError;
-		if ( saveAs == "gdb" )
+		// KMZ / GDB: the model in the Map check tab first, written from there (the folder and name chosen there)
+		const int offered = ( saveAs == "gdb" || saveAs == "kmz" ) ? mapCheckOffer( mesh, base, saveAs, action.value( "epsg" ).toInt( 0 ) ) : 0;
+		if ( offered > 0 )
+			saveNote = QStringLiteral( "Not saved yet: the model is in the Map check tab - choose the folder and the name there, then press Save %1." ).arg( saveAs.toUpper() );
+		else if ( offered < 0 )
+			saveNote = QStringLiteral( "Not saved (where on Earth it is was not given)." );
+		else if ( saveAs == "gdb" )
 		{
 			// a GDB: the textured model and the files ArcGIS Pro makes the GDB with (writeModelForArcGis)
 			QStringList written;

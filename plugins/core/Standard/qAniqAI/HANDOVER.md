@@ -248,6 +248,17 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     header's "3", 0 extra bytes and one triangles part per material are all fine; leave them. (Still unexplained, not
     needed: the 4 extra bytes Esri wrote for its 287 materials, 85 40 44 00.) The kit's own layer is now
     Model_3D_textured_ArcGIS (to compare).
+  - **Saved once, from the Map check** (30 Oct: "instead saving twice i want it save by using that only for KMZ AND GDB
+    ... i want the user manually change the path"): a 3D model saved as KMZ / GDB - File > Save (KmzFilter / GdbFilter,
+    after Where on Earth), the assistant's "save as kmz / gdb" (opSave), "save the model as gdb" (the kit's branch) and
+    "make a 3d model and save as gdb / kmz" - is not written: `saveViaMapCheck` puts it in the Map check tab with
+    **Save to: Folder (Browse...) / Name** (File > Save's choice, else the last save folder and the model's name) and
+    "and a shapefile (SHP) beside the GDB" (ticked); Save KMZ / Save GDB / Save both write there (`previewSave` takes
+    folder / name / shp), asking before replacing. File > Save then logs "Not saved yet ..." and returns cancelled
+    (CloudCompare adds "process canceled by user"). Where the tab cannot open (no main window - the harness without
+    LCM_TEST_MAPCHECK - or the model not placed) the files are written as before. Tested on the external drive's
+    English Tea House.las (D:\LAS FILES\las; kch_cbd_1.las is gone from Downloads): nothing written by "save as kmz",
+    then my model.kmz / .gdb / .shp in the folder chosen.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).
