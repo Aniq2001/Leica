@@ -472,6 +472,10 @@ private:
 	unsigned               m_mapModelId  = 0; //!< the model, shown where the panel puts it (its display only)
 	unsigned               m_mapGroundId = 0; //!< the satellite photo laid under it
 	int                    m_mapFetch    = 0; //!< (the newest photo asked for)
+	int                    m_groundFetch   = 0; //!< (the newest ground height asked for)
+	int                    m_groundAnswers = 0; //!< ground heights come back (the test harness waits on them)
+	double                 m_mapFetchedLat = 0.0, m_mapFetchedLon = 0.0; //!< where the photo and the ground were looked up
+	QTimer*                m_mapRefetch    = nullptr; //!< ... looked up again where the model is moved to, once the typing stops
 	void openMapCheck( ccGenericMesh* mesh );
 	void showMapPlacement();
 	void fetchMapPhoto();

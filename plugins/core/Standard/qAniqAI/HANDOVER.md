@@ -301,6 +301,16 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     refused it, and its points went to a GDB that takes none) its surface in a GDB, layers DTM_3D + DTM_3D_textured.
     Tested (harness, Museum Sarawak): picked + kmz / gdb, not picked + kmz / gdb, contours every 0.1 m + kmz (the contours'
     KMZ), outlines + "and save as dxf" (the outlines' DXF, unchanged), a model's KMZ + GDB; routes 635 of 635.
+  - **A model made from photos in a KMZ / GDB** (30 Oct, "what if i create 3D using image and then put it as kmz and
+    dgb does it work"): it has no place of its own (metres round 0, 0): saved as it is, the KMZ stood at 0.00005,
+    106.51 (at sea) and the GDB had no coordinate system. It is put on its building in the Map check (latitude /
+    longitude, turn), but the satellite photo and ArcGIS's ground stayed where it first stood (ground 0 m: the GDB 11 m
+    under Kuching's). Now `fetchMapPhoto` / `fetchMapGround` look up where the tab has it (`m_mapPanel->lat() / lon()`,
+    `m_mapFetchedLat / Lon`), and `showMapPlacement` looks both up again 1.5 s after a move of more than 15 m
+    (`m_mapRefetch`; `m_groundFetch` drops an older answer; `m_groundAnswers` for the harness, whose `--test-map-check`
+    now waits for them and prints the photo's middle). Tested: "make a 3d house 12 by 10 m ..." placed at the museum
+    (1.5548145, 110.3434577, turned 30): photo under it, ground 11.17 m, the GDB Z 11.17-20.9 m in UTM 49N, the KMZ there
+    on the ground; the English Tea House scan unchanged (ground 11.10 m).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

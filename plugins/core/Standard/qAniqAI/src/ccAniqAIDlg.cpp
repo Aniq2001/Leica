@@ -20420,6 +20420,26 @@ void ccAniqAIDlg::showMapPlacement()
 	}
 	model->prepareDisplayForRefresh_recursive();
 	m_app->refreshAll();
+	// moved somewhere else - a model with no place of its own (made from photos) put on its building by its latitude /
+	// longitude: the satellite photo and ArcGIS's ground looked up there too, once the typing stops (they stayed where it
+	// first stood, at sea off the equator, and the GDB went 11 m under Kuching's ground, 30 Oct 2026)
+	const double far = 15.0 / 111000.0; // (about 15 m)
+	if ( std::fabs( m_mapPanel->lat() - m_mapFetchedLat ) > far || std::fabs( m_mapPanel->lon() - m_mapFetchedLon ) > far )
+	{
+		if ( !m_mapRefetch )
+		{
+			m_mapRefetch = new QTimer( this );
+			m_mapRefetch->setSingleShot( true );
+			connect( m_mapRefetch, &QTimer::timeout, this, [this]()
+			{
+				if ( !m_preview || !m_mapPanel ) return;
+				if ( m_mapPanel->photoShown() ) fetchMapPhoto();
+				m_mapPanel->setGroundNote( QStringLiteral( "ArcGIS's ground at the new place is being looked up (Esri's World Elevation)..." ) );
+				fetchMapGround();
+			} );
+		}
+		m_mapRefetch->start( 1500 );
+	}
 }
 
 void ccAniqAIDlg::releaseMapModel()
@@ -20449,12 +20469,16 @@ void ccAniqAIDlg::fetchMapPhoto()
 	if ( !m_preview || !m_mapPanel || !m_mapPanel->photoShown() ) return;
 	const PreviewSession& s  = *m_preview;
 	const double          pi = 3.14159265358979323846;
+	// where the tab has it: a model with no place of its own (made from photos) is put on its building there
+	const double lat = m_mapPanel->lat(), lon = m_mapPanel->lon();
+	m_mapFetchedLat = lat;
+	m_mapFetchedLon = lon;
 	// Esri World Imagery tiles (zoom 19, about 0.3 m a pixel) round the model
 	const int    zoom  = 19;
 	const double n     = std::pow( 2.0, zoom );
 	const double size  = std::max( { s.place.east, s.place.north, s.place.up, 10.0 } );
 	const double range = std::max( 120.0, size * 1.6 );
-	const double r     = s.place.lat * pi / 180.0;
+	const double r     = lat * pi / 180.0;
 	const double mLat  = 111132.92 - 559.82 * std::cos( 2.0 * r ) + 1.175 * std::cos( 4.0 * r );
 	const double mLon  = 111412.84 * std::cos( r ) - 93.5 * std::cos( 3.0 * r );
 	auto tileX = [&]( double lon ) { return static_cast<int>( std::floor( ( lon + 180.0 ) / 360.0 * n ) ); };
@@ -20463,8 +20487,8 @@ void ccAniqAIDlg::fetchMapPhoto()
 		const double a = lat * pi / 180.0;
 		return static_cast<int>( std::floor( ( 1.0 - std::log( std::tan( a ) + 1.0 / std::cos( a ) ) / pi ) / 2.0 * n ) );
 	};
-	int x0 = tileX( s.place.lon - range / mLon ), x1 = tileX( s.place.lon + range / mLon );
-	int y0 = tileY( s.place.lat + range / mLat ), y1 = tileY( s.place.lat - range / mLat );
+	int x0 = tileX( lon - range / mLon ), x1 = tileX( lon + range / mLon );
+	int y0 = tileY( lat + range / mLat ), y1 = tileY( lat - range / mLat );
 	const int cols = std::min( 10, x1 - x0 + 1 ), rows = std::min( 10, y1 - y0 + 1 );
 	auto image  = std::make_shared<QImage>( cols * 256, rows * 256, QImage::Format_RGB32 );
 	auto left   = std::make_shared<int>( cols * rows );
@@ -20504,18 +20528,23 @@ void ccAniqAIDlg::fetchMapGround()
 {
 	if ( !m_preview || !m_mapPanel ) return;
 	const PreviewSession& s  = *m_preview;
-	// the model's footprint in longitude / latitude, and the heights there as a small GeoTIFF (8 x 8)
-	const double pi   = 3.14159265358979323846, r = s.place.lat * pi / 180.0;
+	// the model's footprint in longitude / latitude where the tab has it (moved there: a model made from photos, put on
+	// its building), and the heights there as a small GeoTIFF (8 x 8)
+	const double lat = m_mapPanel->lat(), lon = m_mapPanel->lon();
+	m_mapFetchedLat = lat;
+	m_mapFetchedLon = lon;
+	const double pi   = 3.14159265358979323846, r = lat * pi / 180.0;
 	const double mLat = 111132.92 - 559.82 * std::cos( 2.0 * r ) + 1.175 * std::cos( 4.0 * r );
 	const double mLon = 111412.84 * std::cos( r ) - 93.5 * std::cos( 3.0 * r );
 	const double half = 0.5 * std::max( { s.place.east, s.place.north, 10.0 } );
 	const double dLat = half / mLat, dLon = half / mLon;
 	const QUrl   url( QStringLiteral( "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer/exportImage?bbox=%1,%2,%3,%4"
 	                                  "&bboxSR=4326&imageSR=4326&size=8,8&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image" )
-	                      .arg( s.place.lon - dLon, 0, 'f', 7 )
-	                      .arg( s.place.lat - dLat, 0, 'f', 7 )
-	                      .arg( s.place.lon + dLon, 0, 'f', 7 )
-	                      .arg( s.place.lat + dLat, 0, 'f', 7 ) );
+	                      .arg( lon - dLon, 0, 'f', 7 )
+	                      .arg( lat - dLat, 0, 'f', 7 )
+	                      .arg( lon + dLon, 0, 'f', 7 )
+	                      .arg( lat + dLat, 0, 'f', 7 ) );
+	const int fetch = ++m_groundFetch; // (an older answer coming after is not used)
 	if ( !m_mapNet ) m_mapNet = new QNetworkAccessManager( this );
 	QNetworkRequest request( url );
 	request.setHeader( QNetworkRequest::UserAgentHeader, QStringLiteral( "LeicaCloudMapper" ) );
@@ -20525,7 +20554,8 @@ void ccAniqAIDlg::fetchMapGround()
 	connect( reply, &QNetworkReply::finished, this, [=]()
 	{
 		reply->deleteLater();
-		if ( asked.lock() != m_preview || !m_mapPanel ) return; // (another model since)
+		if ( asked.lock() != m_preview || !m_mapPanel || fetch != m_groundFetch ) return; // (another model, or another place, since)
+		++m_groundAnswers;
 		double     ground = 0.0;
 		QString    error;
 		const QByteArray data = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
@@ -20891,6 +20921,15 @@ QString ccAniqAIDlg::testMapCheck( const QString& json )
 	if ( asked.contains( "lat" ) || asked.contains( "turn" ) || asked.contains( "scale" ) )
 		m_mapPanel->setPlacement( asked.value( "lat" ).toDouble( m_preview->place.lat ), asked.value( "lon" ).toDouble( m_preview->place.lon ),
 		                          asked.value( "turn" ).toDouble( 0.0 ), asked.value( "scale" ).toDouble( 1.0 ) );
+	// moved far: the photo and ArcGIS's ground looked up at the new place - waited for, as a user would before Save
+	if ( m_mapRefetch && m_mapRefetch->isActive() )
+	{
+		const int     answers = m_groundAnswers;
+		QElapsedTimer moved;
+		moved.start();
+		while ( ( m_mapRefetch->isActive() || m_groundAnswers == answers || ( m_mapPanel->photoShown() && !m_mapGroundId ) ) && moved.elapsed() < 30000 )
+			QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+	}
 	QStringList lines;
 	const ccGLMatrix& m = mesh->getGLTransformation();
 	const float*      d = m.data();
@@ -20902,6 +20941,13 @@ QString ccAniqAIDlg::testMapCheck( const QString& json )
 	             .arg( d[12], 0, 'f', 2 ).arg( d[13], 0, 'f', 2 ).arg( d[14], 0, 'f', 2 );
 	ccHObject* ground = root->find( m_mapGroundId );
 	lines << QStringLiteral( "photo: %1" ).arg( ground ? ground->getName() : QStringLiteral( "none" ) );
+	if ( ground && ground->isKindOf( CC_TYPES::MESH ) )
+		if ( ccGenericPointCloud* corners = static_cast<ccGenericMesh*>( ground )->getAssociatedCloud() )
+		{
+			const ccBBox     box = corners->getOwnBB();
+			const CCVector3d mid = corners->toGlobal3d( CCVector3( ( box.minCorner() + box.maxCorner() ) / 2 ) );
+			lines << QStringLiteral( "photo's middle: %1 %2 %3" ).arg( mid.x, 0, 'f', 2 ).arg( mid.y, 0, 'f', 2 ).arg( mid.z, 0, 'f', 2 );
+		}
 	lines << QStringLiteral( "base height: %1 m (the scan's %2 m, ArcGIS's ground %3 m)" )
 	             .arg( m_mapPanel->base(), 0, 'f', 2 )
 	             .arg( m_mapPanel->scanBase(), 0, 'f', 2 )
