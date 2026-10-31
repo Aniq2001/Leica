@@ -41415,10 +41415,12 @@ static const char* BUILDING_QUESTION =
     "the wall's triangle (not the far end of the ridge, which looks higher), on a long side the ridge just behind the "
     "wall's top - [x, y] the same way, or null (a flat roof, or not seen); \"door\": the main "
     "door of that wall when it has one, [left x, top y, right x, bottom y] the same way, or null; \"outline\": only when "
-    "the roof is curved, and only for the front and the back - the whole building's outline against the sky, from its "
-    "bottom-left corner on the ground, up and over its top (every curve, wave and tip), to its bottom-right corner on the "
+    "the roof is curved - the whole building's outline against the sky as this picture shows it, from its bottom-left "
+    "corner on the ground, up and over its top (every curve, wave, tip and spire), to its bottom-right corner on the "
     "ground, 30 to 80 [x, y] points the same way - otherwise null. Point at these carefully: the building's size and "
     "shape are measured from them};\n"
+    "plan: \"round\" when the building looks about the same from every side (a dome, a round or many-sided tower or hall, "
+    "a pavilion under one umbrella-like roof), else \"long\";\n"
     "kind: a few words for what the building is (\"two-storey house\", \"shophouse\", \"office tower\").\n"
     "Judge the sizes from the floors (about 3 m each), doors (about 2.1 m high) and windows. JSON only, no other words.";
 
@@ -41938,13 +41940,14 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	// its size from the outline - metres a pixel from the width given, else from the door (about 2.1 m high) checked
 	// against the width read ----
 	const bool curved   = spec.roof == 4;
-	bool       traced[2] = { false, false };
+	bool       traced[4] = { false, false, false, false };
 	double     curvedTop = 0.0;
+	std::vector<std::array<double, 2>> sideLines[2]; // (the sides' outlines in metres, s from the front)
 	if ( curved )
 	{
-		for ( int w : { 0, 1 } )
+		for ( int w : { 0, 1, 2, 3 } )
 		{
-			if ( photoOf[w] < 0 || roughOf[w].size() < 3 || ( w == 1 && !traced[0] ) ) continue;
+			if ( photoOf[w] < 0 || roughOf[w].size() < 3 || ( w > 0 && !traced[0] ) ) continue;
 			const QImage& photo = photos[photoOf[w]];
 			const std::vector<unsigned char> rgb = rgbOf( photo );
 			std::vector<std::array<double, 2>> line;
@@ -41992,6 +41995,17 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 				curvedTop = topPx * mpp;
 				measured  = QStringLiteral( "the outline traced on the photo%1" ).arg( scaleBy.isEmpty() ? QString() : QStringLiteral( ", sized from " ) + scaleBy );
 			}
+			else if ( w >= 2 )
+			{
+				// a side: sized so that its top is the front's (the same building's highest point), its s from the front
+				// (the left side's photo shows the back on its left)
+				const double mpp = curvedTop / topPx;
+				std::vector<std::array<double, 2>>& s = sideLines[w - 2];
+				if ( w == 3 )
+					for ( const auto& p : line ) s.push_back( { p[0] * mpp, p[1] * mpp } );
+				else
+					for ( auto it = line.rbegin(); it != line.rend(); ++it ) s.push_back( { ( basePx - ( *it )[0] ) * mpp, ( *it )[1] * mpp } );
+			}
 			// the photo from the base up to the top, straightened (the back's stretched over the front's outline)
 			const int outW = std::max( 256, std::min( 2048, static_cast<int>( std::lround( 2.0 * basePx ) ) ) );
 			const int outH = std::max( 64, std::min( 2048, static_cast<int>( std::lround( outW * topPx / basePx ) ) ) );
@@ -42007,6 +42021,43 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		}
 		if ( !traced[0] ) // (an arch from the eaves)
 			curvedTop = eaves + ( spec.roofHeight > 0.0 ? std::min( spec.roofHeight, spec.width ) : spec.width / 4.0 );
+		// seen from a side too: the depth from the sides' outlines, and both sides together (each step the lower of the
+		// two); a building the same from every side with only its front seen: the front's outline turned round
+		else if ( !sideLines[0].empty() || !sideLines[1].empty() )
+		{
+			auto heightOn = []( const std::vector<std::array<double, 2>>& line, double s )
+			{
+				for ( size_t k = 1; k < line.size(); ++k )
+					if ( line[k][0] >= s )
+					{
+						const double span = line[k][0] - line[k - 1][0];
+						return span < 1e-12 ? line[k][1] : line[k - 1][1] + ( s - line[k - 1][0] ) / span * ( line[k][1] - line[k - 1][1] );
+					}
+				return line.back()[1];
+			};
+			double depth = 0.0;
+			int    sides = 0;
+			for ( const auto& s : sideLines )
+				if ( !s.empty() )
+				{
+					depth += s.back()[0];
+					++sides;
+				}
+			if ( !action.value( "depth" ).isDouble() ) spec.depth = std::max( 2.0, std::min( 300.0, depth / sides ) );
+			for ( int k = 0; k < 120; ++k )
+			{
+				const double y = spec.depth * k / 119.0;
+				double t = 1e30;
+				for ( const auto& s : sideLines )
+					if ( !s.empty() ) t = std::min( t, heightOn( s, y / spec.depth * s.back()[0] ) );
+				spec.sideOutline.push_back( { y, t } );
+			}
+		}
+		else if ( seen.value( "plan" ).toString().trimmed().toLower().startsWith( "round" ) || action.value( "plan" ).toString().toLower().startsWith( "round" ) )
+		{
+			spec.roundPlan = true;
+			spec.depth     = spec.width;
+		}
 	}
 
 	QStringList used, missing;
@@ -42017,7 +42068,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			missing << QString::fromLatin1( sideNames[w] );
 			continue;
 		}
-		if ( curved && w < 2 && traced[w] )
+		if ( curved && traced[w] )
 		{
 			used << QStringLiteral( "%1 (photo %2, cut along the building's outline)" ).arg( QString::fromLatin1( sideNames[w] ) ).arg( photoOf[w] + 1 );
 			continue;
@@ -42161,7 +42212,9 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	QString report = curved
 	    ? QStringLiteral( "%1: %2 x %3 m, %4 m at its highest, a curved roof - %5." )
 	          .arg( title.section( " (", 0, 0 ) ).arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( curvedTop, 0, 'f', 1 )
-	          .arg( traced[0] ? QStringLiteral( "the building's outline in the photo, carried straight back %1 m" ).arg( spec.depth, 0, 'f', 1 )
+	          .arg( traced[0] && spec.sideOutline.size() >= 3 ? QStringLiteral( "the shape both the front's and the side's outlines allow, each part painted from the photo facing it" )
+	                : traced[0] && spec.roundPlan ? QStringLiteral( "the same from every side: the front's outline turned round its middle, each part painted from the photo" )
+	                : traced[0] ? QStringLiteral( "the building's outline in the photo, carried straight back %1 m" ).arg( spec.depth, 0, 'f', 1 )
 	                : photos.isEmpty() ? QStringLiteral( "an arch over the walls" )
 	                                   : QStringLiteral( "an arch over the walls (the building's outline could not be read on the photo)" ) )
 	    : QStringLiteral( "%1: %2 x %3 m, %4 storey%5 (%6 m to the top of the walls), %7%8; %9 window%10 a storey on the front and %11 on each side%12%13." )

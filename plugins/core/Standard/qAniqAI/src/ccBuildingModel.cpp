@@ -425,6 +425,158 @@ namespace
 		}
 		return !mesh.triangles.empty();
 	}
+
+	//! A height along a line of [s, t] points (s rising), straight between them; 0 past its ends
+	double heightAt( const std::vector<std::array<double, 2>>& line, double s )
+	{
+		if ( line.empty() || s < line.front()[0] - 1e-9 || s > line.back()[0] + 1e-9 ) return 0.0;
+		const auto it = std::lower_bound( line.begin(), line.end(), s, []( const std::array<double, 2>& p, double v ) { return p[0] < v; } );
+		if ( it == line.begin() ) return line.front()[1];
+		if ( it == line.end() ) return line.back()[1];
+		const auto& b = *it;
+		const auto& a = *( it - 1 );
+		return b[0] - a[0] < 1e-12 ? std::max( a[1], b[1] ) : a[1] + ( s - a[0] ) / ( b[0] - a[0] ) * ( b[1] - a[1] );
+	}
+
+	//! A curved building seen from more than the front: a height over every spot of its plan - the lower of the front's
+	//! outline over its x and the side's over its y (what both photos allow), or, for a building the same from every
+	//! side, the front's outline turned round its middle - with walls round its edge; each triangle painted from the
+	//! photo it faces most (the front, the back, a side), or in the roof's colour where it faces up
+	bool hullBuilding( const BuildingSpec& given, double metre, Mesh& mesh, Texture& texture )
+	{
+		BuildingSpec spec = given;
+		const bool round = spec.roundPlan || spec.sideOutline.size() < 3;
+		const double W = std::max( 2.0, spec.width ), D = round ? W : std::max( 2.0, spec.depth );
+		// the outlines over [0, W] and [0, D]
+		auto scaled = []( const std::vector<std::array<double, 2>>& in, double length )
+		{
+			std::vector<std::array<double, 2>> out;
+			const double s0 = in.front()[0], s1 = in.back()[0];
+			for ( const auto& p : in ) out.push_back( { ( p[0] - s0 ) / std::max( 1e-9, s1 - s0 ) * length, std::max( 0.0, p[1] ) } );
+			return out;
+		};
+		const std::vector<std::array<double, 2>> front = scaled( spec.outline, W );
+		const std::vector<std::array<double, 2>> side  = round ? front : scaled( spec.sideOutline, D );
+		double topF = 0.0, topS = 0.0;
+		for ( const auto& p : front ) topF = std::max( topF, p[1] );
+		for ( const auto& p : side ) topS = std::max( topS, p[1] );
+		if ( topF < 0.5 || topS < 0.5 ) return false;
+		// the photos for every side: the back the front's turned round, a side the front's (a guess: it looks the same)
+		if ( !spec.photos[0].valid() ) return false;
+		if ( !spec.photos[1].valid() )
+		{
+			const BuildingSpec::WallPhoto& f = spec.photos[0];
+			BuildingSpec::WallPhoto& b = spec.photos[1];
+			b = f;
+			for ( int y = 0; y < f.height; ++y )
+				for ( int x = 0; x < f.width; ++x )
+					for ( int k = 0; k < 3; ++k )
+						b.rgb[( static_cast<size_t>( y ) * f.width + x ) * 3 + k] = f.rgb[( static_cast<size_t>( y ) * f.width + ( f.width - 1 - x ) ) * 3 + k];
+		}
+		for ( int w : { 2, 3 } )
+			if ( !spec.photos[w].valid() ) spec.photos[w] = spec.photos[w == 2 ? 3 : 2].valid() ? spec.photos[w == 2 ? 3 : 2] : spec.photos[0];
+
+		// the heights over a grid of the plan (at most 140 x 140)
+		const int N = 140, M = round ? N : std::max( 20, std::min( 140, static_cast<int>( std::lround( N * D / W ) ) ) );
+		std::vector<double> xs( N ), ys( M ), H( static_cast<size_t>( N ) * M );
+		for ( int i = 0; i < N; ++i ) xs[i] = W * i / ( N - 1 );
+		for ( int j = 0; j < M; ++j ) ys[j] = D * j / ( M - 1 );
+		const double cx = W / 2, cy = D / 2, R = W / 2;
+		for ( int i = 0; i < N; ++i )
+			for ( int j = 0; j < M; ++j )
+			{
+				double h = 0.0;
+				if ( round )
+				{
+					const double r = std::hypot( xs[i] - cx, ys[j] - cy );
+					if ( r <= R + 1e-9 ) h = 0.5 * ( heightAt( front, cx - r ) + heightAt( front, cx + r ) );
+				}
+				else h = std::min( heightAt( front, xs[i] ), heightAt( side, ys[j] ) );
+				H[static_cast<size_t>( i ) * M + j] = h;
+			}
+		auto h = [&]( int i, int j ) { return H[static_cast<size_t>( i ) * M + j]; };
+
+		// the texture: each photo on its own part (its side's frame: s along the wall as seen from outside, t up), and the
+		// roof's colour
+		const V3 X{ 1, 0, 0 }, Y{ 0, 1, 0 }, Z{ 0, 0, 1 }, nX{ -1, 0, 0 }, nY{ 0, -1, 0 };
+		std::vector<Face> faces;
+		auto canvas = [&]( const V3& o, const V3& u, double w, double top, int side )
+		{
+			Face f = makeFace( o, u, Z, { { 0, 0 }, { w, 0 }, { w, top }, { 0, top } }, 0 );
+			f.side    = side;
+			f.wallTop = top;
+			return f;
+		};
+		faces.push_back( canvas( { 0, 0, 0 }, X, W, topF, 0 ) );
+		faces.push_back( canvas( { W, D, 0 }, nX, W, topF, 1 ) );
+		faces.push_back( canvas( { 0, D, 0 }, nY, D, topS, 2 ) );
+		faces.push_back( canvas( { W, 0, 0 }, Y, D, topS, 3 ) );
+		faces.push_back( makeFace( { 0, 0, 0 }, X, Y, { { 0, 0 }, { 2, 0 }, { 2, 2 }, { 0, 2 } }, 2 ) );
+		if ( !paintFaces( faces, spec, texture ) ) return false;
+		FacePoint fp;
+		fp.metre  = metre;
+		fp.atlasW = texture.width;
+		fp.atlasH = texture.height;
+		auto dot = []( const V3& a, const V3& b ) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+		// a point on a photo's part: along its wall and up
+		auto onPhoto = [&]( const Face& f, const V3& p ) -> std::array<double, 2>
+		{
+			return { std::max( 0.0, std::min( f.w, dot( p - f.o, f.u ) ) ), std::max( 0.0, std::min( f.h, p.z ) ) };
+		};
+
+		// the top: one surface over the grid, its corners shared (smooth over the curves)
+		std::vector<unsigned> vid( H.size() );
+		std::vector<V3> at( H.size() );
+		for ( int i = 0; i < N; ++i )
+			for ( int j = 0; j < M; ++j )
+			{
+				const size_t k = static_cast<size_t>( i ) * M + j;
+				at[k]  = V3{ xs[i], ys[j], H[k] };
+				vid[k] = addVertex( mesh, at[k] * metre );
+			}
+		auto triangle = [&]( size_t a, size_t b, size_t c )
+		{
+			const V3 e1 = at[b] - at[a], e2 = at[c] - at[a];
+			V3 n{ e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
+			if ( length( n ) < 1e-12 ) return;
+			n = unit( n );
+			int view = 4; // (facing up: the roof's colour - a photo stretched over a flat part only streaks it)
+			if ( n.z < 0.8 )
+			{
+				const double facing[4] = { -n.y, n.y, -n.x, n.x };
+				view = static_cast<int>( std::max_element( facing, facing + 4 ) - facing );
+			}
+			fp.face = &faces[view];
+			if ( view == 4 ) addTriangle( mesh, texture, fp, vid[a], vid[b], vid[c], { 1, 1 }, { 1, 1 }, { 1, 1 } );
+			else addTriangle( mesh, texture, fp, vid[a], vid[b], vid[c], onPhoto( faces[view], at[a] ), onPhoto( faces[view], at[b] ), onPhoto( faces[view], at[c] ) );
+		};
+		for ( int i = 0; i + 1 < N; ++i )
+			for ( int j = 0; j + 1 < M; ++j )
+			{
+				const size_t a = static_cast<size_t>( i ) * M + j, b = a + M, c = b + 1, d = a + 1;
+				if ( std::max( std::max( H[a], H[b] ), std::max( H[c], H[d] ) ) < 0.01 ) continue; // (the ground round it)
+				triangle( a, b, c );
+				triangle( a, c, d );
+			}
+		// the walls round the plan's edge (each from its own photo)
+		std::vector<std::array<double, 2>> edge;
+		for ( int i = 0; i < N; ++i ) edge.push_back( { xs[i], h( i, 0 ) } );
+		fp.face = &faces[0];
+		addUnderTop( mesh, texture, fp, edge );
+		edge.clear();
+		for ( int i = N - 1; i >= 0; --i ) edge.push_back( { W - xs[i], h( i, M - 1 ) } );
+		fp.face = &faces[1];
+		addUnderTop( mesh, texture, fp, edge );
+		edge.clear();
+		for ( int j = M - 1; j >= 0; --j ) edge.push_back( { D - ys[j], h( 0, j ) } );
+		fp.face = &faces[2];
+		addUnderTop( mesh, texture, fp, edge );
+		edge.clear();
+		for ( int j = 0; j < M; ++j ) edge.push_back( { ys[j], h( N - 1, j ) } );
+		fp.face = &faces[3];
+		addUnderTop( mesh, texture, fp, edge );
+		return !mesh.triangles.empty();
+	}
 }
 
 bool TraceOutline( const unsigned char* rgb, int width, int height, const std::vector<std::array<double, 2>>& rough,
@@ -652,7 +804,11 @@ bool BuildingFromSpec( const BuildingSpec& spec, double metre, Mesh& mesh, Textu
 {
 	mesh    = Mesh();
 	texture = Texture();
-	if ( spec.roof == 4 ) return curvedBuilding( spec, metre, mesh, texture );
+	if ( spec.roof == 4 )
+	{
+		const bool seenAround = spec.outline.size() >= 3 && spec.photos[0].valid() && ( spec.roundPlan || spec.sideOutline.size() >= 3 );
+		return seenAround ? hullBuilding( spec, metre, mesh, texture ) : curvedBuilding( spec, metre, mesh, texture );
+	}
 	const double W  = std::max( 2.0, spec.width ), D = std::max( 2.0, spec.depth );
 	const int    storeys = std::max( 1, std::min( 60, spec.storeys ) );
 	const double H  = storeys * std::max( 2.2, std::min( 8.0, spec.storeyHeight ) ); // the eaves

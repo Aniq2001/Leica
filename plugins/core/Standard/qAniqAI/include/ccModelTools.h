@@ -280,6 +280,11 @@ namespace ModelTools
 		//! top there. Fewer than 3 points: an arch from the eaves up to the roof's height. The front's photo then reaches
 		//! from the ground to the outline's top (not the eaves)
 		std::vector<std::array<double, 2>> outline;
+		//! A curved building seen from the side too: the side's outline, [s, t] in metres with s along the depth from the
+		//! front. With it the building is what both outlines allow (each point as high as the lower of the two there),
+		//! each part painted from the photo that faces it most
+		std::vector<std::array<double, 2>> sideOutline;
+		bool roundPlan = false; //!< the same from every side (a dome, a round tower): the front's outline turned round its middle
 	};
 
 	//! A curved building's front read off its photo (rgb, width x height, top row first). 'rough' is its outline as the

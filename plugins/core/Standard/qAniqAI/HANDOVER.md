@@ -332,6 +332,15 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     waves), the Sydney Opera House picture the user sent (180 x 120 m, 71 m, the outline along the shells), and box
     buildings unchanged: the Chinese History Museum's 4 pictures, two Kuching shophouses from one photo, "make a 3d
     house 12 by 10 m ... gable roof". Renders: scratchpad render_obj.py (z-buffer, texture per pixel).
+  - **Every side's photo used** (the user: "use front back left and right side photo to make better 3D"; the DUN
+    from one Wikimedia photo came out a long ridge): Gemini gives an outline for every picture and `plan` round /
+    long. The sides' outlines are traced too, sized so their top is the front's (that gives the depth), both sides
+    together (each step the lower) -> `BuildingSpec::sideOutline`; one photo of a round building -> `roundPlan`.
+    `hullBuilding`: a height over a 140 x 140 grid of the plan - min(front(x), side(y)), or the front's outline
+    turned round its middle - walls round the edge; each triangle painted from the photo it faces most (front,
+    back, left, right: the missing ones the front's), the roof's colour where it faces up (n.z >= 0.8). DUN (1 photo,
+    Kuching_Sarawak_Dewan-Undangan-Negeri-Sarawak-01.jpg, CC BY-SA, CEphoto Uwe Aranas, test only): 60 x 60 m,
+    43 m, round with its spire; chapel front + a made-up side (stand-in answer): the shape both allow. Routes 636/636.
   - Limits told to the user: one photo shows one side, so the model is that outline pushed straight back; the sides and
     back are guesses. Tripo (image / multiview to 3D, paid credits, the photos go to Tripo) was discussed as the way to
     a model that looks right from every side; not built.
