@@ -7,6 +7,7 @@
 #ifndef CC_MODEL_TOOLS_HEADER
 #define CC_MODEL_TOOLS_HEADER
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -254,7 +255,8 @@ namespace ModelTools
 		double depth        = 10.0; //!< m, front to back
 		int    storeys      = 2;
 		double storeyHeight = 3.2;  //!< m
-		int    roof         = 0;    //!< 0 flat, 1 gable (its ridge along the front), 2 hip, 3 shed (a single slope, high at the front)
+		int    roof         = 0;    //!< 0 flat, 1 gable (its ridge along the front), 2 hip, 3 shed (a single slope, high at the front),
+		                            //!< 4 curved (arched, wavy, a dome or a shell: the front's outline carried straight back)
 		double roofHeight   = 0.0;  //!< m from the eaves to the ridge (0: a third of the depth for a pitched roof)
 		double parapet      = 0.5;  //!< m, round a flat roof
 		double overhang     = 0.4;  //!< m, the eaves of a pitched roof past the walls
@@ -274,7 +276,21 @@ namespace ModelTools
 			bool valid() const { return width > 1 && height > 1 && rgb.size() >= static_cast<size_t>( width ) * height * 3; }
 		};
 		WallPhoto photos[4]; //!< the front, the back, the left side, the right side (left and right as seen facing the front)
+		//! A curved roof's front outline: [s, t] in metres, s along the front from 0 to the width (rising), t the building's
+		//! top there. Fewer than 3 points: an arch from the eaves up to the roof's height. The front's photo then reaches
+		//! from the ground to the outline's top (not the eaves)
+		std::vector<std::array<double, 2>> outline;
 	};
+
+	//! A curved building's front read off its photo (rgb, width x height, top row first). 'rough' is its outline as the
+	//! AI pointed at it - shares of the picture from its top left, from the bottom-left corner on the ground, up and over
+	//! the building's top, to the bottom-right corner on the ground; each column's top is then moved onto the picture's
+	//! sharpest edge close to it (the building against the sky). Gives the outline along the base from the bottom-left
+	//! corner ('outline': [along, up] in pixels, along rising), and the picture's part to straighten for the front: its
+	//! corners (shares: bottom-left, bottom-right, top-right, top-left - for StraightenPhoto) from the base to just over
+	//! the top. False when the outline makes no building (too few points, a base too short)
+	bool TraceOutline( const unsigned char* rgb, int width, int height, const std::vector<std::array<double, 2>>& rough,
+	                   std::vector<std::array<double, 2>>& outline, double corners[8] );
 
 	//! A wall straightened out of a photo: its four corners in the picture (x, y as shares of its width and height
 	//! from the top left, in the order bottom-left, bottom-right, top-right, top-left) mapped onto an outW x outH picture

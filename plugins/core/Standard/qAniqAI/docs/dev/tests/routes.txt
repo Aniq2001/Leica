@@ -450,6 +450,7 @@ turn the picture into a las file	building_from_photo
 convert the image to a point cloud	building_from_photo
 make the picture 3d	building_from_photo
 make a 3d house 12 by 10 m with 2 storeys and a gable roof	building_from_photo
+make a 3d house 14 by 9 m with an arched roof	building_from_photo
 create a building with 3 storeys and a hip roof	building_from_photo
 make the buildings 3d	footprint_3d
 make a 3d model of this building	make_model

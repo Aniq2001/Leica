@@ -311,6 +311,30 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     now waits for them and prints the photo's middle). Tested: "make a 3d house 12 by 10 m ..." placed at the museum
     (1.5548145, 110.3434577, turned 30): photo under it, ground 11.17 m, the GDB Z 11.17-20.9 m in UTM 49N, the KMZ there
     on the ground; the English Tea House scan unchanged (ground 11.10 m).
+- **31 Oct, a curved roof from a photo** ("fix my 3D model": a photo of a wave-roofed chapel, sent four times as front,
+  back, left and right, came out a box with a gable roof - the four roof kinds were all there was).
+  - Gemini may now answer `roof: "curved"` (arched, wavy, dome, shell) and, for the front and back, an `outline`: the
+    whole building against the sky, bottom-left on the ground, over the top, to bottom-right (shares; pixels or
+    thousandths turned into shares). `ModelTools::TraceOutline` makes it a height over each pixel column along the base,
+    moves each column onto the sharpest change of brightness within 3% of the picture's height (the AI points a few
+    pixels off), smooths it (middle of 7, mean of 5) and gives the picture's part from the base to the top.
+  - `BuildingSpec::roof = 4` + `outline` (metres): `curvedBuilding` in ccBuildingModel.cpp carries the outline straight
+    back through the depth - the front and back flat with the photo (the back: its own traced photo, else the front's
+    turned round), the top one smooth surface in the roof's colour, an end wall where the outline starts or ends above
+    the ground. No outline (or no photo): an arch from the eaves, the walls drawn with windows. The atlas code is now
+    `paintFaces`, shared with the box building.
+  - Size of a curved building: metres a pixel from the width the user gave, else the door (2.1 m) and Gemini's width
+    together (their geometric mean when within x2 of each other), else one of them.
+  - Also: the same photo sent more than once counts once (and the report says so); a single photo is always the front
+    (Gemini read the shophouse's front as its left side, so the photo landed on a wall out of view). The local
+    recogniser takes curved / arched / wavy / dome / vaulted / barrel / shell roof. routes.txt: 636 of 636.
+  - Tested: the chapel with a stand-in answer and with the real Gemini (22.3 x 16 m, 6.6 m high, the outline on the
+    waves), the Sydney Opera House picture the user sent (180 x 120 m, 71 m, the outline along the shells), and box
+    buildings unchanged: the Chinese History Museum's 4 pictures, two Kuching shophouses from one photo, "make a 3d
+    house 12 by 10 m ... gable roof". Renders: scratchpad render_obj.py (z-buffer, texture per pixel).
+  - Limits told to the user: one photo shows one side, so the model is that outline pushed straight back; the sides and
+    back are guesses. Tripo (image / multiview to 3D, paid credits, the photos go to Tripo) was discussed as the way to
+    a model that looks right from every side; not built.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

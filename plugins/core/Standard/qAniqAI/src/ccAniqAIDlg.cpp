@@ -4234,11 +4234,12 @@ static QJsonObject localPhotoModelAction( const QString& prompt, bool attached )
 		action["depth"] = size.captured( 2 ).toDouble();
 	}
 	if ( floors.hasMatch() ) action["storeys"] = floors.captured( 1 ).toInt();
-	QRegularExpressionMatch m = rx( "\\b(flat|gable|gabled|hip|hipped|shed|pitched|pyramid)\\s+roof" );
+	QRegularExpressionMatch m = rx( "\\b(flat|gable|gabled|hip|hipped|shed|pitched|pyramid|curved|arched|wavy|dome|domed|vaulted|barrel|shell)\\s+roof" );
 	if ( m.hasMatch() )
 	{
 		const QString r = m.captured( 1 ).toLower();
-		action["roof"] = r.startsWith( "gable" ) || r == "pitched" ? QStringLiteral( "gable" ) : r.startsWith( "hip" ) || r == "pyramid" ? QStringLiteral( "hip" ) : r;
+		action["roof"] = r.startsWith( "gable" ) || r == "pitched" ? QStringLiteral( "gable" ) : r.startsWith( "hip" ) || r == "pyramid" ? QStringLiteral( "hip" )
+		               : r == "flat" || r == "shed" ? r : QStringLiteral( "curved" );
 	}
 	if ( rx( "\\bshop ?(?:front|house|lot)\\b|\\bkedai\\b" ).hasMatch() ) action["shopfront"] = true;
 	// what to save: the points (las, laz, e57, xyz) and / or the model (obj, glb, ply, stl, fbx)
@@ -41398,8 +41399,9 @@ static const char* BUILDING_QUESTION =
     "depth_m: front to back, in metres (from a side picture; with none, a fair guess for this kind of building);\n"
     "storeys: the number of floors above the ground;\n"
     "storey_height_m: floor to floor (about 3 m for a house, 3.5 to 4 m for offices and shops);\n"
-    "roof: \"flat\", \"gable\" (two slopes, the ridge along the front), \"hip\" (four slopes) or \"shed\" (one slope);\n"
-    "roof_height_m: from the top of the walls to the ridge (0 for a flat roof);\n"
+    "roof: \"flat\", \"gable\" (two slopes, the ridge along the front), \"hip\" (four slopes), \"shed\" (one slope) or "
+    "\"curved\" (arched, wavy, a dome, a shell - any roof the other four cannot show);\n"
+    "roof_height_m: from the top of the walls to the ridge or the curved roof's highest point (0 for a flat roof);\n"
     "front_windows: windows per floor along the front; side_windows: windows per floor along a side;\n"
     "door: \"middle\", \"left\", \"right\" or \"none\" (the main door on the front); shopfront: true when the ground floor "
     "is glazed all along the front (a shop);\n"
@@ -41412,8 +41414,11 @@ static const char* BUILDING_QUESTION =
     "where the roof's ridge meets this wall's own plane straight above the wall's middle - on a gable end the very top of "
     "the wall's triangle (not the far end of the ridge, which looks higher), on a long side the ridge just behind the "
     "wall's top - [x, y] the same way, or null (a flat roof, or not seen); \"door\": the main "
-    "door of that wall when it has one, [left x, top y, right x, bottom y] the same way, or null - point at these "
-    "carefully: the building's size is measured from them};\n"
+    "door of that wall when it has one, [left x, top y, right x, bottom y] the same way, or null; \"outline\": only when "
+    "the roof is curved, and only for the front and the back - the whole building's outline against the sky, from its "
+    "bottom-left corner on the ground, up and over its top (every curve, wave and tip), to its bottom-right corner on the "
+    "ground, 30 to 80 [x, y] points the same way - otherwise null. Point at these carefully: the building's size and "
+    "shape are measured from them};\n"
     "kind: a few words for what the building is (\"two-storey house\", \"shophouse\", \"office tower\").\n"
     "Judge the sizes from the floors (about 3 m each), doors (about 2.1 m high) and windows. JSON only, no other words.";
 
@@ -41547,7 +41552,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	}
 	QList<QImage> photos;
 	QList<int>    knownSide; // (the wall each photo is, when known: -1 Gemini says)
-	QString       photoName;
+	QString       photoName, sameNote;
 	QStringList   madeSides; // the sides the picture model drew (files)
 	auto addPhoto = [&]( const QByteArray& bytes, int side ) -> bool
 	{
@@ -41566,7 +41571,19 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	else if ( fromLower.startsWith( "collect" ) || fromLower.startsWith( "attach" ) || fromLower == "sent" )
 	{
 		const QList<QByteArray> sent = fromLower.startsWith( "collect" ) ? m_buildingPhotos : m_lastAttached;
-		for ( const QByteArray& b : sent ) addPhoto( b, -1 );
+		// (the same picture sent more than once - one photo for all four sides - counts once)
+		QList<QByteArray> kept;
+		QStringList       again;
+		for ( int k = 0; k < sent.size(); ++k )
+		{
+			if ( kept.contains( sent[k] ) ) again << QString::number( k + 1 );
+			else if ( addPhoto( sent[k], -1 ) ) kept << sent[k];
+		}
+		if ( !again.isEmpty() )
+			sameNote = QStringLiteral( "Photo%1 %2 %3 the same picture as %4, so %5 as one photo." )
+			               .arg( again.size() > 1 ? "s" : "" ).arg( again.size() > 1 ? again.mid( 0, again.size() - 1 ).join( ", " ) + " and " + again.last() : again.first() )
+			               .arg( again.size() > 1 ? "are" : "is" ).arg( kept.size() == 1 ? QStringLiteral( "photo 1" ) : QStringLiteral( "an earlier photo" ) )
+			               .arg( again.size() > 1 ? "they count" : "it counts" );
 		if ( photos.isEmpty() )
 		{
 			error = "Send the photos of the building (front, back, left and right) with the Image button and ask again.";
@@ -41700,7 +41717,9 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	spec.sideWindows  = std::max( 0, std::min( 60, static_cast<int>( std::lround( number( "side_windows", "side_windows", std::max( 1.0, std::round( spec.depth / 4.0 ) ) ) ) ) ) );
 	QString roof = action.value( "roof" ).toString().toLower();
 	if ( roof.isEmpty() ) roof = seen.value( "roof" ).toString().toLower();
-	spec.roof       = roof.startsWith( "gable" ) || roof == "pitched" ? 1 : roof.startsWith( "hip" ) || roof == "pyramid" ? 2 : roof.startsWith( "shed" ) || roof.startsWith( "mono" ) ? 3 : 0;
+	static const QRegularExpression curvedWords( "^(?:curv|arch|wav|dome|vault|barrel|shell|round|organic|free)" );
+	spec.roof       = roof.startsWith( "gable" ) || roof == "pitched" ? 1 : roof.startsWith( "hip" ) || roof == "pyramid" ? 2 : roof.startsWith( "shed" ) || roof.startsWith( "mono" ) ? 3
+	                : curvedWords.match( roof ).hasMatch() ? 4 : 0;
 	spec.roofHeight = std::max( 0.0, std::min( 30.0, number( "roof_height", "roof_height_m", 0.0 ) ) );
 	QString door = action.value( "door" ).toString().toLower();
 	if ( door.isEmpty() ) door = seen.value( "door" ).toString().toLower();
@@ -41728,6 +41747,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	for ( int w = 0; w < 4; ++w ) std::copy( whole, whole + 8, corners[w] );
 	double ridge[4][2] = {}, doorBox[4][4] = {}; // (the roof's top and the door in each wall's photo, shares of the picture)
 	bool   hasRidge[4] = { false, false, false, false }, hasDoor[4] = { false, false, false, false };
+	std::vector<std::array<double, 2>> roughOf[4]; // (a curved building's outline in its photo, shares of the picture)
 	const QJsonArray read = seen.value( "photos" ).toArray();
 	for ( int k = 0; k < read.size(); ++k )
 	{
@@ -41773,9 +41793,45 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			for ( int j = 0; j < 4; ++j ) doorBox[w][j] = share( d.at( j ), j % 2 == 1 );
 			hasDoor[w] = true;
 		}
+		// the outline (shares of the picture; pixels, or thousandths as some AIs point, turned into shares)
+		std::vector<std::array<double, 2>> rough;
+		double mostX = 0.0, mostY = 0.0;
+		for ( const QJsonValue& v : entry.value( "outline" ).toArray() )
+		{
+			const QJsonArray xy = v.toArray();
+			if ( xy.size() < 2 || !xy.at( 0 ).isDouble() || !xy.at( 1 ).isDouble() ) continue;
+			rough.push_back( { xy.at( 0 ).toDouble(), xy.at( 1 ).toDouble() } );
+			mostX = std::max( mostX, rough.back()[0] );
+			mostY = std::max( mostY, rough.back()[1] );
+		}
+		if ( rough.size() >= 3 )
+		{
+			const bool   shares = mostX <= 1.5 && mostY <= 1.5;
+			const bool   pixels = !shares && mostX <= photos[i].width() + 1.0 && mostY <= photos[i].height() + 1.0;
+			const double sx = shares ? 1.0 : pixels ? photos[i].width() : 1000.0, sy = shares ? 1.0 : pixels ? photos[i].height() : 1000.0;
+			for ( auto& p : rough ) p = { p[0] / sx, p[1] / sy };
+			roughOf[w] = rough;
+		}
 	}
 	for ( int i = 0; i < knownSide.size(); ++i ) // (the AI's own views, when Gemini did not place them)
 		if ( knownSide[i] >= 0 && photoOf[knownSide[i]] < 0 ) photoOf[knownSide[i]] = i;
+	// one photo is the front, whatever side the AI took it for (the test shophouse's front was read as its left side,
+	// and its photo ended up on a wall out of view)
+	if ( photos.size() == 1 && photoOf[0] < 0 && knownSide.value( 0, -1 ) < 0 )
+		for ( int w = 1; w < 4; ++w )
+			if ( photoOf[w] == 0 )
+			{
+				photoOf[0] = 0;
+				photoOf[w] = -1;
+				std::swap_ranges( corners[w], corners[w] + 8, corners[0] );
+				std::swap_ranges( ridge[w], ridge[w] + 2, ridge[0] );
+				std::swap_ranges( doorBox[w], doorBox[w] + 4, doorBox[0] );
+				std::swap( cornersOf[0], cornersOf[w] );
+				std::swap( hasRidge[0], hasRidge[w] );
+				std::swap( hasDoor[0], hasDoor[w] );
+				std::swap( roughOf[0], roughOf[w] );
+				break;
+			}
 	if ( read.isEmpty() && !photos.isEmpty() && photoOf[0] < 0 ) photoOf[0] = 0; // (nothing read: the first photo is the front)
 
 	// ---- the sizes measured on the photos: Gemini places things well and guesses metres badly (the test house of
@@ -41870,6 +41926,89 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		if ( !by.isEmpty() ) measured = by.join( ", " );
 	}
 	const double eaves = spec.storeys * spec.storeyHeight;
+	auto rgbOf = []( const QImage& photo )
+	{
+		std::vector<unsigned char> rgb( static_cast<size_t>( photo.width() ) * photo.height() * 3 );
+		for ( int y = 0; y < photo.height(); ++y )
+			memcpy( &rgb[static_cast<size_t>( y ) * photo.width() * 3], photo.constScanLine( y ), static_cast<size_t>( photo.width() ) * 3 );
+		return rgb;
+	};
+
+	// ---- a curved roof: the building's outline traced on the front's photo (and the back's) and carried straight back;
+	// its size from the outline - metres a pixel from the width given, else from the door (about 2.1 m high) checked
+	// against the width read ----
+	const bool curved   = spec.roof == 4;
+	bool       traced[2] = { false, false };
+	double     curvedTop = 0.0;
+	if ( curved )
+	{
+		for ( int w : { 0, 1 } )
+		{
+			if ( photoOf[w] < 0 || roughOf[w].size() < 3 || ( w == 1 && !traced[0] ) ) continue;
+			const QImage& photo = photos[photoOf[w]];
+			const std::vector<unsigned char> rgb = rgbOf( photo );
+			std::vector<std::array<double, 2>> line;
+			double box[8];
+			if ( !ModelTools::TraceOutline( rgb.data(), photo.width(), photo.height(), roughOf[w], line, box ) ) continue;
+			const double basePx = line.back()[0];
+			double topPx = 0.0;
+			for ( const auto& p : line ) topPx = std::max( topPx, p[1] );
+			if ( w == 0 )
+			{
+				QString scaleBy;
+				double  mpp = 0.0;
+				if ( action.value( "width" ).isDouble() )
+				{
+					mpp     = spec.width / basePx;
+					scaleBy = QStringLiteral( "the width you gave" );
+				}
+				else
+				{
+					const double readWidth = seen.value( "width_m" ).toDouble();
+					const double fromWidth = readWidth > 0.0 ? readWidth / basePx : 0.0;
+					const double doorPx    = hasDoor[0] ? std::fabs( doorBox[0][3] - doorBox[0][1] ) * photo.height() : 0.0;
+					const double fromDoor  = doorPx > 3.0 ? 2.1 / doorPx : 0.0;
+					if ( fromDoor > 0.0 && fromWidth > 0.0 && fromDoor / fromWidth > 0.5 && fromDoor / fromWidth < 2.0 )
+					{
+						mpp     = std::sqrt( fromDoor * fromWidth );
+						scaleBy = QStringLiteral( "the door and the width %1 read" ).arg( AiProvider::Name( m_provider ) );
+					}
+					else if ( fromWidth > 0.0 )
+					{
+						mpp     = fromWidth;
+						scaleBy = QStringLiteral( "the width %1 read" ).arg( AiProvider::Name( m_provider ) );
+					}
+					else if ( fromDoor > 0.0 )
+					{
+						mpp     = fromDoor;
+						scaleBy = QStringLiteral( "the door" );
+					}
+					else mpp = spec.width / basePx;
+				}
+				spec.width = std::max( 2.0, std::min( 300.0, basePx * mpp ) );
+				mpp        = spec.width / basePx;
+				spec.outline.clear();
+				for ( const auto& p : line ) spec.outline.push_back( { p[0] * mpp, p[1] * mpp } );
+				curvedTop = topPx * mpp;
+				measured  = QStringLiteral( "the outline traced on the photo%1" ).arg( scaleBy.isEmpty() ? QString() : QStringLiteral( ", sized from " ) + scaleBy );
+			}
+			// the photo from the base up to the top, straightened (the back's stretched over the front's outline)
+			const int outW = std::max( 256, std::min( 2048, static_cast<int>( std::lround( 2.0 * basePx ) ) ) );
+			const int outH = std::max( 64, std::min( 2048, static_cast<int>( std::lround( outW * topPx / basePx ) ) ) );
+			ModelTools::BuildingSpec::WallPhoto& out = spec.photos[w];
+			if ( ModelTools::StraightenPhoto( rgb.data(), photo.width(), photo.height(), box, outW, outH, out.rgb ) )
+			{
+				out.width  = outW;
+				out.height = outH;
+				traced[w]  = true;
+			}
+			else out = ModelTools::BuildingSpec::WallPhoto();
+			if ( w == 0 && !traced[0] ) spec.outline.clear();
+		}
+		if ( !traced[0] ) // (an arch from the eaves)
+			curvedTop = eaves + ( spec.roofHeight > 0.0 ? std::min( spec.roofHeight, spec.width ) : spec.width / 4.0 );
+	}
+
 	QStringList used, missing;
 	for ( int w = 0; w < 4; ++w )
 	{
@@ -41878,13 +42017,21 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			missing << QString::fromLatin1( sideNames[w] );
 			continue;
 		}
+		if ( curved && w < 2 && traced[w] )
+		{
+			used << QStringLiteral( "%1 (photo %2, cut along the building's outline)" ).arg( QString::fromLatin1( sideNames[w] ) ).arg( photoOf[w] + 1 );
+			continue;
+		}
+		if ( curved && w == 1 && traced[0] ) // (the back's photo without its outline: the front's turned round fits the shape)
+		{
+			used << QStringLiteral( "back (the front's photo turned round: no outline read on photo %1)" ).arg( photoOf[w] + 1 );
+			continue;
+		}
 		const QImage& photo = photos[photoOf[w]];
 		const double length = w < 2 ? spec.width : spec.depth;
 		const int outW = std::max( 256, std::min( 2048, photo.width() ) );
 		const int outH = std::max( 64, std::min( 2048, static_cast<int>( std::lround( outW * eaves / length ) ) ) );
-		std::vector<unsigned char> rgb( static_cast<size_t>( photo.width() ) * photo.height() * 3 );
-		for ( int y = 0; y < photo.height(); ++y )
-			memcpy( &rgb[static_cast<size_t>( y ) * photo.width() * 3], photo.constScanLine( y ), static_cast<size_t>( photo.width() ) * 3 );
+		const std::vector<unsigned char> rgb = rgbOf( photo );
 		ModelTools::BuildingSpec::WallPhoto& out = spec.photos[w];
 		if ( !ModelTools::StraightenPhoto( rgb.data(), photo.width(), photo.height(), corners[w], outW, outH, out.rgb ) )
 		{
@@ -41919,9 +42066,11 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	ccMesh* mesh = meshFromModel( model, &texture, nullptr, error );
 	if ( !mesh ) return false;
 	const QString kind  = seen.value( "kind" ).toString().trimmed();
-	const QString title = QStringLiteral( "3D building%1 (%2 x %3 m, %4 storey%5)" )
+	const QString title = QStringLiteral( "3D building%1 (%2 x %3 m, %4)" )
 	                          .arg( photoName.isEmpty() ? QString() : QStringLiteral( " from %1" ).arg( photoName.left( 50 ) ) )
-	                          .arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( spec.storeys ).arg( spec.storeys > 1 ? "s" : "" );
+	                          .arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 )
+	                          .arg( curved ? QStringLiteral( "%1 m high" ).arg( curvedTop, 0, 'f', 1 )
+	                                       : QStringLiteral( "%1 storey%2" ).arg( spec.storeys ).arg( spec.storeys > 1 ? "s" : "" ) );
 	mesh->setName( QStringLiteral( "Model - %1" ).arg( kind.isEmpty() ? QStringLiteral( "building" ) : kind ) );
 
 	const double spacing = std::max( 0.01, std::min( 1.0, action.value( "spacing" ).toDouble( 0.05 ) ) );
@@ -41989,7 +42138,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			b.id      = 1;
 			b.rings   = { { { 0.0, 0.0 }, { spec.width, 0.0 }, { spec.width, spec.depth }, { 0.0, spec.depth } } };
 			b.baseZ   = 0.0;
-			b.roofZ   = spec.storeys * spec.storeyHeight + ( spec.roof != 0 ? spec.roofHeight : 0.0 );
+			b.roofZ   = curved ? curvedTop : spec.storeys * spec.storeyHeight + ( spec.roof != 0 ? spec.roofHeight : 0.0 );
 			b.heightM = b.roofZ;
 			b.area      = spec.width * spec.depth;
 			b.perimeter = 2.0 * ( spec.width + spec.depth );
@@ -42009,13 +42158,19 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 
 	// ---- the report ----
 	static const char* roofNames[] = { "a flat roof", "a gable roof", "a hip roof", "a shed roof" };
-	QString report = QStringLiteral( "%1: %2 x %3 m, %4 storey%5 (%6 m to the top of the walls), %7%8; %9 window%10 a storey on the front and %11 on each side%12%13." )
-	                     .arg( title.section( " (", 0, 0 ) ).arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( spec.storeys )
-	                     .arg( spec.storeys > 1 ? "s" : "" ).arg( eaves, 0, 'f', 1 ).arg( QString::fromLatin1( roofNames[spec.roof] ) )
-	                     .arg( spec.roof != 0 && spec.roofHeight > 0.0 ? QStringLiteral( " %1 m high" ).arg( spec.roofHeight, 0, 'f', 1 ) : QString() )
-	                     .arg( spec.frontWindows ).arg( spec.frontWindows == 1 ? "" : "s" ).arg( spec.sideWindows )
-	                     .arg( spec.door == 0 ? QString() : spec.door == 2 ? QStringLiteral( ", the door at the left" ) : spec.door == 3 ? QStringLiteral( ", the door at the right" ) : QStringLiteral( ", the door in the middle" ) )
-	                     .arg( spec.shopfront ? QStringLiteral( ", a shop front" ) : QString() );
+	QString report = curved
+	    ? QStringLiteral( "%1: %2 x %3 m, %4 m at its highest, a curved roof - %5." )
+	          .arg( title.section( " (", 0, 0 ) ).arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( curvedTop, 0, 'f', 1 )
+	          .arg( traced[0] ? QStringLiteral( "the building's outline in the photo, carried straight back %1 m" ).arg( spec.depth, 0, 'f', 1 )
+	                : photos.isEmpty() ? QStringLiteral( "an arch over the walls" )
+	                                   : QStringLiteral( "an arch over the walls (the building's outline could not be read on the photo)" ) )
+	    : QStringLiteral( "%1: %2 x %3 m, %4 storey%5 (%6 m to the top of the walls), %7%8; %9 window%10 a storey on the front and %11 on each side%12%13." )
+	          .arg( title.section( " (", 0, 0 ) ).arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( spec.storeys )
+	          .arg( spec.storeys > 1 ? "s" : "" ).arg( eaves, 0, 'f', 1 ).arg( QString::fromLatin1( roofNames[std::min( spec.roof, 3 )] ) )
+	          .arg( spec.roof != 0 && spec.roofHeight > 0.0 ? QStringLiteral( " %1 m high" ).arg( spec.roofHeight, 0, 'f', 1 ) : QString() )
+	          .arg( spec.frontWindows ).arg( spec.frontWindows == 1 ? "" : "s" ).arg( spec.sideWindows )
+	          .arg( spec.door == 0 ? QString() : spec.door == 2 ? QStringLiteral( ", the door at the left" ) : spec.door == 3 ? QStringLiteral( ", the door at the right" ) : QStringLiteral( ", the door in the middle" ) )
+	          .arg( spec.shopfront ? QStringLiteral( ", a shop front" ) : QString() );
 	if ( !seen.isEmpty() )
 		report += measured.isEmpty()
 		              ? QStringLiteral( "\nRead off the photos by %1 (the sizes are estimates: say \"make it 15 m wide\" or \"3 storeys\" to change them)." ).arg( AiProvider::Name( m_provider ) )
@@ -42028,6 +42183,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	              .arg( showPoints ? QStringLiteral( "the points" ) : QStringLiteral( "the model" ) );
 	if ( !readNote.isEmpty() ) report += "\n" + readNote;
 	if ( !sidesNote.isEmpty() ) report += "\n" + sidesNote;
+	if ( !sameNote.isEmpty() ) report += "\n" + sameNote;
 	if ( !photos.isEmpty() && !missing.isEmpty() )
 		report += QStringLiteral( "\nNo photo of the %1: drawn as a guess from what was seen. For an accurate model send four photos - the front, the "
 		                          "back, the left and the right side." ).arg( missing.join( ", the " ) );

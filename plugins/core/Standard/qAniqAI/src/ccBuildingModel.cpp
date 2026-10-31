@@ -219,6 +219,355 @@ namespace
 		}
 		return f;
 	}
+
+	//! The faces' rectangles on one texture - rows of rectangles, about 50 pixels a metre (less for a large building) -
+	//! and each face drawn on its own; false when they do not fit in 4096 x 4096
+	bool paintFaces( std::vector<Face>& faces, const BuildingSpec& spec, Texture& texture )
+	{
+		double ppm = 50.0;
+		int    atlasW = 0, atlasH = 0;
+		for ( int attempt = 0; attempt < 12; ++attempt )
+		{
+			int widest = 0;
+			for ( Face& f : faces )
+			{
+				f.rw = std::max( 2, static_cast<int>( std::ceil( f.w * ppm ) ) );
+				f.rh = std::max( 2, static_cast<int>( std::ceil( f.h * ppm ) ) );
+				widest = std::max( widest, f.rw );
+			}
+			atlasW = std::max( 1024, widest + 4 );
+			if ( atlasW > 4096 ) { ppm *= 0.8; continue; }
+			std::vector<size_t> order( faces.size() );
+			for ( size_t i = 0; i < order.size(); ++i ) order[i] = i;
+			std::stable_sort( order.begin(), order.end(), [&]( size_t a, size_t b ) { return faces[a].rh > faces[b].rh; } );
+			int x = 2, y = 2, row = 0;
+			for ( size_t i : order )
+			{
+				Face& f = faces[i];
+				if ( x + f.rw + 2 > atlasW ) { x = 2; y += row + 4; row = 0; }
+				f.rx = x;
+				f.ry = y;
+				x += f.rw + 4;
+				row = std::max( row, f.rh );
+			}
+			atlasH = y + row + 2;
+			if ( atlasH <= 4096 ) break;
+			ppm *= 0.8;
+		}
+		if ( atlasW > 4096 || atlasH > 4096 ) return false;
+		texture.width  = atlasW;
+		texture.height = atlasH;
+		texture.rgb.assign( static_cast<size_t>( atlasW ) * atlasH * 3, 200 );
+		Painter painter;
+		painter.width  = atlasW;
+		painter.height = atlasH;
+		painter.rgb    = &texture.rgb;
+		for ( const Face& f : faces )
+		{
+			painter.face = &f;
+			paintFace( painter, spec );
+		}
+		return true;
+	}
+
+	//! A point [s, t] of a face: where it is (in 'metre' units) and where on the texture
+	struct FacePoint
+	{
+		const Face* face = nullptr;
+		double metre = 1.0;
+		int    atlasW = 1, atlasH = 1;
+		V3 at( double s, double t ) const { return ( face->o + face->u * s + face->v * t ) * metre; }
+		void uv( double s, double t, float& u, float& v ) const
+		{
+			u = static_cast<float>( ( face->rx + s / face->w * face->rw ) / atlasW );
+			v = static_cast<float>( 1.0 - ( face->ry + ( face->h - t ) / face->h * face->rh ) / atlasH );
+		}
+	};
+
+	unsigned addVertex( Mesh& mesh, const V3& p )
+	{
+		mesh.xyz.push_back( static_cast<float>( p.x ) );
+		mesh.xyz.push_back( static_cast<float>( p.y ) );
+		mesh.xyz.push_back( static_cast<float>( p.z ) );
+		return static_cast<unsigned>( mesh.xyz.size() / 3 - 1 );
+	}
+
+	//! A triangle of vertices a, b, c, at [s, t] sa, sb, sc of a face on the texture
+	void addTriangle( Mesh& mesh, Texture& texture, const FacePoint& fp, unsigned a, unsigned b, unsigned c,
+	                  const std::array<double, 2>& sa, const std::array<double, 2>& sb, const std::array<double, 2>& sc )
+	{
+		for ( const auto& [index, st] : { std::make_pair( a, sa ), std::make_pair( b, sb ), std::make_pair( c, sc ) } )
+		{
+			mesh.triangles.push_back( index );
+			float u = 0.0f, v = 0.0f;
+			fp.uv( st[0], st[1], u, v );
+			texture.uv.push_back( u );
+			texture.uv.push_back( v );
+		}
+	}
+
+	//! A face's flat outline under a top line: the strips from the ground (t = 0) up to 'top' ([s, t], s rising)
+	void addUnderTop( Mesh& mesh, Texture& texture, const FacePoint& fp, const std::vector<std::array<double, 2>>& top )
+	{
+		std::vector<unsigned> ground, upper;
+		for ( const auto& p : top )
+		{
+			ground.push_back( addVertex( mesh, fp.at( p[0], 0.0 ) ) );
+			upper.push_back( addVertex( mesh, fp.at( p[0], p[1] ) ) );
+		}
+		for ( size_t i = 0; i + 1 < top.size(); ++i )
+		{
+			const std::array<double, 2> a{ top[i][0], 0.0 }, b{ top[i + 1][0], 0.0 };
+			if ( top[i + 1][1] > 1e-6 ) addTriangle( mesh, texture, fp, ground[i], ground[i + 1], upper[i + 1], a, b, top[i + 1] );
+			if ( top[i][1] > 1e-6 ) addTriangle( mesh, texture, fp, ground[i], upper[i + 1], upper[i], a, top[i + 1], top[i] );
+		}
+	}
+
+	//! A building with a curved roof: its front's outline carried straight back through the depth - the front and the back
+	//! flat (the photo on them), the top one curved surface in the roof's colour, a wall at each end as high as the outline
+	//! is there
+	bool curvedBuilding( const BuildingSpec& given, double metre, Mesh& mesh, Texture& texture )
+	{
+		BuildingSpec spec = given;
+		const double W = std::max( 2.0, spec.width ), D = std::max( 2.0, spec.depth );
+		const double H = std::max( 1, std::min( 60, spec.storeys ) ) * std::max( 2.2, std::min( 8.0, spec.storeyHeight ) ); // the eaves
+		std::vector<std::array<double, 2>> line; // [s, t] along the front
+		const bool traced = spec.outline.size() >= 3;
+		if ( traced )
+		{
+			const double s0 = spec.outline.front()[0], s1 = spec.outline.back()[0];
+			if ( s1 - s0 <= 1e-6 ) return false;
+			for ( const auto& p : spec.outline ) line.push_back( { ( p[0] - s0 ) / ( s1 - s0 ) * W, std::max( 0.0, p[1] ) } );
+		}
+		else // an arch from the eaves to the roof's top
+		{
+			const double rh = spec.roofHeight > 0.0 ? std::min( spec.roofHeight, W ) : W / 4.0;
+			for ( int i = 0; i <= 48; ++i )
+			{
+				const double x = 2.0 * i / 48 - 1.0;
+				line.push_back( { W * i / 48, H + rh * std::sqrt( std::max( 0.0, 1.0 - x * x ) ) } );
+			}
+		}
+		double top = 0.0;
+		for ( const auto& p : line ) top = std::max( top, p[1] );
+		if ( top < 0.5 ) return false;
+		// the back: its own photo, or the front's turned round (a guess: the same building seen from behind)
+		if ( !spec.photos[1].valid() && spec.photos[0].valid() )
+		{
+			const BuildingSpec::WallPhoto& f = spec.photos[0];
+			BuildingSpec::WallPhoto& b = spec.photos[1];
+			b = f;
+			for ( int y = 0; y < f.height; ++y )
+				for ( int x = 0; x < f.width; ++x )
+					for ( int k = 0; k < 3; ++k )
+						b.rgb[( static_cast<size_t>( y ) * f.width + x ) * 3 + k] = f.rgb[( static_cast<size_t>( y ) * f.width + ( f.width - 1 - x ) ) * 3 + k];
+		}
+		const V3 X{ 1, 0, 0 }, Y{ 0, 1, 0 }, Z{ 0, 0, 1 }, nX{ -1, 0, 0 }, nY{ 0, -1, 0 };
+		auto wall = [&]( const V3& o, const V3& u, double w, double h, int side, double photoTop )
+		{
+			// (no photo under an arch: the wall drawn storey by storey with its windows, as on a box building; beside a
+			// traced outline, its plain colour)
+			const bool photo = spec.photos[side].valid(), drawn = !photo && !traced;
+			Face f = makeFace( o, u, Z, { { 0, 0 }, { w, 0 }, { w, h }, { 0, h } }, photo || drawn ? 0 : 3 );
+			f.side    = side;
+			f.wallTop = drawn ? std::min( H, h ) : photoTop;
+			f.windows = drawn ? std::max( 0, side < 2 ? spec.frontWindows : spec.sideWindows ) : 0;
+			f.front   = drawn && side == 0;
+			return f;
+		};
+		// the faces: 0 the front, 1 the back, 2 the curved top (unrolled: along the outline x the depth), 3 and 4 the ends
+		std::vector<Face> faces;
+		faces.push_back( wall( { 0, 0, 0 }, X, W, top, 0, traced ? top : H ) );
+		faces.push_back( wall( { W, D, 0 }, nX, W, top, 1, traced ? top : H ) );
+		double along = 0.0;
+		std::vector<double> run( line.size(), 0.0 );
+		for ( size_t i = 1; i < line.size(); ++i ) run[i] = along += std::hypot( line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1] );
+		faces.push_back( makeFace( { 0, 0, 0 }, X, Y, { { 0, 0 }, { std::max( 0.1, along ), 0 }, { std::max( 0.1, along ), D }, { 0, D } }, 2 ) );
+		const double leftH = line.front()[1], rightH = line.back()[1];
+		if ( leftH > 0.05 ) faces.push_back( wall( { 0, D, 0 }, nY, D, leftH, 2, leftH ) );
+		if ( rightH > 0.05 ) faces.push_back( wall( { W, 0, 0 }, Y, D, rightH, 3, rightH ) );
+		if ( !paintFaces( faces, spec, texture ) ) return false;
+
+		FacePoint fp;
+		fp.metre  = metre;
+		fp.atlasW = texture.width;
+		fp.atlasH = texture.height;
+		// the front, and the back (its s from the right-hand end)
+		fp.face = &faces[0];
+		addUnderTop( mesh, texture, fp, line );
+		std::vector<std::array<double, 2>> back;
+		for ( auto it = line.rbegin(); it != line.rend(); ++it ) back.push_back( { W - ( *it )[0], ( *it )[1] } );
+		fp.face = &faces[1];
+		addUnderTop( mesh, texture, fp, back );
+		// the top: one surface, its corners shared (smooth shading over the curve)
+		fp.face = &faces[2];
+		std::vector<unsigned> atFront, atBack;
+		for ( const auto& p : line )
+		{
+			atFront.push_back( addVertex( mesh, V3{ p[0], 0.0, p[1] } * metre ) );
+			atBack.push_back( addVertex( mesh, V3{ p[0], D, p[1] } * metre ) );
+		}
+		for ( size_t i = 0; i + 1 < line.size(); ++i )
+		{
+			if ( run[i + 1] - run[i] < 1e-9 ) continue;
+			addTriangle( mesh, texture, fp, atFront[i], atFront[i + 1], atBack[i + 1], { run[i], 0.0 }, { run[i + 1], 0.0 }, { run[i + 1], D } );
+			addTriangle( mesh, texture, fp, atFront[i], atBack[i + 1], atBack[i], { run[i], 0.0 }, { run[i + 1], D }, { run[i], D } );
+		}
+		// the ends: rectangles
+		for ( size_t k = 3; k < faces.size(); ++k )
+		{
+			fp.face = &faces[k];
+			const Face& f = faces[k];
+			unsigned v[4];
+			for ( int c = 0; c < 4; ++c ) v[c] = addVertex( mesh, fp.at( f.corners[c][0], f.corners[c][1] ) );
+			addTriangle( mesh, texture, fp, v[0], v[1], v[2], f.corners[0], f.corners[1], f.corners[2] );
+			addTriangle( mesh, texture, fp, v[0], v[2], v[3], f.corners[0], f.corners[2], f.corners[3] );
+		}
+		return !mesh.triangles.empty();
+	}
+}
+
+bool TraceOutline( const unsigned char* rgb, int width, int height, const std::vector<std::array<double, 2>>& rough,
+                   std::vector<std::array<double, 2>>& outline, double corners[8] )
+{
+	outline.clear();
+	if ( !rgb || width < 8 || height < 8 || rough.size() < 3 ) return false;
+	// the points in pixels, the base from the bottom-left corner to the bottom-right (turned round when given the other way)
+	std::vector<std::array<double, 2>> p;
+	for ( const auto& r : rough ) p.push_back( { std::max( 0.0, std::min( 1.0, r[0] ) ) * width, std::max( 0.0, std::min( 1.0, r[1] ) ) * height } );
+	if ( p.back()[0] < p.front()[0] ) std::reverse( p.begin(), p.end() );
+	double ex = p.back()[0] - p.front()[0], ey = p.back()[1] - p.front()[1];
+	const double base = std::hypot( ex, ey );
+	if ( base < 0.1 * width ) return false;
+	ex /= base;
+	ey /= base;
+	const double nx = ey, ny = -ex; // up: across the base, towards the picture's top
+	// each point along the base and up from it; the columns from the leftmost point to the rightmost (a roof's tip can
+	// reach past the corners on the ground)
+	std::vector<std::array<double, 2>> au;
+	double first = 0.0, last = 0.0;
+	for ( const auto& q : p )
+	{
+		const double dx = q[0] - p.front()[0], dy = q[1] - p.front()[1];
+		au.push_back( { dx * ex + dy * ey, dx * nx + dy * ny } );
+		first = std::min( first, au.back()[0] );
+		last  = std::max( last, au.back()[0] );
+	}
+	const double ox = p.front()[0] + first * ex, oy = p.front()[1] + first * ey; // the base's left end
+	const int columns = static_cast<int>( std::floor( last - first ) ) + 1;
+	if ( columns < 8 ) return false;
+	// the top over each column: the highest the outline is there
+	std::vector<double> top( columns, -1.0 );
+	for ( size_t i = 0; i + 1 < au.size(); ++i )
+	{
+		const double a0 = au[i][0] - first, a1 = au[i + 1][0] - first, h0 = au[i][1], h1 = au[i + 1][1];
+		const int c0 = std::max( 0, static_cast<int>( std::ceil( std::min( a0, a1 ) ) ) );
+		const int c1 = std::min( columns - 1, static_cast<int>( std::floor( std::max( a0, a1 ) ) ) );
+		for ( int c = c0; c <= c1; ++c )
+		{
+			const double h = std::fabs( a1 - a0 ) < 1e-9 ? std::max( h0, h1 ) : h0 + ( c - a0 ) / ( a1 - a0 ) * ( h1 - h0 );
+			top[c] = std::max( top[c], h );
+		}
+	}
+	// (a column no part of the outline crossed: from its neighbours)
+	int known = -1;
+	for ( int c = 0; c < columns; ++c )
+	{
+		if ( top[c] < 0.0 ) continue;
+		if ( known < 0 ) std::fill( top.begin(), top.begin() + c, top[c] );
+		else
+			for ( int k = known + 1; k < c; ++k ) top[k] = top[known] + ( top[c] - top[known] ) * ( k - known ) / ( c - known );
+		known = c;
+	}
+	if ( known < 0 ) return false;
+	std::fill( top.begin() + known + 1, top.end(), top[known] );
+	for ( double& t : top ) t = std::max( 0.0, t );
+
+	// each column's top onto the sharpest change of brightness close to it (the building against the sky): the AI points
+	// a few pixels off
+	std::vector<float> grey( static_cast<size_t>( width ) * height ), soft( grey.size() );
+	for ( size_t i = 0; i < grey.size(); ++i ) grey[i] = 0.299f * rgb[3 * i] + 0.587f * rgb[3 * i + 1] + 0.114f * rgb[3 * i + 2];
+	for ( int y = 0; y < height; ++y )
+		for ( int x = 0; x < width; ++x )
+		{
+			float sum = 0.0f;
+			int   n   = 0;
+			for ( int dy = -1; dy <= 1; ++dy )
+				for ( int dx = -1; dx <= 1; ++dx )
+				{
+					const int xx = x + dx, yy = y + dy;
+					if ( xx < 0 || yy < 0 || xx >= width || yy >= height ) continue;
+					sum += grey[static_cast<size_t>( yy ) * width + xx];
+					++n;
+				}
+			soft[static_cast<size_t>( y ) * width + x] = sum / n;
+		}
+	auto at = [&]( double x, double y ) -> double
+	{
+		x = std::max( 0.0, std::min( width - 1.001, x ) );
+		y = std::max( 0.0, std::min( height - 1.001, y ) );
+		const int ix = static_cast<int>( x ), iy = static_cast<int>( y );
+		const double tx = x - ix, ty = y - iy;
+		const float* r0 = &soft[static_cast<size_t>( iy ) * width + ix];
+		const float* r1 = r0 + width;
+		return ( r0[0] * ( 1 - tx ) + r0[1] * tx ) * ( 1 - ty ) + ( r1[0] * ( 1 - tx ) + r1[1] * tx ) * ty;
+	};
+	const double reach = std::max( 3.0, 0.03 * height );
+	std::vector<double> moved( columns );
+	for ( int c = 0; c < columns; ++c )
+	{
+		const double bx = ox + c * ex, by = oy + c * ey, h0 = top[c];
+		double best = 0.0, bestH = h0;
+		for ( double h = std::max( 0.0, h0 - reach ); h <= h0 + reach; h += 0.5 )
+		{
+			const double xa = bx + ( h + 1.5 ) * nx, ya = by + ( h + 1.5 ) * ny, xb = bx + ( h - 1.5 ) * nx, yb = by + ( h - 1.5 ) * ny;
+			if ( ya < 0.0 || ya > height - 1.0 || xa < 0.0 || xa > width - 1.0 ) continue;
+			const double edge = std::fabs( at( xa, ya ) - at( xb, yb ) ) * ( 1.0 - 0.4 * std::fabs( h - h0 ) / reach );
+			if ( edge > best )
+			{
+				best  = edge;
+				bestH = h;
+			}
+		}
+		moved[c] = best >= 12.0 ? bestH : h0;
+	}
+	// smoothed: the middle of seven, then the mean of five (a cloud or a far hill caught for a column or two leaves no
+	// ridge along the roof)
+	std::vector<double> mid( columns );
+	for ( int c = 0; c < columns; ++c )
+	{
+		std::vector<double> w;
+		for ( int k = std::max( 0, c - 3 ); k <= std::min( columns - 1, c + 3 ); ++k ) w.push_back( moved[k] );
+		std::nth_element( w.begin(), w.begin() + w.size() / 2, w.end() );
+		mid[c] = w[w.size() / 2];
+	}
+	double highest = 0.0;
+	for ( int c = 0; c < columns; ++c )
+	{
+		double sum = 0.0;
+		int    n   = 0;
+		for ( int k = std::max( 0, c - 2 ); k <= std::min( columns - 1, c + 2 ); ++k, ++n ) sum += mid[k];
+		top[c]  = sum / n;
+		highest = std::max( highest, top[c] );
+	}
+	if ( highest < 2.0 ) return false;
+	// at most 160 points along the base
+	const int points = std::min( columns, 160 );
+	for ( int i = 0; i < points; ++i )
+	{
+		const int c = static_cast<int>( std::lround( static_cast<double>( i ) * ( columns - 1 ) / ( points - 1 ) ) );
+		outline.push_back( { static_cast<double>( c ), top[c] } );
+	}
+	// the part of the picture for the front: the base, and the highest point over it
+	const double L = columns - 1;
+	const double cx[4] = { ox, ox + L * ex, ox + L * ex + highest * nx, ox + highest * nx };
+	const double cy[4] = { oy, oy + L * ey, oy + L * ey + highest * ny, oy + highest * ny };
+	for ( int i = 0; i < 4; ++i )
+	{
+		corners[2 * i]     = cx[i] / width;
+		corners[2 * i + 1] = cy[i] / height;
+	}
+	return true;
 }
 
 bool StraightenPhoto( const unsigned char* rgb, int width, int height, const double corners[8], int outW, int outH, std::vector<unsigned char>& out )
@@ -303,6 +652,7 @@ bool BuildingFromSpec( const BuildingSpec& spec, double metre, Mesh& mesh, Textu
 {
 	mesh    = Mesh();
 	texture = Texture();
+	if ( spec.roof == 4 ) return curvedBuilding( spec, metre, mesh, texture );
 	const double W  = std::max( 2.0, spec.width ), D = std::max( 2.0, spec.depth );
 	const int    storeys = std::max( 1, std::min( 60, spec.storeys ) );
 	const double H  = storeys * std::max( 2.2, std::min( 8.0, spec.storeyHeight ) ); // the eaves
@@ -383,50 +733,8 @@ bool BuildingFromSpec( const BuildingSpec& spec, double metre, Mesh& mesh, Textu
 		faces.push_back( makeFace( { W + ov, D + ov, H - ov * k }, nX, up, { { 0, 0 }, { W + 2 * ov, 0 }, { W + 2 * ov, length( up ) }, { 0, length( up ) } }, 1 ) );
 	}
 
-	// ---- the faces' rectangles on one texture: rows of rectangles, about 50 pixels a metre (less for a large building) ----
-	double ppm = 50.0;
-	int    atlasW = 0, atlasH = 0;
-	for ( int attempt = 0; attempt < 12; ++attempt )
-	{
-		int widest = 0;
-		for ( Face& f : faces )
-		{
-			f.rw = std::max( 2, static_cast<int>( std::ceil( f.w * ppm ) ) );
-			f.rh = std::max( 2, static_cast<int>( std::ceil( f.h * ppm ) ) );
-			widest = std::max( widest, f.rw );
-		}
-		atlasW = std::max( 1024, widest + 4 );
-		if ( atlasW > 4096 ) { ppm *= 0.8; continue; }
-		std::vector<size_t> order( faces.size() );
-		for ( size_t i = 0; i < order.size(); ++i ) order[i] = i;
-		std::stable_sort( order.begin(), order.end(), [&]( size_t a, size_t b ) { return faces[a].rh > faces[b].rh; } );
-		int x = 2, y = 2, row = 0;
-		for ( size_t i : order )
-		{
-			Face& f = faces[i];
-			if ( x + f.rw + 2 > atlasW ) { x = 2; y += row + 4; row = 0; }
-			f.rx = x;
-			f.ry = y;
-			x += f.rw + 4;
-			row = std::max( row, f.rh );
-		}
-		atlasH = y + row + 2;
-		if ( atlasH <= 4096 ) break;
-		ppm *= 0.8;
-	}
-	if ( atlasW > 4096 || atlasH > 4096 ) return false;
-	texture.width  = atlasW;
-	texture.height = atlasH;
-	texture.rgb.assign( static_cast<size_t>( atlasW ) * atlasH * 3, 200 );
-	Painter painter;
-	painter.width  = atlasW;
-	painter.height = atlasH;
-	painter.rgb    = &texture.rgb;
-	for ( const Face& f : faces )
-	{
-		painter.face = &f;
-		paintFace( painter, spec );
-	}
+	if ( !paintFaces( faces, spec, texture ) ) return false;
+	const int atlasW = texture.width, atlasH = texture.height;
 
 	// ---- the triangles: each face its own corners (sharp edges), a fan from its first corner ----
 	for ( const Face& f : faces )
