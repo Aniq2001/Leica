@@ -344,6 +344,23 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   - Limits told to the user: one photo shows one side, so the model is that outline pushed straight back; the sides and
     back are guesses. Tripo (image / multiview to 3D, paid credits, the photos go to Tripo) was discussed as the way to
     a model that looks right from every side; not built.
+- **31 Oct, Tripo** ("i want button for tripo can be disable and enable also do it on AI also"): `ccTripo.cpp/.h`
+  (Tripo's API v3, developers.tripo3d.com: POST /files multipart `file` -> data.file_token; POST
+  /generation/image-to-model `input` = token, or /generation/multiview-to-model `inputs` = [{"front": token}, ...]
+  (front required, 2+ views); texture true, pbr false (30 credits on the price list); GET /tasks/{id} every 3 s, status
+  queued / running / success / failed / cancelled, output.model_url; GET /account/balance data.balance). Settings: "Tripo
+  key (3D)" (`tripoKey`); the panel's "Tripo 3D: On / Off" button (`tripoOn`, green on) next to "Include the current
+  selection". opBuildingFromPhoto, after Gemini has read the sides and Leica has measured the width: Tripo on (or
+  `engine: "tripo"` - "with tripo"; "without tripo" = "leica") sends every side Gemini placed, loads the GLB (kept in
+  Models as "Tripo model <time>.glb"), turns it -90 deg about Z (Tripo faces +x; Leica's front is at low y), scales it
+  to the measured width, stands it at (0, 0, 0), samples points; report with credits used / left. On with no key: Leica
+  makes it and says so; asked by name while off: refused with how to switch on. `tripo_switch` {"on": bool}
+  (localTripoAction: turn on / off, enable / disable, stop using, use from now on). Routes 642 of 642.
+  **Not tested against Tripo itself** (no key yet): the harness's `LCM_TRIPO_FAKE_GLB=<glb>` stands in for Tripo's answer
+  (Balance 1000); the orientation (+x forward) and "left" meaning the left as seen facing the front are from the docs,
+  to check on the first real model. Also fixed: loadSettings set "Include the current selection" with its toggled()
+  connected to saveSettings, which wrote the report name, chat style and Tripo key back as empty before they were read.
+  Scan models are now named "<scan without .las> 3D model" (the user: "dun 3D model"), the scan kept in `lcmScan`.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

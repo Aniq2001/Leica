@@ -326,6 +326,9 @@ protected:
 	//! windows, colours; the front wall cut out of the photo, straightened, as the front's texture) - a textured model and
 	//! the same building as coloured points
 	bool opBuildingFromPhoto( const QJsonObject& action, QString& error );
+	//! Tripo on or off ("turn tripo on"), as the Tripo button does
+	bool opTripoSwitch( const QJsonObject& action, QString& error );
+	void setTripoOn( bool on );
 	//! "make it 4 angle": the back, left and right of the building in a picture (sent, or the last made) drawn by the picture
 	//! model, the four shown side by side; "image to 3d model" next builds from them
 	bool opPictureViews( const QJsonObject& action, QString& error );
@@ -385,6 +388,7 @@ protected:
 	QPushButton*    m_clearButton;
 	QPushButton*    m_settingsButton;
 	QCheckBox*      m_includeScene;
+	QPushButton*    m_tripoButton = nullptr; //!< Tripo on / off: 3D models from photos made by Tripo
 	QLabel*         m_statusLabel;
 	QStackedWidget*   m_views = nullptr; //!< the classic text chat, or the step report
 	StepReport::View* m_steps = nullptr; //!< the step report (each job a card; the day's PDF report)
@@ -417,6 +421,8 @@ protected:
 	QString m_apiKey;    //!< ... its key
 	QString m_model;     //!< ... its model
 	QString m_geminiKey; //!< the Gemini key: pictures are made by Google's models whichever AI answers
+	QString m_tripoKey;  //!< the Tripo key (Settings): 3D models from photos made by Tripo, on the user's credits
+	bool    m_tripoOn = false; //!< the Tripo button: photos to 3D by Tripo instead of Leica's own way
 	bool    m_runAtOnce = true; //!< run actions straight away (no Run button)
 	QString m_chatStyle;          //!< "steps" (the step report) or "classic" (the text chat)
 	QString m_reportName;         //!< the name on the PDF report

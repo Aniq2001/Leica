@@ -674,3 +674,9 @@ save the 3d model as a shapefile, epsg 32649	save
 save the footprint as a shapefile	footprint_polygons
 make this model light3er	optimize_model
 make this model ligther	optimize_model
+turn on tripo	tripo_switch
+switch tripo off	tripo_switch
+disable tripo	tripo_switch
+use tripo from now on	tripo_switch
+stop using tripo	tripo_switch
+make a 3d house 12 by 10 m with 2 storeys with tripo	building_from_photo

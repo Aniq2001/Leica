@@ -242,7 +242,8 @@ namespace StepReport
 		    { "convert", "Convert files" }, { "display", "The view" }, { "make_model", "3D model" }, { "edit_dtm", "Touch up the DTM" },
 		    { "open_raster", "Open a raster" }, { "footprint_lines", "Footprint lines" }, { "footprint_polygons", "Footprint polygons" },
 		    { "footprint_3d", "3D buildings" }, { "polylines_to_polygons", "Polylines to polygons" }, { "color_by_height", "Colour by height" },
-		    { "generate_picture", "Picture" }, { "building_from_photo", "3D building from a photo" }, { "open_file", "Open a file" }, { "picture_views", "4 views" } };
+		    { "generate_picture", "Picture" }, { "building_from_photo", "3D building from a photo" }, { "open_file", "Open a file" }, { "picture_views", "4 views" },
+		    { "tripo_switch", "Tripo on / off" } };
 		const QString op = action.value( "operation" ).toString();
 		QString title = names.value( op );
 		if ( op == "see_inside" && action.contains( "level" ) ) title = QStringLiteral( "See inside level %1" ).arg( action.value( "level" ).toInt() );
