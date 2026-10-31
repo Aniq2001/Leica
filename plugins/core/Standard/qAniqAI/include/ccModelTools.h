@@ -287,6 +287,18 @@ namespace ModelTools
 		bool roundPlan = false; //!< the same from every side (a dome, a round tower): the front's outline turned round its middle
 	};
 
+	//! A picture of a scan (top row first, 3 bytes a pixel)
+	struct ScanView
+	{
+		int width = 0, height = 0;
+		std::vector<unsigned char> rgb;
+	};
+	//! Four pictures of a scan as if photographed straight on (no perspective) from the front (-y), the back (+y), the left
+	//! (-x) and the right (+x), in that order, each as seen from there (the left's picture has the back on its left): every
+	//! point drawn where it is, the nearest one in front, the gaps between points filled, white round the building.
+	//! xyz from the scan's lowest corner (x, y, z >= 0), rgb its colours (null: grey by height), 'pixel' metres a pixel
+	void ScanViews( const float* xyz, const unsigned char* rgb, size_t n, double pixel, ScanView views[4] );
+
 	//! A curved building's front read off its photo (rgb, width x height, top row first). 'rough' is its outline as the
 	//! AI pointed at it - shares of the picture from its top left, from the bottom-left corner on the ground, up and over
 	//! the building's top, to the bottom-right corner on the ground; each column's top is then moved onto the picture's

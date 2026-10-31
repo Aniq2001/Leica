@@ -328,6 +328,8 @@ protected:
 	bool opBuildingFromPhoto( const QJsonObject& action, QString& error );
 	//! Tripo on or off ("turn tripo on"), as the Tripo button does
 	bool opTripoSwitch( const QJsonObject& action, QString& error );
+	//! A 3D model of the selected scan from four pictures drawn from its points (front, back, left, right)
+	bool opScanViewsModel( const QJsonObject& action, QString& error );
 	void setTripoOn( bool on );
 	//! "make it 4 angle": the back, left and right of the building in a picture (sent, or the last made) drawn by the picture
 	//! model, the four shown side by side; "image to 3d model" next builds from them
@@ -423,6 +425,9 @@ protected:
 	QString m_geminiKey; //!< the Gemini key: pictures are made by Google's models whichever AI answers
 	QString m_tripoKey;  //!< the Tripo key (Settings): 3D models from photos made by Tripo, on the user's credits
 	bool    m_tripoOn = false; //!< the Tripo button: photos to 3D by Tripo instead of Leica's own way
+	QString m_tripoModel;   //!< Tripo's model (Settings; empty: its newest)
+	ccHObject* m_lastBuildingGroup = nullptr; //!< the group opBuildingFromPhoto added last (for opScanViewsModel, right after it)
+	QString m_tripoTexture; //!< ... and texture quality ("standard", "detailed")
 	bool    m_runAtOnce = true; //!< run actions straight away (no Run button)
 	QString m_chatStyle;          //!< "steps" (the step report) or "classic" (the text chat)
 	QString m_reportName;         //!< the name on the PDF report

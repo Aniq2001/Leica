@@ -109,6 +109,20 @@ namespace
 	bool faked() { return !qEnvironmentVariableIsEmpty( "LCM_TRIPO_FAKE_GLB" ); }
 }
 
+QList<Model> Models()
+{
+	// (Tripo's model page, Oct 2026: H3.1 the default)
+	return { { QStringLiteral( "v3.1-20260211" ), QStringLiteral( "Tripo H3.1 (newest, the most detail)" ) },
+	         { QStringLiteral( "v3.0-20250812" ), QStringLiteral( "Tripo v3.0" ) },
+	         { QStringLiteral( "v2.5-20250123" ), QStringLiteral( "Tripo v2.5 (older, quicker)" ) } };
+}
+
+QList<Model> TextureQualities()
+{
+	return { { QStringLiteral( "standard" ), QStringLiteral( "Standard texture (30 credits a model)" ) },
+	         { QStringLiteral( "detailed" ), QStringLiteral( "Detailed texture (40 credits a model)" ) } };
+}
+
 bool Balance( const QString& key, double& credits, QString& error )
 {
 	credits = 0.0;
@@ -129,8 +143,8 @@ bool Balance( const QString& key, double& credits, QString& error )
 	return true;
 }
 
-bool MakeModel( const QString& key, const QList<View>& views, const QString& glbPath, const Cancelled& cancelled,
-                const Progress& progress, QString& taskId, QString& error )
+bool MakeModel( const QString& key, const QString& model, const QString& texture, const QList<View>& views, const QString& glbPath,
+                const Cancelled& cancelled, const Progress& progress, QString& taskId, QString& error )
 {
 	taskId.clear();
 	error.clear();
@@ -203,8 +217,10 @@ bool MakeModel( const QString& key, const QList<View>& views, const QString& glb
 		path           = QStringLiteral( "/generation/multiview-to-model" );
 		body["inputs"] = inputs;
 	}
-	body["texture"] = true; // (standard texture: 30 credits a model on Tripo's price list, Oct 2026)
+	body["texture"] = true; // (standard texture: 30 credits a model on Tripo's price list, Oct 2026; detailed 40)
 	body["pbr"]     = false;
+	if ( !model.isEmpty() ) body["model"] = model;
+	if ( !texture.isEmpty() ) body["texture_quality"] = texture;
 	say( QStringLiteral( "Asking Tripo to make the model..." ) );
 	{
 		QNetworkRequest q = request( path, key );

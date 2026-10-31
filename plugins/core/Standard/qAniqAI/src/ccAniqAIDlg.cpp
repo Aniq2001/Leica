@@ -483,6 +483,13 @@ static const char* SYSTEM_PROMPT =
     "are estimates. Curved roofs (waves, domes, umbrellas, shells) follow the building's outline in each photo. engine: "
     "\"tripo\" when the user asks for Tripo by name (\"make it with tripo\"), \"leica\" when they ask for Leica's own way; "
     "left out, the Tripo button decides (on: Tripo, a paid 3D AI, makes the model from the photos; off: Leica).\n"
+    "{\"operation\": \"scan_views_model\"}\n"
+    "   A 3D MODEL OF THE SELECTED SCAN FROM FOUR PICTURES OF IT: the scan (a LAS of a building) is drawn from the front, "
+    "the back, the left and the right straight on (the ground and noise left out), the four pictures saved and shown, and "
+    "a 3D model made from them as from photos (by Tripo when its button is on, else by Leica), set down where the scan is, "
+    "at its size, with its coordinates. Use it for \"make a 3d model from the las using front back left right pictures\", "
+    "\"take pictures of the scan from 4 sides and make a 3d model\", \"scan to 3d with tripo\". A model made straight "
+    "from the points is make_model; a model from photos the user sends is building_from_photo.\n"
     "{\"operation\": \"tripo_switch\", \"on\": true}\n"
     "   Switches Tripo on (true) or off (false), as the Tripo button in the panel does: on, a 3D model from photos is made "
     "by Tripo on the user's Tripo credits (the key in Settings); off, by Leica itself, free. Use it for \"turn tripo on\", "
@@ -2107,6 +2114,8 @@ void ccAniqAIDlg::loadSettings()
 	m_geminiKey = settings.value( AiProvider::KeySetting( "gemini" ), QString() ).toString();
 	// (read before the selection box is set: setting it saves the settings, the Tripo key with them)
 	m_tripoKey  = settings.value( "tripoKey", QString() ).toString();
+	m_tripoModel   = settings.value( "tripoModel", QString() ).toString();
+	m_tripoTexture = settings.value( "tripoTexture", QString() ).toString();
 	const bool tripoOn = settings.value( "tripoOn", false ).toBool();
 	m_runAtOnce = settings.value( "runAtOnce", true ).toBool();
 	{
@@ -2136,6 +2145,8 @@ void ccAniqAIDlg::saveSettings()
 	settings.setValue( "chatStyle", m_chatStyle );
 	settings.setValue( "reportName", m_reportName );
 	settings.setValue( "tripoKey", m_tripoKey );
+	settings.setValue( "tripoModel", m_tripoModel );
+	settings.setValue( "tripoTexture", m_tripoTexture );
 	settings.setValue( "tripoOn", m_tripoOn );
 	settings.endGroup();
 }
@@ -2375,6 +2386,17 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	tripoKey->setToolTip( "From Tripo's website (API keys). With the Tripo button on, a 3D model from photos is made by Tripo on your credits "
 	                      "(about 30 a model); off, Leica makes it itself" );
 	form->addRow( "Tripo key (3D)", tripoKey );
+	// Tripo's model and texture, chosen from lists like the AI's model
+	QComboBox* tripoModel = new QComboBox( &dialog );
+	tripoModel->setObjectName( "aiTripoModel" );
+	for ( const Tripo::Model& t : Tripo::Models() ) tripoModel->addItem( t.label, t.id );
+	tripoModel->setCurrentIndex( std::max( 0, tripoModel->findData( m_tripoModel ) ) );
+	form->addRow( "Tripo model", tripoModel );
+	QComboBox* tripoTexture = new QComboBox( &dialog );
+	tripoTexture->setObjectName( "aiTripoTexture" );
+	for ( const Tripo::Model& t : Tripo::TextureQualities() ) tripoTexture->addItem( t.label, t.id );
+	tripoTexture->setCurrentIndex( std::max( 0, tripoTexture->findData( m_tripoTexture ) ) );
+	form->addRow( "Tripo texture", tripoTexture );
 
 	QNetworkAccessManager* net = new QNetworkAccessManager( &dialog );
 	QTimer* settle = new QTimer( &dialog ); // (the list is read once the key has stopped changing)
@@ -2549,6 +2571,8 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 		m_chatStyle  = style->currentData().toString();
 		m_reportName = name->text().trimmed();
 		m_tripoKey   = tripoKey->text().trimmed();
+		m_tripoModel   = tripoModel->currentData().toString();
+		m_tripoTexture = tripoTexture->currentData().toString();
 	}
 	closing();
 	if ( accepted )
@@ -4296,6 +4320,25 @@ static QJsonObject localTripoAction( const QString& prompt )
 	QJsonObject action;
 	action["operation"] = "tripo_switch";
 	action["on"]        = on;
+	return action;
+}
+
+//! Recognises "make a 3d model from the las using front back left and right pictures", "take 4 pictures of the scan and make
+//! a 3d model", "scan to 3d with images": the selected scan drawn from four sides, the model made from the pictures
+static QJsonObject localScanViewsAction( const QString& prompt, bool attached )
+{
+	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	if ( attached || asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	const bool pictures = rx( "\\b(?:pictures?|images?|photos?|views?|angles?|sides?|gambar|foto)\\b" )
+	                      && rx( "\\b(?:front|back|left|right|4|four|all sides|every side|each side|depan|belakang|kiri|kanan)\\b" );
+	const bool scan     = rx( "\\b(?:las|laz|scan|lidar|point ?clouds?|the cloud|this cloud)\\b" );
+	const bool model    = rx( "\\b(?:3d|3-d|model|mesh)\\b" )
+	                      && rx( "\\b(?:make|create|build|generate|turn|convert|buat|jana|then|and)\\b|\\bto\\s+(?:an?\\s+)?(?:3d|3-d|model)\\b" );
+	if ( !pictures || !scan || !model ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "scan_views_model";
+	if ( rx( "\\b(?:without|no|not with|instead of)\\s+tripo\\b|\\bleica'?s own\\b" ) ) action["engine"] = "leica";
+	else if ( rx( "\\btripo\\b" ) ) action["engine"] = "tripo";
 	return action;
 }
 
@@ -8989,6 +9032,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
 	local = localOpenFileAction( typed ); // "open C:\data\city.gdb" (the path as typed: no word in it is a job)
 	if ( local.isEmpty() ) local = localTripoAction( request ); // "turn tripo on" (the Tripo button, in words)
+	if ( local.isEmpty() ) local = localScanViewsAction( request, false ); // "3d model from the las using front back left right pictures"
 	if ( local.isEmpty() ) local = localViewsAction( request, false ); // "make it 4 angle" (the last picture's four sides)
 	if ( local.isEmpty() ) local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
 	if ( local.isEmpty() ) local = localPhotoModelAction( request, false ); // "image to 3d model" (before the scan's model)
@@ -10684,6 +10728,11 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		if ( action.value( "file" ).isString() ) names << QFileInfo( action.value( "file" ).toString() ).fileName();
 		return QStringLiteral( "About to open %1 in Leica." ).arg( names.isEmpty() ? QStringLiteral( "the file" ) : names.join( ", " ) );
 	}
+	if ( op == "scan_views_model" || op == "scan_to_views_model" || op == "model_from_scan_views" )
+	{
+		return QStringLiteral( "About to draw the selected scan from the front, the back, the left and the right, make a 3D model from the "
+		                       "four pictures (by Tripo when its button is on) and set it down where the scan is, at its size." );
+	}
 	if ( op == "tripo_switch" || op == "tripo" )
 	{
 		if ( !action.value( "on" ).isBool() ) return QStringLiteral( "About to switch Tripo on or off (the Tripo button)." );
@@ -11861,6 +11910,11 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "tripo_switch" || op == "tripo" )
 	{
 		return opTripoSwitch( action, error );
+	}
+	if ( op == "scan_views_model" || op == "scan_to_views_model" || op == "model_from_scan_views" )
+	{
+		try { return opScanViewsModel( action, error ); }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory for the pictures of the scan - cut out just the building first."; return false; }
 	}
 	if ( op == "building_from_photo" || op == "photo_to_3d" || op == "image_to_3d" || op == "model_from_photo" || op == "make_building" )
 	{
@@ -41647,6 +41701,239 @@ static bool saveEntityTo( QWidget* parent, ccHObject* entity, const QString& for
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+// A 3D model of a scanned building from four pictures of its scan (the user: "i want my AI generate using las and ...
+// take image front back right and left so after that using that image to generate 3D model", 31 Oct 2026): the
+// pictures drawn from the points straight on (the ground and noise left out), the model made from them like one from
+// photos (by Tripo when its button is on), then set down where the scan is, at its size, with its coordinates
+// ---------------------------------------------------------------------------
+bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
+{
+	ccPointCloud* cloud = firstSelectedCloud();
+	if ( !cloud || cloud->size() < 100 )
+	{
+		error = "Select the scan of the building first (cut out just the building for the cleanest model).";
+		return false;
+	}
+	// the points to draw: a classified scan's ground (2), noise (7, 18) and water (9) left out
+	int classes = -1;
+	for ( unsigned k = 0; k < cloud->getNumberOfScalarFields(); ++k )
+		if ( QString::fromStdString( cloud->getScalarFieldName( k ) ).startsWith( QStringLiteral( "classification" ), Qt::CaseInsensitive ) ) classes = static_cast<int>( k );
+	const CCCoreLib::ScalarField* sf = classes >= 0 ? cloud->getScalarField( classes ) : nullptr;
+	auto drawn = [&]( unsigned i )
+	{
+		if ( !sf ) return true;
+		const int c = static_cast<int>( sf->getValue( i ) );
+		return c != 2 && c != 7 && c != 18 && c != 9;
+	};
+	unsigned kept = 0;
+	for ( unsigned i = 0; i < cloud->size(); ++i ) kept += drawn( i ) ? 1 : 0;
+	const bool groundOut = sf && kept >= cloud->size() / 5 && kept < cloud->size();
+	if ( !groundOut ) sf = nullptr;
+	// the building's own direction: the smallest rectangle round its points from above (the convex hull's edges tried in
+	// turn), its long side along x - a scan in map coordinates stands at any angle, and a picture straight along the map's
+	// axes would show two walls at once
+	double angle = 0.0, cx = 0.0, cy = 0.0;
+	{
+		std::vector<std::array<double, 2>> pts;
+		const unsigned step = std::max( 1u, kept / 60000u );
+		unsigned seenPts = 0;
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			if ( !drawn( i ) || ( seenPts++ % step ) != 0 ) continue;
+			const CCVector3* p = cloud->getPoint( i );
+			pts.push_back( { p->x, p->y } );
+		}
+		std::sort( pts.begin(), pts.end() );
+		pts.erase( std::unique( pts.begin(), pts.end() ), pts.end() );
+		std::vector<std::array<double, 2>> hull;
+		auto cross = []( const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b )
+		{ return ( a[0] - o[0] ) * ( b[1] - o[1] ) - ( a[1] - o[1] ) * ( b[0] - o[0] ); };
+		for ( int pass = 0; pass < 2; ++pass ) // (Andrew's monotone chain: the lower half, then the upper)
+		{
+			const size_t start = hull.size();
+			for ( size_t k = 0; k < pts.size(); ++k )
+			{
+				const auto& q = pass == 0 ? pts[k] : pts[pts.size() - 1 - k];
+				while ( hull.size() >= start + 2 && cross( hull[hull.size() - 2], hull.back(), q ) <= 0 ) hull.pop_back();
+				hull.push_back( q );
+			}
+			hull.pop_back();
+		}
+		double best = DBL_MAX;
+		for ( size_t k = 0; k < hull.size(); ++k )
+		{
+			const auto& a = hull[k];
+			const auto& b = hull[( k + 1 ) % hull.size()];
+			const double t = std::atan2( b[1] - a[1], b[0] - a[0] ), c = std::cos( t ), s = std::sin( t );
+			double x0 = DBL_MAX, x1 = -DBL_MAX, y0 = DBL_MAX, y1 = -DBL_MAX;
+			for ( const auto& q : hull )
+			{
+				const double u = q[0] * c + q[1] * s, v = -q[0] * s + q[1] * c;
+				x0 = std::min( x0, u ); x1 = std::max( x1, u ); y0 = std::min( y0, v ); y1 = std::max( y1, v );
+			}
+			const double area = ( x1 - x0 ) * ( y1 - y0 );
+			if ( area < best )
+			{
+				best  = area;
+				angle = ( x1 - x0 ) >= ( y1 - y0 ) ? t : t + M_PI / 2.0; // (the long side along x)
+			}
+		}
+		for ( const auto& q : pts ) { cx += q[0]; cy += q[1]; }
+		if ( !pts.empty() ) { cx /= pts.size(); cy /= pts.size(); }
+		// (within a degree of the map's axes: kept on them)
+		const double off = std::remainder( angle, M_PI / 2.0 );
+		if ( std::fabs( off ) < M_PI / 180.0 ) angle -= off;
+	}
+	const double ca = std::cos( angle ), sa = std::sin( angle );
+	auto turned = [&]( const CCVector3* p ) // (the point in the building's own frame: turned by -angle round its middle)
+	{
+		const double x = p->x - cx, y = p->y - cy;
+		return CCVector3( static_cast<PointCoordinateType>( x * ca + y * sa ), static_cast<PointCoordinateType>( -x * sa + y * ca ), p->z );
+	};
+	CCVector3 lo( FLT_MAX, FLT_MAX, FLT_MAX ), hi( -FLT_MAX, -FLT_MAX, -FLT_MAX );
+	for ( unsigned i = 0; i < cloud->size(); ++i )
+	{
+		if ( !drawn( i ) ) continue;
+		const CCVector3 p = turned( cloud->getPoint( i ) );
+		for ( int k = 0; k < 3; ++k )
+		{
+			lo.u[k] = std::min( lo.u[k], p.u[k] );
+			hi.u[k] = std::max( hi.u[k], p.u[k] );
+		}
+	}
+	const double W = hi.x - lo.x, D = hi.y - lo.y, H = hi.z - lo.z;
+	if ( W < 1.0 || D < 1.0 || H < 1.0 )
+	{
+		error = "The selected scan is too small for a building (under a metre across or high).";
+		return false;
+	}
+	std::vector<float>         xyz;
+	std::vector<unsigned char> rgb;
+	xyz.reserve( static_cast<size_t>( cloud->size() ) * 3 );
+	const bool colours = cloud->hasColors();
+	if ( colours ) rgb.reserve( static_cast<size_t>( cloud->size() ) * 3 );
+	for ( unsigned i = 0; i < cloud->size(); ++i )
+	{
+		if ( !drawn( i ) ) continue;
+		const CCVector3 p = turned( cloud->getPoint( i ) );
+		xyz.push_back( p.x - lo.x );
+		xyz.push_back( p.y - lo.y );
+		xyz.push_back( p.z - lo.z );
+		if ( colours )
+		{
+			const ccColor::Rgba& c = cloud->getPointColor( i );
+			rgb.push_back( c.r );
+			rgb.push_back( c.g );
+			rgb.push_back( c.b );
+		}
+	}
+	// the four pictures, about 1,400 pixels on their longest side
+	const double pixel = std::max( { W, D, H } ) / 1400.0;
+	ModelTools::ScanView views[4];
+	ModelTools::ScanViews( xyz.data(), colours ? rgb.data() : nullptr, xyz.size() / 3, pixel, views );
+	static const char* labels[] = { "front", "back", "left", "right" };
+	const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Pictures";
+	QDir().mkpath( folder );
+	QString name = cloud->getName();
+	name.remove( QRegularExpression( "\\.(las|laz|e57|ply|bin|xyz|txt|pts|ptx|asc|csv)$", QRegularExpression::CaseInsensitiveOption ) );
+	name.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
+	const QString stamp = QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" );
+	QList<QImage> sides;
+	QStringList   saved;
+	m_lastViews.clear();
+	for ( int v = 0; v < 4; ++v )
+	{
+		QImage image( views[v].width, views[v].height, QImage::Format_RGB888 );
+		for ( int y = 0; y < views[v].height; ++y )
+			memcpy( image.scanLine( y ), &views[v].rgb[static_cast<size_t>( y ) * views[v].width * 3], static_cast<size_t>( views[v].width ) * 3 );
+		const QString path = QStringLiteral( "%1/%2 - %3 %4.png" ).arg( folder, name, QString::fromLatin1( labels[v] ), stamp );
+		if ( image.save( path ) ) saved << path;
+		sides << image;
+		m_lastViews << jpegForGemini( image );
+	}
+	m_viewsNewer = true;
+	// the four side by side, named, in the panel
+	{
+		// (two rows, each as high as its taller picture at 640 pixels wide)
+		const int cell = 640;
+		QImage small[4];
+		for ( int v = 0; v < 4; ++v ) small[v] = sides[v].scaled( cell, 2 * cell, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+		const int row0 = std::max( small[0].height(), small[1].height() ) + 34, row1 = std::max( small[2].height(), small[3].height() ) + 34;
+		QImage sheet( 2 * cell + 30, row0 + row1 + 20, QImage::Format_RGB888 );
+		sheet.fill( Qt::white );
+		QPainter painter( &sheet );
+		QFont font = painter.font();
+		font.setPixelSize( 22 );
+		painter.setFont( font );
+		for ( int v = 0; v < 4; ++v )
+		{
+			const int x = 10 + ( v % 2 ) * ( cell + 10 ), y = 10 + ( v / 2 ) * row0;
+			painter.setPen( Qt::black );
+			painter.drawText( x, y + 20, QString::fromLatin1( labels[v] ).toUpper() );
+			painter.drawImage( x, y + 30, small[v] );
+		}
+		painter.end();
+		const QString path = QStringLiteral( "%1/%2 - 4 views from the scan %3.png" ).arg( folder, name, stamp );
+		if ( sheet.save( path ) ) appendPicture( path );
+	}
+
+	// the model from the four, as from photos: the width and depth the scan's own
+	QJsonObject a = action;
+	a["photo"]      = "views";
+	a["anyway"]     = true;
+	a["straight_on"] = true;
+	if ( !a.value( "width" ).isDouble() ) a["width"] = W;
+	if ( !a.value( "depth" ).isDouble() ) a["depth"] = D;
+	a["fit_box"] = QJsonArray{ W, D, H };
+	m_lastBuildingGroup = nullptr;
+	if ( !opBuildingFromPhoto( a, error ) ) return false;
+	// set down on the scan: moved to its corner in the building's frame, turned back by its angle round its middle, with
+	// the scan's global shift (its real coordinates in every file saved)
+	if ( m_lastBuildingGroup )
+	{
+		ccGLMatrix move;
+		move.toIdentity();
+		float* m = move.data();
+		m[0] = static_cast<float>( ca );  m[4] = static_cast<float>( -sa );
+		m[1] = static_cast<float>( sa );  m[5] = static_cast<float>( ca );
+		m[12] = static_cast<float>( ca * lo.x - sa * lo.y + cx );
+		m[13] = static_cast<float>( sa * lo.x + ca * lo.y + cy );
+		m[14] = static_cast<float>( lo.z );
+		m_lastBuildingGroup->applyGLTransformation_recursive( &move );
+		ccHObject::Container clouds;
+		m_lastBuildingGroup->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+		for ( ccHObject* o : clouds )
+		{
+			ccGenericPointCloud* c = static_cast<ccGenericPointCloud*>( o );
+			c->setGlobalShift( cloud->getGlobalShift() );
+			c->setGlobalScale( cloud->getGlobalScale() );
+		}
+		ccHObject::Container meshes;
+		m_lastBuildingGroup->filterChildren( meshes, true, CC_TYPES::MESH, false );
+		for ( ccHObject* m : meshes )
+		{
+			m->setMetaData( "lcmScan", cloud->getName() );
+			if ( cloud->hasMetaData( "LAS.projection" ) ) m->setMetaData( "LAS.projection", cloud->getMetaData( "LAS.projection" ) );
+		}
+		m_lastBuildingGroup->prepareDisplayForRefresh_recursive();
+		if ( m_app )
+		{
+			m_app->setSelectedInDB( cloud, false ); // (the model alone selected: "save it as obj" takes it)
+			m_app->zoomOnSelectedEntities();
+			m_app->refreshAll();
+		}
+	}
+	QStringList notes;
+	notes << QStringLiteral( "4 pictures of \"%1\" drawn from its points, straight on (front, back, left, right%2): %3" )
+	             .arg( cloud->getName(), groundOut ? QStringLiteral( "; the ground and noise left out" ) : QString() )
+	             .arg( QDir::toNativeSeparators( folder ) );
+	notes << QStringLiteral( "The model stands where the scan is, %1 x %2 m and %3 m high like it." ).arg( W, 0, 'f', 1 ).arg( D, 0, 'f', 1 ).arg( H, 0, 'f', 1 );
+	if ( classes < 0 ) notes << QStringLiteral( "The scan has no classes: cut out just the building (the ground, trees and cars round it end up in the pictures and the model)." );
+	m_lastReport = notes.join( "\n" ) + "\n" + m_lastReport;
+	return true;
+}
+
 bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error )
 {
 	if ( !m_app )
@@ -41795,7 +42082,14 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	// ---- what Gemini reads off the photos ----
 	QJsonObject seen;
 	QString     readNote;
-	if ( !photos.isEmpty() )
+	// (Tripo making it from pictures whose sides are known, the size given - the four drawn from a scan: nothing for the
+	// AI to read)
+	bool sidesKnown = !knownSide.isEmpty();
+	for ( int k : knownSide ) sidesKnown = sidesKnown && k >= 0;
+	const QString engineAsked = action.value( "engine" ).toString().trimmed().toLower();
+	const bool    tripoUnread = sidesKnown && action.value( "width" ).isDouble() && !m_tripoKey.trimmed().isEmpty() && m_tripoOn
+	                         && !engineAsked.startsWith( "leica" ) && !engineAsked.startsWith( "own" );
+	if ( !photos.isEmpty() && !tripoUnread )
 	{
 		if ( m_apiKey.isEmpty() )
 		{
@@ -42001,6 +42295,13 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 				by << QStringLiteral( "the door" );
 			}
 		}
+		// pictures drawn from a scan (straight on, no perspective) with its width: the walls as high as the front's
+		// proportions make them
+		if ( action.value( "straight_on" ).toBool() && action.value( "width" ).isDouble() && aspect[0] > 0.0 && !action.value( "storey_height" ).isDouble() )
+		{
+			spec.storeyHeight = std::max( 2.4, std::min( 8.0, spec.width / aspect[0] / std::max( 1, spec.storeys ) ) );
+			by << QStringLiteral( "the scan's size" );
+		}
 		const double height = spec.storeys * spec.storeyHeight;
 		auto both = []( double a, double b ) { return ( a > 0.0 && b > 0.0 ) ? 0.5 * ( a + b ) : std::max( a, b ); };
 		const double across = both( aspect[0], aspect[1] ), along = both( aspect[2], aspect[3] );
@@ -42096,7 +42397,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			progress.setLabelText( text );
 			QCoreApplication::processEvents();
 		};
-		if ( !Tripo::MakeModel( m_tripoKey, views, glb, cancelled, told, taskId, tripoError ) )
+		if ( !Tripo::MakeModel( m_tripoKey, m_tripoModel, m_tripoTexture, views, glb, cancelled, told, taskId, tripoError ) )
 		{
 			error = tripoError;
 			return false;
@@ -42125,13 +42426,24 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		ccBBox box = loaded->getBB_recursive();
 		const double across = box.maxCorner().x - box.minCorner().x;
 		const double scale  = across > 1e-9 ? spec.width / across : 1.0;
+		double sx = scale, sy = scale, sz = scale;
+		const QJsonArray fitBox = action.value( "fit_box" ).toArray(); // (a scan's own size on every axis)
+		if ( fitBox.size() == 3 )
+		{
+			const double ey = box.maxCorner().y - box.minCorner().y, ez = box.maxCorner().z - box.minCorner().z;
+			if ( across > 1e-9 ) sx = fitBox.at( 0 ).toDouble() / across;
+			if ( ey > 1e-9 ) sy = fitBox.at( 1 ).toDouble() / ey;
+			if ( ez > 1e-9 ) sz = fitBox.at( 2 ).toDouble() / ez;
+		}
 		ccGLMatrix fit;
 		fit.toIdentity();
 		float* m = fit.data();
-		m[0] = m[5] = m[10] = static_cast<float>( scale );
-		m[12] = static_cast<float>( -box.minCorner().x * scale );
-		m[13] = static_cast<float>( -box.minCorner().y * scale );
-		m[14] = static_cast<float>( -box.minCorner().z * scale );
+		m[0]  = static_cast<float>( sx );
+		m[5]  = static_cast<float>( sy );
+		m[10] = static_cast<float>( sz );
+		m[12] = static_cast<float>( -box.minCorner().x * sx );
+		m[13] = static_cast<float>( -box.minCorner().y * sy );
+		m[14] = static_cast<float>( -box.minCorner().z * sz );
 		loaded->applyGLTransformation_recursive( &fit );
 		box = loaded->getBB_recursive();
 		const double tw = box.maxCorner().x - box.minCorner().x, td = box.maxCorner().y - box.minCorner().y, th = box.maxCorner().z - box.minCorner().z;
@@ -42173,6 +42485,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		for ( ccHObject* o : meshes ) o->setEnabled( !showPoints || !points );
 		progress.close();
 		m_app->addToDB( loaded );
+		m_lastBuildingGroup = loaded;
 		m_app->setSelectedInDB( loaded, false );
 		m_app->setSelectedInDB( showPoints && points ? static_cast<ccHObject*>( points ) : meshes.front(), true );
 		m_app->zoomOnSelectedEntities();
@@ -42443,6 +42756,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	group->addChild( mesh );
 	group->addChild( points );
 	m_app->addToDB( group );
+	m_lastBuildingGroup = group;
 	m_app->setSelectedInDB( group, false );
 	m_app->setSelectedInDB( showPoints ? static_cast<ccHObject*>( points ) : static_cast<ccHObject*>( mesh ), true );
 	m_app->zoomOnSelectedEntities();

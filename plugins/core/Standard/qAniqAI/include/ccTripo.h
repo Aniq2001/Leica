@@ -25,6 +25,15 @@ namespace Tripo
 		QByteArray jpeg;
 	};
 
+	//! Tripo's models for 3D from photos, the newest first (its id for the API, and a name for the Settings list)
+	struct Model
+	{
+		QString id, label;
+	};
+	QList<Model> Models();
+	//! Its texture qualities: "standard" (30 credits a model on Tripo's price list) or "detailed" (40)
+	QList<Model> TextureQualities();
+
 	//! The credits left on the key; false with 'error' (the key refused, no connection)
 	bool Balance( const QString& key, double& credits, QString& error );
 
@@ -32,6 +41,7 @@ namespace Tripo
 	//! to model), made by Tripo and saved as a GLB at 'glbPath': each photo uploaded, the task started, waited for
 	//! (up to 15 minutes, 'progress' told along the way), the model downloaded. 'taskId' for the report. False with
 	//! 'error' in plain words. The test harness: LCM_TRIPO_FAKE_GLB names a GLB taken as Tripo's answer (nothing is sent)
-	bool MakeModel( const QString& key, const QList<View>& views, const QString& glbPath, const Cancelled& cancelled,
-	                const Progress& progress, QString& taskId, QString& error );
+	//! 'model' one of Models() (empty: Tripo's default), 'texture' one of TextureQualities() (empty: standard)
+	bool MakeModel( const QString& key, const QString& model, const QString& texture, const QList<View>& views, const QString& glbPath,
+	                const Cancelled& cancelled, const Progress& progress, QString& taskId, QString& error );
 }

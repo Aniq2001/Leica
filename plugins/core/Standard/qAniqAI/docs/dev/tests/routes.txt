@@ -680,3 +680,6 @@ disable tripo	tripo_switch
 use tripo from now on	tripo_switch
 stop using tripo	tripo_switch
 make a 3d house 12 by 10 m with 2 storeys with tripo	building_from_photo
+make a 3d model from the las using front back left and right pictures	scan_views_model
+take pictures of the scan from front back left right and make a 3d model	scan_views_model
+scan to 3d model with 4 side images using tripo	scan_views_model

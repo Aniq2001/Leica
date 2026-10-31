@@ -361,6 +361,22 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   to check on the first real model. Also fixed: loadSettings set "Include the current selection" with its toggled()
   connected to saveSettings, which wrote the report name, chat style and Tripo key back as empty before they were read.
   Scan models are now named "<scan without .las> 3D model" (the user: "dun 3D model"), the scan kept in `lcmScan`.
+- **31 Oct, a model of a scan from four pictures of it** ("i want my AI generate using las and i want that can take image
+  front back right and left so after that using that image to generate 3D model"): `scan_views_model` /
+  `opScanViewsModel`. The selected scan, its ground / noise / water (classes 2, 7, 18, 9) left out when classified, is
+  turned to the building's own direction (the smallest rectangle round its points from above: convex hull edges tried,
+  the long side along x; within 1 deg of the map axes kept on them) and drawn straight on from the front (-y), back,
+  left (-x) and right by `ModelTools::ScanViews` (software: each point a 3 x 3 dot, nearest in front, gaps with 5+ of 8
+  neighbours filled 3 times; the pixel at least 0.6 of the points' spacing - Round Tower's drone scan came out speckled
+  at the dense scans' pixel). The four saved in Pictures ("<scan> - front ... .png" and a sheet "4 views from the scan"
+  shown in the panel), put in `m_lastViews`, and opBuildingFromPhoto runs on them (`photo: views`, sides known, width
+  and depth the scan's, `straight_on`: the walls' height from the front's proportions; `fit_box`: Tripo's model fitted to
+  the scan's box on every axis; Tripo on with a key: Gemini is not asked). Then the group (`m_lastBuildingGroup`) is
+  moved back onto the scan (its corner, turned back, the scan's global shift, `lcmScan`, LAS.projection) and the scan
+  unselected (with it selected too, "save the model as obj" was refused). Tested with the real Gemini on Museum Sarawak
+  (58.8 x 25.9 m, gable roof, 14 triangles, photos on all 4 walls; turned, it had been 61 x 45 m of map box), Round Tower
+  and English Tea House; Tripo's path with the stand-in GLB on Round Tower. Routes 645 of 645. Settings also got
+  "Tripo model" (H3.1 / v3.0 / v2.5) and "Tripo texture" (standard 30 / detailed 40 credits).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

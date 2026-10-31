@@ -579,6 +579,99 @@ namespace
 	}
 }
 
+void ScanViews( const float* xyz, const unsigned char* rgb, size_t n, double pixel, ScanView views[4] )
+{
+	for ( int v = 0; v < 4; ++v ) views[v] = ScanView();
+	if ( !xyz || n == 0 || pixel <= 0.0 ) return;
+	float hi[3] = { 0, 0, 0 };
+	for ( size_t i = 0; i < n; ++i )
+		for ( int k = 0; k < 3; ++k ) hi[k] = std::max( hi[k], xyz[3 * i + k] );
+	// a sparse scan (a drone's, points 5-10 cm apart) drawn at the dense one's pixel came out speckled, the back walls
+	// showing through (Round Tower, 31 Oct): the pixel at least 0.6 of the points' spacing - the surface they cover (the
+	// 25 cm cells they touch) shared out between them - so that the 3 x 3 dots overlap
+	{
+		std::vector<uint64_t> cells( n );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const uint64_t cx = static_cast<uint64_t>( xyz[3 * i] / 0.25f ), cy = static_cast<uint64_t>( xyz[3 * i + 1] / 0.25f ),
+			               cz = static_cast<uint64_t>( xyz[3 * i + 2] / 0.25f );
+			cells[i] = ( cx << 42 ) | ( cy << 21 ) | cz;
+		}
+		std::sort( cells.begin(), cells.end() );
+		const size_t touched = static_cast<size_t>( std::unique( cells.begin(), cells.end() ) - cells.begin() );
+		const double spacing = std::sqrt( touched * 0.0625 / static_cast<double>( n ) );
+		pixel = std::max( pixel, 0.6 * spacing );
+	}
+	for ( int v = 0; v < 4; ++v )
+	{
+		// across the picture (from its left) and the depth (nearer is smaller) of a point, as seen from this side
+		const bool alongX = v < 2;
+		const double across = alongX ? hi[0] : hi[1];
+		const int W = std::max( 8, static_cast<int>( std::ceil( across / pixel ) ) + 1 ), H = std::max( 8, static_cast<int>( std::ceil( hi[2] / pixel ) ) + 1 );
+		ScanView& out = views[v];
+		out.width  = W;
+		out.height = H;
+		out.rgb.assign( static_cast<size_t>( W ) * H * 3, 255 );
+		std::vector<float> depth( static_cast<size_t>( W ) * H, std::numeric_limits<float>::max() );
+		std::vector<unsigned char> hit( static_cast<size_t>( W ) * H, 0 );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const float x = xyz[3 * i], y = xyz[3 * i + 1], z = xyz[3 * i + 2];
+			double s = 0.0, d = 0.0;
+			switch ( v )
+			{
+			case 0: s = x;          d = y;          break; // the front, seen from -y
+			case 1: s = hi[0] - x;  d = hi[1] - y;  break; // the back, seen from +y
+			case 2: s = hi[1] - y;  d = x;          break; // the left, seen from -x: the back on the picture's left
+			default: s = y;         d = hi[0] - x;  break; // the right, seen from +x
+			}
+			const int px = static_cast<int>( s / pixel ), py = H - 1 - static_cast<int>( z / pixel );
+			unsigned char c[3];
+			if ( rgb ) { c[0] = rgb[3 * i]; c[1] = rgb[3 * i + 1]; c[2] = rgb[3 * i + 2]; }
+			else c[0] = c[1] = c[2] = static_cast<unsigned char>( 70 + 150 * ( hi[2] > 0 ? z / hi[2] : 0 ) );
+			// a 3 x 3 dot (the nearest wins: what is behind does not show through the gaps)
+			for ( int dy = -1; dy <= 1; ++dy )
+				for ( int dx = -1; dx <= 1; ++dx )
+				{
+					const int qx = px + dx, qy = py + dy;
+					if ( qx < 0 || qy < 0 || qx >= W || qy >= H ) continue;
+					const size_t k = static_cast<size_t>( qy ) * W + qx;
+					const float dd = static_cast<float>( d ) + ( dx || dy ? static_cast<float>( pixel ) : 0.0f ); // (the dot's own point first)
+					if ( dd >= depth[k] ) continue;
+					depth[k] = dd;
+					hit[k]   = 1;
+					for ( int ch = 0; ch < 3; ++ch ) out.rgb[3 * k + ch] = c[ch];
+				}
+		}
+		// the gaps left: a pixel with five or more of its eight neighbours drawn takes their mean (three times)
+		for ( int pass = 0; pass < 3; ++pass )
+		{
+			std::vector<unsigned char> next = hit;
+			std::vector<unsigned char> col  = out.rgb;
+			for ( int y = 1; y + 1 < H; ++y )
+				for ( int x = 1; x + 1 < W; ++x )
+				{
+					const size_t k = static_cast<size_t>( y ) * W + x;
+					if ( hit[k] ) continue;
+					int count = 0, sum[3] = { 0, 0, 0 };
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const size_t q = static_cast<size_t>( y + dy ) * W + x + dx;
+							if ( !hit[q] ) continue;
+							++count;
+							for ( int ch = 0; ch < 3; ++ch ) sum[ch] += out.rgb[3 * q + ch];
+						}
+					if ( count < 5 ) continue;
+					next[k] = 1;
+					for ( int ch = 0; ch < 3; ++ch ) col[3 * k + ch] = static_cast<unsigned char>( sum[ch] / count );
+				}
+			hit.swap( next );
+			out.rgb.swap( col );
+		}
+	}
+}
+
 bool TraceOutline( const unsigned char* rgb, int width, int height, const std::vector<std::array<double, 2>>& rough,
                    std::vector<std::array<double, 2>>& outline, double corners[8] )
 {
