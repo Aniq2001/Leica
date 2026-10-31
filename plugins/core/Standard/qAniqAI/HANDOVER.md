@@ -394,7 +394,13 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     `creditsDialog` (Tripo: credits left, checked at, used this month, about how many models, Tripo on / off; the AI:
     tokens today, requests, this month, budget, next question about (last system + turns / 4), from the cache; the
     last Tripo jobs; Check again). "how many credits left" / "tokens today" = `credits` (the same in words).
-    Routes 647 of 647. The real Tripo model is still to be made (needs the user's go: 30 credits).
+    Routes 647 of 647.
+  - **The first real Tripo model** (the user's go, 30 credits; their key in the harness's settings for the run, removed
+    after): the international server requires `model` (it listed P1-20260311, P2-20260801, v2.5-20250123,
+    v3.0-20250812, v3.1-20260211) - the first in Tripo::Models() (H3.1) is sent when none is chosen; P1 / P2 added to
+    the list. The chapel photo: task 9baacc39-..., 30 credits (10,280 -> 10,250), a GLB of 1.4 M triangles (168 MB as
+    OBJ); faces the front as expected (the walkway at -y after the -90 deg turn), 17.6 x 16.0 m, 6.9 m. Now
+    `face_limit` 200,000. Picture: Documents\Leica Cloud Mapper\Tripo test - chapel 2026-10-31.png.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

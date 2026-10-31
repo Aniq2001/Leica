@@ -118,10 +118,13 @@ namespace
 
 QList<Model> Models()
 {
-	// (Tripo's model page, Oct 2026: H3.1 the default)
-	return { { QStringLiteral( "v3.1-20260211" ), QStringLiteral( "Tripo H3.1 (newest, the most detail)" ) },
+	// (what Tripo's international server accepts, 31 Oct 2026 - it named them when none was given; the first is sent when
+	// none is chosen)
+	return { { QStringLiteral( "v3.1-20260211" ), QStringLiteral( "Tripo H3.1 (the most detail, 30 credits)" ) },
 	         { QStringLiteral( "v3.0-20250812" ), QStringLiteral( "Tripo v3.0" ) },
-	         { QStringLiteral( "v2.5-20250123" ), QStringLiteral( "Tripo v2.5 (older, quicker)" ) } };
+	         { QStringLiteral( "v2.5-20250123" ), QStringLiteral( "Tripo v2.5 (older, quicker)" ) },
+	         { QStringLiteral( "P2-20260801" ), QStringLiteral( "Tripo P2 (costs more credits)" ) },
+	         { QStringLiteral( "P1-20260311" ), QStringLiteral( "Tripo P1 (costs more credits)" ) } };
 }
 
 QList<Model> TextureQualities()
@@ -244,7 +247,10 @@ bool MakeModel( const QString& key, const QString& model, const QString& texture
 	}
 	body["texture"] = true; // (standard texture: 30 credits a model on Tripo's price list, Oct 2026; detailed 40)
 	body["pbr"]     = false;
-	if ( !model.isEmpty() ) body["model"] = model;
+	body["model"] = model.isEmpty() ? Models().first().id : model; // (the international server requires it)
+	// at most 200,000 triangles: left to itself Tripo gave the chapel 1.4 million (a 168 MB OBJ; SketchUp and ArcGIS
+	// crawl with that, 31 Oct)
+	body["face_limit"] = 200000;
 	if ( !texture.isEmpty() ) body["texture_quality"] = texture;
 	say( QStringLiteral( "Asking Tripo to make the model..." ) );
 	{
