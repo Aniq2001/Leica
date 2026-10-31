@@ -22,9 +22,12 @@ namespace Tripo
 {
 namespace
 {
-	// (Tripo's API, version 3: developers.tripo3d.com - files, generation/image-to-model, generation/multiview-to-model,
-	// tasks/{id}, account/balance)
-	const char* kApi = "https://openapi.tripo3d.com/v3";
+	// (Tripo's API, version 3 - files, generation/image-to-model, generation/multiview-to-model, tasks/{id},
+	// account/balance - in two regions whose keys work only at home: the international one (developers.tripo3d.ai) and
+	// mainland China's (developers.tripo3d.com). The user's key was refused by the China one, the first built against,
+	// 31 Oct: the international one is asked first, the other when the key is refused, and the one that took it kept)
+	const char* kApis[] = { "https://openapi.tripo3d.ai/v3", "https://openapi.tripo3d.com/v3" };
+	int         gApi    = 0;
 
 	//! An answer from Tripo
 	struct Answer
@@ -82,10 +85,13 @@ namespace
 
 	QNetworkRequest request( const QString& path, const QString& key )
 	{
-		QNetworkRequest q( QUrl( QString::fromLatin1( kApi ) + path ) );
+		QNetworkRequest q( QUrl( QString::fromLatin1( kApis[gApi] ) + path ) );
 		q.setRawHeader( "Authorization", "Bearer " + key.trimmed().toUtf8() );
 		return q;
 	}
+
+	//! The key refused (by this region's server)
+	bool refused( const Answer& a ) { return a.status == 401 || a.status == 403; }
 
 	//! What went wrong, in plain words
 	QString problem( const Answer& a, const QString& doing )
@@ -99,7 +105,8 @@ namespace
 		const QString hint = o.value( "suggestion" ).toString().trimmed();
 		if ( !hint.isEmpty() ) said += ( said.isEmpty() ? QString() : QStringLiteral( " " ) ) + hint;
 		if ( a.status == 401 || a.status == 403 )
-			return QStringLiteral( "Tripo did not accept the key - copy it again from Tripo's API keys page into Settings (Tripo key)." );
+			return QStringLiteral( "Tripo did not accept the key (neither its international server nor its China one) - copy it again from Tripo's "
+			                       "API keys page into Settings (Tripo key)." );
 		if ( a.status == 402 || said.contains( QStringLiteral( "credit" ), Qt::CaseInsensitive ) || said.contains( QStringLiteral( "balance" ), Qt::CaseInsensitive ) )
 			return QStringLiteral( "Not enough Tripo credits for this model - top up on Tripo's website%1." ).arg( said.isEmpty() ? QString() : QStringLiteral( " (Tripo: %1)" ).arg( said.left( 200 ) ) );
 		if ( a.status == 429 ) return QStringLiteral( "Tripo is busy (too many jobs at once) - try again in a minute." );
@@ -133,7 +140,14 @@ bool Balance( const QString& key, double& credits, QString& error )
 		return true;
 	}
 	QNetworkAccessManager net;
-	const Answer a = waitFor( net.get( request( QStringLiteral( "/account/balance" ), key ) ), 30000, nullptr );
+	Answer a = waitFor( net.get( request( QStringLiteral( "/account/balance" ), key ) ), 30000, nullptr );
+	if ( refused( a ) ) // (the key from the other region: asked there)
+	{
+		gApi = 1 - gApi;
+		const Answer other = waitFor( net.get( request( QStringLiteral( "/account/balance" ), key ) ), 30000, nullptr );
+		if ( refused( other ) ) gApi = 1 - gApi;
+		else a = other;
+	}
 	if ( !a.ok() )
 	{
 		error = problem( a, QStringLiteral( "reading the credits" ) );
@@ -178,15 +192,26 @@ bool MakeModel( const QString& key, const QString& model, const QString& texture
 	for ( const View& v : views )
 	{
 		say( QStringLiteral( "Sending the photo of the %1 to Tripo (%2 of %3)..." ).arg( v.side ).arg( ++n ).arg( views.size() ) );
-		QHttpMultiPart* form = new QHttpMultiPart( QHttpMultiPart::FormDataType );
-		QHttpPart part;
-		part.setHeader( QNetworkRequest::ContentTypeHeader, QStringLiteral( "image/jpeg" ) );
-		part.setHeader( QNetworkRequest::ContentDispositionHeader, QStringLiteral( "form-data; name=\"file\"; filename=\"%1.jpg\"" ).arg( v.side ) );
-		part.setBody( v.jpeg );
-		form->append( part );
-		QNetworkReply* r = net.post( request( QStringLiteral( "/files" ), key ), form );
-		form->setParent( r );
-		const Answer a = waitFor( r, 120000, cancelled );
+		auto send = [&]()
+		{
+			QHttpMultiPart* form = new QHttpMultiPart( QHttpMultiPart::FormDataType );
+			QHttpPart part;
+			part.setHeader( QNetworkRequest::ContentTypeHeader, QStringLiteral( "image/jpeg" ) );
+			part.setHeader( QNetworkRequest::ContentDispositionHeader, QStringLiteral( "form-data; name=\"file\"; filename=\"%1.jpg\"" ).arg( v.side ) );
+			part.setBody( v.jpeg );
+			form->append( part );
+			QNetworkReply* r = net.post( request( QStringLiteral( "/files" ), key ), form );
+			form->setParent( r );
+			return waitFor( r, 120000, cancelled );
+		};
+		Answer a = send();
+		if ( refused( a ) && n == 1 ) // (the first photo refused: the key may be the other region's)
+		{
+			gApi = 1 - gApi;
+			const Answer other = send();
+			if ( refused( other ) ) gApi = 1 - gApi;
+			else a = other;
+		}
 		if ( !a.ok() )
 		{
 			error = problem( a, QStringLiteral( "sending the photo of the %1" ).arg( v.side ) );

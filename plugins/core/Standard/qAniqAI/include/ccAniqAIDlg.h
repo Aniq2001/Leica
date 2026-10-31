@@ -172,6 +172,8 @@ protected slots:
 	//! the picture key, and the panel's own choices. With 'grabTo' it is shown with 'provider' chosen, pictured into
 	//! that file and closed (the test harness); its offer is returned as text
 	QString settingsDialog( const QString& grabTo = QString(), const QString& provider = QString() );
+	//! Credits and tokens: Tripo's credits and jobs, the AI's tokens today and this month ('grabTo': the harness's picture)
+	QString creditsDialog( const QString& grabTo = QString() );
 	void onReplyFinished( QNetworkReply* reply );
 
 protected:
@@ -389,6 +391,7 @@ protected:
 	QPushButton*    m_redoButton;
 	QPushButton*    m_clearButton;
 	QPushButton*    m_settingsButton;
+	QPushButton*    m_creditsButton = nullptr; //!< Credits and tokens
 	QCheckBox*      m_includeScene;
 	QPushButton*    m_tripoButton = nullptr; //!< Tripo on / off: 3D models from photos made by Tripo
 	QLabel*         m_statusLabel;

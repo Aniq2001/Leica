@@ -377,6 +377,24 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
   (58.8 x 25.9 m, gable roof, 14 triangles, photos on all 4 walls; turned, it had been 61 x 45 m of map box), Round Tower
   and English Tea House; Tripo's path with the stand-in GLB on Round Tower. Routes 645 of 645. Settings also got
   "Tripo model" (H3.1 / v3.0 / v2.5) and "Tripo texture" (standard 30 / detailed 40 credits).
+- **31 Oct, Tripo in the user's Leica, and Credits and tokens**:
+  - **Tripo's regions**: the user's key was refused ("Tripo did not accept the key"): openapi.tripo3d.com is mainland
+    China's server; the international one is openapi.tripo3d.ai (developers.tripo3d.ai). Keys work only in their own
+    region (checked with the user's key, which they pasted: .ai/v3/account/balance 200, 10,280 credits; .com 401
+    "Invalid API key"; the old api.tripo3d.ai/v2/openapi/user/balance 200 too). ccTripo now asks .ai first, the other
+    when the key is refused (balance, and the first upload), and keeps the one that took it.
+  - **Not waiting for four photos with Tripo on** (askForBuildingSides returns at once; Tripo makes every side), and
+    the same picture pasted several times counts once there too ("3 of 4 photos" for one picture three times).
+  - **Round only when it stands up**: Gemini called the wave-roofed chapel round, turned round it became a drum; a
+    round plan now needs the outline at least 0.45 as high as wide (DUN 0.72, chapel 0.3).
+  - **Credits and tokens** (the user's picture of PostTerra's window): `ccAiUsage.cpp/.h` counts every answer's tokens
+    (Gemini usageMetadata, OpenAI / Anthropic usage; PictureAI::Call and onReplyFinished) per AI per day in the
+    settings (qAniqAI/usage, two months kept), Tripo's jobs (kind, credits: balance before - after, else its price) and
+    last balance, and a monthly token budget of the user's own. A "Credits" button beside Settings opens
+    `creditsDialog` (Tripo: credits left, checked at, used this month, about how many models, Tripo on / off; the AI:
+    tokens today, requests, this month, budget, next question about (last system + turns / 4), from the cache; the
+    last Tripo jobs; Check again). "how many credits left" / "tokens today" = `credits` (the same in words).
+    Routes 647 of 647. The real Tripo model is still to be made (needs the user's go: 30 credits).
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

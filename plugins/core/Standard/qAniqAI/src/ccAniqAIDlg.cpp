@@ -23,6 +23,9 @@
 #include "ccSpellCheck.h"
 #include "ccPictureAI.h"
 #include "ccTripo.h"
+#include "ccAiUsage.h"
+
+#include <QProgressBar>
 
 //Qt
 #include <QColor>
@@ -490,6 +493,10 @@ static const char* SYSTEM_PROMPT =
     "at its size, with its coordinates. Use it for \"make a 3d model from the las using front back left right pictures\", "
     "\"take pictures of the scan from 4 sides and make a 3d model\", \"scan to 3d with tripo\". A model made straight "
     "from the points is make_model; a model from photos the user sends is building_from_photo.\n"
+    "{\"operation\": \"credits\"}\n"
+    "   CREDITS AND TOKENS: Tripo's credits left (asked of Tripo), what Leica's Tripo jobs used this month, and the AI's "
+    "tokens today and this month (counted on this computer). Use it for \"how many credits left\", \"tripo balance\", "
+    "\"how many tokens did i use\", \"credits and tokens\".\n"
     "{\"operation\": \"tripo_switch\", \"on\": true}\n"
     "   Switches Tripo on (true) or off (false), as the Tripo button in the panel does: on, a 3D model from photos is made "
     "by Tripo on the user's Tripo credits (the key in Settings); off, by Leica itself, free. Use it for \"turn tripo on\", "
@@ -1691,6 +1698,10 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_settingsButton->setToolTip( "The AI (Gemini, ChatGPT or Claude), its API key and model, and whether actions run straight away" );
 	m_settingsButton->setAutoDefault( false );
 	header->addWidget( m_settingsButton );
+	m_creditsButton = new QPushButton( "Credits", this );
+	m_creditsButton->setToolTip( "Tripo's credits left and the AI's tokens today and this month" );
+	m_creditsButton->setAutoDefault( false );
+	header->addWidget( m_creditsButton );
 	// No "Teach" button in the shipped panel: end users would not know what to do with a raw
 	// teaching-file editor. The teaching file itself still works exactly as before (built-in
 	// rules always apply, plus anything already saved in Documents\Leica Cloud Mapper\AI
@@ -1832,6 +1843,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	connect( m_redoButton,     &QPushButton::clicked, this, &ccAniqAIDlg::onRedo );
 	connect( m_clearButton,    &QPushButton::clicked, this, &ccAniqAIDlg::onClear );
 	connect( m_settingsButton, &QPushButton::clicked, this, &ccAniqAIDlg::onSettings );
+	connect( m_creditsButton, &QPushButton::clicked, this, [this]() { creditsDialog(); } );
 	connect( m_network, &QNetworkAccessManager::finished, this, &ccAniqAIDlg::onReplyFinished );
 	for ( const QKeySequence& keys : { QKeySequence( Qt::CTRL | Qt::Key_Return ), QKeySequence( Qt::CTRL | Qt::Key_Enter ) } )
 	{
@@ -2188,7 +2200,11 @@ bool ccAniqAIDlg::opTripoSwitch( const QJsonObject& action, QString& error )
 		double  credits = 0.0;
 		QString problem;
 		report = QStringLiteral( "Tripo is on: a 3D model from photos is now made by Tripo (about 30 credits a model, from 4 photos or 1)." );
-		if ( Tripo::Balance( m_tripoKey, credits, problem ) ) report += QStringLiteral( " Credits left: %1." ).arg( credits, 0, 'f', 0 );
+		if ( Tripo::Balance( m_tripoKey, credits, problem ) )
+		{
+			AiUsage::RememberTripoBalance( credits );
+			report += QStringLiteral( " Credits left: %1." ).arg( credits, 0, 'f', 0 );
+		}
 		else report += QStringLiteral( " (The credits could not be read: %1)" ).arg( problem );
 	}
 	m_lastReport = report;
@@ -4320,6 +4336,18 @@ static QJsonObject localTripoAction( const QString& prompt )
 	QJsonObject action;
 	action["operation"] = "tripo_switch";
 	action["on"]        = on;
+	return action;
+}
+
+//! Recognises "how many credits left", "tripo balance", "how many tokens did i use", "credits and tokens", "token usage"
+static QJsonObject localCreditsAction( const QString& prompt )
+{
+	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	const bool asks = rx( "\\b(?:credits?|tokens?|balance|kredit)\\b" )
+	                  && rx( "\\b(?:how many|how much|left|remaining|balance|used|usage|use|check|show|baki|berapa|and tokens|and credits)\\b" );
+	if ( !asks || rx( "\\b(?:las|laz|scan|model|building|outline|dtm|dsm)\\b" ) ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "credits";
 	return action;
 }
 
@@ -9032,6 +9060,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
 	local = localOpenFileAction( typed ); // "open C:\data\city.gdb" (the path as typed: no word in it is a job)
 	if ( local.isEmpty() ) local = localTripoAction( request ); // "turn tripo on" (the Tripo button, in words)
+	if ( local.isEmpty() ) local = localCreditsAction( request ); // "how many credits left", "tokens today"
 	if ( local.isEmpty() ) local = localScanViewsAction( request, false ); // "3d model from the las using front back left right pictures"
 	if ( local.isEmpty() ) local = localViewsAction( request, false ); // "make it 4 angle" (the last picture's four sides)
 	if ( local.isEmpty() ) local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
@@ -9713,6 +9742,7 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 	const int status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
 	const QString networkError = ( reply->error() != QNetworkReply::NoError ) ? reply->errorString() : QString();
 	reply->deleteLater();
+	if ( status == 200 ) AiUsage::Record( m_provider, payload ); // (its tokens, for Credits and tokens)
 
 	const QString who = AiProvider::Name( m_provider );
 	if ( status != 200 )
@@ -10732,6 +10762,10 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	{
 		return QStringLiteral( "About to draw the selected scan from the front, the back, the left and the right, make a 3D model from the "
 		                       "four pictures (by Tripo when its button is on) and set it down where the scan is, at its size." );
+	}
+	if ( op == "credits" || op == "show_credits" || op == "usage" || op == "tokens" )
+	{
+		return QStringLiteral( "About to read Tripo's credits left and count the AI's tokens today and this month." );
 	}
 	if ( op == "tripo_switch" || op == "tripo" )
 	{
@@ -11910,6 +11944,36 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	if ( op == "tripo_switch" || op == "tripo" )
 	{
 		return opTripoSwitch( action, error );
+	}
+	if ( op == "credits" || op == "show_credits" || op == "usage" || op == "tokens" )
+	{
+		// in words in the chat (the Credits button has the window)
+		QStringList lines;
+		if ( m_tripoKey.trimmed().isEmpty() ) lines << QStringLiteral( "Tripo: no key yet (Settings > Tripo key)." );
+		else
+		{
+			double  credits = -1.0;
+			QString problem;
+			if ( Tripo::Balance( m_tripoKey, credits, problem ) )
+			{
+				AiUsage::RememberTripoBalance( credits );
+				const double each = m_tripoTexture == QLatin1String( "detailed" ) ? 40.0 : 30.0;
+				lines << QStringLiteral( "Tripo: %1 credits left (about %2 models at %3 each); %4 used this month from Leica; Tripo is %5." )
+				             .arg( QLocale().toString( credits, 'f', 0 ) ).arg( QLocale().toString( std::floor( credits / each ), 'f', 0 ) ).arg( each, 0, 'f', 0 )
+				             .arg( QLocale().toString( AiUsage::TripoUsedThisMonth(), 'f', 0 ) ).arg( m_tripoOn ? QStringLiteral( "on" ) : QStringLiteral( "off" ) );
+			}
+			else lines << QStringLiteral( "Tripo: the credits could not be read - %1" ).arg( problem );
+		}
+		const AiUsage::Tokens today = AiUsage::Today( m_provider ), month = AiUsage::ThisMonth( m_provider );
+		const qint64 budget = AiUsage::Budget( m_provider );
+		lines << QStringLiteral( "%1: %2 tokens today (%3 requests, %4 from the cache), %5 this month%6." )
+		             .arg( AiProvider::Name( m_provider ), AiUsage::Short( today.total() ) ).arg( today.requests ).arg( AiUsage::Short( today.cached ) )
+		             .arg( AiUsage::Short( month.total() ) )
+		             .arg( budget > 0 ? QStringLiteral( " of your %1 budget" ).arg( AiUsage::Short( budget ) ) : QString() );
+		lines << QStringLiteral( "%1 does not tell apps the money left on a key: the tokens are counted on this computer. The Credits button "
+		                         "(top of this panel) shows it all, with Tripo's last jobs and a monthly budget." ).arg( AiProvider::Company( m_provider ) );
+		m_lastReport = lines.join( "\n" );
+		return true;
 	}
 	if ( op == "scan_views_model" || op == "scan_to_views_model" || op == "model_from_scan_views" )
 	{
@@ -21057,7 +21121,158 @@ QString ccAniqAIDlg::testGrabDialogs( const QString& folder )
 	QString offer;
 	askWhereOnEarth( this, QStringLiteral( "Google Earth" ), 3375, QDir( folder ).filePath( QStringLiteral( "where-on-earth.png" ) ), &offer );
 	lines << QStringLiteral( "WHERE ON EARTH: %1" ).arg( offer );
+	lines << QStringLiteral( "CREDITS: %1" ).arg( creditsDialog( QDir( folder ).filePath( QStringLiteral( "credits.png" ) ) ) );
 	return lines.join( '\n' );
+}
+
+// ---------------------------------------------------------------------------
+// Credits and tokens (the user, 31 Oct, with a picture of PostTerra's): Tripo's credits left (asked of Tripo), its jobs
+// and what they took; the AI's tokens today and this month, counted here from each answer (an AI does not tell apps how
+// much money is left on a key), a monthly budget of the user's own, and about how big the next question is
+// ---------------------------------------------------------------------------
+QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
+{
+	QDialog dialog( this );
+	dialog.setWindowTitle( QStringLiteral( "Credits and tokens" ) );
+	dialog.setMinimumWidth( 620 );
+	QVBoxLayout* layout = new QVBoxLayout( &dialog );
+	QHBoxLayout* boxes  = new QHBoxLayout;
+	layout->addLayout( boxes );
+	auto box = [&]( const QString& title, QLabel*& big, QLabel*& under, QProgressBar*& bar, QLabel*& lines )
+	{
+		QFrame* frame = new QFrame( &dialog );
+		frame->setFrameShape( QFrame::StyledPanel );
+		QVBoxLayout* v = new QVBoxLayout( frame );
+		QLabel* head = new QLabel( title, frame );
+		head->setEnabled( false ); // (the theme's quiet colour)
+		v->addWidget( head );
+		big = new QLabel( frame );
+		QFont f = big->font();
+		f.setPointSizeF( f.pointSizeF() * 2.2 );
+		f.setBold( true );
+		big->setFont( f );
+		v->addWidget( big );
+		under = new QLabel( frame );
+		v->addWidget( under );
+		bar = new QProgressBar( frame );
+		bar->setTextVisible( false );
+		bar->setMaximumHeight( 8 );
+		v->addWidget( bar );
+		lines = new QLabel( frame );
+		lines->setWordWrap( true );
+		lines->setTextFormat( Qt::RichText );
+		lines->setTextInteractionFlags( Qt::TextBrowserInteraction );
+		v->addWidget( lines );
+		v->addStretch( 1 );
+		boxes->addWidget( frame, 1 );
+	};
+	QLabel *tBig = nullptr, *tUnder = nullptr, *tLines = nullptr, *aBig = nullptr, *aUnder = nullptr, *aLines = nullptr;
+	QProgressBar *tBar = nullptr, *aBar = nullptr;
+	box( QStringLiteral( "Tripo AI · 3D models" ), tBig, tUnder, tBar, tLines );
+	box( QStringLiteral( "%1 (%2) · chat and pictures" ).arg( AiProvider::Name( m_provider ), AiProvider::Company( m_provider ) ), aBig, aUnder, aBar, aLines );
+	QLabel* jobs = new QLabel( &dialog );
+	jobs->setWordWrap( true );
+	layout->addWidget( jobs );
+	QLabel* links = new QLabel( &dialog );
+	links->setTextFormat( Qt::RichText );
+	links->setOpenExternalLinks( true );
+	links->setText( QStringLiteral( "<a href=\"https://developers.tripo3d.ai\">Top up Tripo</a> &nbsp;·&nbsp; "
+	                                "<a href=\"https://%1\">%2 spending cap</a>" ).arg( AiProvider::KeyPage( m_provider ), AiProvider::Name( m_provider ) ) );
+	layout->addWidget( links );
+	QLabel* note = new QLabel( QStringLiteral( "%1 does not tell apps how much money is left on a key, so the tokens and the budget here are counted on this "
+	                                           "computer from the requests Leica makes. When the key's spending cap is reached, the AI stops answering until "
+	                                           "it is raised or the month ends. Tripo's credits are Tripo's own count." ).arg( AiProvider::Company( m_provider ) ), &dialog );
+	note->setWordWrap( true );
+	note->setEnabled( false );
+	layout->addWidget( note );
+	QDialogButtonBox* buttons = new QDialogButtonBox( &dialog );
+	QPushButton* again = buttons->addButton( QStringLiteral( "Check again" ), QDialogButtonBox::ActionRole );
+	buttons->addButton( QDialogButtonBox::Close );
+	connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
+	layout->addWidget( buttons );
+
+	// filled in (again with "Check again": Tripo asked for its credits)
+	auto fill = [&]( bool askTripo )
+	{
+		// Tripo
+		QString problem;
+		double  credits = -1.0;
+		if ( askTripo && !m_tripoKey.trimmed().isEmpty() && Tripo::Balance( m_tripoKey, credits, problem ) ) AiUsage::RememberTripoBalance( credits );
+		QDateTime checked;
+		credits = AiUsage::TripoBalance( checked );
+		const double used = AiUsage::TripoUsedThisMonth();
+		const double each = m_tripoTexture == QLatin1String( "detailed" ) ? 40.0 : 30.0;
+		if ( m_tripoKey.trimmed().isEmpty() )
+		{
+			tBig->setText( QStringLiteral( "-" ) );
+			tUnder->setText( QStringLiteral( "no Tripo key yet (Settings > Tripo key)" ) );
+			tBar->setValue( 0 );
+		}
+		else if ( credits < 0.0 )
+		{
+			tBig->setText( QStringLiteral( "?" ) );
+			tUnder->setText( problem.isEmpty() ? QStringLiteral( "not read yet - Check again" ) : problem );
+			tBar->setValue( 0 );
+		}
+		else
+		{
+			tBig->setText( QLocale().toString( credits, 'f', 0 ) );
+			tUnder->setText( QStringLiteral( "credits left · checked at %1%2" ).arg( checked.toString( "HH:mm" ) )
+			                     .arg( checked.date() == QDate::currentDate() ? QString() : checked.toString( " (d MMM)" ) ) );
+			tBar->setRange( 0, 1000 );
+			tBar->setValue( credits + used > 0.0 ? static_cast<int>( 1000.0 * credits / ( credits + used ) ) : 0 );
+		}
+		tLines->setText( QStringLiteral( "%1 used this month<br><b>≈ %2 models</b> at %3 credits each%4<br>Tripo is <b>%5</b> (the Tripo button)" )
+		                     .arg( QLocale().toString( used, 'f', 0 ) ).arg( credits > 0.0 ? QLocale().toString( std::floor( credits / each ), 'f', 0 ) : QStringLiteral( "0" ) )
+		                     .arg( each, 0, 'f', 0 ).arg( each > 30.0 ? QStringLiteral( " (detailed texture)" ) : QString() )
+		                     .arg( m_tripoOn ? QStringLiteral( "on" ) : QStringLiteral( "off" ) ) );
+		QStringList last;
+		for ( const AiUsage::TripoJob& j : AiUsage::TripoJobs() )
+		{
+			last << QStringLiteral( "%1 from %2 %3" ).arg( j.when.toString( "d MMM" ), j.kind ).arg( j.credits, 0, 'f', 0 );
+			if ( last.size() >= 5 ) break;
+		}
+		jobs->setText( last.isEmpty() ? QStringLiteral( "No Tripo jobs from Leica yet." ) : QStringLiteral( "Last Tripo jobs: %1" ).arg( last.join( " · " ) ) );
+		// the AI
+		const AiUsage::Tokens today = AiUsage::Today( m_provider ), month = AiUsage::ThisMonth( m_provider );
+		const qint64 budget = AiUsage::Budget( m_provider );
+		aBig->setText( AiUsage::Short( today.total() ) );
+		aUnder->setText( QStringLiteral( "tokens today · %1 request%2" ).arg( today.requests ).arg( today.requests == 1 ? "" : "s" ) );
+		aBar->setRange( 0, 1000 );
+		aBar->setValue( budget > 0 ? static_cast<int>( std::min<qint64>( 1000, 1000 * month.total() / budget ) ) : 0 );
+		aBar->setVisible( budget > 0 );
+		// the next question: what was sent last (the instructions and the conversation), about 4 letters a token
+		qint64 next = m_lastSystem.size();
+		for ( const AiProvider::Turn& t : m_lastTurns ) next += t.text.size() + 1032 * t.pictures.size(); // (a picture about 258 tokens)
+		next /= 4;
+		aLines->setText( QStringLiteral( "%1 this month · %2<br>Next answer ≈ %3<br>%4 of today's from the cache<br><a href=\"budget\">Set a monthly budget...</a>" )
+		                     .arg( AiUsage::Short( month.total() ) )
+		                     .arg( budget > 0 ? QStringLiteral( "budget %1 (%2%)" ).arg( AiUsage::Short( budget ) ).arg( 100 * month.total() / budget ) : QStringLiteral( "no budget set" ) )
+		                     .arg( next > 0 ? AiUsage::Short( next ) : QStringLiteral( "-" ) ).arg( AiUsage::Short( today.cached ) ) );
+	};
+	connect( aLines, &QLabel::linkActivated, &dialog, [&]( const QString& )
+	{
+		bool ok = false;
+		const double millions = QInputDialog::getDouble( &dialog, QStringLiteral( "Monthly budget" ),
+		                                                 QStringLiteral( "Tokens a month for %1, in millions (0: no budget):" ).arg( AiProvider::Name( m_provider ) ),
+		                                                 AiUsage::Budget( m_provider ) / 1.0e6, 0.0, 100000.0, 1, &ok );
+		if ( ok ) AiUsage::SetBudget( m_provider, static_cast<qint64>( millions * 1.0e6 ) );
+		fill( false );
+	} );
+	connect( again, &QPushButton::clicked, &dialog, [&]() { fill( true ); } );
+	fill( true );
+	if ( !grabTo.isEmpty() )
+	{
+		dialog.show();
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		dialog.grab().save( grabTo );
+		const QString text = QStringLiteral( "Tripo: %1 %2 | %3 | AI: %4 %5 | %6" ).arg( tBig->text(), tUnder->text(), jobs->text(), aBig->text(), aUnder->text(),
+		                                                                            QString( aLines->text() ).remove( QRegularExpression( "<[^>]+>" ) ) );
+		dialog.close();
+		return text;
+	}
+	dialog.exec();
+	return QString();
 }
 
 QString ccAniqAIDlg::testMapCheck( const QString& json )
@@ -41643,17 +41858,29 @@ bool ccAniqAIDlg::askForBuildingSides( const QJsonObject& action )
 	else if ( from.isEmpty() && m_viewsNewer && m_lastViews.size() == 4 ) return false; // (the 4 views just made)
 	else if ( from.startsWith( "attach" ) || from == "sent" || ( from.isEmpty() && !m_madeIsNewer && !m_lastAttached.isEmpty() ) ) photos = m_lastAttached;
 	else return false; // (a picture the AI made: it draws the other sides itself; a file; the sizes alone)
-	if ( photos.size() >= 4 || photos.isEmpty() ) return false;
+	// Tripo on with its key makes every side from what there is: no waiting for four (the user's 3 pictures waited for a
+	// 4th with Tripo on, 31 Oct)
+	const QString engine = action.value( "engine" ).toString().trimmed().toLower();
+	if ( m_tripoOn && !m_tripoKey.trimmed().isEmpty() && !engine.startsWith( "leica" ) && !engine.startsWith( "own" ) ) return false;
+	// the same picture sent more than once counts once (one photo pasted three times was "3 of 4")
+	QList<QByteArray> distinct;
+	for ( const QByteArray& b : photos )
+		if ( !distinct.contains( b ) ) distinct << b;
+	if ( distinct.size() >= 4 || distinct.isEmpty() ) return false;
 	m_buildingPhotos  = photos;
 	m_buildingAction  = action;
 	m_buildingAction["photo"] = "collected";
 	m_waitingForSides = true;
-	const int n = static_cast<int>( photos.size() );
+	const int n = static_cast<int>( distinct.size() );
+	const QString same = distinct.size() < photos.size()
+	                         ? QStringLiteral( " (the same picture %1 times counts as one)" ).arg( photos.size() - distinct.size() + 1 )
+	                         : QString();
 	const QString text = QStringLiteral( "For an accurate 3D model I need **four photos** of the building: the **front**, the **back**, the **left** side and "
-	                                     "the **right** side. You sent %1 - send the other %2 with the **Image** button (together or one by one) and the "
+	                                     "the **right** side. You sent %1%4 - send the other %2 with the **Image** button (together or one by one) and the "
 	                                     "model is made as soon as all four are here.\n\nOr say *draw the other sides* and the AI draws them from %3 "
-	                                     "(a guess at what they look like), or *build it anyway* to make it from %3 now." )
-	                         .arg( n ).arg( 4 - n ).arg( n == 1 ? QStringLiteral( "this photo" ) : QStringLiteral( "these photos" ) );
+	                                     "(a guess at what they look like), or *build it anyway* to make it from %3 now. With the **Tripo** button on, "
+	                                     "Tripo makes it at once from what there is." )
+	                         .arg( n ).arg( 4 - n ).arg( n == 1 ? QStringLiteral( "this photo" ) : QStringLiteral( "these photos" ) ).arg( same );
 	appendBlock( "Assistant", "#62c462", text, true );
 	if ( m_steps ) m_steps->assistant( text );
 	remember( "model", text );
@@ -42503,6 +42730,10 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		}
 		double creditsAfter = -1.0;
 		if ( creditsBefore >= 0.0 && !Tripo::Balance( m_tripoKey, creditsAfter, creditError ) ) creditsAfter = -1.0;
+		// (for Credits and tokens: the job, what it took - Tripo's own count when both were read, else its price - and the balance)
+		AiUsage::RecordTripo( action.value( "straight_on" ).toBool() ? QStringLiteral( "a scan's views" ) : views.size() > 1 ? QStringLiteral( "photos" ) : QStringLiteral( "a picture" ),
+		                      creditsBefore >= 0.0 && creditsAfter >= 0.0 ? creditsBefore - creditsAfter : ( m_tripoTexture == QLatin1String( "detailed" ) ? 40.0 : 30.0 ) );
+		if ( creditsAfter >= 0.0 ) AiUsage::RememberTripoBalance( creditsAfter );
 		QString report = QStringLiteral( "%1: %2 x %3 m, %4 m high - made by Tripo from %5 (%6), turned to face the front and sized to the front's width "
 		                                 "Leica measured (%7 m%8)." )
 		                     .arg( title.section( " (", 0, 0 ) ).arg( tw, 0, 'f', 1 ).arg( td, 0, 'f', 1 ).arg( th, 0, 'f', 1 )
@@ -42652,7 +42883,10 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 				spec.sideOutline.push_back( { y, t } );
 			}
 		}
-		else if ( seen.value( "plan" ).toString().trimmed().toLower().startsWith( "round" ) || action.value( "plan" ).toString().toLower().startsWith( "round" ) )
+		// (round only when it stands up like a dome or a tower - at least 0.45 as high as wide: Gemini called the low, wide
+		// wave-roofed chapel round, and turned round it became a drum, 31 Oct)
+		else if ( ( seen.value( "plan" ).toString().trimmed().toLower().startsWith( "round" ) && curvedTop >= 0.45 * spec.width )
+		          || action.value( "plan" ).toString().toLower().startsWith( "round" ) )
 		{
 			spec.roundPlan = true;
 			spec.depth     = spec.width;
