@@ -401,6 +401,20 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
     the list. The chapel photo: task 9baacc39-..., 30 credits (10,280 -> 10,250), a GLB of 1.4 M triangles (168 MB as
     OBJ); faces the front as expected (the walkway at -y after the -90 deg turn), 17.6 x 16.0 m, 6.9 m. Now
     `face_limit` 200,000. Picture: Documents\Leica Cloud Mapper\Tripo test - chapel 2026-10-31.png.
+- **31 Oct, a model of a scan for SketchUp** (the boss on a DUN KMZ in SketchUp: "many geometry lines... cracking at
+  the roof area, missing some part... extra unknown stuff at the ground area"; the user: "universal fix", "dont try
+  dun only"): make_model `for: "sketchup"` ("make a 3d model for sketchup"). dun.las has no classes, so all of it - the
+  plaza, trees, cars - went into the model. Now: the ground's height on a 1 m grid (class 2, else csfGround); the
+  building's patches = cells something rises 2.5 m+ over, the biggest and those >= 15% of it, 1 m round them; under
+  them every point is kept (a first version took the CSF ground away everywhere and Central Police Station's raised
+  base went with it: a crack right through its ground floor), outside them the points within 0.5 m of the ground go;
+  trees, noise and water by class when there are classes. The model is built from those (a clone, `building_only`)
+  with holes up to 900 m2 / 30 m closed (`BuildOptions::holeArea / holeSpan`, FillSmallHoles to 30 m), loose pieces
+  under 1% dropped, at most 150,000 triangles (texture). The report tells how to Soften/Smooth Edges in SketchUp (the
+  triangle lines). Measured (scratchpad obj_check.py: open edges, pieces, flat ground near the bottom), normal ->
+  SketchUp: Museum Sarawak 397k -> 150k triangles, flat ground 644 -> 332 m2; Steamship 360k -> 150k, 5 pieces -> 1;
+  Police Station 519k -> 150k, one piece, no crack; Natural History Museum, Kuching District Office 150k, 1-2 pieces.
+  The scan is unselected after it (save as obj / kmz takes the model). Routes 649 of 649.
 - **28 Oct, "do everything"** (the list of 10 the user was given, all done):
   - Tool search: everyday words beside each tool (`everydayWords`: cut, measure, slice, dem...), the last 5 tools used
     when the box is clicked empty (`qAniqAI/recentTools`, `showRecent`).

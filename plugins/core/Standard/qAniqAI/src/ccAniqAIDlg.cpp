@@ -295,7 +295,10 @@ static const char* SYSTEM_PROMPT =
     "finest colours; slower and heavier, up to about 15 million triangles). smooth: true takes the scanner's noise out of flat walls "
     "and roofs (a cleaner look, slightly less close to the points) - use it when the user says the model "
     "looks rough, bumpy or ribbed. save_as: a mesh format to save it in (obj, ply, fbx, stl...), or leave it "
-    "out; \"gdb\" (an Esri File Geodatabase, ArcGIS) makes the light textured model and saves it with the files ArcGIS Pro "
+    "out; for: \"sketchup\" (\"a model for SketchUp\") makes it of the building alone - the ground, trees, noise and water "
+    "left out (by the classes, else the ground filter), the roof's unscanned gaps closed, loose bits dropped - and light "
+    "(150,000 triangles), with its colours in a texture; "
+    "\"gdb\" (an Esri File Geodatabase, ArcGIS) makes the light textured model and saves it with the files ArcGIS Pro "
     "puts it into a GDB with (a double-click .bat; \"epsg\": the code when the scan has no coordinate system). The model "
     "already made goes into a GDB the same way with {\"operation\": \"save\", \"format\": \"gdb\"} and the model selected. "
     "Not for building new shapes from boxes and cylinders, which is build. Outlines can be traced on the "
@@ -3953,6 +3956,12 @@ static QJsonObject localModelAction( const QString& prompt )
 		                                                         QRegularExpression::CaseInsensitiveOption ).match( prompt );
 		if ( epsg.hasMatch() )
 			action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
+	}
+	// for SketchUp: the building alone, closed, light ("make a 3d model for sketchup", "clean model for sketch up")
+	if ( wants( "\\bsketch ?up\\b" ) )
+	{
+		action["for"] = "sketchup";
+		if ( action.value( "detail" ).toString() == "low" && !wants( "\\b(low|fast|quick|draft)\\b" ) ) action["detail"] = "medium";
 	}
 	return action;
 }
@@ -32061,6 +32070,200 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		error = "This version of Leica Cloud Mapper was built without the part that makes 3D models: install the full version.";
 		return false;
 	}
+	// ---- for SketchUp (the boss on a DUN KMZ in SketchUp, 31 Oct: "many geometry lines... cracking at the roof area,
+	// missing some part... extra unknown stuff at the ground area"): the building alone - the ground, noise, water and
+	// trees left out, by the file's classes or else the ground found with the cloth filter (dun.las has no classes: all
+	// of it went into the model) - then bigger holes closed, small loose pieces dropped, and light ----
+	const bool forSketchup = action.value( "for" ).toString().toLower().remove( ' ' ).contains( QStringLiteral( "sketchup" ) ) || action.value( "sketchup" ).toBool();
+	if ( forSketchup && !action.value( "building_only" ).toBool() )
+	{
+		StepProgress prep( this, "3D model for SketchUp" );
+		prep.step( QStringLiteral( "Leaving out the ground and what is not the building..." ) );
+		ccPointCloud* building = nullptr;
+		QString       how;
+		// the ground's height over a 1 m grid (from the file's ground class, else the cloth filter), and where the building
+		// stands: the cells something rises 2.5 m or more over (a roof, a wall), 1 m round them added. Under the building
+		// every point is kept - its plinth, steps and arcade floors (the Central Police Station's raised base was taken for
+		// ground and the model came out cracked right through its ground floor, 31 Oct); outside it the ground (within
+		// 0.5 m of it) is left out. Trees, noise and water go everywhere when the file has their classes
+		const ccBBox box  = cloud->getOwnBB();
+		const double unit = unitsPerMetre( cloud ), cell = 1.0 * unit;
+		const int    gw   = std::max( 1, static_cast<int>( ( box.maxCorner().x - box.minCorner().x ) / cell ) + 1 );
+		const int    gh   = std::max( 1, static_cast<int>( ( box.maxCorner().y - box.minCorner().y ) / cell ) + 1 );
+		auto cellOf = [&]( const CCVector3* p )
+		{
+			const int cx = std::max( 0, std::min( gw - 1, static_cast<int>( ( p->x - box.minCorner().x ) / cell ) ) );
+			const int cy = std::max( 0, std::min( gh - 1, static_cast<int>( ( p->y - box.minCorner().y ) / cell ) ) );
+			return static_cast<size_t>( cy ) * gw + cx;
+		};
+		std::vector<double> groundSum( static_cast<size_t>( gw ) * gh, 0.0 );
+		std::vector<int>    groundCount( groundSum.size(), 0 );
+		auto addGround = [&]( const CCVector3* p )
+		{
+			const size_t k = cellOf( p );
+			groundSum[k] += p->z;
+			++groundCount[k];
+		};
+		std::vector<unsigned char> dropped( cloud->size(), 0 ); // (1: a ground point, 2: trees, noise or water)
+		const int classIndex = scalarFieldIndex( cloud, "Classification" );
+		if ( classIndex >= 0 )
+		{
+			const CCCoreLib::ScalarField* sf = cloud->getScalarField( classIndex );
+			size_t ground = 0;
+			for ( unsigned i = 0; i < cloud->size(); ++i ) ground += std::lround( sf->getValue( i ) ) == 2 ? 1 : 0;
+			if ( ground * 50 >= cloud->size() )
+			{
+				for ( unsigned i = 0; i < cloud->size(); ++i )
+				{
+					const long c = std::lround( sf->getValue( i ) );
+					if ( c == 2 ) { dropped[i] = 1; addGround( cloud->getPoint( i ) ); }
+					else if ( ( c >= 3 && c <= 5 ) || c == 7 || c == 9 || c == 18 ) dropped[i] = 2;
+				}
+				how = QStringLiteral( "the file's classes (the ground round the building, trees, noise and water left out)" );
+			}
+		}
+		if ( how.isEmpty() )
+		{
+			CSF::Parameters params;
+			params.cloth_resolution = pointDensity( cloud ) >= 100.0 ? 2.0 : 1.0;
+			params.class_threshold  = 0.5;
+			params.rigidness        = 2;
+			params.smoothSlope      = true;
+			params.iterations       = 500;
+			ccPointCloud *ground = nullptr, *offGround = nullptr;
+			size_t raisedPoints = 0, raisedParts = 0, deepPoints = 0;
+			resetBankSettings();
+			if ( csfGround( cloud, params, ground, offGround, m_app, raisedPoints, raisedParts, deepPoints, false ) && ground && ground->size() >= 100 )
+			{
+				for ( unsigned i = 0; i < ground->size(); ++i ) addGround( ground->getPoint( i ) );
+				how = QStringLiteral( "the ground round the building found with the cloth filter (CSF) and left out" );
+			}
+			delete ground;
+			delete offGround;
+		}
+		if ( !how.isEmpty() )
+		{
+			// the ground's height in every cell (the empty ones from their neighbours, ring by ring)
+			std::vector<double> groundZ( groundSum.size(), std::numeric_limits<double>::quiet_NaN() );
+			for ( size_t k = 0; k < groundZ.size(); ++k )
+				if ( groundCount[k] ) groundZ[k] = groundSum[k] / groundCount[k];
+			for ( int pass = 0; pass < 200; ++pass )
+			{
+				bool filled = false;
+				std::vector<double> next = groundZ;
+				for ( int y = 0; y < gh; ++y )
+					for ( int x = 0; x < gw; ++x )
+					{
+						const size_t k = static_cast<size_t>( y ) * gw + x;
+						if ( std::isfinite( groundZ[k] ) ) continue;
+						double sum = 0.0;
+						int    n   = 0;
+						for ( int dy = -1; dy <= 1; ++dy )
+							for ( int dx = -1; dx <= 1; ++dx )
+							{
+								const int xx = x + dx, yy = y + dy;
+								if ( xx < 0 || yy < 0 || xx >= gw || yy >= gh ) continue;
+								const double z = groundZ[static_cast<size_t>( yy ) * gw + xx];
+								if ( std::isfinite( z ) ) { sum += z; ++n; }
+							}
+						if ( n ) { next[k] = sum / n; filled = true; }
+					}
+				groundZ.swap( next );
+				if ( !filled ) break;
+			}
+			// where the building stands
+			std::vector<unsigned char> stands( groundZ.size(), 0 );
+			for ( unsigned i = 0; i < cloud->size(); ++i )
+			{
+				if ( dropped[i] ) continue;
+				const CCVector3* p = cloud->getPoint( i );
+				const size_t     k = cellOf( p );
+				if ( std::isfinite( groundZ[k] ) && p->z - groundZ[k] >= 2.5 * unit ) stands[k] = 1;
+			}
+			// (the building's own patches only: the biggest one and those at least 15% of it - a tree standing apart rises
+			// 2.5 m too, and the ground under it came back into the model: Museum Sarawak 1.6% -> 10% of it at ground level)
+			{
+				std::vector<int> label( stands.size(), -1 );
+				std::vector<size_t> area;
+				for ( size_t start = 0; start < stands.size(); ++start )
+				{
+					if ( !stands[start] || label[start] >= 0 ) continue;
+					const int id = static_cast<int>( area.size() );
+					area.push_back( 0 );
+					std::vector<size_t> todo{ start };
+					label[start] = id;
+					while ( !todo.empty() )
+					{
+						const size_t k = todo.back();
+						todo.pop_back();
+						++area[id];
+						const int x = static_cast<int>( k % gw ), y = static_cast<int>( k / gw );
+						for ( int dy = -1; dy <= 1; ++dy )
+							for ( int dx = -1; dx <= 1; ++dx )
+							{
+								const int xx = x + dx, yy = y + dy;
+								if ( xx < 0 || yy < 0 || xx >= gw || yy >= gh ) continue;
+								const size_t q = static_cast<size_t>( yy ) * gw + xx;
+								if ( stands[q] && label[q] < 0 ) { label[q] = id; todo.push_back( q ); }
+							}
+					}
+				}
+				const size_t biggest = area.empty() ? 0 : *std::max_element( area.begin(), area.end() );
+				for ( size_t k = 0; k < stands.size(); ++k )
+					if ( stands[k] && area[label[k]] * 100 < biggest * 15 ) stands[k] = 0;
+			}
+			std::vector<unsigned char> under = stands;
+			for ( int y = 0; y < gh; ++y )
+				for ( int x = 0; x < gw; ++x )
+					if ( stands[static_cast<size_t>( y ) * gw + x] )
+						for ( int dy = -1; dy <= 1; ++dy )
+							for ( int dx = -1; dx <= 1; ++dx )
+							{
+								const int xx = x + dx, yy = y + dy;
+								if ( xx >= 0 && yy >= 0 && xx < gw && yy < gh ) under[static_cast<size_t>( yy ) * gw + xx] = 1;
+							}
+			CCCoreLib::ReferenceCloud keep( cloud );
+			for ( unsigned i = 0; i < cloud->size(); ++i )
+			{
+				if ( dropped[i] == 2 ) continue;
+				const CCVector3* p = cloud->getPoint( i );
+				const size_t     k = cellOf( p );
+				const bool       nearGround = dropped[i] == 1 || !std::isfinite( groundZ[k] ) || p->z - groundZ[k] < 0.5 * unit;
+				if ( nearGround && !under[k] ) continue;
+				keep.addPointIndex( i );
+			}
+			if ( keep.size() >= 1000 ) building = cloneShown( cloud, &keep );
+		}
+		prep.close();
+		if ( !building )
+		{
+			error = "The ground could not be told from the building in this scan - cut out just the building (Edit > Segment) and ask again.";
+			return false;
+		}
+		building->setName( cloud->getName() );
+		building->setGlobalShift( cloud->getGlobalShift() );
+		building->setGlobalScale( cloud->getGlobalScale() );
+		if ( cloud->hasMetaData( "LAS.projection" ) ) building->setMetaData( "LAS.projection", cloud->getMetaData( "LAS.projection" ) );
+		QJsonObject a = action;
+		a["building_only"] = true;
+		if ( !a.contains( "web" ) && !a.contains( "triangles" ) ) a["triangles"] = 150000; // (SketchUp slows down with more)
+		const bool made = opMakeModel( building, a, error );
+		delete building;
+		if ( !made ) return false;
+		cloud->setEnabled( false );
+		if ( m_app )
+		{
+			m_app->setSelectedInDB( cloud, false ); // (the model alone selected: "save it as kmz" takes it)
+			m_app->refreshAll();
+		}
+		m_lastReport = QStringLiteral( "For SketchUp: the building alone, from %1; holes up to 30 m across closed (a roof the scanner did not see "
+		                               "fully), loose pieces under 1% of the model dropped (cars, signs, bits of ground), at most %2 triangles.\n"
+		                               "To keep it: \"save it as kmz\" (SketchUp: File > Import > KMZ). In SketchUp, select the model, right-click > "
+		                               "Soften/Smooth Edges and slide to about 20 degrees: the lines between the triangles go.\n" )
+		                   .arg( how ).arg( QLocale().toString( a.value( "triangles" ).toInt( 150000 ) ) )
+		               + m_lastReport;
+		return true;
+	}
 	QElapsedTimer timer;
 	timer.start();
 
@@ -32073,6 +32276,11 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	else if ( detail == "high" || detail == "fine" || detail == "max" || detail == "full" || detail == "best" ) options.detail = 2;
 	const QString detailName = options.detail == 0 ? QStringLiteral( "low" ) : options.detail == 2 ? QStringLiteral( "high" ) : QStringLiteral( "medium" );
 	options.smooth  = action.value( "smooth" ).toBool( false );
+	if ( action.value( "building_only" ).toBool() ) // (for SketchUp: a roof the scanner did not fully see closed, not left cracked)
+	{
+		options.holeArea = 900.0;
+		options.holeSpan = 30.0;
+	}
 	options.metre   = unitsPerMetre( cloud ); // local units per metre
 	options.threads = std::max( 1u, std::thread::hardware_concurrency() );
 	const double   scale = options.metre;
@@ -32199,6 +32407,9 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 			else
 				ok = ModelTools::BuildModel( xyz.data(), haveColours ? rgb.data() : nullptr, haveNormals ? normals.data() : nullptr, count,
 				                             options, model, built, failure, [&]( int k ) { stage = k; } );
+			// (for SketchUp: loose pieces under 1% of the model dropped - cars, signs, bits of ground the filter left)
+			if ( ok && action.value( "building_only" ).toBool() && !cancelled )
+				ModelTools::RemoveSmallPieces( model, std::max<size_t>( 3000, model.triangleCount() / 100 ) );
 			if ( ok && webTarget > 0 && !cancelled )
 			{
 				tileNow = 0;
@@ -32409,8 +32620,8 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	              .arg( english.toString( static_cast<qulonglong>( built.trimmed ) ) )
 	              .arg( 100.0 * built.trimDistance / scale, 0, 'f', 0 )
 	              .arg( english.toString( static_cast<qulonglong>( built.specks ) ) )
-	              .arg( built.holesClosed > 0 ? QStringLiteral( "; %1 small holes closed (up to 8 m across), so the surface looks whole" )
-	                                                .arg( english.toString( static_cast<qulonglong>( built.holesClosed ) ) )
+	              .arg( built.holesClosed > 0 ? QStringLiteral( "; %1 holes closed (up to %2 m across), so the surface looks whole" )
+	                                                .arg( english.toString( static_cast<qulonglong>( built.holesClosed ) ) ).arg( options.holeSpan, 0, 'f', 0 )
 	                                          : QString() )
 	              .arg( built.scanNormals ? QStringLiteral( "; the scan's own normals were used" ) : QString() )
 	              .arg( options.smooth ? QStringLiteral( "; scanner noise smoothed out of flat surfaces" ) : QString() );
@@ -32423,8 +32634,11 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 		              .arg( mm( built.simplifyError ) );
 	}
 	report << QString();
-	report << QStringLiteral( "\"%1\" is shown and selected; the scan is hidden (nothing is deleted). Big holes stay where the scanner "
-	                          "saw nothing - the model only shows what was scanned." )
+	report << ( action.value( "building_only" ).toBool()
+	                ? QStringLiteral( "\"%1\" is shown and selected; the scan is hidden (nothing is deleted). Gaps up to 30 m the scanner did not "
+	                                  "see are closed; bigger ones stay open." )
+	                : QStringLiteral( "\"%1\" is shown and selected; the scan is hidden (nothing is deleted). Big holes stay where the scanner "
+	                                  "saw nothing - the model only shows what was scanned." ) )
 	              .arg( mesh->getName() );
 	if ( !arcGisKit.isEmpty() ) report << arcGisKit;
 	else if ( !savedPath.isEmpty() )

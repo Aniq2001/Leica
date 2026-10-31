@@ -685,3 +685,5 @@ take pictures of the scan from front back left right and make a 3d model	scan_vi
 scan to 3d model with 4 side images using tripo	scan_views_model
 how many credits left	credits
 how many tokens did i use today	credits
+make a 3d model for sketchup	make_model
+make a clean 3d model for sketch up	make_model

@@ -1907,8 +1907,8 @@ namespace ModelTools
 		report.trimDistance = std::max( 2.0 * report.unit, 0.10 * metre );
 		// (small holes - ground under a tree, a bit of wall the scanner did not see - kept closed with the smooth surface drawn
 		// there: up to 10 m2 and 8 m across; and loose specks dropped up to 3,000 triangles on a big model)
-		report.trimmed      = TrimToScan( model, xyz, n, report.trimDistance, options.threads, 10.0 * metre * metre, 8.0 * metre, &report.holesClosed,
-		                                  options.countBox );
+		report.trimmed      = TrimToScan( model, xyz, n, report.trimDistance, options.threads, options.holeArea * metre * metre, options.holeSpan * metre,
+		                                  &report.holesClosed, options.countBox );
 		report.specks       = RemoveSmallPieces( model, std::max<size_t>( 100, std::min<size_t>( 3000, model.triangleCount() / 2000 ) ) );
 		if ( model.triangleCount() == 0 )
 		{
@@ -1929,7 +1929,7 @@ namespace ModelTools
 		}
 		// (the small holes still open - a bit of wall or ground the scanner did not see, gaps in a tree's crown - closed with
 		// a smooth patch in the colours round it, up to 8 m across)
-		report.holesClosed += FillSmallHoles( model, 8.0 * metre, 3000, options.countBox );
+		report.holesClosed += FillSmallHoles( model, std::max( 8.0, options.holeSpan ) * metre, options.holeSpan > 8.0 ? 20000 : 3000, options.countBox );
 		// 7. flat, evenly coloured parts made lighter: fewer triangles, the shape and colours kept
 		step( 7 );
 		if ( lighter > 0.0 )

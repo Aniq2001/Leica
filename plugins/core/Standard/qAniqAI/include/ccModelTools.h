@@ -178,6 +178,9 @@ namespace ModelTools
 		size_t   maxPoints = 0;   //!< at most this many thinned points (0: the detail's own limit), to fit the free memory
 		double   cell      = 0.0; //!< the thinning cube to use (0: chosen from the detail's point limit) - set by the tiled build
 		bool     check     = true; //!< measure how closely the model follows the scan at the end
+		//! the holes kept closed where the scan has no points: up to this area (m2) and this span (m) - a model for
+		//! SketchUp closes a roof the scanner did not fully see (30 m); the usual 10 m2 / 8 m keeps what was not scanned open
+		double   holeArea = 10.0, holeSpan = 8.0;
 		//! leave step 7 (made lighter) to the caller: the tiled build does it for one tile while the next one's surface is
 		//! built (BuildReport::simplifyEdge / simplifyColour hold what it needs)
 		bool     simplifyLater = false;
