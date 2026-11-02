@@ -48,6 +48,9 @@ public:
 	void noteAnswer();
 	//! the command bar over the view (Ctrl+K)
 	void showCommandBar();
+	//! the button or tab put away (its x, or its right-click menu) / back (the AI button in the toolbar)
+	void hideLauncher();
+	void unhide();
 
 protected:
 	bool eventFilter( QObject* watched, QEvent* event ) override;
@@ -75,4 +78,5 @@ private:
 	QAction*             m_pillAction = nullptr;
 	QPointer<QToolBar>   m_pillBar;
 	bool                 m_greeted = false;
+	bool                 m_hidden  = false; //!< put away until the AI button in the toolbar is clicked
 };

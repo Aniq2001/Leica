@@ -24,6 +24,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QScreen>
 #include <QSettings>
@@ -69,21 +70,35 @@ namespace
 		}
 	}
 
-	//! the round chat button (and its badge)
+	//! the round chat button (and its badge): small, dragged anywhere and let go it slides to the nearer side, faded when left
+	//! alone - like the iPhone's AssistiveTouch button (the user, 2 Nov: "make this a bit smaller and i want the icon can be
+	//! move like iphone accessibility")
 	class RoundButton : public QWidget
 	{
 	public:
 		std::function<void()>              clicked;
 		std::function<void( const QPoint& )> menu;
+		std::function<void( const QPoint& )> dropped; //!< let go after a drag, at this top-left
+		std::function<void()>              closed;  //!< its x (shown under the mouse) clicked
 		int unread = 0;
 		RoundButton( QWidget* owner ) : QWidget( owner, kFloat )
 		{
 			setAttribute( Qt::WA_TranslucentBackground );
 			setAttribute( Qt::WA_ShowWithoutActivating );
 			setAttribute( Qt::WA_Hover );
-			setFixedSize( 84, 84 );
+			setFixedSize( 64, 64 );
 			setCursor( Qt::PointingHandCursor );
-			setToolTip( QStringLiteral( "Leica AI - click to chat\nRight-click: change how the AI opens" ) );
+			setToolTip( QStringLiteral( "Leica AI - click to chat, drag to move it\nRight-click: change how the AI opens" ) );
+			m_fade = new QTimer( this );
+			m_fade->setSingleShot( true );
+			m_fade->setInterval( 3000 );
+			connect( m_fade, &QTimer::timeout, this, [this]() { if ( !underMouse() && !m_dragging ) setWindowOpacity( 0.55 ); } );
+			m_fade->start();
+		}
+		void wake()
+		{
+			setWindowOpacity( 1.0 );
+			m_fade->start();
 		}
 
 	protected:
@@ -91,43 +106,102 @@ namespace
 		{
 			QPainter p( this );
 			p.setRenderHint( QPainter::Antialiasing, true );
-			const QRectF disc( 14, 12, 56, 56 );
-			shadow( p, disc, 28, 9 );
-			p.setBrush( underMouse() ? accent().lighter( 115 ) : accent() );
-			p.setPen( QPen( Qt::white, 3 ) );
+			const QRectF disc( 12, 10, 42, 42 );
+			shadow( p, disc, 21, 7 );
+			p.setBrush( underMouse() || m_dragging ? accent().lighter( 115 ) : accent() );
+			p.setPen( QPen( Qt::white, 2.5 ) );
 			p.drawEllipse( disc );
 			// a speech bubble with three dots
 			const QPointF c = disc.center();
 			p.setPen( Qt::NoPen );
 			p.setBrush( Qt::white );
-			p.drawRoundedRect( QRectF( c.x() - 15, c.y() - 12, 30, 21 ), 8, 8 );
-			p.drawPolygon( QPolygonF( { QPointF( c.x() - 9, c.y() + 7 ), QPointF( c.x() - 12, c.y() + 15 ), QPointF( c.x() - 2, c.y() + 8 ) } ) );
+			p.drawRoundedRect( QRectF( c.x() - 11.5, c.y() - 9, 23, 16 ), 6, 6 );
+			p.drawPolygon( QPolygonF( { QPointF( c.x() - 7, c.y() + 5 ), QPointF( c.x() - 9, c.y() + 11 ), QPointF( c.x() - 1.5, c.y() + 6 ) } ) );
 			p.setBrush( accent() );
-			for ( int k = -1; k <= 1; ++k ) p.drawEllipse( QPointF( c.x() + k * 8, c.y() - 1.5 ), 2.6, 2.6 );
+			for ( int k = -1; k <= 1; ++k ) p.drawEllipse( QPointF( c.x() + k * 6, c.y() - 1 ), 2.0, 2.0 );
 			if ( unread > 0 )
 			{
-				const QRectF b( 52, 6, 24, 24 );
+				const QRectF b( 40, 4, 20, 20 );
 				p.setBrush( Qt::white );
 				p.setPen( QPen( accent(), 2 ) );
 				p.drawEllipse( b );
 				QFont f( "Segoe UI" );
-				f.setPixelSize( 13 );
+				f.setPixelSize( 11 );
 				f.setBold( true );
 				p.setFont( f );
 				p.setPen( accent() );
 				p.drawText( b, Qt::AlignCenter, unread > 9 ? QStringLiteral( "9+" ) : QString::number( unread ) );
 			}
+			// an x to put it away, under the mouse only
+			if ( underMouse() && !m_dragging )
+			{
+				p.setPen( QPen( Qt::white, 1.5 ) );
+				p.setBrush( QColor( 60, 60, 66 ) );
+				p.drawEllipse( kClose );
+				p.setPen( QPen( Qt::white, 1.8, Qt::SolidLine, Qt::RoundCap ) );
+				const QPointF c = kClose.center();
+				p.drawLine( c + QPointF( -3.2, -3.2 ), c + QPointF( 3.2, 3.2 ) );
+				p.drawLine( c + QPointF( -3.2, 3.2 ), c + QPointF( 3.2, -3.2 ) );
+			}
+		}
+		void mousePressEvent( QMouseEvent* e ) override
+		{
+			if ( e->button() != Qt::LeftButton ) return;
+			if ( kClose.adjusted( -3, -3, 3, 3 ).contains( e->position() ) && closed )
+			{
+				closed();
+				return;
+			}
+			m_press    = e->globalPosition().toPoint();
+			m_start    = pos();
+			m_dragging = false;
+			wake();
+		}
+		void mouseMoveEvent( QMouseEvent* e ) override
+		{
+			if ( !( e->buttons() & Qt::LeftButton ) ) return;
+			const QPoint d = e->globalPosition().toPoint() - m_press;
+			if ( !m_dragging && d.manhattanLength() < 6 ) return;
+			m_dragging = true;
+			setCursor( Qt::ClosedHandCursor );
+			move( m_start + d );
 		}
 		void mouseReleaseEvent( QMouseEvent* e ) override
 		{
-			if ( e->button() == Qt::LeftButton && clicked ) clicked();
+			if ( e->button() != Qt::LeftButton ) return;
+			setCursor( Qt::PointingHandCursor );
+			if ( m_dragging )
+			{
+				m_dragging = false;
+				if ( dropped ) dropped( pos() );
+			}
+			else if ( clicked )
+			{
+				clicked();
+			}
+			wake();
+			update();
 		}
 		void contextMenuEvent( QContextMenuEvent* e ) override
 		{
 			if ( menu ) menu( e->globalPos() );
 		}
-		void enterEvent( QEnterEvent* ) override { update(); }
-		void leaveEvent( QEvent* ) override { update(); }
+		void enterEvent( QEnterEvent* ) override
+		{
+			setWindowOpacity( 1.0 );
+			update();
+		}
+		void leaveEvent( QEvent* ) override
+		{
+			m_fade->start();
+			update();
+		}
+
+	private:
+		const QRectF kClose{ 4, 2, 16, 16 };
+		QTimer* m_fade = nullptr;
+		QPoint  m_press, m_start;
+		bool    m_dragging = false;
 	};
 
 	//! the red tab on the right edge, its words up the tab
@@ -382,6 +456,9 @@ AiLauncher::AiLauncher( QMainWindow* window, ccAniqAIDlg* dialog ) : QObject( wi
 	{
 		m_window->installEventFilter( this );
 		if ( QWidget* central = m_window->centralWidget() ) central->installEventFilter( this );
+		// (the AI button in the toolbar brings back a launcher put away)
+		for ( QAction* action : m_window->findChildren<QAction*>() )
+			if ( action->text() == QLatin1String( "AI Assistant" ) ) connect( action, &QAction::triggered, this, [this]() { unhide(); } );
 		QShortcut* command = new QShortcut( QKeySequence( Qt::CTRL | Qt::Key_K ), m_window );
 		command->setContext( Qt::ApplicationShortcut );
 		connect( command, &QShortcut::activated, this, [this]() { showCommandBar(); } );
@@ -433,6 +510,24 @@ void AiLauncher::setMode( int mode, bool store )
 		RoundButton* button = new RoundButton( m_window );
 		button->clicked = [this]() { togglePanel(); };
 		button->menu    = menu;
+		button->closed  = [this]() { hideLauncher(); };
+		// let go after a drag: slides to the nearer side (as on an iPhone), and stays there next time
+		button->dropped = [this, button]( const QPoint& at )
+		{
+			const QRect v = viewRect();
+			if ( v.isEmpty() ) return;
+			const bool right = at.x() + button->width() / 2 > v.center().x();
+			const int  y     = std::max( v.top() + 4, std::min( at.y(), v.bottom() - button->height() - 4 ) );
+			QSettings settings;
+			settings.setValue( "qAniqAI/launcherSide", right ? 1 : 0 );
+			settings.setValue( "qAniqAI/launcherY", static_cast<double>( y - v.top() - 4 ) / std::max( 1, v.height() - button->height() - 8 ) );
+			QPropertyAnimation* slide = new QPropertyAnimation( button, "pos", button );
+			slide->setDuration( 220 );
+			slide->setEasingCurve( QEasingCurve::OutCubic );
+			slide->setEndValue( QPoint( right ? v.right() - button->width() - 2 : v.left() + 2, y ) );
+			connect( slide, &QPropertyAnimation::finished, this, [this]() { place(); } );
+			slide->start( QAbstractAnimation::DeleteWhenStopped );
+		};
 		button->unread  = m_unread;
 		m_button = button;
 		if ( mode == Greeting && !m_greeted )
@@ -482,23 +577,55 @@ void AiLauncher::setMode( int mode, bool store )
 	if ( m_card ) QTimer::singleShot( 1500, m_card, [this]() { place(); if ( m_card && !panelOpen() ) m_card->show(); } );
 }
 
+void AiLauncher::hideLauncher()
+{
+	m_hidden = true;
+	if ( m_card ) m_card->close();
+	place();
+}
+
+void AiLauncher::unhide()
+{
+	if ( !m_hidden ) return;
+	m_hidden = false;
+	place();
+}
+
 void AiLauncher::place()
 {
 	const QRect v = viewRect();
+	if ( m_hidden )
+	{
+		for ( QPointer<QWidget>* w : { &m_button, &m_tab } )
+			if ( *w ) ( *w )->hide();
+	}
 	if ( v.isEmpty() || !m_window->isVisible() || m_window->isMinimized() )
 	{
 		for ( QPointer<QWidget>* w : { &m_button, &m_tab } )
 			if ( *w ) ( *w )->hide();
 		return;
 	}
-	if ( m_button )
+	if ( m_button && !m_hidden )
 	{
-		m_button->move( v.right() - m_button->width() - 14, v.bottom() - m_button->height() - 14 );
+		// where it was left: its side and how far down the view (a share of the height); the bottom right the first time
+		QSettings settings;
+		const bool   right = settings.value( "qAniqAI/launcherSide", 1 ).toInt() != 0;
+		const double down  = settings.value( "qAniqAI/launcherY", 1.0 ).toDouble();
+		const int    h = m_button->height(), w = m_button->width();
+		const int    y = v.top() + 4 + static_cast<int>( std::lround( std::max( 0.0, std::min( 1.0, down ) ) * std::max( 0, v.height() - h - 8 ) ) );
+		m_button->move( right ? v.right() - w - 2 : v.left() + 2, y );
 		m_button->show();
 		m_button->raise();
 	}
-	if ( m_card && m_button ) m_card->move( v.right() - m_card->width() - 18, m_button->y() - m_card->height() + 6 );
-	if ( m_tab )
+	if ( m_card && m_button )
+	{
+		// beside the button, towards the middle of the view
+		const bool right = m_button->geometry().center().x() > v.center().x();
+		const bool below = m_button->geometry().center().y() < v.center().y();
+		m_card->move( right ? m_button->geometry().right() - m_card->width() - 4 : m_button->x() + 4,
+		              below ? m_button->geometry().bottom() - 6 : m_button->y() - m_card->height() + 8 );
+	}
+	if ( m_tab && !m_hidden )
 	{
 		m_tab->move( v.right() - m_tab->width() + 1, v.center().y() - m_tab->height() / 2 );
 		m_tab->show();
@@ -513,11 +640,28 @@ void AiLauncher::openPanel()
 	QDockWidget* d = dock();
 	if ( d && ( m_mode == Floating || m_mode == Greeting ) && m_button )
 	{
-		// popping up over the button, like a shop's chat
-		const QRect v = viewRect();
-		const int   w = 450, h = std::min( 680, std::max( 420, v.height() - 110 ) );
+		// popping up over the button, like a shop's chat: from under the toolbars down to the button, at least as wide as
+		// the panel needs, kept on the screen
+		// (on the button's side; over it when the button is low, under it when high)
+		const QRect window = m_window->geometry(), b = m_button->geometry();
 		d->setFloating( true );
-		d->setGeometry( m_button->geometry().right() - 14 - w, m_button->y() - h + 4, w, h );
+		const int  w     = std::max( 470, d->minimumSizeHint().width() );
+		const bool right = b.center().x() > window.center().x();
+		const bool above = b.center().y() > window.center().y();
+		int x = right ? b.right() - 8 - w : b.left() + 8;
+		x = std::max( window.left() + 8, std::min( x, window.right() - w - 8 ) );
+		if ( above )
+		{
+			const int top = window.top() + 90, bottom = b.top() + 6;
+			const int h   = std::max( 460, std::min( 760, bottom - top ) );
+			d->setGeometry( x, bottom - h, w, h );
+		}
+		else
+		{
+			const int top = b.bottom() - 6, bottom = window.bottom() - 40;
+			const int h   = std::max( 460, std::min( 760, bottom - top ) );
+			d->setGeometry( x, top, w, h );
+		}
 	}
 	else if ( d && d->isFloating() && m_mode != Docked )
 	{
@@ -574,7 +718,13 @@ void AiLauncher::modeMenuAt( const QPoint& global )
 	QMenu menu;
 	QAction* heading = menu.addAction( QStringLiteral( "How the AI opens:" ) );
 	heading->setEnabled( false );
-	AddModeEntries( &menu, [this]( int m ) { QTimer::singleShot( 0, this, [this, m]() { setMode( m ); } ); } );
+	AddModeEntries( &menu, [this]( int m ) { QTimer::singleShot( 0, this, [this, m]() { m_hidden = false; setMode( m ); } ); } );
+	if ( m_button || m_tab )
+	{
+		menu.addSeparator();
+		QAction* hide = menu.addAction( QStringLiteral( "Hide it  (the AI button in the toolbar brings it back)" ) );
+		connect( hide, &QAction::triggered, this, [this]() { hideLauncher(); } );
+	}
 	menu.exec( global );
 }
 

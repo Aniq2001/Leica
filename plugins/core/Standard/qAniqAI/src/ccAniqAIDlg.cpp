@@ -1898,12 +1898,15 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 		QSettings().setValue( "qAniqAI/chatStyle", m_chatStyle );
 		applyChatStyle();
 	} );
+	// (the check box on a row of its own and the four buttons under it: on one row they made the panel too wide to pop up
+	// over the floating button)
+	lowerLayout->addWidget( m_includeScene );
 	QHBoxLayout* options = new QHBoxLayout;
 	options->setContentsMargins( 0, 0, 0, 0 );
-	options->addWidget( m_includeScene, 1 );
 	options->addWidget( m_chatButton );
 	options->addWidget( m_styleButton );
 	options->addWidget( m_effortButton );
+	options->addStretch( 1 );
 	options->addWidget( m_tripoButton );
 	lowerLayout->addLayout( options );
 

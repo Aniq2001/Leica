@@ -111,7 +111,10 @@ Gemini's JSON (`[building read]`).
   "AI ASSISTANT" tab on the right edge, 5 an "Ask AI" pill beside the AI toolbar button (a box with suggestions drops
   down), 6 the command bar only. Ctrl+K opens the command bar in every mode. The launchers are frameless tool windows
   owned by the main window (not children of the OpenGL view), placed from the central widget on move / resize.
-  Setting `qAniqAI/launcher` (Leica: HKCU\Software\CCCorp\Leica Cloud Mapper\qAniqAI).
+  Setting `qAniqAI/launcher` (Leica: HKCU\Software\CCCorp\Leica Cloud Mapper\qAniqAI). The floating button is small
+  (42 px), fades when idle, is dragged anywhere and slides to the nearer side (`launcherSide`, `launcherY`), has an x on
+  hover (and "Hide it" on right-click) - the toolbar's AI button brings it back. The check box sits on its own row with
+  Chat / Style / Effort / Tripo under it (one row made the panel too wide to pop up over the button).
 - **Agent chat style** (21st) and **agent icons**: a support chat with round icons and "online"; 10 icons drawn in code
   (`ChatStyles::Avatar` - headset agent, robot, smiley, AI, bubble, sparkles, owl, hard hat, scan dots, LC) under
   Chat > Agent icon; the Teams style uses them too.
