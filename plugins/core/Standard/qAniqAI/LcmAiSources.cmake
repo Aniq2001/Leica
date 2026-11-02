@@ -17,6 +17,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/include/ccSurveyTools.h
 			${LCM_AI_DIR}/include/ccFloorPlanSheet.h
 			${LCM_AI_DIR}/include/ccChatStyles.h
+			${LCM_AI_DIR}/include/ccAiLauncher.h
 			${LCM_AI_DIR}/include/ccRasterIO.h
 			${LCM_AI_DIR}/include/ccMediaTools.h
 			${LCM_AI_DIR}/include/ccStepReport.h
@@ -40,6 +41,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/src/ccSurveyTools.cpp
 			${LCM_AI_DIR}/src/ccFloorPlanSheet.cpp
 			${LCM_AI_DIR}/src/ccChatStyles.cpp
+			${LCM_AI_DIR}/src/ccAiLauncher.cpp
 			${LCM_AI_DIR}/src/ccRasterIO.cpp
 			${LCM_AI_DIR}/src/ccMediaTools.cpp
 			${LCM_AI_DIR}/src/ccStepReport.cpp

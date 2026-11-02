@@ -40,4 +40,16 @@ namespace ChatStyles
 	QString Html( const QString& key, const Message& m, int number, int pictureBase, const AiTheme::Theme& theme );
 	//! the newest entry first (the dashboard)
 	bool NewestFirst( const QString& key );
+
+	//! The agent's round icon beside its messages (the user, 2 Nov: "can you do like shopee agent kind of icon") - ten of
+	//! Leica's own designs, drawn (no picture files): 1 headset agent, 2 robot, 3 smiley, 4 "AI", 5 speech bubble,
+	//! 6 sparkles, 7 owl, 8 surveyor's hard hat, 9 scan dots, 10 "LC" monogram. 'who' picks the others' icons: "You" a
+	//! person, "Action" a gear, "Error" / "Action failed" an exclamation mark, "Note" an i
+	QImage  Avatar( int design, const QString& who, const AiTheme::Theme& theme, int size = 64 );
+	int     AgentIconCount();               //!< 10
+	QString AgentIconName( int design );    //!< "Headset agent"
+	int     AgentIcon();                    //!< the one chosen (the settings), 1 to 10
+	void    SetAgentIcon( int design );
+	//! the icon resources the styles use: lcm-avatar://ai, you, action, error, note
+	QString AvatarUrl( const QString& who );
 }

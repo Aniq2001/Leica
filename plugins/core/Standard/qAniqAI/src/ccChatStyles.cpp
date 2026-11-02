@@ -4,11 +4,16 @@
 
 #include "ccChatStyles.h"
 
+#include <QPainter>
+#include <QPainterPath>
+#include <QPolygonF>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTextDocument>
 #include <QUrl>
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 
 namespace ChatStyles
@@ -42,6 +47,7 @@ namespace
 		{ "qa", "Q & A", "the question big, the answer under it" },
 		{ "threads", "Threads", "the answers indented under the request they follow" },
 		{ "dashboard", "Dashboard", "the newest answer big at the top, the history small under it" },
+		{ "agent", "Agent", "a support chat: the agent's round icon, online, bubbles and times" },
 	};
 
 	QString esc( const QString& text )
@@ -105,6 +111,248 @@ namespace
 int Count()
 {
 	return static_cast<int>( std::size( kStyles ) );
+}
+
+int AgentIconCount()
+{
+	return 10;
+}
+
+QString AgentIconName( int design )
+{
+	static const char* names[] = { "Headset agent", "Robot", "Smiley", "AI letters", "Speech bubble",
+	                               "Sparkles", "Owl", "Surveyor's hard hat", "Scan dots", "LC monogram" };
+	return QString::fromLatin1( names[std::max( 1, std::min( 10, design ) ) - 1] );
+}
+
+int AgentIcon()
+{
+	return std::max( 1, std::min( 10, QSettings().value( "qAniqAI/agentIcon", 1 ).toInt() ) );
+}
+
+void SetAgentIcon( int design )
+{
+	QSettings().setValue( "qAniqAI/agentIcon", std::max( 1, std::min( 10, design ) ) );
+}
+
+QString AvatarUrl( const QString& who )
+{
+	const QString w = who == QLatin1String( "Assistant" ) ? QStringLiteral( "ai" )
+	                : who == QLatin1String( "You" ) ? QStringLiteral( "you" )
+	                : who == QLatin1String( "Action" ) ? QStringLiteral( "action" )
+	                : who == QLatin1String( "Note" ) ? QStringLiteral( "note" ) : QStringLiteral( "error" );
+	return QStringLiteral( "lcm-avatar://" ) + w;
+}
+
+QImage Avatar( int design, const QString& who, const AiTheme::Theme& t, int size )
+{
+	QImage image( size, size, QImage::Format_ARGB32_Premultiplied );
+	image.fill( Qt::transparent );
+	QPainter p( &image );
+	p.setRenderHint( QPainter::Antialiasing, true );
+	p.scale( size / 64.0, size / 64.0 ); // (drawn on 64 x 64)
+	const QColor accent( t.accent ), white( 255, 255, 255 ), dark( 40, 40, 46 );
+	auto disc = [&]( const QColor& c )
+	{
+		p.setPen( Qt::NoPen );
+		p.setBrush( c );
+		p.drawEllipse( QRectF( 1, 1, 62, 62 ) );
+	};
+	auto letters = [&]( const QString& s, const QColor& c, int px )
+	{
+		QFont f( "Segoe UI" );
+		f.setPixelSize( px );
+		f.setBold( true );
+		p.setFont( f );
+		p.setPen( c );
+		p.drawText( QRectF( 0, 0, 64, 64 ), Qt::AlignCenter, s );
+	};
+	// the others: you, Leica's actions, errors, notes
+	if ( who == QLatin1String( "You" ) )
+	{
+		disc( QColor( 138, 143, 152 ) );
+		p.setBrush( white );
+		p.drawEllipse( QRectF( 22, 13, 20, 20 ) );
+		p.drawChord( QRectF( 12, 36, 40, 34 ), 0, 180 * 16 );
+		return image;
+	}
+	if ( who == QLatin1String( "Action" ) )
+	{
+		disc( QColor( 23, 150, 130 ) );
+		p.setPen( QPen( white, 5, Qt::SolidLine, Qt::FlatCap ) );
+		for ( int k = 0; k < 8; ++k )
+		{
+			const double a = k * 3.14159265 / 4;
+			p.drawLine( QPointF( 32 + 13 * std::cos( a ), 32 + 13 * std::sin( a ) ), QPointF( 32 + 19 * std::cos( a ), 32 + 19 * std::sin( a ) ) );
+		}
+		p.setPen( QPen( white, 5 ) );
+		p.setBrush( Qt::NoBrush );
+		p.drawEllipse( QPointF( 32, 32 ), 10, 10 );
+		return image;
+	}
+	if ( who == QLatin1String( "Note" ) )
+	{
+		disc( QColor( 59, 130, 246 ) );
+		letters( QStringLiteral( "i" ), white, 36 );
+		return image;
+	}
+	if ( who != QLatin1String( "Assistant" ) )
+	{
+		disc( QColor( 229, 72, 77 ) );
+		letters( QStringLiteral( "!" ), white, 38 );
+		return image;
+	}
+	// the agent
+	switch ( std::max( 1, std::min( 10, design ) ) )
+	{
+		case 1: // a headset agent: a face, the headband over it, the ear cups and the microphone
+		{
+			disc( accent );
+			p.setBrush( white );
+			p.drawEllipse( QRectF( 18, 16, 28, 30 ) );
+			p.setBrush( Qt::NoBrush );
+			p.setPen( QPen( dark, 4.5, Qt::SolidLine, Qt::RoundCap ) );
+			p.drawArc( QRectF( 13, 10, 38, 38 ), 20 * 16, 140 * 16 );
+			p.setPen( Qt::NoPen );
+			p.setBrush( dark );
+			p.drawRoundedRect( QRectF( 11, 27, 8, 13 ), 3, 3 );
+			p.drawRoundedRect( QRectF( 45, 27, 8, 13 ), 3, 3 );
+			p.setPen( QPen( dark, 3, Qt::SolidLine, Qt::RoundCap ) );
+			p.setBrush( Qt::NoBrush );
+			p.drawArc( QRectF( 17, 22, 32, 30 ), 270 * 16, 80 * 16 );
+			p.setPen( Qt::NoPen );
+			p.setBrush( dark );
+			p.drawEllipse( QRectF( 30, 47, 6, 5 ) );
+			p.drawEllipse( QRectF( 25, 27, 4, 5 ) );
+			p.drawEllipse( QRectF( 35, 27, 4, 5 ) );
+			p.setPen( QPen( dark, 2, Qt::SolidLine, Qt::RoundCap ) );
+			p.drawArc( QRectF( 26, 30, 12, 8 ), 200 * 16, 140 * 16 );
+			p.setPen( Qt::NoPen );
+			p.setBrush( white );
+			p.drawChord( QRectF( 14, 50, 36, 26 ), 0, 180 * 16 );
+			break;
+		}
+		case 2: // a robot: a square head, round eyes, an aerial
+		{
+			disc( accent );
+			p.setPen( QPen( white, 3, Qt::SolidLine, Qt::RoundCap ) );
+			p.drawLine( QPointF( 32, 18 ), QPointF( 32, 11 ) );
+			p.setPen( Qt::NoPen );
+			p.setBrush( white );
+			p.drawEllipse( QPointF( 32, 10 ), 3.5, 3.5 );
+			p.drawRoundedRect( QRectF( 14, 18, 36, 30 ), 8, 8 );
+			p.drawRoundedRect( QRectF( 9, 27, 6, 12 ), 2, 2 );
+			p.drawRoundedRect( QRectF( 49, 27, 6, 12 ), 2, 2 );
+			p.setBrush( accent );
+			p.drawEllipse( QPointF( 25, 31 ), 4.5, 4.5 );
+			p.drawEllipse( QPointF( 39, 31 ), 4.5, 4.5 );
+			p.drawRoundedRect( QRectF( 25, 39, 14, 3.5 ), 1.5, 1.5 );
+			break;
+		}
+		case 3: // a smiley
+		{
+			disc( QColor( 255, 196, 0 ) );
+			p.setBrush( dark );
+			p.drawEllipse( QPointF( 24, 26 ), 4, 5 );
+			p.drawEllipse( QPointF( 40, 26 ), 4, 5 );
+			p.setBrush( Qt::NoBrush );
+			p.setPen( QPen( dark, 4, Qt::SolidLine, Qt::RoundCap ) );
+			p.drawArc( QRectF( 18, 24, 28, 22 ), 200 * 16, 140 * 16 );
+			break;
+		}
+		case 4: // the letters AI
+			disc( accent );
+			letters( QStringLiteral( "AI" ), white, 26 );
+			break;
+		case 5: // a speech bubble with three dots
+		{
+			disc( accent );
+			p.setBrush( white );
+			p.drawRoundedRect( QRectF( 12, 16, 40, 26 ), 9, 9 );
+			p.drawPolygon( QPolygonF( { QPointF( 20, 40 ), QPointF( 18, 50 ), QPointF( 30, 41 ) } ) );
+			p.setBrush( accent );
+			for ( int k = 0; k < 3; ++k ) p.drawEllipse( QPointF( 22 + k * 10, 29 ), 3.2, 3.2 );
+			break;
+		}
+		case 6: // sparkles
+		{
+			disc( accent );
+			auto star = [&]( double cx, double cy, double r )
+			{
+				QPainterPath path;
+				path.moveTo( cx, cy - r );
+				path.quadTo( cx, cy, cx + r, cy );
+				path.quadTo( cx, cy, cx, cy + r );
+				path.quadTo( cx, cy, cx - r, cy );
+				path.quadTo( cx, cy, cx, cy - r );
+				p.setBrush( white );
+				p.drawPath( path );
+			};
+			star( 28, 34, 17 );
+			star( 46, 18, 8 );
+			break;
+		}
+		case 7: // an owl: big eyes, a small beak
+		{
+			disc( QColor( 120, 86, 60 ) );
+			p.setBrush( white );
+			p.drawEllipse( QPointF( 23, 29 ), 10, 10 );
+			p.drawEllipse( QPointF( 41, 29 ), 10, 10 );
+			p.setBrush( dark );
+			p.drawEllipse( QPointF( 24, 30 ), 4.5, 4.5 );
+			p.drawEllipse( QPointF( 40, 30 ), 4.5, 4.5 );
+			p.setBrush( QColor( 255, 170, 30 ) );
+			p.drawPolygon( QPolygonF( { QPointF( 28, 39 ), QPointF( 36, 39 ), QPointF( 32, 47 ) } ) );
+			p.setBrush( QColor( 120, 86, 60 ).darker( 130 ) );
+			p.drawPolygon( QPolygonF( { QPointF( 12, 18 ), QPointF( 20, 12 ), QPointF( 22, 20 ) } ) );
+			p.drawPolygon( QPolygonF( { QPointF( 52, 18 ), QPointF( 44, 12 ), QPointF( 42, 20 ) } ) );
+			break;
+		}
+		case 8: // a surveyor in a hard hat
+		{
+			disc( accent );
+			p.setBrush( white );
+			p.drawEllipse( QRectF( 19, 22, 26, 26 ) );
+			p.drawChord( QRectF( 14, 50, 36, 26 ), 0, 180 * 16 );
+			p.setBrush( QColor( 255, 200, 0 ) );
+			p.drawChord( QRectF( 18, 10, 28, 26 ), 0, 180 * 16 );
+			p.drawRoundedRect( QRectF( 14, 21, 36, 4.5 ), 2, 2 );
+			p.setBrush( dark );
+			p.drawEllipse( QPointF( 28, 33 ), 2.3, 2.6 );
+			p.drawEllipse( QPointF( 36, 33 ), 2.3, 2.6 );
+			p.setBrush( Qt::NoBrush );
+			p.setPen( QPen( dark, 2, Qt::SolidLine, Qt::RoundCap ) );
+			p.drawArc( QRectF( 27, 34, 10, 7 ), 200 * 16, 140 * 16 );
+			break;
+		}
+		case 9: // scan dots: a ball of points
+		{
+			disc( QColor( 24, 28, 36 ) );
+			p.setPen( Qt::NoPen );
+			for ( int k = 0; k < 90; ++k )
+			{
+				// (a sphere's points, nearer ones bigger and brighter: a golden-angle spiral)
+				const double z = 1.0 - 2.0 * ( k + 0.5 ) / 90.0, r = std::sqrt( 1.0 - z * z ), a = k * 2.39996;
+				const double x = r * std::cos( a ), y = z;
+				const double front = r * std::sin( a ); // -1 back .. 1 front
+				QColor c = front > 0 ? accent.lighter( 120 ) : QColor( 200, 205, 215 );
+				c.setAlpha( static_cast<int>( 110 + 145 * ( front + 1 ) / 2 ) );
+				p.setBrush( c );
+				p.drawEllipse( QPointF( 32 + 22 * x, 32 + 22 * y ), 1.2 + 1.0 * ( front + 1 ), 1.2 + 1.0 * ( front + 1 ) );
+			}
+			break;
+		}
+		default: // the monogram LC
+		{
+			disc( white );
+			p.setBrush( Qt::NoBrush );
+			p.setPen( QPen( accent, 4 ) );
+			p.drawEllipse( QRectF( 3, 3, 58, 58 ) );
+			letters( QStringLiteral( "LC" ), accent, 24 );
+			break;
+		}
+	}
+	return image;
 }
 
 QString Key( int style )
@@ -190,12 +438,29 @@ QString Html( const QString& key, const Message& m, int number, int base, const 
 	}
 	if ( key == QLatin1String( "teams" ) )
 	{
-		const QString badge = role == User ? QStringLiteral( "ME" ) : role == Ai ? QStringLiteral( "AI" ) : m.who.left( 1 ).toUpper();
-		const QString fill  = role == User ? QStringLiteral( "#6264a7" ) : role == Ai ? t.accent : colour;
-		return QStringLiteral( "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"6\" style=\"margin-top:8px\"><tr>"
-		                       "<td width=\"34\" bgcolor=\"%1\" align=\"center\" valign=\"top\"><span style=\"color:#ffffff; font-weight:bold\">%2</span></td>"
-		                       "<td valign=\"top\"><b>%3</b>&nbsp;&nbsp;<span style=\"color:%4; font-size:8pt\">%5</span><br>%6%7</td></tr></table>" )
-		    .arg( fill, badge, shown( m ).toHtmlEscaped(), t.dim, time, text, pics );
+		return QStringLiteral( "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"5\" style=\"margin-top:8px\"><tr>"
+		                       "<td width=\"36\" valign=\"top\"><img src=\"%1\" width=\"30\" height=\"30\"></td>"
+		                       "<td valign=\"top\"><b>%2</b>&nbsp;&nbsp;<span style=\"color:%3; font-size:8pt\">%4</span><br>%5%6</td></tr></table>" )
+		    .arg( AvatarUrl( m.who ), shown( m ).toHtmlEscaped(), t.dim, time, text, pics );
+	}
+	if ( key == QLatin1String( "agent" ) )
+	{
+		// a support chat: the agent's icon on the left with its name and "online", your messages on the right with yours
+		if ( role == User )
+			return QStringLiteral( "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"3\" style=\"margin-top:10px\"><tr>"
+			                       "<td width=\"18%\"></td>"
+			                       "<td align=\"right\" valign=\"top\"><span style=\"color:%1; font-size:7pt\">%2 &middot; Read</span>"
+			                       "<table align=\"right\" cellspacing=\"0\" cellpadding=\"9\"><tr><td bgcolor=\"%3\"><span style=\"color:%4\">%5</span>%6</td></tr></table></td>"
+			                       "<td width=\"36\" valign=\"top\"><img src=\"%7\" width=\"30\" height=\"30\"></td></tr></table>" )
+			    .arg( t.dim, time, t.accent, t.onAccent, esc( m.text ), pics, AvatarUrl( m.who ) );
+		const QString name = role == Ai ? QStringLiteral( "Leica AI Agent" ) : m.who.toHtmlEscaped();
+		const QString online = role == Ai ? QStringLiteral( " <span style=\"color:%1\">●</span> <span style=\"color:%2\">online</span>" ).arg( t.good, t.dim ) : QString();
+		return QStringLiteral( "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"3\" style=\"margin-top:10px\"><tr>"
+		                       "<td width=\"36\" valign=\"top\"><img src=\"%1\" width=\"30\" height=\"30\"></td>"
+		                       "<td valign=\"top\"><span style=\"font-size:8pt\"><b>%2</b>%3 <span style=\"color:%4\">&middot; %5</span></span>"
+		                       "<table cellspacing=\"0\" cellpadding=\"9\"><tr><td bgcolor=\"%6\">%7%8</td></tr></table></td>"
+		                       "<td width=\"18%\"></td></tr></table>" )
+		    .arg( AvatarUrl( m.who ), name, online, t.dim, time, role == Other ? t.card : t.cardAlt, role == Ai ? text : esc( m.text ), pics );
 	}
 	if ( key == QLatin1String( "cards" ) )
 	{

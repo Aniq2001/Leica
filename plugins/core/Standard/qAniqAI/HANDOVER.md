@@ -104,6 +104,17 @@ Gemini's JSON (`[building read]`).
   low / high - medium the model's own; Gemini 2.5 `thinkingBudget`; OpenAI reasoning models `reasoning_effort`; more
   answer room at High / Max; shown in the status line; `qAniqAI/aiEffort` - checked with Gemini 4 Argon at low and high).
   The typing box is the splitter's third part: drag the bar above it (sizes in `qAniqAI/panelSplit3`).
+- **How the AI opens** (`AiLauncher`, ccAiLauncher; the user: "like shopee agent", then "keep the old one and build
+  everything but u can change it"): Style > How the AI opens, or right-click a launcher - 1 docked panel (default, as
+  before), 2 floating round chat button over the 3D view's corner (the panel pops up over it as a floating dock, a badge
+  counts answers while it is closed), 3 the same with a "Hi, I'm Leica AI" card and three quick jobs at start, 4 a red
+  "AI ASSISTANT" tab on the right edge, 5 an "Ask AI" pill beside the AI toolbar button (a box with suggestions drops
+  down), 6 the command bar only. Ctrl+K opens the command bar in every mode. The launchers are frameless tool windows
+  owned by the main window (not children of the OpenGL view), placed from the central widget on move / resize.
+  Setting `qAniqAI/launcher` (Leica: HKCU\Software\CCCorp\Leica Cloud Mapper\qAniqAI).
+- **Agent chat style** (21st) and **agent icons**: a support chat with round icons and "online"; 10 icons drawn in code
+  (`ChatStyles::Avatar` - headset agent, robot, smiley, AI, bubble, sparkles, owl, hard hat, scan dots, LC) under
+  Chat > Agent icon; the Teams style uses them too.
 - 2.5D or full 3D for a scan (the user asked): the scan route makes 2.5D (light, clean roofs, walls straight down);
   "make a full 3d model" makes the fitted surface - on the Museum's scan it followed the points far closer (half
   within 1.9 mm against 63 mm) and showed the windows, at 5 x the triangles.

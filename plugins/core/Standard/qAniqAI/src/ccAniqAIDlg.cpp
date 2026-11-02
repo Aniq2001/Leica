@@ -9,6 +9,7 @@
 #include "ccModelTools.h"
 #include "ccSurveyTools.h"
 #include "ccFloorPlanSheet.h"
+#include "ccAiLauncher.h"
 #include "ccTerrainTools.h"
 #include "ccRasterIO.h"
 #include "ccRasterFilter.h"
@@ -1809,8 +1810,16 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 			a->setChecked( t.key == AiTheme::Current().key );
 			a->setData( t.key );
 		}
+		// how the AI opens in Leica (the launchers)
+		menu.addSeparator();
+		QMenu* opens = menu.addMenu( QStringLiteral( "How the AI opens" ) );
+		AiLauncher::AddModeEntries( opens, [this]( int m )
+		{
+			if ( m_launcher ) QTimer::singleShot( 0, m_launcher, [this, m]() { m_launcher->setMode( m ); } );
+			else QSettings().setValue( "qAniqAI/launcher", m );
+		} );
 		QAction* chosen = menu.exec( m_styleButton->mapToGlobal( QPoint( 0, m_styleButton->height() ) ) );
-		if ( !chosen || chosen->data().toString() == AiTheme::Current().key ) return;
+		if ( !chosen || chosen->data().toString().isEmpty() || chosen->data().toString() == AiTheme::Current().key ) return;
 		AiTheme::SetCurrent( chosen->data().toString() );
 		applyTheme();
 		buildQuickBar(); // (the buttons' pictures in the new main colour)
@@ -1866,8 +1875,25 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 			a->setChecked( std::max( 0, ChatStyles::IndexOf( m_chatStyle ) ) == s );
 			a->setData( ChatStyles::Key( s ) );
 		}
+		// the agent's round icon (the Agent and Teams styles)
+		menu.addSeparator();
+		QMenu* icons = menu.addMenu( QStringLiteral( "Agent icon" ) );
+		for ( int d = 1; d <= ChatStyles::AgentIconCount(); ++d )
+		{
+			QAction* a = icons->addAction( QIcon( QPixmap::fromImage( ChatStyles::Avatar( d, QStringLiteral( "Assistant" ), AiTheme::Current(), 32 ) ) ),
+			                               QStringLiteral( "%1.  %2" ).arg( d ).arg( ChatStyles::AgentIconName( d ) ) );
+			a->setCheckable( true );
+			a->setChecked( ChatStyles::AgentIcon() == d );
+			a->setData( QStringLiteral( "icon:%1" ).arg( d ) );
+		}
 		QAction* chosen = menu.exec( m_chatButton->mapToGlobal( QPoint( 0, m_chatButton->height() ) ) );
 		if ( !chosen ) return;
+		if ( chosen->data().toString().startsWith( QLatin1String( "icon:" ) ) )
+		{
+			ChatStyles::SetAgentIcon( chosen->data().toString().mid( 5 ).toInt() );
+			renderChat();
+			return;
+		}
 		m_chatStyle = chosen->data().toString();
 		QSettings().setValue( "qAniqAI/chatStyle", m_chatStyle );
 		applyChatStyle();
@@ -2418,9 +2444,22 @@ static QString textStyleOf( const QString& chatStyle )
 	return ChatStyles::IndexOf( chatStyle ) > 0 ? chatStyle : QStringLiteral( "classic" );
 }
 
+//! the round icons the chat styles draw beside a message (the agent's the one chosen)
+static void addAvatars( QTextDocument* document )
+{
+	for ( const char* who : { "Assistant", "You", "Action", "Error", "Note" } )
+	{
+		const QString w = QString::fromLatin1( who );
+		document->addResource( QTextDocument::ImageResource, QUrl( ChatStyles::AvatarUrl( w ) ),
+		                       ChatStyles::Avatar( ChatStyles::AgentIcon(), w, AiTheme::Current(), 64 ) );
+	}
+}
+
 void ccAniqAIDlg::addChatEntry( const ChatStyles::Message& entry )
 {
 	m_chatLog.append( entry );
+	addAvatars( m_chat->document() );
+	if ( m_launcher && entry.who == QLatin1String( "Assistant" ) ) m_launcher->noteAnswer(); // (the button's badge)
 	const QString style = textStyleOf( m_chatStyle );
 	if ( ChatStyles::NewestFirst( style ) )
 	{
@@ -2447,6 +2486,7 @@ void ccAniqAIDlg::renderChat()
 	const QString style = textStyleOf( m_chatStyle );
 	m_chat->setStyleSheet( ChatStyles::BoxStyleSheet( style, AiTheme::Current() ) );
 	m_chat->clear();
+	addAvatars( m_chat->document() );
 	const bool newestFirst = ChatStyles::NewestFirst( style );
 	// (each request's number: how many of the user's came up to it)
 	QList<int> numbers;
@@ -7949,6 +7989,22 @@ void ccAniqAIDlg::installAppWideUndo()
 
 	// everything else the application does (its tools and menus) on the same list
 	installNativeUndo( window );
+
+	// how the AI opens: the docked panel (as before), or a floating chat button, a tab, Ask AI... (the Style menu); Ctrl+K
+	if ( !m_launcher )
+	{
+		m_launcher = new AiLauncher( window, this );
+		m_launcher->setMode( AiLauncher::SavedMode(), false );
+	}
+}
+
+void ccAniqAIDlg::askNow( const QString& prompt )
+{
+	if ( !m_askButton->isEnabled() || prompt.trimmed().isEmpty() ) return; // (a job is running)
+	const QString typing = m_promptEdit->toPlainText();
+	m_promptEdit->setPlainText( prompt );
+	onAsk();
+	if ( !typing.trimmed().isEmpty() && m_promptEdit->toPlainText().trimmed().isEmpty() ) m_promptEdit->setPlainText( typing );
 }
 
 void ccAniqAIDlg::showDocked()

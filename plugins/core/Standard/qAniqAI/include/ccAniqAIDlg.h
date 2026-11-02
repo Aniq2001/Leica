@@ -77,6 +77,11 @@ public:
 	//! button and the DSM to DTM menu entry show. Without a main window (the harness), a window of its own
 	void showDocked();
 
+	//! For the launchers (the floating button, the greeting, the tab, Ask AI, the command bar): the quick-job buttons'
+	//! labels and prompts, and a request asked as if typed in the box
+	QList<QPair<QString, QString>> quickPrompts() const { return m_quickPrompts; }
+	void askNow( const QString& prompt );
+
 	//! Runs an action straight away (used by the DSM to DTM menu entry); the result shows
 	//! in the conversation as usual. Returns false and fills 'error' when it fails.
 	//! 'from' names where it was asked in the conversation ("Extensions": the menu entry; "3D view": the right-click menu)
@@ -403,6 +408,7 @@ protected:
 	QPushButton*    m_styleButton = nullptr; //!< the panel's look: the ten themes of Settings > Style, one click away
 	QPushButton*    m_effortButton = nullptr; //!< how hard the AI thinks: Auto, Low, Medium, High, Max
 	QPushButton*    m_chatButton = nullptr;   //!< the chat's look: twenty chat styles
+	class AiLauncher* m_launcher = nullptr;   //!< how the AI opens in Leica: the docked panel, a floating button, a tab...
 	QList<ChatStyles::Message> m_chatLog;     //!< the conversation, to draw again in another chat style
 	QLabel*         m_statusLabel;
 	QStackedWidget*   m_views = nullptr; //!< the classic text chat, or the step report
