@@ -115,6 +115,16 @@ Gemini's JSON (`[building read]`).
   (42 px), fades when idle, is dragged anywhere and slides to the nearer side (`launcherSide`, `launcherY`), has an x on
   hover (and "Hide it" on right-click) - the toolbar's AI button brings it back. The check box sits on its own row with
   Chat / Style / Effort / Tripo under it (one row made the panel too wide to pop up over the button).
+- **Put away, never lost**: the button's x leaves a thin red strip on the view's edge (click: back); the toolbar's AI
+  button and picking a way in Style > How the AI opens bring it back too (the user: "if i close it how do i open it").
+- **Start screen** (`offerStart`, from the AI button and the floating button): "How would you like to use Leica AI?" -
+  Chat or Buttons only, an x (keeps the last way), "Remember my choice" (`qAniqAI/workModeRemember`). A Chat | Buttons
+  only switch over the panel's controls changes it any time (`qAniqAI/workMode`): buttons only hides the box to type in
+  and shows the job buttons big (picture over the words).
+- **Job button styles** (Style > Button style, `qAniqAI/quickStyle`, `LCM_QUICK_STYLE` for previews): Chips, Outline,
+  Filled, Soft, Tiles, Icons only, Links, Large, Square, Glossy (`AiTheme::quickSheet`). The buttons are QToolButtons
+  now (picture beside / over the words / alone) with a white picture under the mouse where they fill with the main
+  colour - the red picture vanished on the red hover.
 - **Agent chat style** (21st) and **agent icons**: a support chat with round icons and "online"; 10 icons drawn in code
   (`ChatStyles::Avatar` - headset agent, robot, smiley, AI, bubble, sparkles, owl, hard hat, scan dots, LC) under
   Chat > Agent icon; the Teams style uses them too.

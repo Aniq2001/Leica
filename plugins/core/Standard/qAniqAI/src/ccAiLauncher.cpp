@@ -88,7 +88,7 @@ namespace
 			setAttribute( Qt::WA_Hover );
 			setFixedSize( 64, 64 );
 			setCursor( Qt::PointingHandCursor );
-			setToolTip( QStringLiteral( "Leica AI - click to chat, drag to move it\nRight-click: change how the AI opens" ) );
+			setToolTip( QStringLiteral( "Leica AI - click to chat, drag to move it, x to tuck it away\nRight-click: change how the AI opens" ) );
 			m_fade = new QTimer( this );
 			m_fade->setSingleShot( true );
 			m_fade->setInterval( 3000 );
@@ -205,6 +205,45 @@ namespace
 	};
 
 	//! the red tab on the right edge, its words up the tab
+	//! what is left of the button put away: a thin red strip on the view's edge - a click brings the button back (the
+	//! user: "how do i open ai agent assistive touch ... u cant open it again")
+	class PeekStrip : public QWidget
+	{
+	public:
+		std::function<void()> clicked;
+		bool right = true;
+		PeekStrip( QWidget* owner ) : QWidget( owner, kFloat )
+		{
+			setAttribute( Qt::WA_TranslucentBackground );
+			setAttribute( Qt::WA_ShowWithoutActivating );
+			setAttribute( Qt::WA_Hover );
+			setFixedSize( 16, 52 );
+			setCursor( Qt::PointingHandCursor );
+			setToolTip( QStringLiteral( "Leica AI - click to bring the button back" ) );
+		}
+
+	protected:
+		void paintEvent( QPaintEvent* ) override
+		{
+			QPainter p( this );
+			p.setRenderHint( QPainter::Antialiasing, true );
+			p.setPen( Qt::NoPen );
+			QColor c = accent();
+			if ( !underMouse() ) c.setAlpha( 190 );
+			p.setBrush( c );
+			// (rounded on the side towards the view)
+			p.drawRoundedRect( right ? QRectF( 2, 0, width() + 10, height() ) : QRectF( -12, 0, width() + 10, height() ), 7, 7 );
+			p.setBrush( Qt::white );
+			for ( int k = -1; k <= 1; ++k ) p.drawEllipse( QPointF( width() / 2.0 + ( right ? 1 : -1 ), height() / 2.0 + k * 7 ), 1.6, 1.6 );
+		}
+		void mouseReleaseEvent( QMouseEvent* e ) override
+		{
+			if ( e->button() == Qt::LeftButton && clicked ) clicked();
+		}
+		void enterEvent( QEnterEvent* ) override { update(); }
+		void leaveEvent( QEvent* ) override { update(); }
+	};
+
 	class SideTab : public QWidget
 	{
 	public:
@@ -490,7 +529,7 @@ QRect AiLauncher::viewRect() const
 
 void AiLauncher::clear()
 {
-	for ( QPointer<QWidget>* w : { &m_button, &m_card, &m_tab } )
+	for ( QPointer<QWidget>* w : { &m_button, &m_card, &m_tab, &m_peek } )
 		if ( *w ) ( *w )->deleteLater();
 	if ( m_pillBar && m_pillAction ) m_pillBar->removeAction( m_pillAction );
 	if ( m_pill ) m_pill->deleteLater();
@@ -501,7 +540,8 @@ void AiLauncher::setMode( int mode, bool store )
 {
 	mode = std::max( 0, std::min( ModeCount() - 1, mode ) );
 	clear();
-	m_mode = mode;
+	m_mode   = mode;
+	m_hidden = false; // (a way picked again is shown again)
 	if ( store ) QSettings().setValue( "qAniqAI/launcher", mode );
 	if ( !m_window ) return;
 	auto menu = [this]( const QPoint& at ) { modeMenuAt( at ); };
@@ -599,6 +639,28 @@ void AiLauncher::place()
 		for ( QPointer<QWidget>* w : { &m_button, &m_tab } )
 			if ( *w ) ( *w )->hide();
 	}
+	// the strip left where the button was put away
+	if ( m_hidden && m_button && !v.isEmpty() && m_window->isVisible() && !m_window->isMinimized() )
+	{
+		if ( !m_peek )
+		{
+			PeekStrip* strip = new PeekStrip( m_window );
+			strip->clicked = [this]() { unhide(); };
+			m_peek = strip;
+		}
+		QSettings settings;
+		const bool   right = settings.value( "qAniqAI/launcherSide", 1 ).toInt() != 0;
+		const double down  = settings.value( "qAniqAI/launcherY", 1.0 ).toDouble();
+		static_cast<PeekStrip*>( m_peek.data() )->right = right;
+		const int y = v.top() + 4 + static_cast<int>( std::lround( std::max( 0.0, std::min( 1.0, down ) ) * std::max( 0, v.height() - 72 ) ) ) + 6;
+		m_peek->move( right ? v.right() - m_peek->width() + 1 : v.left(), y );
+		m_peek->show();
+		m_peek->raise();
+	}
+	else if ( m_peek )
+	{
+		m_peek->hide();
+	}
 	if ( v.isEmpty() || !m_window->isVisible() || m_window->isMinimized() )
 	{
 		for ( QPointer<QWidget>* w : { &m_button, &m_tab } )
@@ -682,6 +744,7 @@ void AiLauncher::togglePanel()
 		return;
 	}
 	openPanel();
+	if ( m_dialog ) m_dialog->offerStart(); // (chat, or buttons only?)
 }
 
 void AiLauncher::ask( const QString& prompt )
@@ -722,7 +785,7 @@ void AiLauncher::modeMenuAt( const QPoint& global )
 	if ( m_button || m_tab )
 	{
 		menu.addSeparator();
-		QAction* hide = menu.addAction( QStringLiteral( "Hide it  (the AI button in the toolbar brings it back)" ) );
+		QAction* hide = menu.addAction( QStringLiteral( "Hide it  (a thin strip stays on the edge: click it to bring it back)" ) );
 		connect( hide, &QAction::triggered, this, [this]() { hideLauncher(); } );
 	}
 	menu.exec( global );

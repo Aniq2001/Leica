@@ -44,6 +44,17 @@ namespace AiTheme
 	void SetCurrent( const QString& key, bool store = true );
 	//! The style sheet of the panel round the step report: header, buttons, the box to type in, scroll bars
 	QString PanelStyleSheet();
+
+	//! The quick-job buttons' look (the user, 2 Nov: "change this style"), in Style > Button style: 1 Chips, 2 Outline,
+	//! 3 Filled, 4 Soft, 5 Tiles, 6 Icons only, 7 Links, 8 Large, 9 Square, 10 Glossy
+	int     QuickStyleCount();
+	QString QuickStyleName( int style );   //!< 0-based
+	int     QuickStyle();                  //!< LCM_QUICK_STYLE (1 to 10, for previews), else the settings; 0-based
+	void    SetQuickStyle( int style );
+	int     QuickLayout( int style );      //!< 0 the picture beside the words, 1 over them (tiles), 2 the picture only
+	int     QuickIconSize( int style );
+	//! the picture's colour on the button and under the mouse (white where the button is filled with the main colour)
+	QString QuickIconColour( int style, bool hovered );
 }
 
 #endif

@@ -81,6 +81,12 @@ public:
 	//! labels and prompts, and a request asked as if typed in the box
 	QList<QPair<QString, QString>> quickPrompts() const { return m_quickPrompts; }
 	void askNow( const QString& prompt );
+	//! The start screen (the user, 2 Nov: "when you open the AI agent it opens a bunch of options - you wanna chat or just
+	//! use buttons only?"): shown when the panel is opened from the AI button or the floating button, unless the choice is
+	//! remembered
+	void offerStart();
+	//! 0 chat (the box to type in, the buttons small), 1 buttons only (no box, the buttons big)
+	void setWorkMode( int mode, bool store = true );
 
 	//! Runs an action straight away (used by the DSM to DTM menu entry); the result shows
 	//! in the conversation as usual. Returns false and fills 'error' when it fails.
@@ -409,6 +415,11 @@ protected:
 	QPushButton*    m_effortButton = nullptr; //!< how hard the AI thinks: Auto, Low, Medium, High, Max
 	QPushButton*    m_chatButton = nullptr;   //!< the chat's look: twenty chat styles
 	class AiLauncher* m_launcher = nullptr;   //!< how the AI opens in Leica: the docked panel, a floating button, a tab...
+	int             m_workMode = 0;           //!< 0 chat, 1 buttons only
+	QWidget*        m_inputPane = nullptr;    //!< the box to type in with Send and Image
+	QWidget*        m_startPage = nullptr;    //!< chat or buttons only?
+	class QToolButton* m_modeChat = nullptr;
+	class QToolButton* m_modeButtons = nullptr;
 	QList<ChatStyles::Message> m_chatLog;     //!< the conversation, to draw again in another chat style
 	QLabel*         m_statusLabel;
 	QStackedWidget*   m_views = nullptr; //!< the classic text chat, or the step report

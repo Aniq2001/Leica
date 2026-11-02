@@ -299,6 +299,7 @@ void qAniqAI::doAction()
 	{
 		m_dialog->showDocked(); // docked on the right of the 3D view (the DSM to DTM menu entry shows it the same way)
 		m_dialog->focusPrompt();
+		m_dialog->offerStart(); // (chat, or buttons only? - unless the choice is remembered)
 		return;
 	}
 

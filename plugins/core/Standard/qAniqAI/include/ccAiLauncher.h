@@ -74,6 +74,7 @@ private:
 	QPointer<QWidget>    m_button;   //!< the round chat button
 	QPointer<QWidget>    m_card;     //!< the greeting
 	QPointer<QWidget>    m_tab;      //!< the edge tab
+	QPointer<QWidget>    m_peek;     //!< the strip left by the button put away
 	QPointer<QWidget>    m_pill;     //!< Ask AI
 	QAction*             m_pillAction = nullptr;
 	QPointer<QToolBar>   m_pillBar;

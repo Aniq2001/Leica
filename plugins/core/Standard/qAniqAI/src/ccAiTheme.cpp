@@ -6,7 +6,10 @@
 
 #include "ccAiTheme.h"
 
+#include <QColor>
 #include <QSettings>
+
+#include <algorithm>
 
 namespace AiTheme
 {
@@ -86,6 +89,113 @@ namespace AiTheme
 		settings.endGroup();
 	}
 
+	int QuickStyleCount()
+	{
+		return 10;
+	}
+
+	QString QuickStyleName( int style )
+	{
+		static const char* names[] = { "Chips", "Outline", "Filled", "Soft", "Tiles", "Icons only", "Links", "Large", "Square", "Glossy" };
+		return QString::fromLatin1( names[std::max( 0, std::min( 9, style ) )] );
+	}
+
+	int QuickStyle()
+	{
+		bool isNumber = false;
+		const int asked = qEnvironmentVariable( "LCM_QUICK_STYLE" ).toInt( &isNumber );
+		if ( isNumber && asked >= 1 && asked <= QuickStyleCount() ) return asked - 1;
+		return std::max( 0, std::min( QuickStyleCount() - 1, QSettings().value( "qAniqAI/quickStyle", 0 ).toInt() ) );
+	}
+
+	void SetQuickStyle( int style )
+	{
+		QSettings().setValue( "qAniqAI/quickStyle", std::max( 0, std::min( QuickStyleCount() - 1, style ) ) );
+	}
+
+	int QuickLayout( int style )
+	{
+		return style == 4 ? 1 : style == 5 ? 2 : 0;
+	}
+
+	int QuickIconSize( int style )
+	{
+		return style == 4 ? 22 : style == 7 ? 20 : style == 5 ? 18 : 16;
+	}
+
+	QString QuickIconColour( int style, bool hovered )
+	{
+		const Theme& t = Current();
+		if ( style == 2 ) return t.onAccent;                                              // (filled)
+		if ( hovered && ( style == 0 || style == 1 || style == 5 || style == 7 || style == 9 ) ) return t.onAccent; // (filled under the mouse)
+		return t.accent;
+	}
+
+	//! the quick-job buttons' rules for one of the ten looks; the + one (add a button) dashed in the main colour
+	static QString quickSheet( const Theme& t, int style )
+	{
+		const QColor a( t.accent );
+		auto tint = [&]( int alpha ) { return QStringLiteral( "rgba(%1,%2,%3,%4)" ).arg( a.red() ).arg( a.green() ).arg( a.blue() ).arg( alpha ); };
+		const QString small = QString::number( std::max( 7, t.fontPt - 1 ) );
+		QString q, radius = QStringLiteral( "10px" ), pad = QStringLiteral( "3px 9px" );
+		switch ( style )
+		{
+			case 1: // outline
+				q = QStringLiteral( "#aiQuick { background: transparent; color: %1; border: 1px solid %1; } #aiQuick:hover { background: %1; color: %2; }" ).arg( t.accent, t.onAccent );
+				break;
+			case 2: // filled
+				q = QStringLiteral( "#aiQuick { background: %1; color: %2; border: 1px solid %1; font-weight: bold; } #aiQuick:hover { background: %3; border-color: %3; }" )
+				        .arg( t.accent, t.onAccent, t.accentHover );
+				break;
+			case 3: // soft
+				q = QStringLiteral( "#aiQuick { background: %1; color: %2; border: 1px solid transparent; } #aiQuick:hover { background: %3; border-color: %4; }" )
+				        .arg( tint( 45 ), t.text, tint( 95 ), t.accent );
+				radius = QStringLiteral( "8px" );
+				break;
+			case 4: // tiles
+				q = QStringLiteral( "#aiQuick { background: %1; color: %2; border: 1px solid %3; min-width: 74px; } #aiQuick:hover { background: %4; border-color: %5; }" )
+				        .arg( t.card, t.text, t.line, t.cardAlt, t.accent );
+				pad = QStringLiteral( "6px 4px" );
+				break;
+			case 5: // icons only
+				q = QStringLiteral( "#aiQuick { background: %1; border: 1px solid %2; } #aiQuick:hover { background: %3; border-color: %3; }" ).arg( t.cardAlt, t.line, t.accent );
+				radius = QStringLiteral( "17px" );
+				pad    = QStringLiteral( "7px" );
+				break;
+			case 6: // links
+				q = QStringLiteral( "#aiQuick { background: transparent; color: %1; border: none; } #aiQuick:hover { color: %2; text-decoration: underline; }" ).arg( t.text, t.accent );
+				pad = QStringLiteral( "2px 5px" );
+				break;
+			case 7: // large
+				q = QStringLiteral( "#aiQuick { background: %1; color: %2; border: 1px solid %3; font-size: %4pt; } #aiQuick:hover { background: %5; color: %6; border-color: %5; }" )
+				        .arg( t.cardAlt, t.text, t.line ).arg( t.fontPt + 1 ).arg( t.accent, t.onAccent );
+				radius = QStringLiteral( "14px" );
+				pad    = QStringLiteral( "7px 14px" );
+				break;
+			case 8: // square
+				q = QStringLiteral( "#aiQuick { background: %1; color: %2; border: none; border-left: 3px solid %3; } #aiQuick:hover { background: %4; color: %3; }" )
+				        .arg( t.cardAlt, t.text, t.accent, t.card );
+				radius = QStringLiteral( "0px" );
+				pad    = QStringLiteral( "4px 10px" );
+				break;
+			case 9: // glossy
+				q = QStringLiteral( "#aiQuick { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %1, stop:1 %2); color: %3; border: 1px solid %4; }"
+				                    "#aiQuick:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %5, stop:1 %6); color: %7; border-color: %6; }" )
+				        .arg( QColor( t.cardAlt ).lighter( t.dark ? 150 : 104 ).name(), QColor( t.cardAlt ).darker( t.dark ? 110 : 106 ).name(), t.text, t.line,
+				              a.lighter( 125 ).name(), t.accent, t.onAccent );
+				break;
+			default: // chips
+				q = QStringLiteral( "#aiQuick { background: %1; color: %2; border: 1px solid %3; } #aiQuick:hover { background: %4; color: %5; border-color: %4; }" )
+				        .arg( t.cardAlt, t.text, t.line, t.accent, t.onAccent );
+				break;
+		}
+		q.replace( QStringLiteral( "#aiQuick" ), QStringLiteral( "QToolButton#aiQuick" ) );
+		return q + QStringLiteral( "QToolButton#aiQuick, QToolButton#aiQuickAdd { border-radius: %1; padding: %2; font-size: %3pt; }"
+		                           "QToolButton#aiQuickAdd { background: transparent; color: %4; border: 1px dashed %4; font-weight: bold; }"
+		                           "QToolButton#aiQuickAdd:hover { background: %4; color: %5; border-style: solid; }" )
+		               .arg( radius, pad, style == 7 ? QString::number( t.fontPt + 1 ) : small, t.accent, t.onAccent );
+	}
+
 	QString PanelStyleSheet()
 	{
 		const Theme& t = Current();
@@ -107,11 +217,6 @@ namespace AiTheme
 		    "QPushButton#aiSend { background: %11; color: %12; border: 1px solid %11; font-weight: bold; padding: %10px 18px; }"
 		    "QPushButton#aiSend:hover { background: %13; border-color: %13; }"
 		    "QPushButton#aiSend:disabled { background: %7; color: %5; border-color: %8; }"
-		    // the quick-job buttons: small rounded chips; the + one in the main colour's outline
-		    "QPushButton#aiQuick, QPushButton#aiQuickAdd { padding: 2px 9px; border-radius: 9px; font-size: %6pt; }"
-		    "QPushButton#aiQuick:hover { background: %11; color: %12; border-color: %11; }"
-		    "QPushButton#aiQuickAdd { color: %11; border-color: %11; font-weight: bold; }"
-		    "QPushButton#aiQuickAdd:hover { background: %11; color: %12; }"
 		    "QPlainTextEdit, QTextBrowser { background: %14; color: %4; border: 1px solid %8; border-radius: %9px; padding: 6px;"
 		    " selection-background-color: %11; selection-color: %12; }"
 		    "QPlainTextEdit:focus { border: 1px solid %11; }"
@@ -123,6 +228,25 @@ namespace AiTheme
 		    "QToolTip { background: %15; color: %4; border: 1px solid %8; }" )
 		    .arg( t.panel, t.font ).arg( t.fontPt ).arg( t.text, t.dim ).arg( std::max( 7, t.fontPt - 2 ) ).arg( t.cardAlt, t.line ).arg( r ).arg( pad )
 		    .arg( t.accent, t.onAccent, t.accentHover, t.input, t.card );
+		css += quickSheet( t, QuickStyle() );
+		// Chat | Buttons only, and the start screen's two choices
+		css += QStringLiteral( "QToolButton#aiMode { background: %1; color: %2; border: 1px solid %3; border-radius: %11px; padding: 5px 10px; font-weight: bold; }"
+		                       "QToolButton#aiMode:checked { background: %4; color: %5; border-color: %4; }"
+		                       "QToolButton#aiMode:hover:!checked { color: %6; border-color: %4; }"
+		                       "QWidget#aiStart { background: %10; }"
+		                       "QLabel#aiStartTitle { color: %6; font-size: %7pt; font-weight: bold; }"
+		                       "QLabel#aiStartNote { color: %2; }"
+		                       "QToolButton#aiStartChoice { background: %8; color: %6; border: 1px solid %3; border-radius: 14px; padding: 16px 10px;"
+		                       " min-width: 150px; min-height: 118px; font-size: %9pt; }"
+		                       "QToolButton#aiStartChoice:hover { border: 2px solid %4; background: %1; }"
+		                       "QToolButton#aiStartClose { color: %2; border: none; font-size: 13pt; padding: 2px 6px; }"
+		                       "QToolButton#aiStartClose:hover { color: %4; }" )
+		           .arg( t.cardAlt, t.dim, t.line, t.accent, t.onAccent, t.text )
+		           .arg( t.fontPt + 5 )
+		           .arg( t.card )
+		           .arg( t.fontPt + 1 )
+		           .arg( t.panel )
+		           .arg( t.radius );
 		// the header: on a band of the main colour, or plain with the title in the main colour's place
 		if ( t.headerBar )
 		{

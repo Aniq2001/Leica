@@ -1723,6 +1723,74 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_views = new QStackedWidget( this );
 	m_views->addWidget( m_chat );
 	m_views->addWidget( m_steps );
+	// the start screen: chat, or buttons only (and remember the choice)
+	{
+		m_startPage = new QWidget( this );
+		m_startPage->setObjectName( "aiStart" );
+		QVBoxLayout* v = new QVBoxLayout( m_startPage );
+		v->setContentsMargins( 18, 10, 12, 18 );
+		// its x: closed, the way used last time kept (the user: "with X button either the user wanna close")
+		{
+			QHBoxLayout* top = new QHBoxLayout;
+			top->addStretch( 1 );
+			QToolButton* close = new QToolButton( m_startPage );
+			close->setObjectName( "aiStartClose" );
+			close->setText( QStringLiteral( "✕" ) );
+			close->setAutoRaise( true );
+			close->setCursor( Qt::PointingHandCursor );
+			close->setToolTip( QStringLiteral( "Close - keep the way used last time" ) );
+			connect( close, &QToolButton::clicked, this, [this]() { setWorkMode( m_workMode, false ); applyChatStyle(); focusPrompt(); } );
+			top->addWidget( close );
+			v->addLayout( top );
+		}
+		v->addStretch( 1 );
+		QLabel* title = new QLabel( QStringLiteral( "How would you like to use Leica AI?" ), m_startPage );
+		title->setObjectName( "aiStartTitle" );
+		title->setAlignment( Qt::AlignCenter );
+		v->addWidget( title );
+		QLabel* note = new QLabel( QStringLiteral( "You can switch any time with Chat | Buttons below." ), m_startPage );
+		note->setObjectName( "aiStartNote" );
+		note->setAlignment( Qt::AlignCenter );
+		v->addWidget( note );
+		v->addSpacing( 14 );
+		QHBoxLayout* row = new QHBoxLayout;
+		row->addStretch( 1 );
+		auto choice = [this]( const QString& text, int mode, const QString& iconPrompt )
+		{
+			QToolButton* b = new QToolButton( m_startPage );
+			b->setObjectName( "aiStartChoice" );
+			b->setText( text );
+			b->setToolButtonStyle( Qt::ToolButtonTextUnderIcon );
+			b->setAutoRaise( true );
+			b->setCursor( Qt::PointingHandCursor );
+			b->setIcon( quickIcon( iconPrompt, QColor( AiTheme::Current().accent ) ) );
+			b->setIconSize( QSize( 34, 34 ) );
+			connect( b, &QToolButton::clicked, this, [this, mode]()
+			{
+				setWorkMode( mode );
+				if ( m_lower ) m_lower->show();
+				applyChatStyle(); // (back to the steps or the chat)
+				focusPrompt();
+			} );
+			return b;
+		};
+		row->addWidget( choice( QStringLiteral( "Chat\nType what you want -\nthe AI does it" ), 0, QStringLiteral( "chat" ) ) );
+		row->addSpacing( 12 );
+		row->addWidget( choice( QStringLiteral( "Buttons only\nOne click a job -\nno typing" ), 1, QStringLiteral( "classify" ) ) );
+		row->addStretch( 1 );
+		v->addLayout( row );
+		v->addSpacing( 12 );
+		QCheckBox* remember = new QCheckBox( QStringLiteral( "Remember my choice (don't ask when the AI opens)" ), m_startPage );
+		remember->setChecked( QSettings().value( "qAniqAI/workModeRemember", false ).toBool() );
+		connect( remember, &QCheckBox::toggled, this, []( bool on ) { QSettings().setValue( "qAniqAI/workModeRemember", on ); } );
+		QHBoxLayout* line = new QHBoxLayout;
+		line->addStretch( 1 );
+		line->addWidget( remember );
+		line->addStretch( 1 );
+		v->addLayout( line );
+		v->addStretch( 2 );
+		m_views->addWidget( m_startPage );
+	}
 	// the steps above, the controls below and a bar between them to drag (the user, 29 Oct 2026: "can you make my ai can
 	// resize so i can see the prompt i type since the bar is too big"): down gives the steps more room - the quick-job
 	// buttons scroll, then have none - up shows the buttons again; a double-click on the bar folds them away or back
@@ -1810,8 +1878,23 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 			a->setChecked( t.key == AiTheme::Current().key );
 			a->setData( t.key );
 		}
-		// how the AI opens in Leica (the launchers)
+		// the job buttons' look
 		menu.addSeparator();
+		QMenu* buttonLooks = menu.addMenu( QStringLiteral( "Button style" ) );
+		for ( int b = 0; b < AiTheme::QuickStyleCount(); ++b )
+		{
+			QAction* a = buttonLooks->addAction( QStringLiteral( "%1.  %2" ).arg( b + 1 ).arg( AiTheme::QuickStyleName( b ) ) );
+			a->setCheckable( true );
+			a->setChecked( AiTheme::QuickStyle() == b );
+			connect( a, &QAction::triggered, this, [this, b]()
+			{
+				AiTheme::SetQuickStyle( b );
+				applyTheme();
+				buildQuickBar();
+				QTimer::singleShot( 0, this, [this]() { foldQuickJobs( false ); } );
+			} );
+		}
+		// how the AI opens in Leica (the launchers)
 		QMenu* opens = menu.addMenu( QStringLiteral( "How the AI opens" ) );
 		AiLauncher::AddModeEntries( opens, [this]( int m )
 		{
@@ -1900,6 +1983,30 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	} );
 	// (the check box on a row of its own and the four buttons under it: on one row they made the panel too wide to pop up
 	// over the floating button)
+	// Chat | Buttons only (the start screen's choice, switched here any time)
+	{
+		QHBoxLayout* modes = new QHBoxLayout;
+		modes->setContentsMargins( 0, 0, 0, 2 );
+		modes->setSpacing( 0 );
+		m_modeChat    = new QToolButton( this );
+		m_modeButtons = new QToolButton( this );
+		m_modeChat->setText( QStringLiteral( "✉  Chat" ) );
+		m_modeButtons->setText( QStringLiteral( "▦  Buttons only" ) );
+		for ( QToolButton* b : { m_modeChat, m_modeButtons } )
+		{
+			b->setObjectName( "aiMode" );
+			b->setCheckable( true );
+			b->setAutoRaise( true );
+			b->setCursor( Qt::PointingHandCursor );
+			b->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+			modes->addWidget( b );
+		}
+		m_modeChat->setToolTip( QStringLiteral( "Type what you want; the job buttons small" ) );
+		m_modeButtons->setToolTip( QStringLiteral( "No typing: the job buttons big" ) );
+		connect( m_modeChat, &QToolButton::clicked, this, [this]() { setWorkMode( 0 ); } );
+		connect( m_modeButtons, &QToolButton::clicked, this, [this]() { setWorkMode( 1 ); } );
+		lowerLayout->addLayout( modes );
+	}
 	lowerLayout->addWidget( m_includeScene );
 	QHBoxLayout* options = new QHBoxLayout;
 	options->setContentsMargins( 0, 0, 0, 0 );
@@ -1943,6 +2050,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	// "i want the size for the box ... can customize using mouse") - remembered with the other bar
 	QWidget* inputPane = new QWidget( m_split );
 	inputPane->setObjectName( "aiInputPane" );
+	m_inputPane = inputPane;
 	QHBoxLayout* input = new QHBoxLayout( inputPane );
 	input->setContentsMargins( 0, 0, 0, 0 );
 	m_promptEdit = new QPlainTextEdit( this );
@@ -1967,6 +2075,10 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	input->addLayout( buttons );
 	m_split->addWidget( inputPane );
 	m_split->setStretchFactor( 2, 0 );
+	m_workMode = std::max( 0, std::min( 1, QSettings().value( "qAniqAI/workMode", 0 ).toInt() ) );
+	m_inputPane->setVisible( m_workMode == 0 );
+	if ( m_modeChat ) m_modeChat->setChecked( m_workMode == 0 );
+	if ( m_modeButtons ) m_modeButtons->setChecked( m_workMode == 1 );
 
 	// Shows when this panel was compiled, to spot an old build still being installed (one line: the panel's room is for the
 	// steps; what it does is in its tooltip)
@@ -2054,16 +2166,33 @@ void ccAniqAIDlg::buildQuickBar()
 	QLayout* flow = m_quickBar->layout();
 	while ( QLayoutItem* item = flow->takeAt( 0 ) )
 	{
-		if ( item->widget() ) item->widget()->deleteLater();
+		if ( item->widget() )
+		{
+			item->widget()->hide(); // (gone at once: drawn until deleted, the old ones showed through the new)
+			item->widget()->deleteLater();
+		}
 		delete item;
 	}
 	for ( int i = 0; i < m_quickPrompts.size(); ++i )
 	{
-		QPushButton* button = new QPushButton( m_quickPrompts[i].first, m_quickBar );
+		// (tool buttons: the picture beside the words, over them or alone, and white under the mouse where the button fills
+		// with the main colour - on a filled red button the red picture vanished, 2 Nov)
+		QToolButton* button = new QToolButton( m_quickBar );
+		button->setText( m_quickPrompts[i].first );
 		button->setObjectName( "aiQuick" );
-		button->setIcon( quickIcon( m_quickPrompts[i].second, QColor( AiTheme::Current().accent ) ) );
-		button->setIconSize( QSize( 16, 16 ) );
-		button->setAutoDefault( false );
+		button->setAutoRaise( true );
+		const int  look = AiTheme::QuickStyle(), side = AiTheme::QuickIconSize( look );
+		const int  layoutKind = AiTheme::QuickLayout( look );
+		button->setToolButtonStyle( m_workMode == 1 && layoutKind == 0 ? Qt::ToolButtonTextUnderIcon
+		                            : layoutKind == 1 ? Qt::ToolButtonTextUnderIcon : layoutKind == 2 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon );
+		{
+			QIcon icon;
+			icon.addPixmap( quickIcon( m_quickPrompts[i].second, QColor( AiTheme::QuickIconColour( look, false ) ) ).pixmap( side, side ), QIcon::Normal );
+			icon.addPixmap( quickIcon( m_quickPrompts[i].second, QColor( AiTheme::QuickIconColour( look, true ) ) ).pixmap( side, side ), QIcon::Active );
+			button->setIcon( icon );
+		}
+		const int bigger = m_workMode == 1 ? 6 : 0; // (buttons only: larger pictures)
+		button->setIconSize( QSize( side + bigger, side + bigger ) );
 		button->setCursor( Qt::PointingHandCursor );
 		button->setToolTip( QStringLiteral( "Runs \"%1\"\nCtrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
 		                        .arg( m_quickPrompts[i].second ) );
@@ -2076,7 +2205,7 @@ void ccAniqAIDlg::buildQuickBar()
 			button->setToolTip( QStringLiteral( "Runs \"%1\" - pick the plan's style first (10 styles; the last one is ticked)\n"
 			                                    "Ctrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
 			                        .arg( m_quickPrompts[i].second ) );
-			connect( button, &QPushButton::clicked, this, [this, i, button]()
+			connect( button, &QToolButton::clicked, this, [this, i, button]()
 			{
 				if ( QApplication::keyboardModifiers() & Qt::ControlModifier )
 				{
@@ -2109,21 +2238,22 @@ void ccAniqAIDlg::buildQuickBar()
 				s_promptFromButton = false;
 				if ( !typing.trimmed().isEmpty() && m_promptEdit->toPlainText().trimmed().isEmpty() ) m_promptEdit->setPlainText( typing );
 			} );
-			connect( button, &QPushButton::customContextMenuRequested, this, [this, i, button]( const QPoint& p ) { quickPromptMenu( i, button->mapToGlobal( p ) ); } );
+			connect( button, &QToolButton::customContextMenuRequested, this, [this, i, button]( const QPoint& p ) { quickPromptMenu( i, button->mapToGlobal( p ) ); } );
 			flow->addWidget( button );
 			continue;
 		}
-		connect( button, &QPushButton::clicked, this, [this, i]() { runQuickPrompt( i, QApplication::keyboardModifiers() & Qt::ControlModifier ); } );
-		connect( button, &QPushButton::customContextMenuRequested, this, [this, i, button]( const QPoint& p ) { quickPromptMenu( i, button->mapToGlobal( p ) ); } );
+		connect( button, &QToolButton::clicked, this, [this, i]() { runQuickPrompt( i, QApplication::keyboardModifiers() & Qt::ControlModifier ); } );
+		connect( button, &QToolButton::customContextMenuRequested, this, [this, i, button]( const QPoint& p ) { quickPromptMenu( i, button->mapToGlobal( p ) ); } );
 		flow->addWidget( button );
 	}
-	QPushButton* add = new QPushButton( QStringLiteral( "+ Add" ), m_quickBar );
+	QToolButton* add = new QToolButton( m_quickBar );
+	add->setText( QStringLiteral( "+ Add" ) );
 	add->setObjectName( "aiQuickAdd" );
-	add->setAutoDefault( false );
+	add->setAutoRaise( true );
 	add->setCursor( Qt::PointingHandCursor );
 	add->setToolTip( QStringLiteral( "Add a button for a prompt of your own (what is typed in the box, or a new one)" ) );
 	add->setContextMenuPolicy( Qt::CustomContextMenu );
-	connect( add, &QPushButton::clicked, this, [this]()
+	connect( add, &QToolButton::clicked, this, [this]()
 	{
 		QString label, prompt = m_promptEdit->toPlainText().trimmed();
 		if ( !editQuickPrompt( label, prompt, QStringLiteral( "Add a button" ) ) ) return;
@@ -2131,8 +2261,15 @@ void ccAniqAIDlg::buildQuickBar()
 		saveQuickPrompts();
 		buildQuickBar();
 	} );
-	connect( add, &QPushButton::customContextMenuRequested, this, [this, add]( const QPoint& p ) { quickPromptMenu( -1, add->mapToGlobal( p ) ); } );
+	connect( add, &QToolButton::customContextMenuRequested, this, [this, add]( const QPoint& p ) { quickPromptMenu( -1, add->mapToGlobal( p ) ); } );
 	flow->addWidget( add );
+	// (each button styled before the row is laid out: measured unstyled, the big buttons-only ones overlapped)
+	for ( QToolButton* b : m_quickBar->findChildren<QToolButton*>() )
+	{
+		b->ensurePolished();
+		b->updateGeometry();
+	}
+	flow->invalidate();
 	m_quickBar->updateGeometry();
 	// (on: the user chose the chips with pictures, 28 Oct; qAniqAI/quickBar false hides them)
 	QSettings settings;
@@ -2577,6 +2714,24 @@ QString ccAniqAIDlg::exportStepReportPng( const QString& path )
 
 bool ccAniqAIDlg::grabPanel( const QString& path, const QString& style )
 {
+	// (the start screen, or buttons only: "start", "buttons")
+	if ( style == QLatin1String( "start" ) || style == QLatin1String( "buttons" ) || style == QLatin1String( "chat" ) )
+	{
+		const int wasMode = m_workMode;
+		if ( !isVisible() ) { resize( 480, 860 ); show(); }
+		if ( style == QLatin1String( "start" ) )
+		{
+			m_views->setCurrentWidget( m_startPage );
+			if ( m_lower ) m_lower->hide();
+			if ( m_inputPane ) m_inputPane->hide();
+		}
+		else setWorkMode( style == QLatin1String( "buttons" ) ? 1 : 0, false );
+		for ( int k = 0; k < 10; ++k ) QCoreApplication::processEvents();
+		const bool ok = grab().save( path );
+		setWorkMode( wasMode, false );
+		applyChatStyle();
+		return ok;
+	}
 	const QString was    = m_chatStyle;
 	const bool    bottom = style == "steps-bottom"; // (the newest steps)
 	if ( !style.isEmpty() ) { m_chatStyle = bottom ? QStringLiteral( "steps" ) : style; applyChatStyle(); }
@@ -8001,6 +8156,29 @@ void ccAniqAIDlg::installAppWideUndo()
 	}
 }
 
+void ccAniqAIDlg::offerStart()
+{
+	if ( !m_startPage || QSettings().value( "qAniqAI/workModeRemember", false ).toBool() ) return;
+	if ( m_askButton && !m_askButton->isEnabled() ) return; // (a job is running: its progress shows)
+	m_views->setCurrentWidget( m_startPage );
+	if ( m_lower ) m_lower->hide();
+	if ( m_inputPane ) m_inputPane->hide();
+}
+
+void ccAniqAIDlg::setWorkMode( int mode, bool store )
+{
+	m_workMode = std::max( 0, std::min( 1, mode ) );
+	if ( store ) QSettings().setValue( "qAniqAI/workMode", m_workMode );
+	if ( m_modeChat ) m_modeChat->setChecked( m_workMode == 0 );
+	if ( m_modeButtons ) m_modeButtons->setChecked( m_workMode == 1 );
+	if ( m_lower ) m_lower->show();
+	if ( m_inputPane ) m_inputPane->setVisible( m_workMode == 0 );
+	if ( m_views && m_views->currentWidget() == m_startPage ) applyChatStyle();
+	buildQuickBar();
+	// (buttons only: all of them shown, big)
+	QTimer::singleShot( 0, this, [this]() { foldQuickJobs( false ); } );
+}
+
 void ccAniqAIDlg::askNow( const QString& prompt )
 {
 	if ( !m_askButton->isEnabled() || prompt.trimmed().isEmpty() ) return; // (a job is running)
@@ -8028,6 +8206,7 @@ void ccAniqAIDlg::showDocked()
 		window->resizeDocks( { dock }, { 470 }, Qt::Horizontal );
 	}
 	show();
+	if ( m_launcher ) m_launcher->unhide(); // (the AI button in the toolbar brings back the floating button put away)
 	if ( dock )
 	{
 		dock->show();
