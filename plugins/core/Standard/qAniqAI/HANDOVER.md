@@ -43,6 +43,71 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 2 Nov 2026: 3D buildings from photos - shaped by the four outlines, true size, sides as named
+
+The user: "some of the building i see just square triangle ... i want it detail as possible by using 4 angles method
+(front back left right) ... try test redundant image ... TEST it on everybuilding that exist in Kuching", then "use real
+photo using google image, duckcapture for google map". Tested image-only on the 24 Kuching scans' four pictures (drawn
+from the scans: `opScanViewsModel`'s views, given as photos with no scan open), on look-alike / mixed-up / repeated
+pictures, and on real photos (Google Images, Street View stills) - harness runs with Leica's own Gemini key
+(`--key-from-app`, Gemini 4 Argon - the answers' `modelVersion` confirmed it), `LCM_BUILDING_DEBUG=1` prints
+Gemini's JSON (`[building read]`).
+
+- **Every building with its front's and a side's outline is shaped by the outlines** (`hullBuilding`, roof 4), not only
+  curved roofs: gables, hips, towers, wings and tiers come out; the box (with one of four roofs) stays for photos whose
+  outlines cannot be traced. BUILDING_QUESTION asks for an outline on every picture; the back's outline is folded into
+  the front's (each step the lower of the two).
+- **Size**: a traced outline is sized from the walls' height (Gemini's storeys at their storey height, blended with
+  the door - `door_height_m`, heritage doors 3 m and more) over the front wall's height in pixels (`frontWallPx`), not
+  from Gemini's width (read short). Image-only size error on the 24 scans (median, against the scan's own box):
+  round 1 width 71% / depth 61% / height 29%; with the outlines but the old scale 61 / 56 / 47; now about
+  14 / 11 / 20 (`imgonly_check.py`).
+- **Sides as the message names them**: "these are the front, back, left and right side photos" - one side word per
+  picture, in turn - fixes each picture's wall (`m_lastAttachedSides`, `m_buildingSides` when the other sides are
+  asked for and come later, "here is the back" with one picture). Gemini had called the Round Tower's front its left.
+  Not named: Gemini places them (a mixed-up McDougall Hall came out turned 90 degrees but consistent); one picture sent
+  twice counts once.
+- **Outline tracing**: Gemini sometimes sends the outline all the way round the building (back to its start) - its top
+  half is taken (the Waterfront Office had become an arch); anything narrower than 4% of the width is dropped (a
+  flagpole, battlement teeth stood up as spikes on a real photo of the Square Tower).
+- **Painting**: a picture's plain light background next to the building is filled with the nearest building colour
+  (`fillBackground` - the colour measured on the top row, 254/255/249 after JPEG; white stripes ran along walls' corners
+  and hips); roofs facing up get tiles in the roof's colour over the plan (one texel before: flat plastic).
+- **Scan route**: "make a 3d model from the las using front back left and right pictures" (or the same words with a
+  scan selected and no photo named - "from 4 pictures" used an earlier message's photos, 2 Nov) makes the model
+  shaped by the scan itself (Tripo off); its walls were missing - `RemoveSmallPieces` deleted the wall strips of a 2.5D
+  surface, now skipped for 2.5D, with a skirt down to the ground (`BuildOptions::skirt`).
+- Real photos: straight-on photos of each side work best; corner shots give a box with the front photo, or a rougher
+  shape (Chinese History Museum). Test photos are in `Pictures\Kuching real photos` (local only). A photo whose wall
+  is in strong perspective (Gemini's corners: top/bottom or left/right sides more than a third apart - `angled[]`) no
+  longer shapes the building, only paints its wall; on a roof Gemini reads as flat, nothing narrower than 15% of the
+  width stays in a traced outline (the Square Tower's battlements, carried through the building, had made a ribbed
+  roof - the user's "LMAO what is this").
+- Gemini not answering in time (or busy, 5xx / 429) is asked once more before the photos fall back to the usual sizes
+  (three jobs at once: the Police Station came out a 12 x 10 m box).
+- Videos Test 34-38 (2 Nov, real Leica, no subtitles): McDougall Hall and Medan Selera from 4 photos, the Police
+  Station's look-alike sides, the Square Tower from 3 Google photos, the Museum's scan as 2.5D and as full 3D.
+  `subtitle_video.py`'s own call of `with_silence.ps1` fails when started from Git Bash - run `with_silence.ps1` from
+  PowerShell afterwards (`"telegram": false` in the config).
+- **Floor plan as a sheet** (the user: a picture of an estate agent's plan, "should be like this", "make a button", "list
+  me 10 style"): `FloorPlanSheet` (ccFloorPlanSheet) draws each floor of `opFloorPlan` on A3 at a true scale (1:50 to
+  1:10000, the largest that fits): walls 25 cm along the outside / 15 cm inside, doors with their swing (double doors
+  1.4-2.6 m, wider openings their jambs), windows in the wall, rooms named (Store, Corridor, Hall, Room n) with m2,
+  furniture symbols by kind, overall dimensions, north arrow, scale bar, title block - in 10 styles (Architect,
+  Blueprint, Coloured rooms, Leica dark, Presentation, CAD lines, Hand sketch, Measured survey, Minimal, Outline only).
+  PNG shown in the panel + PDF in `Documents\Leica Cloud Mapper\Floor plans`. The "Floor plan" quick button opens the
+  style list (the last one kept, `qAniqAI/planStyle`); words: "floor plan, blueprint style", "floor plan, all styles"
+  (the ten side by side). "Outline" / footprint requests stay the outline job.
+- **Panel buttons**: "Chat" (20 chat styles - `ChatStyles`: the step report and 19 HTML ways of drawing the text chat,
+  which is now kept as `m_chatLog` and drawn again when the style or theme changes), "Style" (the ten themes of
+  Settings > Style one click away), "Effort" (Auto / Low / Medium / High / Max: Gemini 3+ `thinkingConfig.thinkingLevel`
+  low / high - medium the model's own; Gemini 2.5 `thinkingBudget`; OpenAI reasoning models `reasoning_effort`; more
+  answer room at High / Max; shown in the status line; `qAniqAI/aiEffort` - checked with Gemini 4 Argon at low and high).
+  The typing box is the splitter's third part: drag the bar above it (sizes in `qAniqAI/panelSplit3`).
+- 2.5D or full 3D for a scan (the user asked): the scan route makes 2.5D (light, clean roofs, walls straight down);
+  "make a full 3d model" makes the fitted surface - on the Museum's scan it followed the points far closer (half
+  within 1.9 mm against 63 mm) and showed the windows, at 5 x the triangles.
+
 ## 24 Oct 2026: roof truss, faster long jobs, floor plan on split floors
 
 - **"Outline the roof truss"** (the user's words, after "make it like real roof outline" and a photo of the Sarawak

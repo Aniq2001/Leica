@@ -26,6 +26,8 @@ namespace AiUsage
 	//! Today's, and this month's
 	Tokens Today( const QString& provider );
 	Tokens ThisMonth( const QString& provider );
+	//! The model that really answered last, as the AI named it in its answer, and when (empty: none yet)
+	QString LastModel( const QString& provider, QDateTime& when );
 
 	//! The monthly budget the user set for an AI, in tokens (0: none)
 	qint64 Budget( const QString& provider );

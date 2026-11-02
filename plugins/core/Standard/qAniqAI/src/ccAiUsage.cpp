@@ -70,6 +70,14 @@ void Record( const QString& provider, const QByteArray& reply )
 	}
 	QSettings s;
 	s.beginGroup( QStringLiteral( "qAniqAI/usage" ) );
+	// the model that really answered, as the AI names it (Gemini's modelVersion; OpenAI's and Anthropic's model): the one
+	// chosen in Settings, or the fallback taken when it was not found (the user: "debug if it using only 3.8 gemini")
+	const QString answeredBy = o.value( QLatin1String( "modelVersion" ) ).toString( o.value( QLatin1String( "model" ) ).toString() );
+	if ( !answeredBy.isEmpty() )
+	{
+		s.setValue( QStringLiteral( "lastModel/%1" ).arg( provider ), answeredBy );
+		s.setValue( QStringLiteral( "lastModelAt/%1" ).arg( provider ), QDateTime::currentDateTime().toString( Qt::ISODate ) );
+	}
 	const QString key = dayKey( provider, QDate::currentDate() );
 	Tokens t = read( s, key );
 	t.requests += 1;
@@ -108,6 +116,13 @@ Tokens ThisMonth( const QString& provider )
 		sum.cached   += t.cached;
 	}
 	return sum;
+}
+
+QString LastModel( const QString& provider, QDateTime& when )
+{
+	QSettings s;
+	when = QDateTime::fromString( s.value( QStringLiteral( "qAniqAI/usage/lastModelAt/%1" ).arg( provider ) ).toString(), Qt::ISODate );
+	return s.value( QStringLiteral( "qAniqAI/usage/lastModel/%1" ).arg( provider ) ).toString();
 }
 
 qint64 Budget( const QString& provider )

@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSet>
 
 #include <algorithm>
@@ -138,12 +139,36 @@ static QString mimeOf( const QByteArray& picture )
 	return picture.startsWith( "\x89PNG" ) ? QStringLiteral( "image/png" ) : QStringLiteral( "image/jpeg" );
 }
 
+QString Effort()
+{
+	QSettings settings;
+	const QString e = settings.value( "qAniqAI/aiEffort", "auto" ).toString().trimmed().toLower();
+	return ( e == "low" || e == "medium" || e == "high" || e == "max" ) ? e : QStringLiteral( "auto" );
+}
+
+void SetEffort( const QString& effort )
+{
+	QSettings settings;
+	settings.setValue( "qAniqAI/aiEffort", effort.trimmed().toLower() );
+}
+
+QString EffortName( const QString& effort )
+{
+	const QString e = effort.trimmed().toLower();
+	return e == "low" ? QStringLiteral( "Low" ) : e == "medium" ? QStringLiteral( "Medium" ) : e == "high" ? QStringLiteral( "High" )
+	     : e == "max" ? QStringLiteral( "Max" ) : QStringLiteral( "Auto" );
+}
+
 Request Build( const QString& provider, const QString& apiKey, const QString& model, const QString& system,
                const QList<Turn>& turns, const Options& options )
 {
 	Request request;
 	QJsonObject body;
-	const int maxTokens = options.maxTokens > 0 ? options.maxTokens : ( provider == QLatin1String( "gemini" ) ? 8192 : 16000 );
+	const QString effort = options.effort.isEmpty() ? Effort() : options.effort.trimmed().toLower();
+	// (the thinking counts in the answer's room: more room for more thought)
+	const int maxTokens = options.maxTokens > 0 ? options.maxTokens
+	                    : ( provider == QLatin1String( "gemini" ) ? ( effort == "max" ? 32768 : effort == "high" ? 16384 : 8192 )
+	                                                                : ( effort == "max" ? 32000 : 16000 ) );
 	if ( provider == QLatin1String( "openai" ) )
 	{
 		// Chat Completions: the instructions are the first message
@@ -171,6 +196,9 @@ Request Build( const QString& provider, const QString& apiKey, const QString& mo
 		body["model"]                 = model;
 		body["messages"]              = messages;
 		body["max_completion_tokens"] = maxTokens; // (the thinking models count their thinking in it)
+		// (how hard it reasons: the reasoning models only - o1, o3, o4, gpt-5 - others refuse the field)
+		if ( effort != "auto" && model.contains( QRegularExpression( "^(o\\d|gpt-5)", QRegularExpression::CaseInsensitiveOption ) ) )
+			body["reasoning_effort"] = effort == "max" ? QStringLiteral( "high" ) : effort;
 		if ( options.jsonOnly && saysJson ) body["response_format"] = QJsonObject{ { "type", "json_object" } }; // (OpenAI wants "json" said)
 		request.url = QUrl( QStringLiteral( "%1/chat/completions" ).arg( QString::fromUtf8( kOpenAi ) ) );
 		request.headers.append( header( "Authorization", "Bearer " + apiKey.toUtf8() ) );
@@ -224,6 +252,20 @@ Request Build( const QString& provider, const QString& apiKey, const QString& mo
 		}
 		QJsonObject generation{ { "maxOutputTokens", maxTokens } };
 		if ( options.jsonOnly ) generation["responseMimeType"] = QStringLiteral( "application/json" );
+		// how hard it thinks: Gemini 3 and later by level (low or high - medium is the model's own way), 2.x by a budget of
+		// thinking tokens
+		if ( effort != "auto" && model.startsWith( QLatin1String( "gemini" ), Qt::CaseInsensitive ) )
+		{
+			if ( model.contains( QRegularExpression( "^gemini-(1|2)\\.", QRegularExpression::CaseInsensitiveOption ) ) )
+			{
+				const bool lite = model.contains( QLatin1String( "lite" ), Qt::CaseInsensitive );
+				const int  budget = effort == "low" ? ( lite ? 0 : 512 ) : effort == "medium" ? 4096 : effort == "high" ? 12288 : 24576;
+				if ( !model.startsWith( QLatin1String( "gemini-1" ), Qt::CaseInsensitive ) && !model.startsWith( QLatin1String( "gemini-2.0" ), Qt::CaseInsensitive ) )
+					generation["thinkingConfig"] = QJsonObject{ { "thinkingBudget", budget } };
+			}
+			else if ( effort != "medium" )
+				generation["thinkingConfig"] = QJsonObject{ { "thinkingLevel", effort == "low" ? QStringLiteral( "low" ) : QStringLiteral( "high" ) } };
+		}
 		if ( !system.isEmpty() ) body["system_instruction"] = QJsonObject{ { "parts", QJsonArray{ QJsonObject{ { "text", system } } } } };
 		body["contents"]         = contents;
 		body["generationConfig"] = generation;

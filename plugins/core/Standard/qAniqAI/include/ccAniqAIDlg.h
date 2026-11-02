@@ -7,6 +7,7 @@
 #ifndef CC_ANIQ_AI_DLG_HEADER
 #define CC_ANIQ_AI_DLG_HEADER
 
+#include "ccChatStyles.h"
 #include <QByteArray>
 #include <QDialog>
 #include <QImage>
@@ -206,6 +207,9 @@ protected:
 	bool takePictures( const QMimeData* mime );
 	//! The pictures of a message, small, under it in the conversation
 	void appendImages( const QList<Attachment>& images );
+	//! the conversation kept, each entry drawn in the chat style in use (and all of it again when the style changes)
+	void addChatEntry( const ChatStyles::Message& entry );
+	void renderChat();
 	void onAddImage();
 
 	//! What a request to Gemini is for
@@ -332,6 +336,8 @@ protected:
 	bool opTripoSwitch( const QJsonObject& action, QString& error );
 	//! A 3D model of the selected scan from four pictures drawn from its points (front, back, left, right)
 	bool opScanViewsModel( const QJsonObject& action, QString& error );
+	//! The building alone, out of a scan (the ground round it left out, every point under it kept); null: not told apart
+	ccPointCloud* buildingPointsOf( ccPointCloud* cloud, QString& how );
 	void setTripoOn( bool on );
 	//! "make it 4 angle": the back, left and right of the building in a picture (sent, or the last made) drawn by the picture
 	//! model, the four shown side by side; "image to 3d model" next builds from them
@@ -394,6 +400,10 @@ protected:
 	QPushButton*    m_creditsButton = nullptr; //!< Credits and tokens
 	QCheckBox*      m_includeScene;
 	QPushButton*    m_tripoButton = nullptr; //!< Tripo on / off: 3D models from photos made by Tripo
+	QPushButton*    m_styleButton = nullptr; //!< the panel's look: the ten themes of Settings > Style, one click away
+	QPushButton*    m_effortButton = nullptr; //!< how hard the AI thinks: Auto, Low, Medium, High, Max
+	QPushButton*    m_chatButton = nullptr;   //!< the chat's look: twenty chat styles
+	QList<ChatStyles::Message> m_chatLog;     //!< the conversation, to draw again in another chat style
 	QLabel*         m_statusLabel;
 	QStackedWidget*   m_views = nullptr; //!< the classic text chat, or the step report
 	StepReport::View* m_steps = nullptr; //!< the step report (each job a card; the day's PDF report)
@@ -414,9 +424,11 @@ protected:
 	QList<Attachment> m_sending;               //!< the pictures of the message being sent to Gemini (cleared once sent)
 	int               m_imageCount  = 0;       //!< (names of the pictures shown in the conversation)
 	QList<QByteArray> m_lastAttached;          //!< the pictures of the last message that had some (JPEG): "make this photo look like night" starts from them
+	QList<int>        m_lastAttachedSides;     //!< the side each of them is, as that message named them in turn ("front, back, left and right"); empty: not named
 	QString           m_lastPicture;           //!< the last picture the AI made (a file): "make it night instead" starts from it
 	bool              m_madeIsNewer = false;   //!< the last picture made is newer than the pictures last sent ("image to 3d" takes the newer)
 	QList<QByteArray> m_buildingPhotos;        //!< the photos of a building gathered so far (its four sides asked for)
+	QList<int>        m_buildingSides;         //!< the side each of them is, as its message named it (-1 not named)
 	QJsonObject       m_buildingAction;        //!< ... the job to run once they are all here
 	bool              m_waitingForSides = false; //!< the AI asked for the other sides of a building
 	QList<QByteArray> m_lastViews;             //!< the last 4 views made (front, back, left, right): "image to 3d model" takes them
@@ -432,7 +444,7 @@ protected:
 	ccHObject* m_lastBuildingGroup = nullptr; //!< the group opBuildingFromPhoto added last (for opScanViewsModel, right after it)
 	QString m_tripoTexture; //!< ... and texture quality ("standard", "detailed")
 	bool    m_runAtOnce = true; //!< run actions straight away (no Run button)
-	QString m_chatStyle;          //!< "steps" (the step report) or "classic" (the text chat)
+	QString m_chatStyle;          //!< "steps" (the step report) or one of ChatStyles' text styles ("classic", "bubbles"...)
 	QString m_reportName;         //!< the name on the PDF report
 	bool    m_inRequest = false;  //!< a typed request is being answered (the AI's words go to its step)
 

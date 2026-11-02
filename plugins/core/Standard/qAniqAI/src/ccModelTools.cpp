@@ -2336,6 +2336,26 @@ namespace ModelTools
 			}
 		}
 
+		// (a building cut out of its scan: the empty cells beside it at the ground's height, the walls going down to them)
+		if ( options.skirt )
+		{
+			std::vector<float> rim( top );
+			for ( int64_t y = 0; y < ny; ++y )
+				for ( int64_t x = 0; x < nx; ++x )
+				{
+					const size_t c = static_cast<size_t>( y * nx + x );
+					if ( top[c] > -FLT_MAX || ground[c] >= FLT_MAX ) continue;
+					bool beside = false;
+					for ( int dy = -1; dy <= 1 && !beside; ++dy )
+						for ( int dx = -1; dx <= 1 && !beside; ++dx ) beside = ( dx || dy ) && filled( x + dx, y + dy );
+					if ( !beside ) continue;
+					rim[c] = ground[c];
+					tree[c] = 0;
+					if ( rgb ) for ( int d = 0; d < 3; ++d ) colour[3 * c + d] = 128.0f;
+				}
+			top.swap( rim );
+		}
+
 		// the cells' centres, and the steps along the walls straightened: a cell at the top or the foot of a wall (a
 		// neighbour 1.5 m lower, or higher) moves halfway to the middle of its neighbours on the same side of the wall - the
 		// cell grid drew every slanting wall as a staircase

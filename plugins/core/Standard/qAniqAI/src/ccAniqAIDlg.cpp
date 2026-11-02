@@ -8,6 +8,7 @@
 #include "ccBuildingOutlines.h"
 #include "ccModelTools.h"
 #include "ccSurveyTools.h"
+#include "ccFloorPlanSheet.h"
 #include "ccTerrainTools.h"
 #include "ccRasterIO.h"
 #include "ccRasterFilter.h"
@@ -1741,7 +1742,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 		bar->setToolTip( QStringLiteral( "Drag up or down: more room for the steps or for the quick-job buttons.\nDouble-click: fold the buttons away, or show them." ) );
 		bar->installEventFilter( this );
 	}
-	connect( m_split, &QSplitter::splitterMoved, this, [this]() { QSettings().setValue( "qAniqAI/panelSplit", m_split->saveState() ); } );
+	connect( m_split, &QSplitter::splitterMoved, this, [this]() { QSettings().setValue( "qAniqAI/panelSplit3", m_split->saveState() ); } );
 	QTimer::singleShot( 0, this, [this]() { placeSplit(); } );
 	connect( m_steps, &StepReport::View::undoRequested, this, &ccAniqAIDlg::onUndo );
 	connect( m_steps, &StepReport::View::runWaitingRequested, this, &ccAniqAIDlg::onRun );
@@ -1775,9 +1776,108 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_tripoButton->setAutoDefault( false );
 	m_tripoButton->setStyleSheet( QStringLiteral( "#aiTripo:checked { background: #1f9d55; color: white; border-color: #1f9d55; }" ) );
 	connect( m_tripoButton, &QPushButton::toggled, this, [this]( bool on ) { setTripoOn( on ); } );
+	// the panel's look one click away (the user, 2 Nov: "style of my AI also change"): the ten themes of Settings > Style,
+	// each with its colours as a swatch; the one in use ticked
+	m_styleButton = new QPushButton( QStringLiteral( "Style ▾" ), this );
+	m_styleButton->setObjectName( "aiStyle" );
+	m_styleButton->setAutoDefault( false );
+	m_styleButton->setCursor( Qt::PointingHandCursor );
+	m_styleButton->setToolTip( QStringLiteral( "The look of this panel: 10 styles (also in Settings > Style)" ) );
+	connect( m_styleButton, &QPushButton::clicked, this, [this]()
+	{
+		QMenu menu( this );
+		QAction* heading = menu.addAction( QStringLiteral( "The AI panel's style:" ) );
+		heading->setEnabled( false );
+		const QList<AiTheme::Theme>& themes = AiTheme::All();
+		for ( int i = 0; i < themes.size(); ++i )
+		{
+			const AiTheme::Theme& t = themes[i];
+			QPixmap swatch( 28, 16 );
+			swatch.fill( QColor( t.panel ) );
+			{
+				QPainter p( &swatch );
+				p.setRenderHint( QPainter::Antialiasing, true );
+				p.setPen( QColor( t.line ) );
+				p.setBrush( QColor( t.card ) );
+				p.drawRoundedRect( QRectF( 1.5, 2.5, 12, 11 ), 3, 3 );
+				p.setPen( Qt::NoPen );
+				p.setBrush( QColor( t.accent ) );
+				p.drawEllipse( QRectF( 16, 3, 10, 10 ) );
+			}
+			QAction* a = menu.addAction( QIcon( swatch ), QStringLiteral( "%1.  %2" ).arg( i + 1 ).arg( t.name ) );
+			a->setCheckable( true );
+			a->setChecked( t.key == AiTheme::Current().key );
+			a->setData( t.key );
+		}
+		QAction* chosen = menu.exec( m_styleButton->mapToGlobal( QPoint( 0, m_styleButton->height() ) ) );
+		if ( !chosen || chosen->data().toString() == AiTheme::Current().key ) return;
+		AiTheme::SetCurrent( chosen->data().toString() );
+		applyTheme();
+		buildQuickBar(); // (the buttons' pictures in the new main colour)
+	} );
+	// how hard the AI thinks before it answers (the user, 2 Nov: "can you add AI effort"): more for photos, plans and hard
+	// requests, less for speed and tokens - on every request to the AI (Gemini's thinking level, OpenAI's reasoning effort)
+	m_effortButton = new QPushButton( QStringLiteral( "Effort: %1 ▾" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ), this );
+	m_effortButton->setObjectName( "aiEffort" );
+	m_effortButton->setAutoDefault( false );
+	m_effortButton->setCursor( Qt::PointingHandCursor );
+	m_effortButton->setToolTip( QStringLiteral( "How hard the AI thinks before it answers: higher reads photos, plans and hard requests better, "
+	                                            "but is slower and uses more tokens" ) );
+	connect( m_effortButton, &QPushButton::clicked, this, [this]()
+	{
+		static const char* levels[][2] = { { "auto", "Auto  -  the model decides" },
+		                                   { "low", "Low  -  fastest, fewest tokens" },
+		                                   { "medium", "Medium  -  balanced" },
+		                                   { "high", "High  -  thinks more: better with photos and plans" },
+		                                   { "max", "Max  -  thinks the most: slowest, most tokens" } };
+		QMenu menu( this );
+		QAction* heading = menu.addAction( QStringLiteral( "The AI's effort:" ) );
+		heading->setEnabled( false );
+		const QString current = AiProvider::Effort();
+		for ( const auto& level : levels )
+		{
+			QAction* a = menu.addAction( QString::fromLatin1( level[1] ) );
+			a->setCheckable( true );
+			a->setChecked( current == QLatin1String( level[0] ) );
+			a->setData( QString::fromLatin1( level[0] ) );
+		}
+		QAction* chosen = menu.exec( m_effortButton->mapToGlobal( QPoint( 0, m_effortButton->height() ) ) );
+		if ( !chosen ) return;
+		AiProvider::SetEffort( chosen->data().toString() );
+		m_effortButton->setText( QStringLiteral( "Effort: %1 ▾" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ) );
+		updateStatus();
+	} );
+	// the chat's look (the user, 2 Nov: "can you list 20 kind of chat style ... just build it in, let the user choose"): the
+	// step report or one of nineteen ways of drawing the conversation, the whole chat drawn again in the one picked
+	m_chatButton = new QPushButton( QStringLiteral( "Chat ▾" ), this );
+	m_chatButton->setObjectName( "aiChatStyle" );
+	m_chatButton->setAutoDefault( false );
+	m_chatButton->setCursor( Qt::PointingHandCursor );
+	m_chatButton->setToolTip( QStringLiteral( "How the conversation looks: 20 chat styles (also in Settings > Chat style)" ) );
+	connect( m_chatButton, &QPushButton::clicked, this, [this]()
+	{
+		QMenu menu( this );
+		QAction* heading = menu.addAction( QStringLiteral( "The chat's style:" ) );
+		heading->setEnabled( false );
+		for ( int s = 0; s < ChatStyles::Count(); ++s )
+		{
+			QAction* a = menu.addAction( QStringLiteral( "%1.  %2  -  %3" ).arg( s + 1 ).arg( ChatStyles::Name( s ), ChatStyles::Note( s ) ) );
+			a->setCheckable( true );
+			a->setChecked( std::max( 0, ChatStyles::IndexOf( m_chatStyle ) ) == s );
+			a->setData( ChatStyles::Key( s ) );
+		}
+		QAction* chosen = menu.exec( m_chatButton->mapToGlobal( QPoint( 0, m_chatButton->height() ) ) );
+		if ( !chosen ) return;
+		m_chatStyle = chosen->data().toString();
+		QSettings().setValue( "qAniqAI/chatStyle", m_chatStyle );
+		applyChatStyle();
+	} );
 	QHBoxLayout* options = new QHBoxLayout;
 	options->setContentsMargins( 0, 0, 0, 0 );
 	options->addWidget( m_includeScene, 1 );
+	options->addWidget( m_chatButton );
+	options->addWidget( m_styleButton );
+	options->addWidget( m_effortButton );
 	options->addWidget( m_tripoButton );
 	lowerLayout->addLayout( options );
 
@@ -1810,10 +1910,16 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_quickScroll->setWidget( m_quickBar );
 	lowerLayout->addWidget( m_quickScroll, 1 );
 
-	QHBoxLayout* input = new QHBoxLayout;
+	// the box to type in: under a bar of its own in the same splitter, so it is as tall as the user drags it (the user, 2 Nov:
+	// "i want the size for the box ... can customize using mouse") - remembered with the other bar
+	QWidget* inputPane = new QWidget( m_split );
+	inputPane->setObjectName( "aiInputPane" );
+	QHBoxLayout* input = new QHBoxLayout( inputPane );
+	input->setContentsMargins( 0, 0, 0, 0 );
 	m_promptEdit = new QPlainTextEdit( this );
 	m_promptEdit->setPlaceholderText( "Ask a question or tell it what to do, then press Send (Ctrl+Enter). Pictures: Image, drag them here, or Ctrl+V" );
-	m_promptEdit->setMaximumHeight( 72 );
+	m_promptEdit->setMinimumHeight( 40 );
+	m_promptEdit->setToolTip( QStringLiteral( "Drag the bar above this box to make it taller or shorter" ) );
 	m_promptEdit->installEventFilter( this ); // Ctrl+Z / Ctrl+Y reach Undo / Redo when the box has nothing to undo; Ctrl+V and drops of pictures
 	m_promptEdit->viewport()->installEventFilter( this ); // (drops land on the box's viewport)
 	input->addWidget( m_promptEdit, 1 );
@@ -1828,8 +1934,10 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_imageButton->setToolTip( "Add a picture to your message - a photo, a sketch, a plan or a screenshot for the AI to look at, "
 	                           "or a GeoTIFF (DSM, DTM) to open in 3D. You can also drag pictures onto the panel, or paste one with Ctrl+V." );
 	buttons->addWidget( m_imageButton );
+	buttons->addStretch( 1 );
 	input->addLayout( buttons );
-	layout->addLayout( input );
+	m_split->addWidget( inputPane );
+	m_split->setStretchFactor( 2, 0 );
 
 	// Shows when this panel was compiled, to spot an old build still being installed (one line: the panel's room is for the
 	// steps; what it does is in its tooltip)
@@ -1931,6 +2039,51 @@ void ccAniqAIDlg::buildQuickBar()
 		button->setToolTip( QStringLiteral( "Runs \"%1\"\nCtrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
 		                        .arg( m_quickPrompts[i].second ) );
 		button->setContextMenuPolicy( Qt::CustomContextMenu );
+		// the floor plan's button: its list of the sheet's ten styles (the user: "i want button for this change", 2 Nov) - a
+		// style picked is the plan's style from then on; Ctrl+click puts the prompt in the box as for the others
+		if ( QRegularExpression( "\\bfloor ?plans?\\b", QRegularExpression::CaseInsensitiveOption ).match( m_quickPrompts[i].second ).hasMatch() )
+		{
+			button->setText( m_quickPrompts[i].first + QStringLiteral( " ▾" ) );
+			button->setToolTip( QStringLiteral( "Runs \"%1\" - pick the plan's style first (10 styles; the last one is ticked)\n"
+			                                    "Ctrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
+			                        .arg( m_quickPrompts[i].second ) );
+			connect( button, &QPushButton::clicked, this, [this, i, button]()
+			{
+				if ( QApplication::keyboardModifiers() & Qt::ControlModifier )
+				{
+					runQuickPrompt( i, true );
+					return;
+				}
+				QSettings settings;
+				const QString current = settings.value( "qAniqAI/planStyle", "architect" ).toString();
+				QMenu menu( this );
+				QAction* heading = menu.addAction( QStringLiteral( "Floor plan - the sheet's style:" ) );
+				heading->setEnabled( false );
+				for ( int s = 0; s < FloorPlanSheet::StyleCount(); ++s )
+				{
+					QAction* a = menu.addAction( QStringLiteral( "%1.  %2  -  %3" ).arg( s + 1 ).arg( FloorPlanSheet::StyleName( s ), FloorPlanSheet::StyleNote( s ) ) );
+					a->setCheckable( true );
+					a->setChecked( FloorPlanSheet::StyleKey( s ) == current );
+					a->setData( FloorPlanSheet::StyleKey( s ) );
+				}
+				menu.addSeparator();
+				QAction* all = menu.addAction( QStringLiteral( "See all 10 styles side by side" ) );
+				all->setData( QStringLiteral( "all" ) );
+				QAction* chosen = menu.exec( button->mapToGlobal( QPoint( 0, button->height() ) ) );
+				if ( !chosen || !m_askButton->isEnabled() ) return;
+				const QString key = chosen->data().toString();
+				if ( key != "all" ) settings.setValue( "qAniqAI/planStyle", key );
+				const QString typing = m_promptEdit->toPlainText();
+				m_promptEdit->setPlainText( key == "all" ? QStringLiteral( "floor plan, all styles" ) : m_quickPrompts[i].second );
+				s_promptFromButton = true;
+				onAsk();
+				s_promptFromButton = false;
+				if ( !typing.trimmed().isEmpty() && m_promptEdit->toPlainText().trimmed().isEmpty() ) m_promptEdit->setPlainText( typing );
+			} );
+			connect( button, &QPushButton::customContextMenuRequested, this, [this, i, button]( const QPoint& p ) { quickPromptMenu( i, button->mapToGlobal( p ) ); } );
+			flow->addWidget( button );
+			continue;
+		}
 		connect( button, &QPushButton::clicked, this, [this, i]() { runQuickPrompt( i, QApplication::keyboardModifiers() & Qt::ControlModifier ); } );
 		connect( button, &QPushButton::customContextMenuRequested, this, [this, i, button]( const QPoint& p ) { quickPromptMenu( i, button->mapToGlobal( p ) ); } );
 		flow->addWidget( button );
@@ -2227,7 +2380,9 @@ void ccAniqAIDlg::updateStatus( const QString& text )
 	if ( QLabel* title = findChild<QLabel*>( QStringLiteral( "aiTitle" ) ) ) title->setText( QStringLiteral( "%1 AI Assistant" ).arg( who ) );
 	m_statusLabel->setText( m_apiKey.isEmpty()
 	                            ? QStringLiteral( "Ready%1no %2 API key yet (Settings)" ).arg( dot, who )
-	                            : QStringLiteral( "Ready%1%2 (%3)%1%4" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ) ) );
+	                            : QStringLiteral( "Ready%1%2 (%3)%1%4%5" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ),
+	                                                                            AiProvider::Effort() == QLatin1String( "auto" ) ? QString()
+	                                                                            : dot + QStringLiteral( "effort %1" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ) ) );
 }
 
 void ccAniqAIDlg::setBusy( bool busy, const QString& what )
@@ -2247,31 +2402,73 @@ void ccAniqAIDlg::setBusy( bool busy, const QString& what )
 
 void ccAniqAIDlg::appendBlock( const QString& who, const QString& colour, const QString& text, bool markdown )
 {
+	ChatStyles::Message entry;
+	entry.who      = who;
+	entry.colour   = colour;
+	entry.text     = text;
+	entry.markdown = markdown;
+	entry.at       = QDateTime::currentDateTime();
+	addChatEntry( entry );
+	if ( m_steps && m_inRequest && who == QLatin1String( "Assistant" ) ) m_steps->assistant( text );
+}
+
+//! the chat style in use for the text chat ("classic" under the step report)
+static QString textStyleOf( const QString& chatStyle )
+{
+	return ChatStyles::IndexOf( chatStyle ) > 0 ? chatStyle : QStringLiteral( "classic" );
+}
+
+void ccAniqAIDlg::addChatEntry( const ChatStyles::Message& entry )
+{
+	m_chatLog.append( entry );
+	const QString style = textStyleOf( m_chatStyle );
+	if ( ChatStyles::NewestFirst( style ) )
+	{
+		renderChat();
+		return;
+	}
+	// (one more entry at the end: its pictures as resources, then its HTML)
+	int number = 0;
+	for ( const ChatStyles::Message& m : m_chatLog )
+		if ( m.who == QLatin1String( "You" ) ) ++number;
+	const int index = static_cast<int>( m_chatLog.size() ) - 1;
+	for ( int i = 0; i < entry.pictures.size(); ++i )
+		m_chat->document()->addResource( QTextDocument::ImageResource, QUrl( QStringLiteral( "lcm-chat://%1" ).arg( index * 100 + i ) ), entry.pictures[i].second );
 	QTextCursor cursor( m_chat->document() );
 	cursor.movePosition( QTextCursor::End );
-	if ( !m_chat->document()->isEmpty() )
-	{
-		cursor.insertBlock();
-	}
-	QTextBlockFormat spaced;
-	spaced.setTopMargin( 10 );
-	cursor.setBlockFormat( spaced );
-	QTextCharFormat heading;
-	heading.setFontWeight( QFont::Bold );
-	heading.setForeground( QColor( colour ) );
-	cursor.insertText( who, heading );
-
-	cursor.insertBlock( QTextBlockFormat(), QTextCharFormat() );
-	if ( markdown )
-	{
-		cursor.insertMarkdown( text.trimmed() );
-	}
-	else
-	{
-		cursor.insertText( text.trimmed(), QTextCharFormat() );
-	}
+	if ( !m_chat->document()->isEmpty() ) cursor.insertBlock( QTextBlockFormat(), QTextCharFormat() );
+	cursor.insertHtml( ChatStyles::Html( style, entry, number, index * 100, AiTheme::Current() ) );
 	m_chat->verticalScrollBar()->setValue( m_chat->verticalScrollBar()->maximum() );
-	if ( m_steps && m_inRequest && who == QLatin1String( "Assistant" ) ) m_steps->assistant( text );
+}
+
+void ccAniqAIDlg::renderChat()
+{
+	if ( !m_chat ) return;
+	const QString style = textStyleOf( m_chatStyle );
+	m_chat->setStyleSheet( ChatStyles::BoxStyleSheet( style, AiTheme::Current() ) );
+	m_chat->clear();
+	const bool newestFirst = ChatStyles::NewestFirst( style );
+	// (each request's number: how many of the user's came up to it)
+	QList<int> numbers;
+	int        asked = 0;
+	for ( const ChatStyles::Message& m : m_chatLog )
+	{
+		if ( m.who == QLatin1String( "You" ) ) ++asked;
+		numbers << asked;
+	}
+	QTextCursor cursor( m_chat->document() );
+	for ( int k = 0; k < m_chatLog.size(); ++k )
+	{
+		const int index = newestFirst ? static_cast<int>( m_chatLog.size() ) - 1 - k : k;
+		const ChatStyles::Message& m = m_chatLog[index];
+		for ( int i = 0; i < m.pictures.size(); ++i )
+			m_chat->document()->addResource( QTextDocument::ImageResource, QUrl( QStringLiteral( "lcm-chat://%1" ).arg( index * 100 + i ) ), m.pictures[i].second );
+		cursor.movePosition( QTextCursor::End );
+		if ( k > 0 ) cursor.insertBlock( QTextBlockFormat(), QTextCharFormat() );
+		// (the dashboard: the newest drawn first and big - its number 0)
+		cursor.insertHtml( ChatStyles::Html( style, m, newestFirst ? k : numbers[index], index * 100, AiTheme::Current() ) );
+	}
+	m_chat->verticalScrollBar()->setValue( newestFirst ? 0 : m_chat->verticalScrollBar()->maximum() );
 }
 
 void ccAniqAIDlg::reject()
@@ -2283,12 +2480,17 @@ void ccAniqAIDlg::applyTheme()
 {
 	setStyleSheet( AiTheme::PanelStyleSheet() );
 	if ( m_steps ) m_steps->applyTheme();
+	if ( ChatStyles::IndexOf( m_chatStyle ) > 0 ) renderChat(); // (the text chat's colours are the theme's)
 }
 
 void ccAniqAIDlg::applyChatStyle()
 {
 	if ( !m_views ) return;
-	m_views->setCurrentIndex( m_chatStyle == QLatin1String( "classic" ) ? 0 : 1 );
+	// the step report, or the text chat drawn in its style
+	const bool steps = ChatStyles::IndexOf( m_chatStyle ) <= 0;
+	m_views->setCurrentIndex( steps ? 1 : 0 );
+	if ( !steps ) renderChat();
+	if ( m_chatButton ) m_chatButton->setText( QStringLiteral( "Chat ▾" ) );
 	if ( m_steps ) m_steps->setReportName( m_reportName );
 }
 
@@ -2523,9 +2725,9 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	runAtOnce->setChecked( m_runAtOnce );
 	form->addRow( runAtOnce );
 	QComboBox* style = new QComboBox( &dialog );
-	style->addItem( QStringLiteral( "Step report - each job a card, the day's PDF report" ), QStringLiteral( "steps" ) );
-	style->addItem( QStringLiteral( "Classic - the conversation as text" ), QStringLiteral( "classic" ) );
-	style->setCurrentIndex( m_chatStyle == QLatin1String( "classic" ) ? 1 : 0 );
+	for ( int s = 0; s < ChatStyles::Count(); ++s )
+		style->addItem( QStringLiteral( "%1 - %2" ).arg( ChatStyles::Name( s ), ChatStyles::Note( s ) ), ChatStyles::Key( s ) );
+	style->setCurrentIndex( std::max( 0, ChatStyles::IndexOf( m_chatStyle ) ) );
 	form->addRow( "Chat style", style );
 	QComboBox* theme = new QComboBox( &dialog );
 	for ( const AiTheme::Theme& t : AiTheme::All() ) theme->addItem( t.name, t.key );
@@ -4362,13 +4564,18 @@ static QJsonObject localCreditsAction( const QString& prompt )
 
 //! Recognises "make a 3d model from the las using front back left and right pictures", "take 4 pictures of the scan and make
 //! a 3d model", "scan to 3d with images": the selected scan drawn from four sides, the model made from the pictures
-static QJsonObject localScanViewsAction( const QString& prompt, bool attached )
+static QJsonObject localScanViewsAction( const QString& prompt, bool attached, bool scanSelected = false )
 {
 	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
 	if ( attached || asksHowRatherThanDo( prompt ) ) return QJsonObject();
 	const bool pictures = rx( "\\b(?:pictures?|images?|photos?|views?|angles?|sides?|gambar|foto)\\b" )
 	                      && rx( "\\b(?:front|back|left|right|4|four|all sides|every side|each side|depan|belakang|kiri|kanan)\\b" );
-	const bool scan     = rx( "\\b(?:las|laz|scan|lidar|point ?clouds?|the cloud|this cloud)\\b" );
+	// (or a scan selected, the message not about photos sent before: "make a 3d model of this building from 4 pictures"
+	// with the Museum's scan selected was made from McDougall Hall's photos of an earlier message, 2 Nov)
+	const bool scan     = rx( "\\b(?:las|laz|scan|lidar|point ?clouds?|the cloud|this cloud)\\b" )
+	                      || ( scanSelected
+	                           && !rx( "\\b(?:sent|attached|uploaded|pasted|these|those|my|earlier|last|same)\\s+(?:\\d\\s+|four\\s+)?(?:pictures?|images?|photos?)\\b|"
+	                                   "\\b(?:pictures?|images?|photos?)\\s+(?:i|you)\\s+(?:sent|gave|attached|pasted)\\b" ) );
 	const bool model    = rx( "\\b(?:3d|3-d|model|mesh)\\b" )
 	                      && rx( "\\b(?:make|create|build|generate|turn|convert|buat|jana|then|and)\\b|\\bto\\s+(?:an?\\s+)?(?:3d|3-d|model)\\b" );
 	if ( !pictures || !scan || !model ) return QJsonObject();
@@ -4979,6 +5186,9 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	if ( wants( "\\b(walls? only|only (the )?walls|no (doors|windows|openings))\\b" ) ) action["openings"] = false;
 	if ( wants( "\\b(walls? only|only (the )?walls|(without|no|leave out|skip)( the)? (furniture|chairs?))\\b" ) ) action["furniture"] = false;
 	if ( wants( "\\b(keep|with|include|including|show)( the)? (outside|cars|vehicles|fences)\\b" ) ) action["keep_outside"] = true;
+	// the sheet's style: "floor plan, blueprint style", "like an architect", "colour the rooms"; the ten side by side: "all styles"
+	if ( wants( "\\b(all|every|10|ten)( the)? styles?\\b|\\bstyles? side by side\\b|\\b(show|list) (me )?(the )?styles\\b" ) ) action["style"] = "all";
+	else if ( FloorPlanSheet::StyleFromWords( prompt ) >= 0 ) action["style"] = FloorPlanSheet::StyleKey( FloorPlanSheet::StyleFromWords( prompt ) );
 	QJsonArray formats;
 	if ( wants( "\\b(dxf|autocad|cad|dwg)\\b" ) ) formats.append( "dxf" );
 	// (a "table" is furniture here: a list of the walls is asked for "as a table")
@@ -7527,12 +7737,14 @@ void ccAniqAIDlg::onClear()
 	m_lastLocalOperation.clear();
 	m_waitingForSides = false;
 	m_buildingPhotos.clear();
+	m_buildingSides.clear();
 	m_viewsNewer      = false;
 	m_history       = QJsonArray();
 	m_pendingAction = QJsonObject();
 	m_answeredInWords.clear();
 	m_runButton->hide();
 	m_chat->clear();
+	m_chatLog.clear();
 	appendBlock( "Assistant", "#62c462",
 	             QStringLiteral( "Ask me about your point clouds, or tell me what to do and I will do it, for example:\n\n"
 	                             "- *get the building footprints*\n"
@@ -7966,22 +8178,10 @@ void ccAniqAIDlg::refreshAttachments()
 
 void ccAniqAIDlg::appendImages( const QList<Attachment>& images )
 {
-	QTextCursor cursor( m_chat->document() );
-	cursor.movePosition( QTextCursor::End );
-	cursor.insertBlock();
-	for ( const Attachment& a : images )
-	{
-		const QUrl key( QStringLiteral( "lcm-picture://%1" ).arg( ++m_imageCount ) );
-		m_chat->document()->addResource( QTextDocument::ImageResource, key, a.preview );
-		QTextImageFormat format;
-		format.setName( key.toString() );
-		format.setWidth( a.preview.width() );
-		format.setHeight( a.preview.height() );
-		format.setToolTip( a.name );
-		cursor.insertImage( format );
-		cursor.insertText( QStringLiteral( "  " ) );
-	}
-	m_chat->verticalScrollBar()->setValue( m_chat->verticalScrollBar()->maximum() );
+	ChatStyles::Message entry;
+	entry.at = QDateTime::currentDateTime();
+	for ( const Attachment& a : images ) entry.pictures.append( { a.name, a.preview } );
+	if ( !entry.pictures.isEmpty() ) addChatEntry( entry );
 }
 
 void ccAniqAIDlg::foldQuickJobs( bool fold )
@@ -7994,14 +8194,18 @@ void ccAniqAIDlg::foldQuickJobs( bool fold )
 	const int width   = std::max( 120, m_quickScroll->viewport()->width() > 50 ? m_quickScroll->viewport()->width() : m_lower->width() );
 	const int buttons = ( m_quickBar && !m_quickBar->isHidden() ) ? m_quickBar->heightForWidth( width ) : 0;
 	const int lower   = fold ? fixed : fixed + std::max( 0, buttons ) + 4;
-	if ( total > 0 ) m_split->setSizes( { std::max( 80, total - lower ), lower } );
-	QSettings().setValue( "qAniqAI/panelSplit", m_split->saveState() );
+	// (the typing box keeps the height it was dragged to; 84 px the first time)
+	const int box = sizes.size() > 2 && sizes.value( 2 ) > 0 ? sizes.value( 2 ) : 84;
+	if ( total > 0 ) m_split->setSizes( { std::max( 80, total - lower ), lower, box } );
+	QSettings().setValue( "qAniqAI/panelSplit3", m_split->saveState() );
 }
 
 void ccAniqAIDlg::placeSplit()
 {
 	if ( !m_split ) return;
-	const QByteArray saved = QSettings().value( "qAniqAI/panelSplit" ).toByteArray();
+	if ( QSplitterHandle* bar = m_split->handle( 2 ) )
+		bar->setToolTip( QStringLiteral( "Drag up or down: a taller or shorter box to type in" ) );
+	const QByteArray saved = QSettings().value( "qAniqAI/panelSplit3" ).toByteArray();
 	if ( !saved.isEmpty() && m_split->restoreState( saved ) ) return;
 	foldQuickJobs( false );
 }
@@ -9070,7 +9274,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	local = localOpenFileAction( typed ); // "open C:\data\city.gdb" (the path as typed: no word in it is a job)
 	if ( local.isEmpty() ) local = localTripoAction( request ); // "turn tripo on" (the Tripo button, in words)
 	if ( local.isEmpty() ) local = localCreditsAction( request ); // "how many credits left", "tokens today"
-	if ( local.isEmpty() ) local = localScanViewsAction( request, false ); // "3d model from the las using front back left right pictures"
+	if ( local.isEmpty() ) local = localScanViewsAction( request, false, firstSelectedCloud() != nullptr ); // "3d model from the las using front back left right pictures"
 	if ( local.isEmpty() ) local = localViewsAction( request, false ); // "make it 4 angle" (the last picture's four sides)
 	if ( local.isEmpty() ) local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
 	if ( local.isEmpty() ) local = localPhotoModelAction( request, false ); // "image to 3d model" (before the scan's model)
@@ -9287,6 +9491,23 @@ void ccAniqAIDlg::onAsk()
 		m_sending = readable;
 		m_lastAttached.clear(); // ("make this photo look like night": the picture made starts from these)
 		for ( const Attachment& a : readable ) m_lastAttached << a.jpeg;
+		// the sides named in turn, one for each picture ("these are the front, back, left and right side photos"): the
+		// building's walls in that order - Gemini, left to read them off pictures whose sides look alike, called the Round
+		// Tower's front its left and its left its front (2 Nov)
+		m_lastAttachedSides.clear();
+		if ( readable.size() >= 2 )
+		{
+			static const QRegularExpression sideWord( "\\b(front|depan|back|rear|belakang|left|kiri|right|kanan)\\b", QRegularExpression::CaseInsensitiveOption );
+			QList<int> named;
+			for ( auto it = sideWord.globalMatch( prompt ); it.hasNext(); )
+			{
+				const QString w = it.next().captured( 1 ).toLower();
+				named << ( w == "front" || w == "depan" ? 0 : w == "back" || w == "rear" || w == "belakang" ? 1 : w == "left" || w == "kiri" ? 2 : 3 );
+			}
+			bool distinct = named.size() == readable.size();
+			for ( int i = 0; distinct && i < named.size(); ++i ) distinct = named.indexOf( named[i] ) == i;
+			if ( distinct ) m_lastAttachedSides = named;
+		}
 		m_madeIsNewer = false;
 		m_viewsNewer  = false;
 		// the other sides of a building that were asked for: added to its photos; the model is made once all four are here
@@ -9297,7 +9518,25 @@ void ccAniqAIDlg::onAsk()
 			                                            QRegularExpression::CaseInsensitiveOption );
 			if ( aboutSides.match( prompt ).hasMatch() )
 			{
-				for ( const Attachment& a : readable ) m_buildingPhotos << a.jpeg;
+				// (each with the side the message names for it: one for each picture, or the one side named with one picture -
+				// "here is the back")
+				QList<int> sides = m_lastAttachedSides;
+				if ( sides.size() != readable.size() && readable.size() == 1 )
+				{
+					static const QRegularExpression oneSide( "\\b(front|depan|back|rear|belakang|left|kiri|right|kanan)\\b", QRegularExpression::CaseInsensitiveOption );
+					QStringList words;
+					for ( auto it = oneSide.globalMatch( prompt ); it.hasNext(); ) words << it.next().captured( 1 );
+					if ( words.size() == 1 )
+					{
+						const QString w = words.first().toLower();
+						sides = { w == "front" || w == "depan" ? 0 : w == "back" || w == "rear" || w == "belakang" ? 1 : w == "left" || w == "kiri" ? 2 : 3 };
+					}
+				}
+				for ( int i = 0; i < readable.size(); ++i )
+				{
+					m_buildingPhotos << readable[i].jpeg;
+					m_buildingSides << ( sides.size() == readable.size() ? sides[i] : -1 );
+				}
 				const int n = static_cast<int>( m_buildingPhotos.size() );
 				if ( n >= 4 || isAnywayRequest( prompt ) )
 				{
@@ -11979,6 +12218,13 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		             .arg( AiProvider::Name( m_provider ), AiUsage::Short( today.total() ) ).arg( today.requests ).arg( AiUsage::Short( today.cached ) )
 		             .arg( AiUsage::Short( month.total() ) )
 		             .arg( budget > 0 ? QStringLiteral( " of your %1 budget" ).arg( AiUsage::Short( budget ) ) : QString() );
+		{
+			QDateTime     at;
+			const QString answered = AiUsage::LastModel( m_provider, at );
+			lines << QStringLiteral( "Model chosen in Settings: %1; the last answer came from: %2%3." )
+			             .arg( m_model, answered.isEmpty() ? QStringLiteral( "none yet" ) : answered )
+			             .arg( at.isValid() ? at.toString( " (d MMM HH:mm)" ) : QString() );
+		}
 		lines << QStringLiteral( "%1 does not tell apps the money left on a key: the tokens are counted on this computer. The Credits button "
 		                         "(top of this panel) shows it all, with Tripo's last jobs and a monthly budget." ).arg( AiProvider::Company( m_provider ) );
 		m_lastReport = lines.join( "\n" );
@@ -21254,10 +21500,14 @@ QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 		qint64 next = m_lastSystem.size();
 		for ( const AiProvider::Turn& t : m_lastTurns ) next += t.text.size() + 1032 * t.pictures.size(); // (a picture about 258 tokens)
 		next /= 4;
-		aLines->setText( QStringLiteral( "%1 this month · %2<br>Next answer ≈ %3<br>%4 of today's from the cache<br><a href=\"budget\">Set a monthly budget...</a>" )
+		QDateTime     answeredAt;
+		const QString answered = AiUsage::LastModel( m_provider, answeredAt );
+		aLines->setText( QStringLiteral( "%1 this month · %2<br>Next answer ≈ %3<br>%4 of today's from the cache<br>Last answer from: <b>%5</b><br>"
+		                                 "<a href=\"budget\">Set a monthly budget...</a>" )
 		                     .arg( AiUsage::Short( month.total() ) )
 		                     .arg( budget > 0 ? QStringLiteral( "budget %1 (%2%)" ).arg( AiUsage::Short( budget ) ).arg( 100 * month.total() / budget ) : QStringLiteral( "no budget set" ) )
-		                     .arg( next > 0 ? AiUsage::Short( next ) : QStringLiteral( "-" ) ).arg( AiUsage::Short( today.cached ) ) );
+		                     .arg( next > 0 ? AiUsage::Short( next ) : QStringLiteral( "-" ) ).arg( AiUsage::Short( today.cached ) )
+		                     .arg( answered.isEmpty() ? QStringLiteral( "none yet" ) : answered.toHtmlEscaped() ) );
 	};
 	connect( aLines, &QLabel::linkActivated, &dialog, [&]( const QString& )
 	{
@@ -32058,6 +32308,169 @@ static ccMesh* meshFromModel( const ModelTools::Mesh& model, const ModelTools::T
 	return mesh;
 }
 
+//! The building alone, out of a scan: the ground round it left out, every point under it kept (its plinth, steps, arcade
+//! floors), trees, noise and water when the file has their classes - a copy, null when the ground could not be told
+//! from the building. 'how' says how the ground was found. (For SketchUp, and the four pictures of a scan)
+ccPointCloud* ccAniqAIDlg::buildingPointsOf( ccPointCloud* cloud, QString& how )
+{
+	ccPointCloud* building = nullptr;
+	how.clear();
+	// the ground's height over a 1 m grid (from the file's ground class, else the cloth filter), and where the building
+	// stands: the cells something rises 2.5 m or more over (a roof, a wall), 1 m round them added. Under the building
+	// every point is kept - its plinth, steps and arcade floors (the Central Police Station's raised base was taken for
+	// ground and the model came out cracked right through its ground floor, 31 Oct); outside it the ground (within
+	// 0.5 m of it) is left out. Trees, noise and water go everywhere when the file has their classes
+	const ccBBox box  = cloud->getOwnBB();
+	const double unit = unitsPerMetre( cloud ), cell = 1.0 * unit;
+	const int    gw   = std::max( 1, static_cast<int>( ( box.maxCorner().x - box.minCorner().x ) / cell ) + 1 );
+	const int    gh   = std::max( 1, static_cast<int>( ( box.maxCorner().y - box.minCorner().y ) / cell ) + 1 );
+	auto cellOf = [&]( const CCVector3* p )
+	{
+		const int cx = std::max( 0, std::min( gw - 1, static_cast<int>( ( p->x - box.minCorner().x ) / cell ) ) );
+		const int cy = std::max( 0, std::min( gh - 1, static_cast<int>( ( p->y - box.minCorner().y ) / cell ) ) );
+		return static_cast<size_t>( cy ) * gw + cx;
+	};
+	std::vector<double> groundSum( static_cast<size_t>( gw ) * gh, 0.0 );
+	std::vector<int>    groundCount( groundSum.size(), 0 );
+	auto addGround = [&]( const CCVector3* p )
+	{
+		const size_t k = cellOf( p );
+		groundSum[k] += p->z;
+		++groundCount[k];
+	};
+	std::vector<unsigned char> dropped( cloud->size(), 0 ); // (1: a ground point, 2: trees, noise or water)
+	const int classIndex = scalarFieldIndex( cloud, "Classification" );
+	if ( classIndex >= 0 )
+	{
+		const CCCoreLib::ScalarField* sf = cloud->getScalarField( classIndex );
+		size_t ground = 0;
+		for ( unsigned i = 0; i < cloud->size(); ++i ) ground += std::lround( sf->getValue( i ) ) == 2 ? 1 : 0;
+		if ( ground * 50 >= cloud->size() )
+		{
+			for ( unsigned i = 0; i < cloud->size(); ++i )
+			{
+				const long c = std::lround( sf->getValue( i ) );
+				if ( c == 2 ) { dropped[i] = 1; addGround( cloud->getPoint( i ) ); }
+				else if ( ( c >= 3 && c <= 5 ) || c == 7 || c == 9 || c == 18 ) dropped[i] = 2;
+			}
+			how = QStringLiteral( "the file's classes (the ground round the building, trees, noise and water left out)" );
+		}
+	}
+	if ( how.isEmpty() )
+	{
+		CSF::Parameters params;
+		params.cloth_resolution = pointDensity( cloud ) >= 100.0 ? 2.0 : 1.0;
+		params.class_threshold  = 0.5;
+		params.rigidness        = 2;
+		params.smoothSlope      = true;
+		params.iterations       = 500;
+		ccPointCloud *ground = nullptr, *offGround = nullptr;
+		size_t raisedPoints = 0, raisedParts = 0, deepPoints = 0;
+		resetBankSettings();
+		if ( csfGround( cloud, params, ground, offGround, m_app, raisedPoints, raisedParts, deepPoints, false ) && ground && ground->size() >= 100 )
+		{
+			for ( unsigned i = 0; i < ground->size(); ++i ) addGround( ground->getPoint( i ) );
+			how = QStringLiteral( "the ground round the building found with the cloth filter (CSF) and left out" );
+		}
+		delete ground;
+		delete offGround;
+	}
+	if ( !how.isEmpty() )
+	{
+		// the ground's height in every cell (the empty ones from their neighbours, ring by ring)
+		std::vector<double> groundZ( groundSum.size(), std::numeric_limits<double>::quiet_NaN() );
+		for ( size_t k = 0; k < groundZ.size(); ++k )
+			if ( groundCount[k] ) groundZ[k] = groundSum[k] / groundCount[k];
+		for ( int pass = 0; pass < 200; ++pass )
+		{
+			bool filled = false;
+			std::vector<double> next = groundZ;
+			for ( int y = 0; y < gh; ++y )
+				for ( int x = 0; x < gw; ++x )
+				{
+					const size_t k = static_cast<size_t>( y ) * gw + x;
+					if ( std::isfinite( groundZ[k] ) ) continue;
+					double sum = 0.0;
+					int    n   = 0;
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int xx = x + dx, yy = y + dy;
+							if ( xx < 0 || yy < 0 || xx >= gw || yy >= gh ) continue;
+							const double z = groundZ[static_cast<size_t>( yy ) * gw + xx];
+							if ( std::isfinite( z ) ) { sum += z; ++n; }
+						}
+					if ( n ) { next[k] = sum / n; filled = true; }
+				}
+			groundZ.swap( next );
+			if ( !filled ) break;
+		}
+		// where the building stands
+		std::vector<unsigned char> stands( groundZ.size(), 0 );
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			if ( dropped[i] ) continue;
+			const CCVector3* p = cloud->getPoint( i );
+			const size_t     k = cellOf( p );
+			if ( std::isfinite( groundZ[k] ) && p->z - groundZ[k] >= 2.5 * unit ) stands[k] = 1;
+		}
+		// (the building's own patches only: the biggest one and those at least 15% of it - a tree standing apart rises
+		// 2.5 m too, and the ground under it came back into the model: Museum Sarawak 1.6% -> 10% of it at ground level)
+		{
+			std::vector<int> label( stands.size(), -1 );
+			std::vector<size_t> area;
+			for ( size_t start = 0; start < stands.size(); ++start )
+			{
+				if ( !stands[start] || label[start] >= 0 ) continue;
+				const int id = static_cast<int>( area.size() );
+				area.push_back( 0 );
+				std::vector<size_t> todo{ start };
+				label[start] = id;
+				while ( !todo.empty() )
+				{
+					const size_t k = todo.back();
+					todo.pop_back();
+					++area[id];
+					const int x = static_cast<int>( k % gw ), y = static_cast<int>( k / gw );
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int xx = x + dx, yy = y + dy;
+							if ( xx < 0 || yy < 0 || xx >= gw || yy >= gh ) continue;
+							const size_t q = static_cast<size_t>( yy ) * gw + xx;
+							if ( stands[q] && label[q] < 0 ) { label[q] = id; todo.push_back( q ); }
+						}
+				}
+			}
+			const size_t biggest = area.empty() ? 0 : *std::max_element( area.begin(), area.end() );
+			for ( size_t k = 0; k < stands.size(); ++k )
+				if ( stands[k] && area[label[k]] * 100 < biggest * 15 ) stands[k] = 0;
+		}
+		std::vector<unsigned char> under = stands;
+		for ( int y = 0; y < gh; ++y )
+			for ( int x = 0; x < gw; ++x )
+				if ( stands[static_cast<size_t>( y ) * gw + x] )
+					for ( int dy = -1; dy <= 1; ++dy )
+						for ( int dx = -1; dx <= 1; ++dx )
+						{
+							const int xx = x + dx, yy = y + dy;
+							if ( xx >= 0 && yy >= 0 && xx < gw && yy < gh ) under[static_cast<size_t>( yy ) * gw + xx] = 1;
+						}
+		CCCoreLib::ReferenceCloud keep( cloud );
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			if ( dropped[i] == 2 ) continue;
+			const CCVector3* p = cloud->getPoint( i );
+			const size_t     k = cellOf( p );
+			const bool       nearGround = dropped[i] == 1 || !std::isfinite( groundZ[k] ) || p->z - groundZ[k] < 0.5 * unit;
+			if ( nearGround && !under[k] ) continue;
+			keep.addPointIndex( i );
+		}
+		if ( keep.size() >= 1000 ) building = cloneShown( cloud, &keep );
+	}
+	return building;
+}
+
 bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
 	if ( !cloud || cloud->size() < 1000 )
@@ -32079,161 +32492,8 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	{
 		StepProgress prep( this, "3D model for SketchUp" );
 		prep.step( QStringLiteral( "Leaving out the ground and what is not the building..." ) );
-		ccPointCloud* building = nullptr;
 		QString       how;
-		// the ground's height over a 1 m grid (from the file's ground class, else the cloth filter), and where the building
-		// stands: the cells something rises 2.5 m or more over (a roof, a wall), 1 m round them added. Under the building
-		// every point is kept - its plinth, steps and arcade floors (the Central Police Station's raised base was taken for
-		// ground and the model came out cracked right through its ground floor, 31 Oct); outside it the ground (within
-		// 0.5 m of it) is left out. Trees, noise and water go everywhere when the file has their classes
-		const ccBBox box  = cloud->getOwnBB();
-		const double unit = unitsPerMetre( cloud ), cell = 1.0 * unit;
-		const int    gw   = std::max( 1, static_cast<int>( ( box.maxCorner().x - box.minCorner().x ) / cell ) + 1 );
-		const int    gh   = std::max( 1, static_cast<int>( ( box.maxCorner().y - box.minCorner().y ) / cell ) + 1 );
-		auto cellOf = [&]( const CCVector3* p )
-		{
-			const int cx = std::max( 0, std::min( gw - 1, static_cast<int>( ( p->x - box.minCorner().x ) / cell ) ) );
-			const int cy = std::max( 0, std::min( gh - 1, static_cast<int>( ( p->y - box.minCorner().y ) / cell ) ) );
-			return static_cast<size_t>( cy ) * gw + cx;
-		};
-		std::vector<double> groundSum( static_cast<size_t>( gw ) * gh, 0.0 );
-		std::vector<int>    groundCount( groundSum.size(), 0 );
-		auto addGround = [&]( const CCVector3* p )
-		{
-			const size_t k = cellOf( p );
-			groundSum[k] += p->z;
-			++groundCount[k];
-		};
-		std::vector<unsigned char> dropped( cloud->size(), 0 ); // (1: a ground point, 2: trees, noise or water)
-		const int classIndex = scalarFieldIndex( cloud, "Classification" );
-		if ( classIndex >= 0 )
-		{
-			const CCCoreLib::ScalarField* sf = cloud->getScalarField( classIndex );
-			size_t ground = 0;
-			for ( unsigned i = 0; i < cloud->size(); ++i ) ground += std::lround( sf->getValue( i ) ) == 2 ? 1 : 0;
-			if ( ground * 50 >= cloud->size() )
-			{
-				for ( unsigned i = 0; i < cloud->size(); ++i )
-				{
-					const long c = std::lround( sf->getValue( i ) );
-					if ( c == 2 ) { dropped[i] = 1; addGround( cloud->getPoint( i ) ); }
-					else if ( ( c >= 3 && c <= 5 ) || c == 7 || c == 9 || c == 18 ) dropped[i] = 2;
-				}
-				how = QStringLiteral( "the file's classes (the ground round the building, trees, noise and water left out)" );
-			}
-		}
-		if ( how.isEmpty() )
-		{
-			CSF::Parameters params;
-			params.cloth_resolution = pointDensity( cloud ) >= 100.0 ? 2.0 : 1.0;
-			params.class_threshold  = 0.5;
-			params.rigidness        = 2;
-			params.smoothSlope      = true;
-			params.iterations       = 500;
-			ccPointCloud *ground = nullptr, *offGround = nullptr;
-			size_t raisedPoints = 0, raisedParts = 0, deepPoints = 0;
-			resetBankSettings();
-			if ( csfGround( cloud, params, ground, offGround, m_app, raisedPoints, raisedParts, deepPoints, false ) && ground && ground->size() >= 100 )
-			{
-				for ( unsigned i = 0; i < ground->size(); ++i ) addGround( ground->getPoint( i ) );
-				how = QStringLiteral( "the ground round the building found with the cloth filter (CSF) and left out" );
-			}
-			delete ground;
-			delete offGround;
-		}
-		if ( !how.isEmpty() )
-		{
-			// the ground's height in every cell (the empty ones from their neighbours, ring by ring)
-			std::vector<double> groundZ( groundSum.size(), std::numeric_limits<double>::quiet_NaN() );
-			for ( size_t k = 0; k < groundZ.size(); ++k )
-				if ( groundCount[k] ) groundZ[k] = groundSum[k] / groundCount[k];
-			for ( int pass = 0; pass < 200; ++pass )
-			{
-				bool filled = false;
-				std::vector<double> next = groundZ;
-				for ( int y = 0; y < gh; ++y )
-					for ( int x = 0; x < gw; ++x )
-					{
-						const size_t k = static_cast<size_t>( y ) * gw + x;
-						if ( std::isfinite( groundZ[k] ) ) continue;
-						double sum = 0.0;
-						int    n   = 0;
-						for ( int dy = -1; dy <= 1; ++dy )
-							for ( int dx = -1; dx <= 1; ++dx )
-							{
-								const int xx = x + dx, yy = y + dy;
-								if ( xx < 0 || yy < 0 || xx >= gw || yy >= gh ) continue;
-								const double z = groundZ[static_cast<size_t>( yy ) * gw + xx];
-								if ( std::isfinite( z ) ) { sum += z; ++n; }
-							}
-						if ( n ) { next[k] = sum / n; filled = true; }
-					}
-				groundZ.swap( next );
-				if ( !filled ) break;
-			}
-			// where the building stands
-			std::vector<unsigned char> stands( groundZ.size(), 0 );
-			for ( unsigned i = 0; i < cloud->size(); ++i )
-			{
-				if ( dropped[i] ) continue;
-				const CCVector3* p = cloud->getPoint( i );
-				const size_t     k = cellOf( p );
-				if ( std::isfinite( groundZ[k] ) && p->z - groundZ[k] >= 2.5 * unit ) stands[k] = 1;
-			}
-			// (the building's own patches only: the biggest one and those at least 15% of it - a tree standing apart rises
-			// 2.5 m too, and the ground under it came back into the model: Museum Sarawak 1.6% -> 10% of it at ground level)
-			{
-				std::vector<int> label( stands.size(), -1 );
-				std::vector<size_t> area;
-				for ( size_t start = 0; start < stands.size(); ++start )
-				{
-					if ( !stands[start] || label[start] >= 0 ) continue;
-					const int id = static_cast<int>( area.size() );
-					area.push_back( 0 );
-					std::vector<size_t> todo{ start };
-					label[start] = id;
-					while ( !todo.empty() )
-					{
-						const size_t k = todo.back();
-						todo.pop_back();
-						++area[id];
-						const int x = static_cast<int>( k % gw ), y = static_cast<int>( k / gw );
-						for ( int dy = -1; dy <= 1; ++dy )
-							for ( int dx = -1; dx <= 1; ++dx )
-							{
-								const int xx = x + dx, yy = y + dy;
-								if ( xx < 0 || yy < 0 || xx >= gw || yy >= gh ) continue;
-								const size_t q = static_cast<size_t>( yy ) * gw + xx;
-								if ( stands[q] && label[q] < 0 ) { label[q] = id; todo.push_back( q ); }
-							}
-					}
-				}
-				const size_t biggest = area.empty() ? 0 : *std::max_element( area.begin(), area.end() );
-				for ( size_t k = 0; k < stands.size(); ++k )
-					if ( stands[k] && area[label[k]] * 100 < biggest * 15 ) stands[k] = 0;
-			}
-			std::vector<unsigned char> under = stands;
-			for ( int y = 0; y < gh; ++y )
-				for ( int x = 0; x < gw; ++x )
-					if ( stands[static_cast<size_t>( y ) * gw + x] )
-						for ( int dy = -1; dy <= 1; ++dy )
-							for ( int dx = -1; dx <= 1; ++dx )
-							{
-								const int xx = x + dx, yy = y + dy;
-								if ( xx >= 0 && yy >= 0 && xx < gw && yy < gh ) under[static_cast<size_t>( yy ) * gw + xx] = 1;
-							}
-			CCCoreLib::ReferenceCloud keep( cloud );
-			for ( unsigned i = 0; i < cloud->size(); ++i )
-			{
-				if ( dropped[i] == 2 ) continue;
-				const CCVector3* p = cloud->getPoint( i );
-				const size_t     k = cellOf( p );
-				const bool       nearGround = dropped[i] == 1 || !std::isfinite( groundZ[k] ) || p->z - groundZ[k] < 0.5 * unit;
-				if ( nearGround && !under[k] ) continue;
-				keep.addPointIndex( i );
-			}
-			if ( keep.size() >= 1000 ) building = cloneShown( cloud, &keep );
-		}
+		ccPointCloud* building = buildingPointsOf( cloud, how );
 		prep.close();
 		if ( !building )
 		{
@@ -32280,6 +32540,7 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 	{
 		options.holeArea = 900.0;
 		options.holeSpan = 30.0;
+		options.skirt    = true; // (2.5D: its walls down to the ground, which is no longer in the points)
 	}
 	options.metre   = unitsPerMetre( cloud ); // local units per metre
 	options.threads = std::max( 1u, std::thread::hardware_concurrency() );
@@ -32408,7 +32669,9 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 				ok = ModelTools::BuildModel( xyz.data(), haveColours ? rgb.data() : nullptr, haveNormals ? normals.data() : nullptr, count,
 				                             options, model, built, failure, [&]( int k ) { stage = k; } );
 			// (for SketchUp: loose pieces under 1% of the model dropped - cars, signs, bits of ground the filter left)
-			if ( ok && action.value( "building_only" ).toBool() && !cancelled )
+			// (not a 2.5D model: its walls have corners of their own, apart from the roofs', and each wall counted as a loose
+			// piece - every wall of the Central Police Station went, 2 Nov; it drops its own stray cells)
+			if ( ok && action.value( "building_only" ).toBool() && !cancelled && !built.surface25D )
 				ModelTools::RemoveSmallPieces( model, std::max<size_t>( 3000, model.triangleCount() / 100 ) );
 			if ( ok && webTarget > 0 && !cancelled )
 			{
@@ -32427,7 +32690,9 @@ bool ccAniqAIDlg::opMakeModel( ccPointCloud* cloud, const QJsonObject& action, Q
 					try
 					{
 						textured = ModelTools::BakeTexture( model, xyz.data(), rgb.data(), count, radius, 4096, texture, options.threads,
-						                                    built.surface25D ); // (a 2.5D model's walls stay plain)
+						                                    built.surface25D && !action.value( "building_only" ).toBool() ); // (a 2.5D model's walls
+						                                    // stay plain - an aerial scan has no colours for them; a building cut out of a
+						                                    // ground or drone scan has its facades' colours: painted from them)
 					}
 					catch ( ... )
 					{
@@ -33721,6 +33986,31 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	const bool findRooms = action.value( "rooms" ).toBool( true );
 	std::vector<std::vector<SurveyTools::PlanLine>> plans( wanted.size() );
 	ccHObject* firstShown = nullptr;
+	// the sheet: each floor drawn like an architect's plan (the user, 2 Nov: a picture of an estate agent's plan, "should be
+	// like this") in the style asked for - by the Floor plan button's list, or in words ("floor plan, blueprint style") - else
+	// the last one used; "all styles" draws the ten side by side to choose from; "style": "none" draws no sheet
+	int  sheetStyle = 0;
+	bool allStyles  = false, noSheet = false;
+	{
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		const QString asked = action.value( "style" ).toString().trimmed().toLower();
+		allStyles = asked == "all";
+		noSheet   = asked == "none" || asked == "off" || asked == "no";
+		const QString key = asked.isEmpty() || allStyles || noSheet ? settings.value( "planStyle", "architect" ).toString() : asked;
+		sheetStyle = 0;
+		for ( int s = 0; s < FloorPlanSheet::StyleCount(); ++s )
+			if ( FloorPlanSheet::StyleKey( s ) == key ) sheetStyle = s;
+		if ( !asked.isEmpty() && !allStyles && !noSheet )
+		{
+			const int fromWords = FloorPlanSheet::StyleFromWords( asked );
+			if ( FloorPlanSheet::StyleKey( sheetStyle ) != key && fromWords >= 0 ) sheetStyle = fromWords;
+			settings.setValue( "planStyle", FloorPlanSheet::StyleKey( sheetStyle ) ); // (the button's plain click: the last style)
+		}
+		settings.endGroup();
+	}
+	QStringList sheetFiles, sheetPictures;
+	const QString sheetFolder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Floor plans";
 	for ( size_t k = 0; k < wanted.size(); ++k )
 	{
 		const QString levelName = wanted[k].number > 0 ? QStringLiteral( "Level %1" ).arg( wanted[k].number ) : QStringLiteral( "Floor" );
@@ -33874,6 +34164,38 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			stats[k].furniture = static_cast<int>( furnitureGroup->getChildrenNumber() );
 			furnitureGroup->setName( QStringLiteral( "Furniture (%1: %2)" ).arg( stats[k].furniture ).arg( furnitureText( stats[k] ) ) );
 			if ( stats[k].furniture > 0 ) levelGroup->addChild( furnitureGroup ); else delete furnitureGroup;
+		}
+
+		// the sheet of this floor: a PNG for the panel and an A3 PDF at a true scale (Documents\Leica Cloud Mapper\Floor plans)
+		if ( !noSheet && stats[k].walls > 0 )
+		{
+			FloorPlanSheet::Plan sheet;
+			sheet.lines   = plans[k];
+			sheet.rooms   = roomsOf[k];
+			sheet.objects = furnitureOf[k];
+			sheet.angle   = angle;
+			sheet.unit    = scale;
+			sheet.title   = cloud->getName();
+			sheet.level   = QStringLiteral( "%1 - floor at %2 m" ).arg( levelName ).arg( realZ( wanted[k].z ), 0, 'f', 2 );
+			QDir().mkpath( sheetFolder );
+			const QString stem = QStringLiteral( "%1/%2 - %3 - %4 %5" ).arg( sheetFolder, safeFileName( cloud->getName() ).left( 60 ), levelName,
+			                                                                 allStyles ? QStringLiteral( "10 styles" ) : FloorPlanSheet::StyleName( sheetStyle ),
+			                                                                 QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" ) );
+			if ( allStyles )
+			{
+				const QImage preview = FloorPlanSheet::Preview( sheet );
+				if ( !preview.isNull() && preview.save( stem + ".png" ) ) sheetPictures << stem + ".png";
+			}
+			else
+			{
+				QImage  image;
+				QString scaleNote;
+				if ( FloorPlanSheet::Draw( sheet, sheetStyle, 150, image, stem + ".pdf", scaleNote ) && image.save( stem + ".png" ) )
+				{
+					sheetPictures << stem + ".png";
+					sheetFiles << QDir::toNativeSeparators( stem + ".pdf" ) + QStringLiteral( " (%1)" ).arg( scaleNote );
+				}
+			}
 		}
 
 		// the floor's own points - its floor up to under its ceiling, the floors above and below cut away - shown with its
@@ -34140,7 +34462,16 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	if ( !savedFiles.isEmpty() ) report << QStringLiteral( "Saved: %1" ).arg( savedFiles.join( ", " ) );
 	if ( !saveNotes.isEmpty() ) report << QStringLiteral( "Not saved: %1" ).arg( saveNotes.join( "; " ) );
 	if ( formats.isEmpty() ) report << QStringLiteral( "To get it for AutoCAD, ask for the floor plan again with \"save as dxf\" (layers L1_WALLS, L1_DOORS, L1_WINDOWS... per level)." );
+	if ( allStyles && !sheetPictures.isEmpty() )
+		report << QStringLiteral( "The ten styles of the sheet side by side (in the panel): pick one with the Floor plan button's list, or ask "
+		                          "\"floor plan, blueprint style\" (architect, blueprint, coloured rooms, Leica dark, presentation, CAD lines, "
+		                          "hand sketch, measured survey, minimal, outline only)." );
+	else if ( !sheetFiles.isEmpty() )
+		report << QStringLiteral( "The plan as a sheet, %1 style (%2 - in the panel, and as an A3 PDF to print at its scale): %3. Another style: "
+		                          "the Floor plan button's list, or \"floor plan, blueprint style\"; all ten side by side: \"floor plan, all styles\"." )
+		              .arg( FloorPlanSheet::StyleName( sheetStyle ), FloorPlanSheet::StyleNote( sheetStyle ), sheetFiles.join( ", " ) );
 	showReport( report.join( "\n" ) );
+	for ( const QString& picture : sheetPictures ) appendPicture( picture );
 	return true;
 }
 
@@ -41894,14 +42225,11 @@ void ccAniqAIDlg::appendPicture( const QString& path )
 	if ( full.isValid() ) reader.setScaledSize( full.scaled( QSize( 360, 360 ), Qt::KeepAspectRatio ).boundedTo( full ) );
 	const QImage preview = reader.read();
 	if ( preview.isNull() ) return;
-	const QUrl key( QStringLiteral( "lcm-picture://%1" ).arg( ++m_imageCount ) );
-	m_chat->document()->addResource( QTextDocument::ImageResource, key, preview );
-	QTextCursor cursor( m_chat->document() );
-	cursor.movePosition( QTextCursor::End );
-	cursor.insertBlock();
-	cursor.insertHtml( QStringLiteral( "<a href=\"%1\"><img src=\"%2\" width=\"%3\" height=\"%4\"></a>" )
-	                       .arg( QUrl::fromLocalFile( path ).toString(), key.toString() ).arg( preview.width() ).arg( preview.height() ) );
-	m_chat->verticalScrollBar()->setValue( m_chat->verticalScrollBar()->maximum() );
+	ChatStyles::Message entry;
+	entry.at   = QDateTime::currentDateTime();
+	entry.link = path;
+	entry.pictures.append( { QFileInfo( path ).fileName(), preview } );
+	addChatEntry( entry );
 }
 
 bool ccAniqAIDlg::opGeneratePicture( const QJsonObject& action, QString& error )
@@ -42002,7 +42330,10 @@ static const char* BUILDING_QUESTION =
     "width_m: the length of its front wall, in metres (from the front or back picture);\n"
     "depth_m: front to back, in metres (from a side picture; with none, a fair guess for this kind of building);\n"
     "storeys: the number of floors above the ground;\n"
-    "storey_height_m: floor to floor (about 3 m for a house, 3.5 to 4 m for offices and shops);\n"
+    "storey_height_m: floor to floor (about 3 m for a house, 3.5 to 4 m for offices and shops, 4.5 to 6 m for colonial, "
+    "heritage and public buildings with high ceilings, arcades or tall windows);\n"
+    "door_height_m: how high the main door is in metres (about 2.1 m for a house door, 2.5 to 3.5 m for a shop's, an "
+    "office's or a public building's entrance, more for a grand arched one);\n"
     "roof: \"flat\", \"gable\" (two slopes, the ridge along the front), \"hip\" (four slopes), \"shed\" (one slope) or "
     "\"curved\" (arched, wavy, a dome, a shell - any roof the other four cannot show);\n"
     "roof_height_m: from the top of the walls to the ridge or the curved roof's highest point (0 for a flat roof);\n"
@@ -42018,10 +42349,10 @@ static const char* BUILDING_QUESTION =
     "where the roof's ridge meets this wall's own plane straight above the wall's middle - on a gable end the very top of "
     "the wall's triangle (not the far end of the ridge, which looks higher), on a long side the ridge just behind the "
     "wall's top - [x, y] the same way, or null (a flat roof, or not seen); \"door\": the main "
-    "door of that wall when it has one, [left x, top y, right x, bottom y] the same way, or null; \"outline\": only when "
-    "the roof is curved - the whole building's outline against the sky as this picture shows it, from its bottom-left "
-    "corner on the ground, up and over its top (every curve, wave, tip and spire), to its bottom-right corner on the "
-    "ground, 30 to 80 [x, y] points the same way - otherwise null. Point at these carefully: the building's size and "
+    "door of that wall when it has one, [left x, top y, right x, bottom y] the same way, or null; \"outline\": for every "
+    "picture - the whole building's outline against the sky as this picture shows it, from its bottom-left corner on "
+    "the ground, up and over its top (every roof slope, gable, step, tower, curve, tip and spire), to its bottom-right "
+    "corner on the ground, 30 to 80 [x, y] points the same way. Point at these carefully: the building's size and "
     "shape are measured from them};\n"
     "plan: \"round\" when the building looks about the same from every side (a dome, a round or many-sided tower or hall, "
     "a pavilion under one umbrella-like roof), else \"long\";\n"
@@ -42081,6 +42412,7 @@ bool ccAniqAIDlg::askForBuildingSides( const QJsonObject& action )
 	for ( const QByteArray& b : photos )
 		if ( !distinct.contains( b ) ) distinct << b;
 	if ( distinct.size() >= 4 || distinct.isEmpty() ) return false;
+	if ( !from.startsWith( "collect" ) ) m_buildingSides = m_lastAttachedSides.size() == photos.size() ? m_lastAttachedSides : QList<int>( photos.size(), -1 );
 	m_buildingPhotos  = photos;
 	m_buildingAction  = action;
 	m_buildingAction["photo"] = "collected";
@@ -42150,12 +42482,24 @@ static bool saveEntityTo( QWidget* parent, ccHObject* entity, const QString& for
 // ---------------------------------------------------------------------------
 bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 {
-	ccPointCloud* cloud = firstSelectedCloud();
-	if ( !cloud || cloud->size() < 100 )
+	ccPointCloud* scan = firstSelectedCloud();
+	if ( !scan || scan->size() < 100 )
 	{
 		error = "Select the scan of the building first (cut out just the building for the cleanest model).";
 		return false;
 	}
+	// the building alone, as for SketchUp: the user's scans have no classes, and the street, the plaza and the cars round a
+	// building were in its four pictures, its box as big as the whole scan (2 Nov)
+	QString groundHow;
+	ccPointCloud* building = nullptr;
+	{
+		StepProgress prep( this, "3D model from 4 pictures of the scan" );
+		prep.step( QStringLiteral( "Leaving out the ground round the building..." ) );
+		building = buildingPointsOf( scan, groundHow );
+		prep.close();
+	}
+	const std::unique_ptr<ccPointCloud> buildingOwner( building );
+	ccPointCloud* cloud = building ? building : scan;
 	// the points to draw: a classified scan's ground (2), noise (7, 18) and water (9) left out
 	int classes = -1;
 	for ( unsigned k = 0; k < cloud->getNumberOfScalarFields(); ++k )
@@ -42269,6 +42613,42 @@ bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 			rgb.push_back( c.b );
 		}
 	}
+	// the walls' height and the roof's, measured on the points (the test of 22 Kuching scans, 2 Nov: Gemini's storeys made the
+	// models x0.63 to x2.0 as high as the scans - House 18 m for 9 m): in 25 cm slices up the building, how far its points
+	// spread along x and along y (2% trimmed at each end); the walls go up while both spreads stay at 85% of the building's
+	// own, the roof is the rest to the top
+	double eavesH = 0.0;
+	{
+		const int slices = std::max( 1, static_cast<int>( H / 0.25 ) + 1 );
+		std::vector<std::vector<float>> sx( slices ), sy( slices );
+		const size_t total = xyz.size() / 3, every = std::max<size_t>( 1, total / 400000 );
+		for ( size_t i = 0; i < total; i += every )
+		{
+			const int k = std::max( 0, std::min( slices - 1, static_cast<int>( xyz[3 * i + 2] / 0.25 ) ) );
+			sx[k].push_back( xyz[3 * i] );
+			sy[k].push_back( xyz[3 * i + 1] );
+		}
+		auto spread = []( std::vector<float>& v ) -> double
+		{
+			if ( v.size() < 20 ) return -1.0;
+			const size_t a = v.size() / 50, b = v.size() - 1 - v.size() / 50;
+			std::nth_element( v.begin(), v.begin() + a, v.end() );
+			const float lo = v[a];
+			std::nth_element( v.begin(), v.begin() + b, v.end() );
+			return v[b] - lo;
+		};
+		std::vector<double> wx( slices ), wy( slices );
+		for ( int k = 0; k < slices; ++k ) { wx[k] = spread( sx[k] ); wy[k] = spread( sy[k] ); }
+		// (the lowest metre left out: steps, plinths and bushes; a slice with few points takes its neighbours' word)
+		int top = -1;
+		for ( int k = std::min( slices - 1, 4 ); k < slices; ++k )
+		{
+			if ( wx[k] < 0.0 || wy[k] < 0.0 ) continue;
+			if ( wx[k] >= 0.85 * W && wy[k] >= 0.85 * D ) top = k;
+		}
+		if ( top >= 0 ) eavesH = std::min( H, 0.25 * ( top + 1 ) );
+	}
+
 	// the four pictures, about 1,400 pixels on their longest side
 	const double pixel = std::max( { W, D, H } ) / 1400.0;
 	ModelTools::ScanView views[4];
@@ -42276,7 +42656,7 @@ bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 	static const char* labels[] = { "front", "back", "left", "right" };
 	const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper/Pictures";
 	QDir().mkpath( folder );
-	QString name = cloud->getName();
+	QString name = scan->getName();
 	name.remove( QRegularExpression( "\\.(las|laz|e57|ply|bin|xyz|txt|pts|ptx|asc|csv)$", QRegularExpression::CaseInsensitiveOption ) );
 	name.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
 	const QString stamp = QDateTime::currentDateTime().toString( "yyyy-MM-dd HHmmss" );
@@ -42319,6 +42699,29 @@ bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 		if ( sheet.save( path ) ) appendPicture( path );
 	}
 
+	// Tripo off: the model shaped by the scan itself - its roofs as scanned, walls straight down to the ground, the building
+	// alone, light, its colours in a texture - not a box from the pictures (the test of 22 Kuching scans, 2 Nov: half of the
+	// scan within 6 cm of it instead of 1.4 to 5 m; "shape": "pictures" still makes the box). Tripo on: the pictures go to Tripo
+	{
+		const QString engine = action.value( "engine" ).toString().trimmed().toLower();
+		const bool    tripoNow = engine.startsWith( "tripo" ) || ( m_tripoOn && !m_tripoKey.trimmed().isEmpty() && !engine.startsWith( "leica" ) && !engine.startsWith( "own" ) );
+		if ( !tripoNow && action.value( "shape" ).toString().toLower() != QLatin1String( "pictures" ) )
+		{
+			QJsonObject mm;
+			mm["operation"] = "make_model";
+			mm["surface"]   = "25d";
+			mm["for"]       = "sketchup";
+			mm["triangles"] = action.value( "triangles" ).toDouble( 80000.0 );
+			if ( !opMakeModel( scan, mm, error ) ) return false;
+			m_lastReport = QStringLiteral( "4 pictures of \"%1\" drawn from its points, straight on (front, back, left, right): %2 - with Tripo on, they "
+			                               "are what Tripo makes its model from.\nThe model: shaped by the scan itself (Tripo is off) - its roofs as "
+			                               "scanned, its walls straight down to the ground.\n" )
+			                   .arg( scan->getName(), QDir::toNativeSeparators( folder ) )
+			               + m_lastReport;
+			return true;
+		}
+	}
+
 	// the model from the four, as from photos: the width and depth the scan's own
 	QJsonObject a = action;
 	a["photo"]      = "views";
@@ -42327,6 +42730,12 @@ bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 	if ( !a.value( "width" ).isDouble() ) a["width"] = W;
 	if ( !a.value( "depth" ).isDouble() ) a["depth"] = D;
 	a["fit_box"] = QJsonArray{ W, D, H };
+	if ( eavesH > 0.0 )
+	{
+		a["eaves_height"] = eavesH;
+		if ( H - eavesH < 0.3 ) a["roof"] = "flat"; // (no roof rising over the walls)
+		else if ( !a.contains( "roof_height" ) ) a["roof_height"] = H - eavesH;
+	}
 	m_lastBuildingGroup = nullptr;
 	if ( !opBuildingFromPhoto( a, error ) ) return false;
 	// set down on the scan: moved to its corner in the building's frame, turned back by its angle round its middle, with
@@ -42347,30 +42756,71 @@ bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 		for ( ccHObject* o : clouds )
 		{
 			ccGenericPointCloud* c = static_cast<ccGenericPointCloud*>( o );
-			c->setGlobalShift( cloud->getGlobalShift() );
-			c->setGlobalScale( cloud->getGlobalScale() );
+			c->setGlobalShift( scan->getGlobalShift() );
+			c->setGlobalScale( scan->getGlobalScale() );
 		}
 		ccHObject::Container meshes;
 		m_lastBuildingGroup->filterChildren( meshes, true, CC_TYPES::MESH, false );
 		for ( ccHObject* m : meshes )
 		{
-			m->setMetaData( "lcmScan", cloud->getName() );
-			if ( cloud->hasMetaData( "LAS.projection" ) ) m->setMetaData( "LAS.projection", cloud->getMetaData( "LAS.projection" ) );
+			m->setMetaData( "lcmScan", scan->getName() );
+			if ( scan->hasMetaData( "LAS.projection" ) ) m->setMetaData( "LAS.projection", scan->getMetaData( "LAS.projection" ) );
 		}
 		m_lastBuildingGroup->prepareDisplayForRefresh_recursive();
 		if ( m_app )
 		{
-			m_app->setSelectedInDB( cloud, false ); // (the model alone selected: "save it as obj" takes it)
+			m_app->setSelectedInDB( scan, false ); // (the model alone selected: "save it as obj" takes it)
 			m_app->zoomOnSelectedEntities();
 			m_app->refreshAll();
 		}
 	}
 	QStringList notes;
 	notes << QStringLiteral( "4 pictures of \"%1\" drawn from its points, straight on (front, back, left, right%2): %3" )
-	             .arg( cloud->getName(), groundOut ? QStringLiteral( "; the ground and noise left out" ) : QString() )
+	             .arg( scan->getName(), building ? QStringLiteral( "; %1" ).arg( groundHow ) : groundOut ? QStringLiteral( "; the ground and noise left out" ) : QString() )
 	             .arg( QDir::toNativeSeparators( folder ) );
 	notes << QStringLiteral( "The model stands where the scan is, %1 x %2 m and %3 m high like it." ).arg( W, 0, 'f', 1 ).arg( D, 0, 'f', 1 ).arg( H, 0, 'f', 1 );
-	if ( classes < 0 ) notes << QStringLiteral( "The scan has no classes: cut out just the building (the ground, trees and cars round it end up in the pictures and the model)." );
+	if ( !building && classes < 0 )
+		notes << QStringLiteral( "The ground could not be told from the building: cut out just the building (the ground, trees and cars round it end up in "
+		                         "the pictures and the model)." );
+	// how close the model is to the scan: the distance from each of the building's points (a sample) to the model
+	if ( m_lastBuildingGroup )
+	{
+		ModelTools::Mesh model;
+		ccHObject::Container meshes;
+		m_lastBuildingGroup->filterChildren( meshes, true, CC_TYPES::MESH, false );
+		for ( ccHObject* o : meshes )
+		{
+			ccGenericMesh*       mesh  = static_cast<ccGenericMesh*>( o );
+			ccGenericPointCloud* verts = mesh->getAssociatedCloud();
+			if ( !verts ) continue;
+			const unsigned first = static_cast<unsigned>( model.vertexCount() );
+			for ( unsigned i = 0; i < verts->size(); ++i )
+			{
+				const CCVector3* p = verts->getPoint( i );
+				model.xyz.insert( model.xyz.end(), { p->x, p->y, p->z } );
+			}
+			for ( unsigned t = 0; t < mesh->size(); ++t )
+			{
+				const CCCoreLib::VerticesIndexes* T = mesh->getTriangleVertIndexes( t );
+				model.triangles.insert( model.triangles.end(), { first + T->i1, first + T->i2, first + T->i3 } );
+			}
+		}
+		std::vector<float> pts;
+		pts.reserve( static_cast<size_t>( cloud->size() ) * 3 );
+		for ( unsigned i = 0; i < cloud->size(); ++i )
+		{
+			const CCVector3* p = cloud->getPoint( i );
+			pts.insert( pts.end(), { p->x, p->y, p->z } );
+		}
+		const double unit = unitsPerMetre( cloud );
+		if ( model.triangleCount() > 0 && !pts.empty() )
+		{
+			const ModelTools::Deviation d = ModelTools::MeasureDeviation( model, pts.data(), pts.size() / 3, 50000, 5.0 * unit, 0.5 * unit,
+			                                                              std::max( 1u, std::thread::hardware_concurrency() ) );
+			notes << QStringLiteral( "Compared with the scan: half of the building's points are within %1 cm of the model, 90% within %2 cm; %3% within 50 cm." )
+			             .arg( 100.0 * d.median / unit, 0, 'f', 0 ).arg( 100.0 * d.p90 / unit, 0, 'f', 0 ).arg( 100.0 * d.withinNear, 0, 'f', 0 );
+		}
+	}
 	m_lastReport = notes.join( "\n" ) + "\n" + m_lastReport;
 	return true;
 }
@@ -42422,13 +42872,15 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	else if ( fromLower.startsWith( "collect" ) || fromLower.startsWith( "attach" ) || fromLower == "sent" )
 	{
 		const QList<QByteArray> sent = fromLower.startsWith( "collect" ) ? m_buildingPhotos : m_lastAttached;
+		// (the sides the message named in turn, when it named one for each)
+		const QList<int> named = fromLower.startsWith( "collect" ) ? m_buildingSides : m_lastAttachedSides;
 		// (the same picture sent more than once - one photo for all four sides - counts once)
 		QList<QByteArray> kept;
 		QStringList       again;
 		for ( int k = 0; k < sent.size(); ++k )
 		{
 			if ( kept.contains( sent[k] ) ) again << QString::number( k + 1 );
-			else if ( addPhoto( sent[k], -1 ) ) kept << sent[k];
+			else if ( addPhoto( sent[k], named.size() == sent.size() ? named[k] : -1 ) ) kept << sent[k];
 		}
 		if ( !again.isEmpty() )
 			sameNote = QStringLiteral( "Photo%1 %2 %3 the same picture as %4, so %5 as one photo." )
@@ -42546,7 +42998,18 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			for ( int i = 0; i < knownSide.size(); ++i )
 				if ( knownSide[i] >= 0 ) question += QStringLiteral( "\nPicture %1 is the %2." ).arg( i + 1 ).arg( QString::fromLatin1( sideNames[knownSide[i]] ) );
 			QString askError;
-			if ( !PictureAI::AskJson( m_provider, m_apiKey, m_model, question, jpegs, cancelled, seen, askError ) )
+			bool    asked = PictureAI::AskJson( m_provider, m_apiKey, m_model, question, jpegs, cancelled, seen, askError );
+			// (no answer in time, or the server busy: asked once more - three jobs asking at once, the Police Station's went
+			// unanswered for 120 s and it came out a 12 x 10 m box with the usual sizes, 2 Nov)
+			if ( !asked && askError != "Cancelled." && askError.contains( QRegularExpression( "No answer|timed? ?out|busy|overloaded|unavailable|\\b5\\d\\d\\b|\\b429\\b",
+			                                                                                  QRegularExpression::CaseInsensitiveOption ) ) )
+			{
+				progress.setLabelText( QStringLiteral( "%1 did not answer - asking again..." ).arg( AiProvider::Name( m_provider ) ) );
+				askError.clear();
+				seen  = QJsonObject();
+				asked = PictureAI::AskJson( m_provider, m_apiKey, m_model, question, jpegs, cancelled, seen, askError );
+			}
+			if ( !asked )
 			{
 				if ( askError == "Cancelled." )
 				{
@@ -42556,6 +43019,9 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 				readNote = QStringLiteral( "%1 could not read the building (%2): the first photo is the front, with the usual sizes." ).arg( AiProvider::Name( m_provider ), askError );
 				seen = QJsonObject();
 			}
+			// (the tests: what the AI read, as it said it - LCM_BUILDING_DEBUG)
+			if ( qEnvironmentVariableIsSet( "LCM_BUILDING_DEBUG" ) && m_app )
+				m_app->dispToConsole( "[building read] " + QString::fromUtf8( QJsonDocument( seen ).toJson( QJsonDocument::Compact ) ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 		}
 	}
 
@@ -42607,6 +43073,24 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	bool   hasRidge[4] = { false, false, false, false }, hasDoor[4] = { false, false, false, false };
 	std::vector<std::array<double, 2>> roughOf[4]; // (a curved building's outline in its photo, shares of the picture)
 	const QJsonArray read = seen.value( "photos" ).toArray();
+	// four pictures of a building that looks alike all round: Gemini may call two of them the front and leave a side out
+	// (the user: "some of the buildings are look similar back front and left and right"). When its four sides are not
+	// one of each, the pictures are taken in the order they were sent - the front, the back, the left, the right, as
+	// Leica asks for them
+	if ( photos.size() == 4 )
+	{
+		bool given[4] = { false, false, false, false }, oneEach = read.size() == 4;
+		for ( int k = 0; k < read.size() && oneEach; ++k )
+		{
+			const int w = wallIndex( read.at( k ).toObject().value( "side" ).toString() );
+			oneEach = w >= 0 && !given[w];
+			if ( oneEach ) given[w] = true;
+		}
+		bool known = false;
+		for ( int s : knownSide ) known = known || s >= 0;
+		if ( !oneEach && !known )
+			for ( int i = 0; i < 4; ++i ) knownSide[i] = i;
+	}
 	for ( int k = 0; k < read.size(); ++k )
 	{
 		const QJsonObject entry = read.at( k ).toObject();
@@ -42673,6 +43157,25 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	}
 	for ( int i = 0; i < knownSide.size(); ++i ) // (the AI's own views, when Gemini did not place them)
 		if ( knownSide[i] >= 0 && photoOf[knownSide[i]] < 0 ) photoOf[knownSide[i]] = i;
+	// a wall's corners pointed badly: its top far to one side of its bottom (more than 15% of its width) or tilted 6 degrees
+	// more than it - Plaza Merdeka's front came out sheared like a parallelogram (image-only test, 2 Nov). The top corners then
+	// go straight above the bottom ones, at their mean height
+	for ( int w = 0; w < 4; ++w )
+	{
+		if ( !cornersOf[w] || photoOf[w] < 0 ) continue;
+		const double aspect = static_cast<double>( photos[photoOf[w]].height() ) / std::max( 1, photos[photoOf[w]].width() );
+		double* q = corners[w]; // (bottom-left, bottom-right, top-right, top-left)
+		const double width   = std::fabs( q[2] - q[0] );
+		const double shift   = std::fabs( 0.5 * ( q[4] + q[6] ) - 0.5 * ( q[0] + q[2] ) );
+		const double tiltBot = std::atan2( ( q[3] - q[1] ) * aspect, q[2] - q[0] ), tiltTop = std::atan2( ( q[5] - q[7] ) * aspect, q[4] - q[6] );
+		if ( width > 0.0 && ( shift > 0.15 * width || std::fabs( tiltTop - tiltBot ) > 6.0 * M_PI / 180.0 ) )
+		{
+			const double topY = 0.5 * ( q[5] + q[7] );
+			q[4] = q[2];
+			q[6] = q[0];
+			q[5] = q[7] = topY;
+		}
+	}
 	// one photo is the front, whatever side the AI took it for (the test shophouse's front was read as its left side,
 	// and its photo ended up on a wall out of view)
 	if ( photos.size() == 1 && photoOf[0] < 0 && knownSide.value( 0, -1 ) < 0 )
@@ -42697,6 +43200,9 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	// against the door (about 2.1 m); the width and the depth: that height times the walls' proportions in their photos;
 	// the roof: how far its top stands above the walls ----
 	QString measured;
+	double  frontWallPx = 0.0; // (the front wall's height on its photo, pixels - the walls' height measured below over it sizes a traced outline)
+	bool    angled[4] = { false, false, false, false }; // (a photo taken well off to one side: its wall's corners in strong perspective)
+	bool    leaning[4] = { false, false, false, false }; // (some perspective: the wall's ends more than 13% apart)
 	{
 		auto pixel = [&]( int w, int j )
 		{
@@ -42712,18 +43218,29 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			const double bottom = length( bl, br ), top = length( tl, tr ), left = length( bl, tl ), right = length( br, tr );
 			if ( bottom <= 0.0 || top <= 0.0 || left <= 0.0 || right <= 0.0 ) continue;
 			// (a photo taken from well off to one side: its proportions are not the wall's)
-			if ( top / bottom < 0.75 || top / bottom > 1.33 || left / right < 0.75 || left / right > 1.33 ) continue;
+			// (not tighter: Gemini's corners are rough - with 13% instead of a third, 18 of the 92 pictures drawn from the
+			// Kuching scans, straight on, would have counted as taken from a corner; 13% only levels a flat roof, below)
+			leaning[w] = top / bottom < 0.87 || top / bottom > 1.15 || left / right < 0.87 || left / right > 1.15;
+			if ( top / bottom < 0.75 || top / bottom > 1.33 || left / right < 0.75 || left / right > 1.33 )
+			{
+				angled[w] = true;
+				continue;
+			}
 			aspect[w] = ( bottom + top ) / ( left + right );
 			wallPx[w] = 0.5 * ( left + right );
 		}
+		frontWallPx = wallPx[0];
 		QStringList by;
-		// the walls' height: the storeys at the storey height read, and the door
+		// the walls' height: the storeys at the storey height read, and the door - as high as the AI judged it (2.1 m was taken
+		// for every door: Kuching's heritage and public buildings' doors are 3 m and more, and the image-only test of 22 of
+		// them came out about half size, 2 Nov), 1.8 to 6 m
+		const double doorHigh = std::max( 1.8, std::min( 6.0, seen.value( "door_height_m" ).toDouble( 2.1 ) ) );
 		std::vector<double> fromDoors;
 		for ( int w = 0; w < 4; ++w )
 		{
 			if ( !hasDoor[w] || wallPx[w] <= 0.0 ) continue;
 			const double doorPx = std::fabs( doorBox[w][3] - doorBox[w][1] ) * photos[photoOf[w]].height();
-			if ( doorPx > 0.05 * wallPx[w] ) fromDoors.push_back( 2.1 * wallPx[w] / doorPx );
+			if ( doorPx > 0.05 * wallPx[w] ) fromDoors.push_back( doorHigh * wallPx[w] / doorPx );
 		}
 		if ( !fromDoors.empty() && !action.value( "storey_height" ).isDouble() )
 		{
@@ -42789,6 +43306,16 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 			}
 		}
 		if ( !by.isEmpty() ) measured = by.join( ", " );
+	}
+	// the walls' height measured on a scan (eaves_height, with roof_height the rest to its top): the storeys as Gemini
+	// counted them when that makes a likely storey (2.4 to 6 m), else one every 3.5 m
+	if ( action.value( "eaves_height" ).isDouble() && action.value( "eaves_height" ).toDouble() > 0.5 )
+	{
+		const double eavesH = action.value( "eaves_height" ).toDouble();
+		if ( eavesH / spec.storeys < 2.4 || eavesH / spec.storeys > 6.0 ) spec.storeys = std::max( 1, std::min( 60, static_cast<int>( std::lround( eavesH / 3.5 ) ) ) );
+		spec.storeyHeight = std::max( 2.2, std::min( 8.0, eavesH / spec.storeys ) );
+		measured = QStringLiteral( "the scan's own heights (walls %1 m, roof %2 m)%3" ).arg( eavesH, 0, 'f', 1 ).arg( spec.roof != 0 ? spec.roofHeight : 0.0, 0, 'f', 1 )
+		               .arg( measured.isEmpty() ? QString() : QStringLiteral( ", " ) + measured );
 	}
 
 	// ---- Tripo (its button on, or asked for by name): the model made by Tripo from the photos - every side Gemini placed -
@@ -42983,20 +43510,72 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	// ---- a curved roof: the building's outline traced on the front's photo (and the back's) and carried straight back;
 	// its size from the outline - metres a pixel from the width given, else from the door (about 2.1 m high) checked
 	// against the width read ----
-	const bool curved   = spec.roof == 4;
+	// (every building with its front's outline and a side's: shaped by the outlines, whatever its roof - a box with a roof
+	// of one of four kinds was all the image-only test's Kuching buildings had, "just square triangle", 2 Nov; the shape the
+	// four outlines allow has their gables, hips, towers, steps and tiers. A side's outline missing: the box, as before)
+	const int  roofRead = spec.roof;
+	bool       curved   = spec.roof == 4
+	                  || ( photoOf[0] >= 0 && roughOf[0].size() >= 3
+	                       && ( ( photoOf[2] >= 0 && roughOf[2].size() >= 3 ) || ( photoOf[3] >= 0 && roughOf[3].size() >= 3 ) ) );
 	bool       traced[4] = { false, false, false, false };
 	double     curvedTop = 0.0;
 	std::vector<std::array<double, 2>> sideLines[2]; // (the sides' outlines in metres, s from the front)
+	std::vector<std::array<double, 2>> backLine;     // (the back's, in metres along the front from its left)
+	auto heightOn = []( const std::vector<std::array<double, 2>>& line, double s )
+	{
+		for ( size_t k = 1; k < line.size(); ++k )
+			if ( line[k][0] >= s )
+			{
+				const double span = line[k][0] - line[k - 1][0];
+				return span < 1e-12 ? line[k][1] : line[k - 1][1] + ( s - line[k - 1][0] ) / span * ( line[k][1] - line[k - 1][1] );
+			}
+		return line.back()[1];
+	};
 	if ( curved )
 	{
 		for ( int w : { 0, 1, 2, 3 } )
 		{
 			if ( photoOf[w] < 0 || roughOf[w].size() < 3 || ( w > 0 && !traced[0] ) ) continue;
+			// (a photo taken from a corner shapes nothing: its outline is the wall in perspective, and two of them made the
+			// Square Tower's walls lean and bulge, 2 Nov - it still paints its wall)
+			if ( angled[w] && roofRead != 4 ) continue;
 			const QImage& photo = photos[photoOf[w]];
 			const std::vector<unsigned char> rgb = rgbOf( photo );
 			std::vector<std::array<double, 2>> line;
 			double box[8];
 			if ( !ModelTools::TraceOutline( rgb.data(), photo.width(), photo.height(), roughOf[w], line, box ) ) continue;
+			// a flat roof: a parapet's teeth, a water tank, a sign left out of its outline - nothing narrower than 15% of
+			// the building across (each tooth, carried through the building, was a ridge across the Square Tower's roof,
+			// "LMAO what is this", 2 Nov); a tower or a raised block stays
+			if ( roofRead == 0 && line.size() >= 8 )
+			{
+				const int n = static_cast<int>( line.size() ), half = std::max( 1, static_cast<int>( std::lround( 0.075 * n ) ) );
+				std::vector<double> low( n );
+				for ( int i = 0; i < n; ++i )
+				{
+					low[i] = line[i][1];
+					for ( int k = std::max( 0, i - half ); k <= std::min( n - 1, i + half ); ++k ) low[i] = std::min( low[i], line[k][1] );
+				}
+				for ( int i = 0; i < n; ++i )
+				{
+					double h = low[i];
+					for ( int k = std::max( 0, i - half ); k <= std::min( n - 1, i + half ); ++k ) h = std::max( h, low[k] );
+					line[i][1] = h;
+				}
+				// and, from a photo in some perspective, level: the roof's own height wherever the outline is within 30%
+				// under it to 20% over it (a photo from a corner shows the far end smaller - the Square Tower's sloped down
+				// 26% and the roof came out a staircase); a tower above it, a lower wing under it, stay. (Not on a straight
+				// photo: Kebajikan's and the Tourism Board's rooftop rooms went)
+				if ( leaning[w] )
+				{
+					std::vector<double> tops;
+					for ( const auto& p : line ) tops.push_back( p[1] );
+					std::nth_element( tops.begin(), tops.begin() + tops.size() / 2, tops.end() );
+					const double level = tops[tops.size() / 2];
+					for ( auto& p : line )
+						if ( p[1] >= 0.7 * level && p[1] <= 1.2 * level ) p[1] = level;
+				}
+			}
 			const double basePx = line.back()[0];
 			double topPx = 0.0;
 			for ( const auto& p : line ) topPx = std::max( topPx, p[1] );
@@ -43014,8 +43593,18 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 					const double readWidth = seen.value( "width_m" ).toDouble();
 					const double fromWidth = readWidth > 0.0 ? readWidth / basePx : 0.0;
 					const double doorPx    = hasDoor[0] ? std::fabs( doorBox[0][3] - doorBox[0][1] ) * photo.height() : 0.0;
-					const double fromDoor  = doorPx > 3.0 ? 2.1 / doorPx : 0.0;
-					if ( fromDoor > 0.0 && fromWidth > 0.0 && fromDoor / fromWidth > 0.5 && fromDoor / fromWidth < 2.0 )
+					const double fromDoor  = doorPx > 3.0 ? std::max( 1.8, std::min( 6.0, seen.value( "door_height_m" ).toDouble( 2.1 ) ) ) / doorPx : 0.0;
+					// (the walls' height - the storeys Gemini counted at their height, with the door - over the front wall's
+					// height on the photo first: sized from the door and the width read alone, the image-only test's 23
+					// buildings came out two thirds of their size, their widths read short; from the storeys the box's were
+					// nearer, 2 Nov)
+					const double fromWalls = frontWallPx > 3.0 ? eaves / frontWallPx : 0.0;
+					if ( fromWalls > 0.0 && ( fromDoor <= 0.0 || ( fromDoor / fromWalls > 0.5 && fromDoor / fromWalls < 2.0 ) ) )
+					{
+						mpp     = fromWalls;
+						scaleBy = QStringLiteral( "the storeys %1 counted%2" ).arg( AiProvider::Name( m_provider ), fromDoor > 0.0 ? QStringLiteral( " and the door" ) : QString() );
+					}
+					else if ( fromDoor > 0.0 && fromWidth > 0.0 && fromDoor / fromWidth > 0.5 && fromDoor / fromWidth < 2.0 )
 					{
 						mpp     = std::sqrt( fromDoor * fromWidth );
 						scaleBy = QStringLiteral( "the door and the width %1 read" ).arg( AiProvider::Name( m_provider ) );
@@ -43050,6 +43639,12 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 				else
 					for ( auto it = line.rbegin(); it != line.rend(); ++it ) s.push_back( { ( basePx - ( *it )[0] ) * mpp, ( *it )[1] * mpp } );
 			}
+			else // the back: its outline along the front's width from the front's left (its own left is the building's right)
+			{
+				const double mpp = curvedTop / topPx;
+				for ( auto it = line.rbegin(); it != line.rend(); ++it )
+					backLine.push_back( { spec.width * ( 1.0 - ( *it )[0] / basePx ), ( *it )[1] * mpp } );
+			}
 			// the photo from the base up to the top, straightened (the back's stretched over the front's outline)
 			const int outW = std::max( 256, std::min( 2048, static_cast<int>( std::lround( 2.0 * basePx ) ) ) );
 			const int outH = std::max( 64, std::min( 2048, static_cast<int>( std::lround( outW * topPx / basePx ) ) ) );
@@ -43069,16 +43664,9 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		// two); a building the same from every side with only its front seen: the front's outline turned round
 		else if ( !sideLines[0].empty() || !sideLines[1].empty() )
 		{
-			auto heightOn = []( const std::vector<std::array<double, 2>>& line, double s )
-			{
-				for ( size_t k = 1; k < line.size(); ++k )
-					if ( line[k][0] >= s )
-					{
-						const double span = line[k][0] - line[k - 1][0];
-						return span < 1e-12 ? line[k][1] : line[k - 1][1] + ( s - line[k - 1][0] ) / span * ( line[k][1] - line[k - 1][1] );
-					}
-				return line.back()[1];
-			};
+			// (the back's outline too: each step along the front the lower of the front's and the back's)
+			if ( backLine.size() >= 3 )
+				for ( auto& p : spec.outline ) p[1] = std::min( p[1], heightOn( backLine, p[0] ) );
 			double depth = 0.0;
 			int    sides = 0;
 			for ( const auto& s : sideLines )
@@ -43104,6 +43692,18 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		{
 			spec.roundPlan = true;
 			spec.depth     = spec.width;
+		}
+	}
+	// (shaped by the outlines only when the front's and a side's were both traced; else the box with the roof read)
+	if ( curved && roofRead != 4 )
+	{
+		if ( traced[0] && spec.sideOutline.size() >= 3 ) spec.roof = 4;
+		else
+		{
+			curved = false;
+			spec.outline.clear();
+			spec.sideOutline.clear();
+			curvedTop = 0.0;
 		}
 	}
 
@@ -43258,13 +43858,14 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	// ---- the report ----
 	static const char* roofNames[] = { "a flat roof", "a gable roof", "a hip roof", "a shed roof" };
 	QString report = curved
-	    ? QStringLiteral( "%1: %2 x %3 m, %4 m at its highest, a curved roof - %5." )
+	    ? QStringLiteral( "%1: %2 x %3 m, %4 m at its highest, %6 - %5." )
 	          .arg( title.section( " (", 0, 0 ) ).arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( curvedTop, 0, 'f', 1 )
-	          .arg( traced[0] && spec.sideOutline.size() >= 3 ? QStringLiteral( "the shape both the front's and the side's outlines allow, each part painted from the photo facing it" )
+	          .arg( traced[0] && spec.sideOutline.size() >= 3 ? QStringLiteral( "the shape the outlines of its front, back and sides allow, each part painted from the photo facing it" )
 	                : traced[0] && spec.roundPlan ? QStringLiteral( "the same from every side: the front's outline turned round its middle, each part painted from the photo" )
 	                : traced[0] ? QStringLiteral( "the building's outline in the photo, carried straight back %1 m" ).arg( spec.depth, 0, 'f', 1 )
 	                : photos.isEmpty() ? QStringLiteral( "an arch over the walls" )
 	                                   : QStringLiteral( "an arch over the walls (the building's outline could not be read on the photo)" ) )
+	          .arg( roofRead == 4 ? QStringLiteral( "a curved roof" ) : QStringLiteral( "its roofs as the pictures show them" ) )
 	    : QStringLiteral( "%1: %2 x %3 m, %4 storey%5 (%6 m to the top of the walls), %7%8; %9 window%10 a storey on the front and %11 on each side%12%13." )
 	          .arg( title.section( " (", 0, 0 ) ).arg( spec.width, 0, 'f', 1 ).arg( spec.depth, 0, 'f', 1 ).arg( spec.storeys )
 	          .arg( spec.storeys > 1 ? "s" : "" ).arg( eaves, 0, 'f', 1 ).arg( QString::fromLatin1( roofNames[std::min( spec.roof, 3 )] ) )

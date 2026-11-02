@@ -64,7 +64,14 @@ namespace AiProvider
 		bool jsonOnly  = false; //!< the answer is one JSON object
 		bool fallbacks = true;  //!< Claude: a request a model declines is answered by the model Anthropic names for it
 		                        //!< (the models that have it: Fable, Opus 5 / 5.5, Sonnet 5.5)
+		QString effort;         //!< "low", "medium", "high", "max"; empty: the panel's Effort setting (Effort())
 	};
+
+	//! How hard the AI thinks before it answers (the panel's Effort button - the user, 2 Nov: "can you add AI effort"):
+	//! "auto" (the model's own), "low" (fast, fewer tokens), "medium", "high", "max" (thinks the most, slowest)
+	QString Effort();
+	void    SetEffort( const QString& effort );
+	QString EffortName( const QString& effort ); //!< "High"
 
 	//! The request asking 'model' of 'provider' to answer 'turns' (the last one the user's) told 'system'
 	Request Build( const QString& provider, const QString& apiKey, const QString& model, const QString& system,

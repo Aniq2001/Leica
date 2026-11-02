@@ -181,6 +181,9 @@ namespace ModelTools
 		//! the holes kept closed where the scan has no points: up to this area (m2) and this span (m) - a model for
 		//! SketchUp closes a roof the scanner did not fully see (30 m); the usual 10 m2 / 8 m keeps what was not scanned open
 		double   holeArea = 10.0, holeSpan = 8.0;
+		//! (2.5D) a building cut out of its scan, the ground round it gone: a rim of cells at the ground's height all round
+		//! it, so its walls go down to the ground (without it they stopped at the roof's edge, a lid on sticks)
+		bool     skirt = false;
 		//! leave step 7 (made lighter) to the caller: the tiled build does it for one tile while the next one's surface is
 		//! built (BuildReport::simplifyEdge / simplifyColour hold what it needs)
 		bool     simplifyLater = false;

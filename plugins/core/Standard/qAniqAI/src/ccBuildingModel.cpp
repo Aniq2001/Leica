@@ -203,6 +203,84 @@ namespace
 		}
 	}
 
+	//! A photo's plain white background (a picture drawn from a scan, a cut-out photo: white all round the building)
+	//! filled with the nearest colour of the building, so a wall or roof edge that reaches past the building's outline on
+	//! its photo is painted in the building's colours, not white
+	void fillBackground( BuildingSpec::WallPhoto& photo )
+	{
+		if ( !photo.valid() ) return;
+		const int w = photo.width, h = photo.height;
+		const size_t n = static_cast<size_t>( w ) * h;
+		// the background's colour: the top row's middle colour, when it is a plain light one (a picture drawn from a scan:
+		// 254, 255, 249 after JPEG - the Police Station's, 2 Nov; a photo's sky is left as it is)
+		int ground[3] = { 0, 0, 0 };
+		for ( int c = 0; c < 3; ++c )
+		{
+			std::vector<unsigned char> row( w );
+			for ( int x = 0; x < w; ++x ) row[x] = photo.rgb[static_cast<size_t>( x ) * 3 + c];
+			std::nth_element( row.begin(), row.begin() + w / 2, row.end() );
+			ground[c] = row[w / 2];
+		}
+		if ( std::min( { ground[0], ground[1], ground[2] } ) < 235 ) return;
+		std::vector<unsigned char> bg( n, 0 ); // 1: the background's colour, joined to the picture's edge through it
+		auto white = [&]( size_t k )
+		{
+			for ( int c = 0; c < 3; ++c )
+				if ( std::abs( photo.rgb[k * 3 + c] - ground[c] ) > 8 ) return false;
+			return true;
+		};
+		if ( !white( 0 ) && !white( static_cast<size_t>( w - 1 ) ) ) return; // (a top corner is background: not a light roof filling the row)
+		std::vector<size_t> queue;
+		auto seed = [&]( int x, int y )
+		{
+			const size_t k = static_cast<size_t>( y ) * w + x;
+			if ( !bg[k] && white( k ) ) { bg[k] = 1; queue.push_back( k ); }
+		};
+		for ( int x = 0; x < w; ++x ) { seed( x, 0 ); seed( x, h - 1 ); }
+		for ( int y = 0; y < h; ++y ) { seed( 0, y ); seed( w - 1, y ); }
+		for ( size_t q = 0; q < queue.size(); ++q )
+		{
+			const int x = static_cast<int>( queue[q] % w ), y = static_cast<int>( queue[q] / w );
+			if ( x > 0 ) seed( x - 1, y );
+			if ( x + 1 < w ) seed( x + 1, y );
+			if ( y > 0 ) seed( x, y - 1 );
+			if ( y + 1 < h ) seed( x, y + 1 );
+		}
+		if ( queue.empty() || queue.size() >= n ) return;
+		// (and the light fringe round the building - the JPEG's blur of its edge - two pixels deep: filled from it, the
+		// background came out a pale streak)
+		for ( int pass = 0; pass < 2; ++pass )
+		{
+			std::vector<size_t> fringe;
+			for ( size_t k = 0; k < n; ++k )
+			{
+				if ( bg[k] || std::min( { photo.rgb[k * 3], photo.rgb[k * 3 + 1], photo.rgb[k * 3 + 2] } ) < 215 ) continue;
+				const int x = static_cast<int>( k % w ), y = static_cast<int>( k / w );
+				if ( ( x > 0 && bg[k - 1] ) || ( x + 1 < w && bg[k + 1] ) || ( y > 0 && bg[k - w] ) || ( y + 1 < h && bg[k + w] ) ) fringe.push_back( k );
+			}
+			for ( size_t k : fringe ) bg[k] = 1;
+		}
+		// outwards from the building, a ring at a time, each white pixel taking a neighbour's colour
+		queue.clear();
+		for ( size_t k = 0; k < n; ++k )
+			if ( !bg[k] ) queue.push_back( k );
+		for ( size_t q = 0; q < queue.size(); ++q )
+		{
+			const size_t k = queue[q];
+			const int x = static_cast<int>( k % w ), y = static_cast<int>( k / w );
+			const int nx[4] = { x - 1, x + 1, x, x }, ny[4] = { y, y, y - 1, y + 1 };
+			for ( int e = 0; e < 4; ++e )
+			{
+				if ( nx[e] < 0 || ny[e] < 0 || nx[e] >= w || ny[e] >= h ) continue;
+				const size_t m = static_cast<size_t>( ny[e] ) * w + nx[e];
+				if ( !bg[m] ) continue;
+				bg[m] = 0;
+				for ( int c = 0; c < 3; ++c ) photo.rgb[m * 3 + c] = photo.rgb[k * 3 + c];
+				queue.push_back( m );
+			}
+		}
+	}
+
 	//! A face from its corners in its plane (the size of its rectangle from them)
 	Face makeFace( const V3& o, const V3& u, const V3& v, const std::vector<std::array<double, 2>>& corners, int kind )
 	{
@@ -511,7 +589,7 @@ namespace
 		faces.push_back( canvas( { W, D, 0 }, nX, W, topF, 1 ) );
 		faces.push_back( canvas( { 0, D, 0 }, nY, D, topS, 2 ) );
 		faces.push_back( canvas( { W, 0, 0 }, Y, D, topS, 3 ) );
-		faces.push_back( makeFace( { 0, 0, 0 }, X, Y, { { 0, 0 }, { 2, 0 }, { 2, 2 }, { 0, 2 } }, 2 ) );
+		faces.push_back( makeFace( { 0, 0, 0 }, X, Y, { { 0, 0 }, { W, 0 }, { W, D }, { 0, D } }, 1 ) ); // (the plan, in tiles)
 		if ( !paintFaces( faces, spec, texture ) ) return false;
 		FacePoint fp;
 		fp.metre  = metre;
@@ -540,14 +618,14 @@ namespace
 			V3 n{ e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
 			if ( length( n ) < 1e-12 ) return;
 			n = unit( n );
-			int view = 4; // (facing up: the roof's colour - a photo stretched over a flat part only streaks it)
+			int view = 4; // (facing up: tiles in the roof's colour over the plan - a photo stretched over a flat part only streaks it)
 			if ( n.z < 0.8 )
 			{
 				const double facing[4] = { -n.y, n.y, -n.x, n.x };
 				view = static_cast<int>( std::max_element( facing, facing + 4 ) - facing );
 			}
 			fp.face = &faces[view];
-			if ( view == 4 ) addTriangle( mesh, texture, fp, vid[a], vid[b], vid[c], { 1, 1 }, { 1, 1 }, { 1, 1 } );
+			if ( view == 4 ) addTriangle( mesh, texture, fp, vid[a], vid[b], vid[c], { at[a].x, at[a].y }, { at[b].x, at[b].y }, { at[c].x, at[c].y } );
 			else addTriangle( mesh, texture, fp, vid[a], vid[b], vid[c], onPhoto( faces[view], at[a] ), onPhoto( faces[view], at[b] ), onPhoto( faces[view], at[c] ) );
 		};
 		for ( int i = 0; i + 1 < N; ++i )
@@ -680,6 +758,47 @@ bool TraceOutline( const unsigned char* rgb, int width, int height, const std::v
 	// the points in pixels, the base from the bottom-left corner to the bottom-right (turned round when given the other way)
 	std::vector<std::array<double, 2>> p;
 	for ( const auto& r : rough ) p.push_back( { std::max( 0.0, std::min( 1.0, r[0] ) ) * width, std::max( 0.0, std::min( 1.0, r[1] ) ) * height } );
+	// an outline all the way round the building, back to where it began (Gemini's for the Waterfront Office, 2 Nov - read
+	// as a base 7% of the picture wide, and the building became an arch): its top half, from the ground under its left
+	// end to the ground under its right
+	{
+		double xMin = 1e30, xMax = -1e30, ground = 0.0;
+		for ( const auto& q : p )
+		{
+			xMin   = std::min( xMin, q[0] );
+			xMax   = std::max( xMax, q[0] );
+			ground = std::max( ground, q[1] );
+		}
+		if ( p.size() >= 4 && xMax - xMin >= 0.1 * width && std::hypot( p.back()[0] - p.front()[0], p.back()[1] - p.front()[1] ) < 0.25 * ( xMax - xMin ) )
+		{
+			const size_t n = p.size();
+			size_t L = 0, R = 0; // (the leftmost and the rightmost, the lowest of equals)
+			for ( size_t k = 1; k < n; ++k )
+			{
+				if ( p[k][0] < p[L][0] - 1e-9 || ( std::fabs( p[k][0] - p[L][0] ) <= 1e-9 && p[k][1] > p[L][1] ) ) L = k;
+				if ( p[k][0] > p[R][0] + 1e-9 || ( std::fabs( p[k][0] - p[R][0] ) <= 1e-9 && p[k][1] > p[R][1] ) ) R = k;
+			}
+			// the two ways round from the left end to the right: the top one the higher on the picture (its y the smaller)
+			std::vector<std::array<double, 2>> way[2];
+			for ( int d = 0; d < 2; ++d )
+				for ( size_t k = L;; k = d == 0 ? ( k + 1 ) % n : ( k + n - 1 ) % n )
+				{
+					way[d].push_back( p[k] );
+					if ( k == R || way[d].size() > n ) break;
+				}
+			auto meanY = []( const std::vector<std::array<double, 2>>& w )
+			{
+				double s = 0.0;
+				for ( const auto& q : w ) s += q[1];
+				return s / std::max<size_t>( 1, w.size() );
+			};
+			const std::vector<std::array<double, 2>>& upper = meanY( way[0] ) <= meanY( way[1] ) ? way[0] : way[1];
+			std::vector<std::array<double, 2>> line{ { upper.front()[0], ground } };
+			line.insert( line.end(), upper.begin(), upper.end() );
+			line.push_back( { upper.back()[0], ground } );
+			p.swap( line );
+		}
+	}
 	if ( p.back()[0] < p.front()[0] ) std::reverse( p.begin(), p.end() );
 	double ex = p.back()[0] - p.front()[0], ey = p.back()[1] - p.front()[1];
 	const double base = std::hypot( ex, ey );
@@ -793,7 +912,25 @@ bool TraceOutline( const unsigned char* rgb, int width, int height, const std::v
 		int    n   = 0;
 		for ( int k = std::max( 0, c - 2 ); k <= std::min( columns - 1, c + 2 ); ++k, ++n ) sum += mid[k];
 		top[c]  = sum / n;
-		highest = std::max( highest, top[c] );
+	}
+	// and nothing narrower than 4% of the building across: a flagpole, a lamp post, a parapet's teeth (on a real photo
+	// of the Square Tower the pole and the battlements stood up out of its roof as spikes and ribs, 2 Nov) - the lowest
+	// over each 4% span, then the highest over it
+	{
+		const int span = std::max( 3, static_cast<int>( std::lround( 0.04 * columns ) ) );
+		std::vector<double> low( columns );
+		for ( int c = 0; c < columns; ++c )
+		{
+			low[c] = top[c];
+			for ( int k = std::max( 0, c - span / 2 ); k <= std::min( columns - 1, c + span / 2 ); ++k ) low[c] = std::min( low[c], top[k] );
+		}
+		for ( int c = 0; c < columns; ++c )
+		{
+			double h = low[c];
+			for ( int k = std::max( 0, c - span / 2 ); k <= std::min( columns - 1, c + span / 2 ); ++k ) h = std::max( h, low[k] );
+			top[c]  = h;
+			highest = std::max( highest, h );
+		}
 	}
 	if ( highest < 2.0 ) return false;
 	// at most 160 points along the base
@@ -893,10 +1030,12 @@ bool StraightenPhoto( const unsigned char* rgb, int width, int height, const dou
 	return true;
 }
 
-bool BuildingFromSpec( const BuildingSpec& spec, double metre, Mesh& mesh, Texture& texture )
+bool BuildingFromSpec( const BuildingSpec& given, double metre, Mesh& mesh, Texture& texture )
 {
 	mesh    = Mesh();
 	texture = Texture();
+	BuildingSpec spec = given;
+	for ( BuildingSpec::WallPhoto& photo : spec.photos ) fillBackground( photo );
 	if ( spec.roof == 4 )
 	{
 		const bool seenAround = spec.outline.size() >= 3 && spec.photos[0].valid() && ( spec.roundPlan || spec.sideOutline.size() >= 3 );
