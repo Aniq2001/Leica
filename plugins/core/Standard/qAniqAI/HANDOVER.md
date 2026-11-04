@@ -43,6 +43,28 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 4 Nov 2026: IFC (BIM) export for architects - Revit, ArchiCAD, Tekla, ArcGIS Pro
+
+The user picked "export for architects (IFC)" from a list of ideas. `ccIfcWriter.h/.cpp` writes IFC 4 as text (no
+library); `IfcFilter` (beside the KMZ / GDB / SHP filters in ccAniqAIDlg.cpp) is "Save as IFC" in File > Save and the
+AI's save. Both editions have it.
+- **A building** (a building outline with its storeys, or a block pulled up from its outline - `extrudedPolygon` now
+  keeps its rings' sizes as `lod_rings`, read back by `lodBuildingOf`) becomes an IfcBuilding: its storeys (found or
+  estimated by the outline job; one without), an IfcWall per side (20 cm, inside the measured outline, full height),
+  a floor IfcSlab each storey, a flat IfcRoof, and Qto_ quantity sets (height, footprint, floor area, volume, wall
+  length and area) plus a "Leica Cloud Mapper" property set. Blocks made before this build have no `lod_rings`: they
+  go in as plain models.
+- **Any other mesh** goes in as it is (IfcTriangulatedFaceSet, its average colour): IfcWall / IfcRoof / IfcWindow /
+  IfcDoor / IfcSlab / IfcColumn when its name says so, a DTM / ground surface as IfcGeographicElement (terrain), else
+  IfcBuildingElementProxy. Over 3 million triangles is refused ("make the model lighter").
+- Coordinates from a whole-metre corner; with the coordinate system known (whereOnEarth, as for KMZ) IfcMapConversion
+  places it on the map and IfcSite gets its latitude / longitude (LonLat, needs GDAL: not in the harness).
+- Asked for with: `building_outlines` save_as "ifc", `footprint_3d` save_as "ifc", `save` format "ifc"; the words
+  ifc / bim / revit / archicad / architect.
+- Tested on DUN Kuching.las (harness): outlines -> 8 buildings, 130 walls; footprint 3D -> 9 buildings, 285 walls;
+  a scan's model (Shophouse test data) -> 538,317 triangles. A checker (parse, reference / attribute-count / GlobalId
+  checks, the geometry rebuilt and drawn) found no problems; not yet opened in Revit (none here).
+
 ## 4 Nov 2026: two editions - the user one (licence dongle, no Tripo) and the developer one
 
 The user: "do a 2 different setup 1 with dongle for the user. for the user u have to remove tripo function inside AI

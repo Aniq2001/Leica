@@ -29,6 +29,7 @@ namespace GdbWriter
 		int    storeys    = 0;   // 0: not looked for
 		bool   floorsSeen = false;
 		double floorArea  = 0.0; // gross floor area, m2
+		QString name;            // its own name (the IFC file's; empty: "Building <id>")
 	};
 
 	//! True when GDAL can be loaded (error: why not, in plain words)

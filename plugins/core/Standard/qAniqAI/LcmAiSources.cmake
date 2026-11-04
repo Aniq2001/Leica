@@ -39,6 +39,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/include/ccMediaTools.h
 			${LCM_AI_DIR}/include/ccStepReport.h
 			${LCM_AI_DIR}/include/ccGdbWriter.h
+			${LCM_AI_DIR}/include/ccIfcWriter.h
 			${LCM_AI_DIR}/include/ccAiTheme.h
 			${LCM_AI_DIR}/include/ccSpellCheck.h
 			${LCM_AI_DIR}/include/ccGltfIO.h
@@ -61,6 +62,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/src/ccMediaTools.cpp
 			${LCM_AI_DIR}/src/ccStepReport.cpp
 			${LCM_AI_DIR}/src/ccGdbWriter.cpp
+			${LCM_AI_DIR}/src/ccIfcWriter.cpp
 			${LCM_AI_DIR}/src/ccAiTheme.cpp
 			${LCM_AI_DIR}/src/ccSpellCheck.cpp
 			${LCM_AI_DIR}/src/ccGltfIO.cpp

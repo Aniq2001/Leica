@@ -16,6 +16,7 @@
 #include "ccMediaTools.h"
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
+#include "ccIfcWriter.h"
 #include "ccMapCheck.h"
 #include "ccMeasure.h"
 #include "ccModelPreview.h"
@@ -586,6 +587,9 @@ static const char* SYSTEM_PROMPT =
     "folder and file name in a save dialog. target \"all\" saves everything that is loaded "
     "as one file: format bin (a project) or glb. glb (binary glTF, also for \"gltf\") takes anything: clouds, "
     "meshes (with colours or textures), polylines, primitives, groups - max_points (20 million) caps the points. "
+    "ifc (BIM, for architects: Revit, ArchiCAD, Tekla, ArcGIS Pro; also for \"bim\", \"revit\", \"for the architect\") "
+    "takes building outlines, a footprint's 3D buildings (each a building with its walls, floor slabs, a roof and its "
+    "measures) and any 3D model (as it is); epsg places it on the map. "
     "If the user asks for a format that is not in the list, say so in prose and name the closest formats that are.\n"
     "{\"operation\": \"convert\", \"format\": \"glb\", \"source\": \"files\"}\n"
     "   Converts files on the disk without loading them into the tree: source \"files\" (the user picks one or more "
@@ -638,7 +642,8 @@ static const char* SYSTEM_PROMPT =
     "{\"operation\": \"footprint_3d\", \"save_as\": \"obj\"}\n"
     "   The footprint's 3D buildings, made with the footprint: each building polygon pulled straight up from the ground to its "
     "roof height (a flat roof: the simplest 3D building, LOD1), each shophouse unit to its own roof, the rest of a block to the "
-    "block's. Shows them (\"FOOTPRINT 3D buildings\"); save_as \"obj\", \"ply\", \"stl\" or \"dxf\" writes them as one mesh. "
+    "block's. Shows them (\"FOOTPRINT 3D buildings\"); save_as \"obj\", \"ply\", \"stl\" or \"dxf\" writes them as one mesh; "
+    "\"ifc\" (BIM, for architects: Revit, ArchiCAD) writes each block as a building with its walls, floor, roof and measures. "
     "Use it for \"3d buildings\", \"make the polygons into 3d buildings\", \"extrude the footprint\", \"lod1 model of the "
     "footprint\". A 3D model of the scan itself (a mesh of the points) is the model operation, not this.\n"
     "{\"operation\": \"polylines_to_polygons\", \"save_as\": \"shp\", \"3d\": true, \"height\": 12}\n"
@@ -771,7 +776,9 @@ static const char* SYSTEM_PROMPT =
     "outlines with the floors, levels or storeys, how many floors, or the floor levels.\n"
     "   save_as: \"dxf\" (AutoCAD), \"shp\" (shapefile with area and height columns, for GIS), \"geojson\", "
     "\"gdb\" (Esri File Geodatabase), \"kmz\" (Google Earth: the buildings in 3D at their heights, with their footprints; "
-    "\"kml\" the same unzipped), \"csv\" (a table of buildings), a list such as [\"dxf\", \"shp\"], or \"all\"; epsg: the "
+    "\"kml\" the same unzipped), \"ifc\" (BIM, for architects - Revit, ArchiCAD, ArcGIS Pro: each building with its outside "
+    "walls, a floor slab on each storey found, a flat roof and its measures; for \"bim\", \"revit\", \"for the architect\"), "
+    "\"csv\" (a table of buildings), a list such as [\"dxf\", \"shp\"], or \"all\"; epsg: the "
     "scan's coordinate system when the user names it (a GDB / KMZ needs one: the scan's own is used when its file has it). "
     "The user picks the folder. "
     "Leave it out to save nothing.\n"
@@ -953,6 +960,9 @@ outline penuh bangunan => {"operation": "building_outlines", "mode": "buildings"
 building outlines and save as gdb => {"operation": "building_outlines", "mode": "buildings", "save_as": "gdb"}
 building outlines for google earth => {"operation": "building_outlines", "mode": "buildings", "save_as": "kmz"}
 save the buildings as kmz, epsg 32649 => {"operation": "building_outlines", "mode": "buildings", "save_as": "kmz", "epsg": 32649}
+building outlines for revit => {"operation": "building_outlines", "mode": "buildings", "save_as": "ifc"}
+save the 3d buildings as ifc for the architect => {"operation": "footprint_3d", "save_as": "ifc"}
+export this model as bim => {"operation": "save", "format": "ifc"}
 contours every 1 m as kmz => {"operation": "dsm_to_dtm", "contour_interval": 1.0, "save_as": "kmz"}
 make a light 3d model for the web and save as glb => {"operation": "make_model", "detail": "low", "web": true, "save_as": "glb"}
 3d model for arcgis pro with 200000 triangles => {"operation": "make_model", "detail": "low", "web": true, "triangles": 200000, "save_as": "glb"}
@@ -3082,7 +3092,7 @@ static QString cloudSaveFormatIn( const QString& prompt )
 static const QStringList& knownFileFormats()
 {
 	static const QStringList known = { "e57", "las", "laz", "ply", "pts", "ptx", "xyz", "txt", "asc", "bin", "obj", "stl", "dxf", "shp",
-	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs", "kmz", "kml" };
+	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs", "kmz", "kml", "ifc" };
 	return known;
 }
 
@@ -3503,6 +3513,7 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	if ( wants( "\\b(kmz|google ?earth|google ?maps?|my ?maps)\\b" ) ) formats.append( "kmz" ); // (Google Earth's own)
 	else if ( wants( "\\bkml\\b" ) )                           formats.append( "kml" );
 	if ( wants( "\\bgeo ?json\\b" ) )                          formats.append( "geojson" );
+	if ( wants( "\\b(ifc|bim|revit|archicad|architects?)\\b" ) ) formats.append( "ifc" ); // (BIM, for architects)
 	if ( wants( "\\b(csv|excel|spreadsheet|table)\\b" ) )      formats.append( "csv" );
 	if ( !formats.isEmpty() )
 	{
@@ -5293,13 +5304,15 @@ static QJsonObject localFootprint3dAction( const QString& prompt )
 	QStringList formats;
 	{
 		std::vector<std::pair<int, QString>> at; // in the order named
-		for ( const char* f : { "obj", "ply", "stl", "fbx", "glb", "dxf", "shp", "geojson" } )
+		for ( const char* f : { "obj", "ply", "stl", "fbx", "glb", "dxf", "shp", "geojson", "ifc" } )
 		{
 			const QRegularExpressionMatch m = rx( ( QStringLiteral( "\\b" ) + f + "\\b" ).toUtf8().constData() );
 			if ( m.hasMatch() ) at.push_back( { m.capturedStart( 0 ), f } );
 		}
 		const QRegularExpressionMatch sf = rx( "\\bshape\\s*files?\\b" );
 		if ( sf.hasMatch() ) at.push_back( { sf.capturedStart( 0 ), "shp" } );
+		const QRegularExpressionMatch bim = rx( "\\b(?:bim|revit|archicad|architects?)\\b" ); // (IFC: BIM, for architects)
+		if ( bim.hasMatch() ) at.push_back( { bim.capturedStart( 0 ), "ifc" } );
 		std::sort( at.begin(), at.end() );
 		for ( const auto& a : at ) if ( !formats.contains( a.second ) ) formats << a.second;
 	}
@@ -19252,6 +19265,190 @@ namespace
 	QString ShpModelFilter::s_lastNote;
 	QString ShpModelFilter::s_lastError;
 	int     ShpModelFilter::s_epsg = 0;
+
+	//! A mesh as the IFC writer takes it: its corners in real-world coordinates, its triangles, its colour (its points'
+	//! average; grey without)
+	IfcWriter::Model ifcModelOf( ccGenericMesh* mesh )
+	{
+		IfcWriter::Model     model;
+		ccGenericPointCloud* vertices = mesh->getAssociatedCloud();
+		model.name = mesh->getName();
+		if ( !vertices || vertices->size() == 0 ) return model;
+		model.xyz.reserve( 3 * static_cast<size_t>( vertices->size() ) );
+		double r = 0.0, g = 0.0, b = 0.0;
+		for ( unsigned i = 0; i < vertices->size(); ++i )
+		{
+			const CCVector3d p = vertices->toGlobal3d( *vertices->getPoint( i ) );
+			model.xyz.insert( model.xyz.end(), { p.x, p.y, p.z } );
+			if ( vertices->hasColors() )
+			{
+				const ccColor::Rgba& c = vertices->getPointColor( i );
+				r += c.r;
+				g += c.g;
+				b += c.b;
+			}
+		}
+		if ( vertices->hasColors() )
+		{
+			model.r = static_cast<unsigned char>( r / vertices->size() );
+			model.g = static_cast<unsigned char>( g / vertices->size() );
+			model.b = static_cast<unsigned char>( b / vertices->size() );
+		}
+		model.triangles.reserve( 3 * static_cast<size_t>( mesh->size() ) );
+		for ( unsigned t = 0; t < mesh->size(); ++t )
+		{
+			const CCCoreLib::VerticesIndexes* tri = mesh->getTriangleVertIndexes( t );
+			model.triangles.insert( model.triangles.end(), { tri->i1, tri->i2, tri->i3 } );
+		}
+		return model;
+	}
+
+	//! A block the AI pulled up from its outline (extrudedPolygon - a footprint's 3D buildings, polygons made 3D) as a
+	//! building: its rings from the first points ("lod_rings": their sizes), its foot and roof, what the footprint put on it.
+	//! False for any other mesh
+	bool lodBuildingOf( ccGenericMesh* mesh, GdbWriter::Building& b )
+	{
+		const QStringList    sizes    = mesh->getMetaData( "lod_rings" ).toString().split( ',', Qt::SkipEmptyParts );
+		ccGenericPointCloud* vertices = mesh->getAssociatedCloud();
+		if ( sizes.isEmpty() || !vertices ) return false;
+		unsigned n = 0;
+		for ( const QString& size : sizes ) n += size.toUInt();
+		if ( n < 3 || vertices->size() != 2 * n ) return false;
+		unsigned at = 0;
+		for ( const QString& size : sizes )
+		{
+			std::vector<std::pair<double, double>> ring;
+			for ( unsigned k = 0; k < size.toUInt(); ++k )
+			{
+				const CCVector3d p = vertices->toGlobal3d( *vertices->getPoint( at + k ) );
+				ring.emplace_back( p.x, p.y );
+			}
+			at += size.toUInt();
+			b.rings.push_back( std::move( ring ) );
+		}
+		b.baseZ   = vertices->toGlobal3d( *vertices->getPoint( 0 ) ).z;
+		b.roofZ   = vertices->toGlobal3d( *vertices->getPoint( n ) ).z;
+		b.heightM = mesh->hasMetaData( "fp_height_m" ) ? mesh->getMetaData( "fp_height_m" ).toDouble() : b.roofZ - b.baseZ;
+		b.area    = mesh->getMetaData( "fp_area_m2" ).toDouble();
+		b.block   = mesh->getMetaData( "fp_block" ).toInt();
+		b.unit    = mesh->getMetaData( "fp_unit" ).toInt();
+		b.name    = mesh->getName().section( QStringLiteral( " (" ), 0, 0 ); // "building 3 (9.5 m high)": "Building 3"
+		if ( !b.name.isEmpty() ) b.name[0] = b.name[0].toUpper();
+		return true;
+	}
+
+	//! The file's place on Earth for the IFC writer: its coordinate system, and the latitude / longitude of its origin
+	IfcWriter::Place ifcPlaceOf( const ScanCrs& crs, const std::vector<GdbWriter::Building>& buildings, const std::vector<IfcWriter::Model>& models )
+	{
+		IfcWriter::Place place;
+		place.epsg = crs.epsg;
+		if ( crs.epsg <= 0 && !crs.wkt.isEmpty() )
+		{
+			const QRegularExpressionMatch named = QRegularExpression( "^\\s*(?:PROJCS|PROJCRS)\\[\\s*\"([^\"]+)\"" ).match( crs.wkt );
+			if ( named.hasMatch() ) place.crsName = named.captured( 1 );
+		}
+		if ( crs.known() )
+		{
+			double x = 0.0, y = 0.0, z = 0.0;
+			IfcWriter::Origin( buildings, models, x, y, z );
+			std::vector<double> xs{ x }, ys{ y };
+			QString             systemName, why;
+			if ( LonLat::Transform( xs, ys, crs.epsg, crs.epsg > 0 ? QString() : crs.wkt, systemName, why ) )
+			{
+				place.lonLatKnown = true;
+				place.longitude   = xs.front();
+				place.latitude    = ys.front();
+			}
+		}
+		return place;
+	}
+
+	//! "Save as" IFC - BIM, for architects: Revit, ArchiCAD, Tekla, ArcGIS Pro, the free IFC viewers (the user, 4 Nov
+	//! 2026: "export for architects") - File > Save and the assistant's save. Building outlines and footprints (a
+	//! footprint's 3D buildings: their footprint's outlines) become buildings with walls, a floor slab each storey and a
+	//! roof (IfcWriter); any other 3D model goes in as it is. Where on Earth: as for the KMZ (whereOnEarth)
+	class IfcFilter : public FileIOFilter
+	{
+	public:
+		IfcFilter()
+			: FileIOFilter( { "_Leica IFC Filter", DEFAULT_PRIORITY, QStringList(), "ifc", QStringList(),
+			                  QStringList{ "IFC - BIM for architects: Revit, ArchiCAD, ArcGIS Pro (*.ifc)" }, Export } )
+		{
+		}
+		bool canSave( CC_CLASS_ENUM type, bool& multiple, bool& exclusive ) const override
+		{
+			multiple  = true;
+			exclusive = false;
+			return type == CC_TYPES::POLY_LINE || type == CC_TYPES::HIERARCHY_OBJECT || ( type & CC_TYPES::MESH ) == CC_TYPES::MESH;
+		}
+		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
+		{
+			s_lastNote.clear();
+			s_lastError.clear();
+			if ( !entity ) return CC_FERR_BAD_ENTITY_TYPE;
+			// the buildings: the building outlines in it (with the storeys the outline job found)...
+			ccHObject::Container polylines;
+			if ( entity->isA( CC_TYPES::POLY_LINE ) ) polylines.push_back( entity );
+			entity->filterChildren( polylines, true, CC_TYPES::POLY_LINE );
+			bool                             footprints = false;
+			std::vector<GdbWriter::Building> buildings  = outlineBuildingsIn( polylines, footprints );
+			const bool                       outlines   = !buildings.empty();
+			// ... and the blocks pulled up from their outline (a footprint's 3D buildings); any other mesh as it is
+			ccHObject::Container meshes;
+			if ( entity->isKindOf( CC_TYPES::MESH ) ) meshes.push_back( entity );
+			entity->filterChildren( meshes, true, CC_TYPES::MESH, true );
+			std::vector<ccGenericMesh*> kept;
+			size_t                      triangles = 0;
+			for ( ccHObject* o : meshes )
+			{
+				ccGenericMesh*      mesh = static_cast<ccGenericMesh*>( o );
+				GdbWriter::Building block;
+				if ( lodBuildingOf( mesh, block ) )
+				{
+					if ( !outlines ) buildings.push_back( std::move( block ) ); // (with the outlines: the same buildings)
+					continue;
+				}
+				if ( outlines && ( o->hasMetaData( "fp_height_m" ) || o->hasMetaData( "fp_kind" ) ) ) continue;
+				if ( mesh->size() == 0 ) continue;
+				kept.push_back( mesh );
+				triangles += mesh->size();
+			}
+			if ( buildings.empty() && kept.empty() )
+				return refusedSave( "IFC", s_lastError = QStringLiteral( "IFC takes buildings or a 3D model: select the building outlines, a footprint (or its 3D "
+				                                                         "buildings) or a 3D model, then save again." ),
+				                    parameters );
+			if ( triangles > 3000000 )
+				return refusedSave( "IFC", s_lastError = QStringLiteral( "%1 million triangles is too heavy for an IFC file - architects' programs would crawl. "
+				                                                         "Ask \"make the model lighter\" first and save that one." )
+				                                             .arg( triangles / 1.0e6, 0, 'f', 1 ),
+				                    parameters );
+			ScanCrs crs;
+			if ( !whereOnEarth( entity, s_epsg, QStringLiteral( "Revit and ArcGIS Pro" ), parameters, crs ) )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			std::vector<IfcWriter::Model> models;
+			for ( ccGenericMesh* mesh : kept ) models.push_back( ifcModelOf( mesh ) );
+			QString path = filename;
+			if ( !path.endsWith( QLatin1String( ".ifc" ), Qt::CaseInsensitive ) ) path += QStringLiteral( ".ifc" );
+			// (the project's name: a footprint's 3D buildings are named after their footprint - "Footprint lines - <scan>")
+			const QString title = entity->getName().startsWith( QStringLiteral( "FOOTPRINT 3D buildings" ) ) && entity->getParent()
+			                          ? entity->getParent()->getName()
+			                          : entity->getName();
+			QStringList notes;
+			if ( !IfcWriter::Write( path, title, buildings, models, ifcPlaceOf( crs, buildings, models ), notes, s_lastError ) )
+				return refusedSave( "IFC", s_lastError, parameters );
+			s_lastNote = QStringLiteral( "IFC (BIM) for architects: %1" ).arg( notes.join( "; " ) );
+			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+			return CC_FERR_NO_ERROR;
+		}
+		static QString s_lastNote, s_lastError;
+		static int     s_epsg; //!< asked for by the assistant, for one save
+	};
+	QString IfcFilter::s_lastNote;
+	QString IfcFilter::s_lastError;
+	int     IfcFilter::s_epsg = 0;
 }
 
 //! Adds "glTF binary (*.glb)" to the program's save formats (once)
@@ -19273,6 +19470,8 @@ void ccAniqAIDlg::registerGlbFilter()
 	// ... and "Shapefile 3D model - ArcGIS MultiPatch (*.shp)": the program's own SHP saves lines and points, a model
 	// only as one triangle strip
 	FileIOFilter::Register( FileIOFilter::Shared( new ShpModelFilter ) );
+	// ... and "IFC - BIM for architects (*.ifc)": buildings with walls, floors and roofs, 3D models
+	FileIOFilter::Register( FileIOFilter::Shared( new IfcFilter ) );
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.glb", Qt::CaseInsensitive ) ) return; // the program has one already
 	FileIOFilter::Register( FileIOFilter::Shared( new GlbFilter ) );
@@ -19396,6 +19595,10 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 					error = tooHeavyFor( m, format == "gdb" ? "GDB" : "KMZ" ); // (said before the save window, not after it)
 					if ( !error.isEmpty() ) return false;
 				}
+	}
+	else if ( format == "ifc" )
+	{
+		entities = m_app->getSelectedEntities(); // (a footprint group as it is: its outlines are the buildings, its blocks left out)
 	}
 	else
 	{
@@ -19575,18 +19778,19 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	}
 	const bool kmz = ( format == "kmz" || format == "kml" );
 	const bool gdb = ( format == "gdb" );
-	if ( kmz || gdb || shpModel )
+	const bool ifc = ( format == "ifc" );
+	if ( kmz || gdb || shpModel || ifc )
 	{
-		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
+		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
 	s_saveFromAssistant = false;
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
-	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = 0;
-	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : QString();
-	if ( ( kmz || gdb || shpModel ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
+	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = 0;
+	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : ifc ? IfcFilter::s_lastError : QString();
+	if ( ( kmz || gdb || shpModel || ifc ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
 	{
 		if ( entities.size() > 1 ) group.detachAllChildren();
 		error = refusal;
@@ -19615,6 +19819,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	if ( kmz && !KmzFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + KmzFilter::s_lastNote;
 	if ( gdb && !GdbFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + GdbFilter::s_lastNote;
 	if ( shpModel && !ShpModelFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + ShpModelFilter::s_lastNote;
+	if ( ifc && !IfcFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + IfcFilter::s_lastNote;
 	const QString colourNote = meshColourNote( toSave, path );
 	if ( !colourNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + colourNote;
 	showReport( QStringLiteral( "Saved %1 as %2:\n  %3%4" )
@@ -20156,6 +20361,11 @@ static ccMesh* extrudedPolygon( const BuildingOutlines::Ring& outer, const std::
 	mesh->showColors( true );
 	if ( mesh->computePerTriangleNormals() ) mesh->showNormals( true );
 	mesh->copyGlobalShiftAndScale( *ref );
+	// its outline's corners per ring (the outline, then its courtyards): the first points are the rings at the foot, in
+	// order - the IFC file makes walls, floors and a roof of it (lodBuildingOf)
+	QStringList sizes;
+	for ( const BuildingOutlines::Ring& r : rings ) sizes << QString::number( r.size() );
+	mesh->setMetaData( "lod_rings", sizes.join( ',' ) );
 	return mesh;
 }
 
@@ -22037,6 +22247,23 @@ static bool writeOutlinesKmz( const QString& path, const std::vector<OutlineReco
 	return KmzWriter::Write( path, title, gdbBuildingsOf( records ), {}, epsg > 0 ? epsg : crs.epsg, epsg > 0 ? QString() : crs.wkt, notes, error );
 }
 
+//! IFC (BIM) for architects - Revit, ArchiCAD, ArcGIS Pro: each outline a building with its outside walls, a floor slab
+//! each storey (the storeys found, when they were) and a flat roof, with its measures (IfcWriter)
+static bool writeOutlinesIfc( const QString& path, const std::vector<OutlineRecord>& records, const ccHObject* cloud, int epsg, bool footprints,
+                              QStringList& notes, QString& error )
+{
+	ScanCrs crs = crsOf( cloud, nullptr );
+	if ( epsg > 0 )
+	{
+		crs.epsg = epsg;
+		crs.wkt.clear();
+	}
+	const std::vector<GdbWriter::Building> buildings = gdbBuildingsOf( records );
+	QString title = cloud ? cloud->getName() : QString();
+	title += footprints ? QStringLiteral( " - footprints" ) : QStringLiteral( " - buildings" );
+	return IfcWriter::Write( path, title, buildings, {}, ifcPlaceOf( crs, buildings, {} ), notes, error );
+}
+
 //! GeoJSON feature collection: in longitude / latitude (WGS 84) when the coordinate system is known ('epsg', else the
 //! scan's), as ArcGIS Online, QGIS and web maps read a GeoJSON (RFC 7946); else in the scan's own X Y. 'placed' (if
 //! given) says which, for the report
@@ -23209,9 +23436,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( format == "none" )                       continue;
 			if ( format == "both" )                       { formats << "dxf" << "shp"; continue; }
 			if ( format == "all" )                        { formats << "dxf" << "shp" << "geojson" << "csv"; continue; }
-			if ( format != "dxf" && format != "shp" && format != "geojson" && format != "csv" && format != "gdb" && format != "kmz" && format != "kml" )
+			if ( format == "bim" || format == "revit" || format == "archicad" ) format = "ifc";
+			if ( format != "dxf" && format != "shp" && format != "geojson" && format != "csv" && format != "gdb" && format != "kmz" && format != "kml" && format != "ifc" )
 			{
-				error = QStringLiteral( "Building outlines can be saved as DXF, SHP, GDB (Esri File Geodatabase), KMZ (Google Earth), GeoJSON or CSV, not %1." ).arg( format.toUpper() );
+				error = QStringLiteral( "Building outlines can be saved as DXF, SHP, GDB (Esri File Geodatabase), KMZ (Google Earth), IFC (BIM, for architects), GeoJSON or CSV, not %1." ).arg( format.toUpper() );
 				return false;
 			}
 			formats << format;
@@ -27039,6 +27267,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( format == "gdb" )     return QStringLiteral( "Esri File Geodatabase (*.gdb)" );
 			if ( format == "kmz" )     return QStringLiteral( "Google Earth KMZ (*.kmz)" );
 			if ( format == "kml" )     return QStringLiteral( "Google Earth KML (*.kml)" );
+			if ( format == "ifc" )     return QStringLiteral( "IFC - BIM for architects (*.ifc)" );
 			if ( format == "geojson" ) return QStringLiteral( "GeoJSON (*.geojson)" );
 			return QStringLiteral( "CSV table (*.csv)" );
 		};
@@ -27098,8 +27327,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - for Google Earth: %1" ).arg( notes.join( "; " ) );
 					else      kmzProblem = writeError;
 				}
+				else if ( format == "ifc" )
+				{
+					QStringList notes;
+					ok = writeOutlinesIfc( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
+					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - IFC (BIM) for architects: %1" ).arg( notes.join( "; " ) );
+				}
 				else                            ok = writeOutlinesCsv( path, savedRecords, writeError );
-				if ( ok && format != "gdb" && format != "kmz" && format != "kml" && format != "geojson" )
+				if ( ok && format != "gdb" && format != "kmz" && format != "kml" && format != "geojson" && format != "ifc" )
 				{
 					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? QStringLiteral( " (+ .shx, .dbf)" ) : QString() );
 				}
@@ -35220,6 +35455,7 @@ static QStringList saveFormatsIn( const QJsonObject& action )
 		if ( f == "shapefile" || f == "shape" || f == "polygon" || f == "polygons" || f == "gis" ) f = "shp";
 		else if ( f == "json" ) f = "geojson";
 		else if ( f == "wavefront" ) f = "obj";
+		else if ( f == "bim" || f == "revit" || f == "archicad" ) f = "ifc";
 	}
 	formats.removeAll( "none" );
 	formats.removeAll( "no" );
@@ -35304,6 +35540,16 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			if ( saveMeshesAs( this, lod, format, stemName, savedPath, saveError ) ) savedFiles << savedPath;
 			else if ( saveError != "Save cancelled." ) saveNotes << saveError;
 		}
+		else if ( format == "ifc" )
+		{
+			// (BIM, for architects: each block a building with its walls, floor and roof - IfcFilter)
+			QString savedPath, saveError;
+			IfcFilter::s_epsg = epsgIn( action );
+			if ( saveOneEntity( this, lod, format, stemName, savedPath, saveError ) )
+				savedFiles << savedPath + ( IfcFilter::s_lastNote.isEmpty() ? QString() : QStringLiteral( " - " ) + IfcFilter::s_lastNote );
+			else if ( saveError != "Save cancelled." ) saveNotes << ( IfcFilter::s_lastError.isEmpty() ? saveError : IfcFilter::s_lastError );
+			IfcFilter::s_epsg = 0;
+		}
 		else if ( format == "shp" || format == "geojson" )
 		{
 			QJsonObject run = action;
@@ -35313,7 +35559,7 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			if ( !opFootprintPolygons( run, polyError ) ) saveNotes << polyError;
 			else saveNotes << QStringLiteral( "the polygons were saved as %1 (see above); the 3D buildings themselves go to obj, ply, stl or dxf" ).arg( format.toUpper() );
 		}
-		else saveNotes << QStringLiteral( "the 3D buildings can be saved as obj, ply, stl, dxf (or fbx when that plugin is there), not %1" ).arg( format );
+		else saveNotes << QStringLiteral( "the 3D buildings can be saved as obj, ply, stl, dxf, ifc (BIM, for architects) (or fbx when that plugin is there), not %1" ).arg( format );
 	}
 
 	QStringList report;
@@ -35325,8 +35571,8 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 	                          "roof: the simplest 3D building, LOD1). Courtyards are light wells. The polygons' areas and heights are in the shapefile." );
 	if ( !savedFiles.isEmpty() ) report << QStringLiteral( "  Saved:        %1" ).arg( savedFiles.join( QStringLiteral( ", " ) ) );
 	for ( const QString& note : saveNotes ) report << QStringLiteral( "  Note:         %1" ).arg( note );
-	if ( formats.isEmpty() ) report << QStringLiteral( "  To keep them: \"save the 3d buildings as obj\" (one mesh with its colours; also ply, stl, dxf). For the footprint's "
-	                                                    "polygons: \"save the footprint as shp\"." );
+	if ( formats.isEmpty() ) report << QStringLiteral( "  To keep them: \"save the 3d buildings as obj\" (one mesh with its colours; also ply, stl, dxf), or as ifc for "
+	                                                    "architects (Revit, ArchiCAD: walls, floors and roofs). For the footprint's polygons: \"save the footprint as shp\"." );
 	showReport( report.join( '\n' ) );
 	return true;
 }
