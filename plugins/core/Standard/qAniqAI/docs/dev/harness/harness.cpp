@@ -294,10 +294,19 @@ int main( int argc, char** argv )
 		}
 		QSettings settings;
 		settings.beginGroup( "qAniqAI" );
-		for ( const char* k : { "apiKey", "openaiKey", "claudeKey" } ) settings.remove( k ); // (no key left from an earlier run)
+		for ( const char* k : { "apiKey", "openaiKey", "claudeKey", "tripoKey" } ) settings.remove( k ); // (no key left from an earlier run)
 		settings.setValue( "provider", provider );
 		settings.setValue( keySetting( provider ), key );
 		if ( !model.isEmpty() ) settings.setValue( modelSetting( provider ), model );
+		// --tripo-from-app: Leica's Tripo key, model and texture too (a real Tripo job: credits spent; the key never printed);
+		// the Tripo button off unless the run asks for Tripo ("with tripo", "turn tripo on")
+		for ( int i = 1; i < argc; ++i )
+			if ( QString( argv[i] ) == "--tripo-from-app" )
+			{
+				QSettings app( QStringLiteral( "CCCorp" ), QStringLiteral( "Leica Cloud Mapper" ) );
+				for ( const char* k : { "tripoKey", "tripoModel", "tripoTexture" } ) settings.setValue( k, app.value( QStringLiteral( "qAniqAI/" ) + k ) );
+				settings.setValue( "tripoOn", false );
+			}
 		settings.endGroup();
 	}
 	setvbuf( stdout, nullptr, _IOFBF, 1 << 16 );
@@ -466,7 +475,7 @@ int main( int argc, char** argv )
 	{
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
-		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--progress" ) continue;
+		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--tripo-from-app" || arg == "--progress" ) continue;
 		if ( arg == "--provider" ) { next(); continue; }
 		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }

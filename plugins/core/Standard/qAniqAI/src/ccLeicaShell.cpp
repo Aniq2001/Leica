@@ -256,9 +256,22 @@ void LeicaShell::install()
 	// Leica's "Picking acceleration" question (the first measurement on a scan) answered for good: Always (28 Oct - it came
 	// up in the middle of Test 30). Only while it is still set to ask: a choice made in Display Settings stays
 	ccGui::ParamStruct display = ccGui::Parameters();
+	bool displayChanged = false;
 	if ( display.autoComputeOctree == ccGui::ParamStruct::ASK_USER )
 	{
 		display.autoComputeOctree = ccGui::ParamStruct::ALWAYS;
+		displayChanged = true;
+	}
+	// a 3D model drawn whole while it is turned up to 40 million triangles (at CloudCompare's 2.5 million, the DUN's 15
+	// million were drawn one triangle in 18 while turning - scattered dots, "fix this 3d model bcs its still using
+	// pointcloud", 2 Nov). Only while it is still CloudCompare's own: a value set in Display Settings stays
+	if ( display.minLoDMeshSize == 2500000 )
+	{
+		display.minLoDMeshSize = 40000000;
+		displayChanged = true;
+	}
+	if ( displayChanged )
+	{
 		ccGui::Set( display );
 		display.toPersistentSettings();
 	}
