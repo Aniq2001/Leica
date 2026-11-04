@@ -1,7 +1,7 @@
 # The two editions of Leica Cloud Mapper (4 Nov 2026):
 #   dev  - the developer's own: no dongle, everything in it (Tripo too). Never given to anyone
-#   user - for the users: nothing starts without the ROCKEY4ND licence dongle, unplugging it ends the program at once,
-#          and the AI has no Tripo at all (not compiled in)
+#   user - for the users: nothing starts without the ROCKEY4ND licence dongle, unplugging it locks the program (Retry
+#          with it back unlocks, Cancel closes), and the AI has no Tripo and no Credits and tokens (not compiled in)
 # One build folder per edition: build (dev) and build_user (cmake -S . -B build_user -DLCM_EDITION=user ...).
 # Included by qCC (the application) and LcmAiSources.cmake (the AI plugins).
 # (before the guard: each folder that includes this file needs it)
