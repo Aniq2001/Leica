@@ -27,7 +27,9 @@
 #if LCM_WITH_TRIPO
 #include "ccTripo.h"
 #endif
+#if LCM_WITH_USAGE
 #include "ccAiUsage.h"
+#endif
 
 #include <QProgressBar>
 
@@ -517,9 +519,11 @@ static const char* SYSTEM_PROMPT =
     "\"make a 3d model from the las using front back left right pictures\", \"take pictures of the scan from 4 sides and "
     "make a 3d model\". A model made straight from the points is make_model; a model from photos the user sends is "
     "building_from_photo.\n"
+#if LCM_WITH_USAGE
     "{\"operation\": \"credits\"}\n"
     "   TOKENS: the AI's tokens today and this month (counted on this computer). Use it for \"how many tokens did i use\", "
     "\"token usage\", \"credits and tokens\".\n"
+#endif
 #endif
     "{\"operation\": \"picture_views\"}\n"
     "   FOUR VIEWS of a building from one picture: the picture model draws its back, its left and its right side from the "
@@ -1718,6 +1722,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_settingsButton->setToolTip( "The AI (Gemini, ChatGPT or Claude), its API key and model, and whether actions run straight away" );
 	m_settingsButton->setAutoDefault( false );
 	header->addWidget( m_settingsButton );
+#if LCM_WITH_USAGE
 #if LCM_WITH_TRIPO
 	m_creditsButton = new QPushButton( "Credits", this );
 	m_creditsButton->setToolTip( "Tripo's credits left and the AI's tokens today and this month" );
@@ -1727,6 +1732,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 #endif
 	m_creditsButton->setAutoDefault( false );
 	header->addWidget( m_creditsButton );
+#endif
 	// No "Teach" button in the shipped panel: end users would not know what to do with a raw
 	// teaching-file editor. The teaching file itself still works exactly as before (built-in
 	// rules always apply, plus anything already saved in Documents\Leica Cloud Mapper\AI
@@ -2119,7 +2125,9 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	connect( m_redoButton,     &QPushButton::clicked, this, &ccAniqAIDlg::onRedo );
 	connect( m_clearButton,    &QPushButton::clicked, this, &ccAniqAIDlg::onClear );
 	connect( m_settingsButton, &QPushButton::clicked, this, &ccAniqAIDlg::onSettings );
+#if LCM_WITH_USAGE
 	connect( m_creditsButton, &QPushButton::clicked, this, [this]() { creditsDialog(); } );
+#endif
 	connect( m_network, &QNetworkAccessManager::finished, this, &ccAniqAIDlg::onReplyFinished );
 	for ( const QKeySequence& keys : { QKeySequence( Qt::CTRL | Qt::Key_Return ), QKeySequence( Qt::CTRL | Qt::Key_Enter ) } )
 	{
@@ -2464,6 +2472,13 @@ void ccAniqAIDlg::loadSettings()
 {
 	QSettings settings;
 	settings.beginGroup( "qAniqAI" );
+	// the newest models (the user, 4 Nov 2026: "i want it latest model for the user also and for me also"): once, every
+	// AI's model moved to its newest (AiProvider::DefaultModel); a model chosen in Settings after that is kept
+	if ( settings.value( "newestModels" ).toString() != QLatin1String( "2026-11" ) )
+	{
+		for ( const QString& p : AiProvider::All() ) settings.setValue( AiProvider::ModelSetting( p ), AiProvider::DefaultModel( p ) );
+		settings.setValue( "newestModels", QStringLiteral( "2026-11" ) );
+	}
 	// the AI chosen in Settings, its key and model (each AI keeps its own); Gemini's key also makes the pictures
 	m_provider = settings.value( "provider", "gemini" ).toString();
 	if ( !AiProvider::All().contains( m_provider ) ) m_provider = QStringLiteral( "gemini" );
@@ -4786,6 +4801,7 @@ static QJsonObject localTripoAction( const QString& prompt )
 }
 #endif
 
+#if LCM_WITH_USAGE
 //! Recognises "how many credits left", "tripo balance", "how many tokens did i use", "credits and tokens", "token usage"
 static QJsonObject localCreditsAction( const QString& prompt )
 {
@@ -4797,6 +4813,7 @@ static QJsonObject localCreditsAction( const QString& prompt )
 	action["operation"] = "credits";
 	return action;
 }
+#endif
 
 //! Recognises "make a 3d model from the las using front back left and right pictures", "take 4 pictures of the scan and make
 //! a 3d model", "scan to 3d with images": the selected scan drawn from four sides, the model made from the pictures
@@ -9555,7 +9572,9 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 #if LCM_WITH_TRIPO
 	if ( local.isEmpty() ) local = localTripoAction( request ); // "turn tripo on" (the Tripo button, in words)
 #endif
+#if LCM_WITH_USAGE
 	if ( local.isEmpty() ) local = localCreditsAction( request ); // "how many credits left", "tokens today"
+#endif
 	if ( local.isEmpty() ) local = localScanViewsAction( request, false, firstSelectedCloud() != nullptr ); // "3d model from the las using front back left right pictures"
 	if ( local.isEmpty() ) local = localViewsAction( request, false ); // "make it 4 angle" (the last picture's four sides)
 	if ( local.isEmpty() ) local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
@@ -10272,7 +10291,9 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 	const int status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
 	const QString networkError = ( reply->error() != QNetworkReply::NoError ) ? reply->errorString() : QString();
 	reply->deleteLater();
+#if LCM_WITH_USAGE
 	if ( status == 200 ) AiUsage::Record( m_provider, payload ); // (its tokens, for Credits and tokens)
+#endif
 
 	const QString who = AiProvider::Name( m_provider );
 	if ( status != 200 )
@@ -11298,6 +11319,7 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		                       "four pictures and set it down where the scan is, at its size." );
 #endif
 	}
+#if LCM_WITH_USAGE
 	if ( op == "credits" || op == "show_credits" || op == "usage" || op == "tokens" )
 	{
 #if LCM_WITH_TRIPO
@@ -11306,6 +11328,7 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		return QStringLiteral( "About to count the AI's tokens today and this month." );
 #endif
 	}
+#endif
 #if LCM_WITH_TRIPO
 	if ( op == "tripo_switch" || op == "tripo" )
 	{
@@ -12488,6 +12511,7 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		return opTripoSwitch( action, error );
 	}
 #endif
+#if LCM_WITH_USAGE
 	if ( op == "credits" || op == "show_credits" || op == "usage" || op == "tokens" )
 	{
 		// in words in the chat (the Credits button has the window)
@@ -12532,6 +12556,7 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		m_lastReport = lines.join( "\n" );
 		return true;
 	}
+#endif
 	if ( op == "scan_views_model" || op == "scan_to_views_model" || op == "model_from_scan_views" )
 	{
 		try { return opScanViewsModel( action, error ); }
@@ -21678,10 +21703,13 @@ QString ccAniqAIDlg::testGrabDialogs( const QString& folder )
 	QString offer;
 	askWhereOnEarth( this, QStringLiteral( "Google Earth" ), 3375, QDir( folder ).filePath( QStringLiteral( "where-on-earth.png" ) ), &offer );
 	lines << QStringLiteral( "WHERE ON EARTH: %1" ).arg( offer );
+#if LCM_WITH_USAGE
 	lines << QStringLiteral( "CREDITS: %1" ).arg( creditsDialog( QDir( folder ).filePath( QStringLiteral( "credits.png" ) ) ) );
+#endif
 	return lines.join( '\n' );
 }
 
+#if LCM_WITH_USAGE
 // ---------------------------------------------------------------------------
 // Credits and tokens (the user, 31 Oct, with a picture of PostTerra's): Tripo's credits left (asked of Tripo), its jobs
 // and what they took; the AI's tokens today and this month, counted here from each answer (an AI does not tell apps how
@@ -21861,6 +21889,7 @@ QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 	dialog.exec();
 	return QString();
 }
+#endif
 
 QString ccAniqAIDlg::testMapCheck( const QString& json )
 {

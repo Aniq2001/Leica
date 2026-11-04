@@ -46,8 +46,10 @@ foreach ( $p in $pairs ) {
 $exes = Get-ChildItem $user -Recurse -Filter *.exe | Where-Object { $_.Name -ne 'LeicaCloudMapper.exe' -or $_.DirectoryName -ne $user }
 if ( $exes ) { throw "programs other than LeicaCloudMapper.exe in the user edition: $($exes.FullName -join ', ')" }
 foreach ( $dll in "$user\plugins\QANIQAI_PLUGIN.dll", "$user\plugins\QDSMTODTM_PLUGIN.dll" ) {
-	if ( Select-String -Path $dll -Pattern 'tripo' -SimpleMatch -Quiet ) { throw "$dll still has Tripo in it" }
-	if ( Select-String -Path $dll -Pattern 'tripo' -SimpleMatch -Quiet -Encoding Unicode ) { throw "$dll still has Tripo in it" }
+	foreach ( $word in 'tripo', 'Credits and tokens' ) {
+		if ( Select-String -Path $dll -Pattern $word -SimpleMatch -Quiet ) { throw "$dll still has '$word' in it" }
+		if ( Select-String -Path $dll -Pattern $word -SimpleMatch -Quiet -Encoding Unicode ) { throw "$dll still has '$word' in it" }
+	}
 }
 
 Write-Host '== setups'

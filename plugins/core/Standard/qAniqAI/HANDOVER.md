@@ -58,6 +58,12 @@ unplug the dongle... i dont want any folder exe that can be open without using d
   (the user edition's button says **Tokens**), the Tripo branch of `opBuildingFromPhoto`, `tripoNow` in
   `opScanViewsModel` (always the scan-shaped model), `tripoUnread`, the "Tripo button on" sentence when sides are asked
   for, `AiUsage`'s Tripo jobs / balance, the step name. Not defined counts as 0. **A new Tripo line goes inside the fence.**
+- **No Credits and tokens in the user edition** either (the user, after testing: "remove token and credit for the USER
+  setup only"): `LCM_WITH_USAGE` (0 / 1), `ccAiUsage.*` dev only. Fenced: the Credits button and `creditsDialog`, the
+  "credits" operation (instructions, `localCreditsAction`, describe, run), `AiUsage::Record` (here and in ccPictureAI).
+- **Newest models** for both editions (the user: "i want it latest model for the user also and for me also"):
+  `AiProvider::DefaultModel` = `gemini-4-argon`, `gpt-6.1-terra`, `claude-opus-5-5`; once (setting `newestModels` =
+  "2026-11") every AI's saved model is moved to it; `reasoning_effort` sent to gpt-6 and later too.
 - **The dongle**: `LcmLicence::ForPlugin()` at the top of `qAniqAI::getActions` and `qDsmToDtm::getActions` (the user
   edition only, `LCM_DONGLE`): the application has checked already (a flag on qApp); copied into another program, the
   plugin checks itself, then watches. No dongle: no AI actions.

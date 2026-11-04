@@ -6,7 +6,9 @@
 #include "ccPictureAI.h"
 
 #include "ccAiProvider.h"
+#if LCM_WITH_USAGE
 #include "ccAiUsage.h"
+#endif
 
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -109,7 +111,9 @@ bool Call( const AiProvider::Request& request, const QString& who, int timeoutMs
 	watch.stop();
 	reply  = r->readAll();
 	status = r->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
+#if LCM_WITH_USAGE
 	if ( status == 200 ) AiUsage::Record( AiUsage::ProviderOf( request.url.toString() ), reply ); // (its tokens, for Credits and tokens)
+#endif
 	const QString networkError = r->error() != QNetworkReply::NoError ? r->errorString() : QString();
 	delete r;
 	if ( stopped )

@@ -97,6 +97,7 @@ turn back on without asking: Animation, Broom, Compass, Facets, Hough Normals, H
 | CMake | `LCM_EDITION=user`, build folder **`build_user`** (made with `-C leica/licence/user-edition.cmake`) | `LCM_EDITION=dev` (default), build folder `build` |
 | Dongle | ROCKEY4ND with its "DLIC" licence required at the start (command line too); unplugged = the process ends at once | none |
 | Tripo | not compiled in (`LCM_WITH_TRIPO=0`: no button, key, settings, AI instructions; `ccTripo.cpp` left out) | in |
+| Credits and tokens | not compiled in (`LCM_WITH_USAGE=0`: no button, window, "credits" operation, token count; `ccAiUsage.cpp` left out) | in |
 | Installed to | `C:\CloudCompare\UserEdition\CloudCompare` (only `LeicaCloudMapper.exe` + `Rockey4ND_X64.dll`) | `C:\CloudCompare\CloudCompare` |
 | Setup | `C:\Leica Installer\LeicaCloudMapper-User.iss`, AppId `{246546F3-...}` (the old one) | `LeicaCloudMapper-Developer.iss`, own AppId `{4838B227-...}` |
 

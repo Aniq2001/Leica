@@ -66,9 +66,11 @@ QString ModelSetting( const QString& provider )
 
 QString DefaultModel( const QString& provider )
 {
-	if ( provider == QLatin1String( "openai" ) ) return QStringLiteral( "gpt-5" );
+	// the newest of each (the user, 4 Nov 2026: "i want it latest model"): GPT-6.1 Terra (26 Oct 2026), Claude Opus 5.5,
+	// Gemini 4 Argon (Google's flagship, out 13 Oct 2026)
+	if ( provider == QLatin1String( "openai" ) ) return QStringLiteral( "gpt-6.1-terra" );
 	if ( provider == QLatin1String( "claude" ) ) return QStringLiteral( "claude-opus-5-5" );
-	return QStringLiteral( "gemini-3.6-flash" );
+	return QStringLiteral( "gemini-4-argon" );
 }
 
 int Timeout( const QString& provider )
@@ -111,11 +113,11 @@ QList<Model> KnownModels( const QString& provider )
 {
 	QStringList ids;
 	if ( provider == QLatin1String( "openai" ) )
-		ids = { "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-4.1", "gpt-4o" };
+		ids = { "gpt-6.1-terra", "gpt-6-astra", "gpt-5", "gpt-5-mini", "gpt-5-nano" };
 	else if ( provider == QLatin1String( "claude" ) )
 		ids = { "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-opus-5" };
 	else
-		ids = { DefaultModel( provider ), "gemini-flash-latest", "gemini-flash-lite-latest" };
+		ids = { DefaultModel( provider ), "gemini-3.8-flash", "gemini-flash-latest", "gemini-flash-lite-latest" };
 	QList<Model> models;
 	for ( const QString& id : ids ) models.append( { id, ModelLabel( provider, id ) } );
 	return models;
@@ -196,8 +198,8 @@ Request Build( const QString& provider, const QString& apiKey, const QString& mo
 		body["model"]                 = model;
 		body["messages"]              = messages;
 		body["max_completion_tokens"] = maxTokens; // (the thinking models count their thinking in it)
-		// (how hard it reasons: the reasoning models only - o1, o3, o4, gpt-5 - others refuse the field)
-		if ( effort != "auto" && model.contains( QRegularExpression( "^(o\\d|gpt-5)", QRegularExpression::CaseInsensitiveOption ) ) )
+		// (how hard it reasons: the reasoning models only - o1, o3, o4, gpt-5 and later - others refuse the field)
+		if ( effort != "auto" && model.contains( QRegularExpression( "^(o\\d|gpt-([5-9]|\\d\\d))", QRegularExpression::CaseInsensitiveOption ) ) )
 			body["reasoning_effort"] = effort == "max" ? QStringLiteral( "high" ) : effort;
 		if ( options.jsonOnly && saysJson ) body["response_format"] = QJsonObject{ { "type", "json_object" } }; // (OpenAI wants "json" said)
 		request.url = QUrl( QStringLiteral( "%1/chat/completions" ).arg( QString::fromUtf8( kOpenAi ) ) );

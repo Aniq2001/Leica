@@ -10,12 +10,17 @@ set( LCM_GDAL_ROOT "" CACHE PATH "GDAL for GDB saving: a conda-forge gdal enviro
 include( ${CMAKE_SOURCE_DIR}/leica/licence/LcmLicence.cmake )
 
 function( lcm_add_ai_sources target )
-	# Tripo (3D models from photos by Tripo's AI): the developer edition only - the user edition has none of it
+	# Tripo (3D models from photos by Tripo's AI) and Credits and tokens (the window, the token count): the developer
+	# edition only - the user edition has none of either (the user, 4 Nov)
 	if( LCM_EDITION STREQUAL "user" )
-		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=0 )
+		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=0 LCM_WITH_USAGE=0 )
 	else()
-		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=1 )
-		target_sources( ${target} PRIVATE ${LCM_AI_DIR}/include/ccTripo.h ${LCM_AI_DIR}/src/ccTripo.cpp )
+		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=1 LCM_WITH_USAGE=1 )
+		target_sources( ${target}
+			PRIVATE
+				${LCM_AI_DIR}/include/ccTripo.h ${LCM_AI_DIR}/src/ccTripo.cpp
+				${LCM_AI_DIR}/include/ccAiUsage.h ${LCM_AI_DIR}/src/ccAiUsage.cpp
+		)
 	endif()
 	# the licence dongle (user edition): the plugin checks it too, for when it is copied into another program
 	lcm_add_licence( ${target} )
@@ -44,7 +49,6 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/include/ccMapCheck.h
 			${LCM_AI_DIR}/include/ccAiProvider.h
 			${LCM_AI_DIR}/include/ccMeasure.h
-			${LCM_AI_DIR}/include/ccAiUsage.h
 			${LCM_AI_DIR}/src/ccAniqAIDlg.cpp
 			${LCM_AI_DIR}/src/ccBuildingOutlines.cpp
 			${LCM_AI_DIR}/src/ccTerrainTools.cpp
@@ -68,7 +72,6 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/src/ccMapCheck.cpp
 			${LCM_AI_DIR}/src/ccAiProvider.cpp
 			${LCM_AI_DIR}/src/ccMeasure.cpp
-			${LCM_AI_DIR}/src/ccAiUsage.cpp
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
 	# ccAniqAIDlg.cpp has outgrown the default object file format (MSVC error C1128: number of sections exceeded)
