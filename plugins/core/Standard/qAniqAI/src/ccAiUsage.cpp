@@ -137,6 +137,7 @@ void SetBudget( const QString& provider, qint64 tokens )
 	s.setValue( QStringLiteral( "qAniqAI/usage/budget/%1" ).arg( provider ), std::max<qint64>( 0, tokens ) );
 }
 
+#if LCM_WITH_TRIPO
 void RecordTripo( const QString& kind, double credits )
 {
 	QSettings s;
@@ -185,6 +186,7 @@ double TripoBalance( QDateTime& checked )
 	checked = QDateTime::fromString( s.value( QStringLiteral( "qAniqAI/usage/tripo/checked" ) ).toString(), Qt::ISODate );
 	return s.value( QStringLiteral( "qAniqAI/usage/tripo/balance" ), -1.0 ).toDouble();
 }
+#endif
 
 QString Short( qint64 tokens )
 {

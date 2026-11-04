@@ -6,6 +6,9 @@
 
 #include "qDsmToDtm.h"
 #include "ccAniqAIDlg.h"
+#if LCM_DONGLE
+#include "LcmLicence.h"
+#endif
 
 //Qt
 #include <QAction>
@@ -57,6 +60,10 @@ void qDsmToDtm::onNewSelection( const ccHObject::Container& selectedEntities )
 
 QList<QAction*> qDsmToDtm::getActions()
 {
+#if LCM_DONGLE
+	// the user edition: not without the licence dongle (the plugin copied into another program too)
+	if ( !LcmLicence::ForPlugin() ) return {};
+#endif
 	if ( !m_action )
 	{
 		m_action = new QAction( getName(), this );

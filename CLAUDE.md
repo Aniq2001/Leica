@@ -90,6 +90,28 @@ turn back on without asking: Animation, Broom, Compass, Facets, Hough Normals, H
 `CCCORELIB_USE_CGAL` is OFF (no 2.5D Delaunay; the AI falls back to nearest). Adding CGAL makes the binary GPL v3
 (see the 28 Sep handover).
 
+## Two editions: user (licence dongle) and developer (4 Nov 2026)
+
+| | User edition (given to users) | Developer edition (the user's own, never given out) |
+|---|---|---|
+| CMake | `LCM_EDITION=user`, build folder **`build_user`** (made with `-C leica/licence/user-edition.cmake`) | `LCM_EDITION=dev` (default), build folder `build` |
+| Dongle | ROCKEY4ND with its "DLIC" licence required at the start (command line too); unplugged = the process ends at once | none |
+| Tripo | not compiled in (`LCM_WITH_TRIPO=0`: no button, key, settings, AI instructions; `ccTripo.cpp` left out) | in |
+| Installed to | `C:\CloudCompare\UserEdition\CloudCompare` (only `LeicaCloudMapper.exe` + `Rockey4ND_X64.dll`) | `C:\CloudCompare\CloudCompare` |
+| Setup | `C:\Leica Installer\LeicaCloudMapper-User.iss`, AppId `{246546F3-...}` (the old one) | `LeicaCloudMapper-Developer.iss`, own AppId `{4838B227-...}` |
+
+- Both setups: `leica\licence\make_setups.ps1` (builds + installs both trees, checks the hashes, that the user folder
+  has no other exe and its AI DLLs no "tripo", then compiles both). Output `C:\installer-output\LeicaCloudMapper-2.14-{User,Developer}-Setup.exe`.
+- Licence code: `leica/licence/` - `DongleGuard.*` + `DongleGuardConfig.h` copied from the developer kit
+  (`Downloads\Telegram Desktop\software-2-developer-kit`; the config holds the dongle's read passwords: never print
+  it), `LcmLicence.*` (start check with Try again / Exit; a watch thread: Windows' device-removal message + a look
+  every second for `VID_096E&PID_0006`, the full licence every minute; failure = `TerminateProcess`, a note for the
+  next start). `Rockey4ND_X64.dll` is loaded only if its SHA-256 is Feitian's signed one (a new DLL needs its hash
+  in `LcmLicence.cpp`). Called from `qCC/main.cpp` and the two AI plugins' `getActions` (`LcmLicence::ForPlugin`).
+- Every new Tripo line in the AI goes inside `#if LCM_WITH_TRIPO`. Build both trees after AI changes.
+- `C:\CloudCompare\CloudCompare` also holds `LeicaCloudMapper_Core.exe`, `LeicaCloudMapperLauncher.exe`,
+  `DongleChecker.exe` from an earlier dongle attempt (3 Nov): not used, left out of both setups.
+
 ## Installer
 
 Kept outside the source tree, in **`C:\Leica Installer`**: `LeicaCloudMapper.iss`, `THIRD-PARTY-NOTICES.txt`,

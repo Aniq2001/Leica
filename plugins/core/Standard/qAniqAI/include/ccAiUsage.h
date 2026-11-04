@@ -33,6 +33,7 @@ namespace AiUsage
 	qint64 Budget( const QString& provider );
 	void   SetBudget( const QString& provider, qint64 tokens );
 
+#if LCM_WITH_TRIPO
 	//! One Tripo job: when, what it was made from ("a picture", "a scan's views"), the credits it took
 	struct TripoJob
 	{
@@ -46,6 +47,7 @@ namespace AiUsage
 	//! Tripo's balance as last read, and when (an invalid time: never)
 	void   RememberTripoBalance( double credits );
 	double TripoBalance( QDateTime& checked );
+#endif
 
 	//! Tokens shown short: "2.0 M", "62 k", "940"
 	QString Short( qint64 tokens );

@@ -10,6 +10,9 @@
 #include "ccGltfIO.h"
 #include "ccGisIO.h"
 #include "ccRasterFilter.h"
+#if LCM_DONGLE
+#include "LcmLicence.h"
+#endif
 
 //Qt
 #include <QAction>
@@ -57,6 +60,10 @@ void qAniqAI::onNewSelection( const ccHObject::Container& selectedEntities )
 
 QList<QAction*> qAniqAI::getActions()
 {
+#if LCM_DONGLE
+	// the user edition: no AI without the licence dongle (the plugin copied into another program too)
+	if ( !LcmLicence::ForPlugin() ) return {};
+#endif
 	if ( !m_action )
 	{
 		m_action = new QAction( "AI Assistant", this );

@@ -105,6 +105,7 @@ Desktop.ini
 *.egg-info
 dist
 build
+build_user
 eggs
 parts
 bin

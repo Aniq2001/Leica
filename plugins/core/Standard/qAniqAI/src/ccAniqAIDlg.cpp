@@ -24,7 +24,9 @@
 #include "ccAiTheme.h"
 #include "ccSpellCheck.h"
 #include "ccPictureAI.h"
+#if LCM_WITH_TRIPO
 #include "ccTripo.h"
+#endif
 #include "ccAiUsage.h"
 
 #include <QProgressBar>
@@ -488,12 +490,16 @@ static const char* SYSTEM_PROMPT =
     "back, the left and the right side (each wall gets its own photo; the width is read off the front, the depth off the "
     "sides): with fewer it asks for the others (\"anyway\": true builds from what there is, the rest drawn as guesses). A "
     "picture made with generate_picture shows one side: the picture model draws the other three from it first. The sizes "
-    "are estimates. Curved roofs (waves, domes, umbrellas, shells) follow the building's outline in each photo. engine: "
-    "\"tripo\" when the user asks for Tripo by name (\"make it with tripo\"), \"leica\" when they ask for Leica's own way; "
-    "left out, the Tripo button decides (on: Tripo, a paid 3D AI, makes the model from the photos; off: Leica).\n"
+    "are estimates. Curved roofs (waves, domes, umbrellas, shells) follow the building's outline in each photo."
+#if LCM_WITH_TRIPO
+    " engine: \"tripo\" when the user asks for Tripo by name (\"make it with tripo\"), \"leica\" when they ask for Leica's "
+    "own way; left out, the Tripo button decides (on: Tripo, a paid 3D AI, makes the model from the photos; off: Leica)."
+#endif
+    "\n"
     "{\"operation\": \"scan_views_model\"}\n"
     "   A 3D MODEL OF THE SELECTED SCAN FROM FOUR PICTURES OF IT: the scan (a LAS of a building) is drawn from the front, "
     "the back, the left and the right straight on (the ground and noise left out), the four pictures saved and shown, and "
+#if LCM_WITH_TRIPO
     "a 3D model made from them as from photos (by Tripo when its button is on, else by Leica), set down where the scan is, "
     "at its size, with its coordinates. Use it for \"make a 3d model from the las using front back left right pictures\", "
     "\"take pictures of the scan from 4 sides and make a 3d model\", \"scan to 3d with tripo\". A model made straight "
@@ -506,6 +512,15 @@ static const char* SYSTEM_PROMPT =
     "   Switches Tripo on (true) or off (false), as the Tripo button in the panel does: on, a 3D model from photos is made "
     "by Tripo on the user's Tripo credits (the key in Settings); off, by Leica itself, free. Use it for \"turn tripo on\", "
     "\"use tripo from now on\", \"disable tripo\", \"stop using tripo\".\n"
+#else
+    "a 3D model made from them as from photos, set down where the scan is, at its size, with its coordinates. Use it for "
+    "\"make a 3d model from the las using front back left right pictures\", \"take pictures of the scan from 4 sides and "
+    "make a 3d model\". A model made straight from the points is make_model; a model from photos the user sends is "
+    "building_from_photo.\n"
+    "{\"operation\": \"credits\"}\n"
+    "   TOKENS: the AI's tokens today and this month (counted on this computer). Use it for \"how many tokens did i use\", "
+    "\"token usage\", \"credits and tokens\".\n"
+#endif
     "{\"operation\": \"picture_views\"}\n"
     "   FOUR VIEWS of a building from one picture: the picture model draws its back, its left and its right side from the "
     "picture sent with the message (start_from \"attached\") or the last one made (\"last\"); the four are saved and shown "
@@ -1703,8 +1718,13 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_settingsButton->setToolTip( "The AI (Gemini, ChatGPT or Claude), its API key and model, and whether actions run straight away" );
 	m_settingsButton->setAutoDefault( false );
 	header->addWidget( m_settingsButton );
+#if LCM_WITH_TRIPO
 	m_creditsButton = new QPushButton( "Credits", this );
 	m_creditsButton->setToolTip( "Tripo's credits left and the AI's tokens today and this month" );
+#else
+	m_creditsButton = new QPushButton( "Tokens", this );
+	m_creditsButton->setToolTip( "The AI's tokens today and this month" );
+#endif
 	m_creditsButton->setAutoDefault( false );
 	header->addWidget( m_creditsButton );
 	// No "Teach" button in the shipped panel: end users would not know what to do with a raw
@@ -1837,6 +1857,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	lowerLayout->addWidget( m_runButton );
 
 	m_includeScene = new QCheckBox( "Include the current selection in each question", this );
+#if LCM_WITH_TRIPO
 	// Tripo on / off (the user: "i want button for tripo can be disable and enable"): on, a 3D model from photos is made
 	// by Tripo on the user's credits; off, by Leica itself. Green while on
 	m_tripoButton = new QPushButton( this );
@@ -1845,6 +1866,7 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	m_tripoButton->setAutoDefault( false );
 	m_tripoButton->setStyleSheet( QStringLiteral( "#aiTripo:checked { background: #1f9d55; color: white; border-color: #1f9d55; }" ) );
 	connect( m_tripoButton, &QPushButton::toggled, this, [this]( bool on ) { setTripoOn( on ); } );
+#endif
 	// the panel's look one click away (the user, 2 Nov: "style of my AI also change"): the ten themes of Settings > Style,
 	// each with its colours as a swatch; the one in use ticked
 	m_styleButton = new QPushButton( QStringLiteral( "Style ▾" ), this );
@@ -2014,7 +2036,9 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	options->addWidget( m_styleButton );
 	options->addWidget( m_effortButton );
 	options->addStretch( 1 );
+#if LCM_WITH_TRIPO
 	options->addWidget( m_tripoButton );
+#endif
 	lowerLayout->addLayout( options );
 
 	m_statusLabel = new QLabel( this );
@@ -2446,11 +2470,13 @@ void ccAniqAIDlg::loadSettings()
 	m_apiKey    = settings.value( AiProvider::KeySetting( m_provider ), QString() ).toString();
 	m_model     = settings.value( AiProvider::ModelSetting( m_provider ), AiProvider::DefaultModel( m_provider ) ).toString();
 	m_geminiKey = settings.value( AiProvider::KeySetting( "gemini" ), QString() ).toString();
+#if LCM_WITH_TRIPO
 	// (read before the selection box is set: setting it saves the settings, the Tripo key with them)
 	m_tripoKey  = settings.value( "tripoKey", QString() ).toString();
 	m_tripoModel   = settings.value( "tripoModel", QString() ).toString();
 	m_tripoTexture = settings.value( "tripoTexture", QString() ).toString();
 	const bool tripoOn = settings.value( "tripoOn", false ).toBool();
+#endif
 	m_runAtOnce = settings.value( "runAtOnce", true ).toBool();
 	{
 		// (quiet: its toggled() saves the settings, which wrote the name and the chat style read below back as empty)
@@ -2460,7 +2486,9 @@ void ccAniqAIDlg::loadSettings()
 	m_chatStyle  = settings.value( "chatStyle", "steps" ).toString();
 	m_reportName = settings.value( "reportName", QString() ).toString();
 	settings.endGroup();
+#if LCM_WITH_TRIPO
 	setTripoOn( tripoOn );
+#endif
 	applyChatStyle();
 	applyTheme();
 	updateStatus();
@@ -2478,13 +2506,16 @@ void ccAniqAIDlg::saveSettings()
 	settings.setValue( "includeScene", m_includeScene->isChecked() );
 	settings.setValue( "chatStyle", m_chatStyle );
 	settings.setValue( "reportName", m_reportName );
+#if LCM_WITH_TRIPO
 	settings.setValue( "tripoKey", m_tripoKey );
 	settings.setValue( "tripoModel", m_tripoModel );
 	settings.setValue( "tripoTexture", m_tripoTexture );
 	settings.setValue( "tripoOn", m_tripoOn );
+#endif
 	settings.endGroup();
 }
 
+#if LCM_WITH_TRIPO
 void ccAniqAIDlg::setTripoOn( bool on )
 {
 	m_tripoOn = on;
@@ -2533,6 +2564,7 @@ bool ccAniqAIDlg::opTripoSwitch( const QJsonObject& action, QString& error )
 	updateStatus( on ? QStringLiteral( "Tripo on" ) : QStringLiteral( "Tripo off" ) );
 	return true;
 }
+#endif
 
 void ccAniqAIDlg::updateStatus( const QString& text )
 {
@@ -2798,6 +2830,7 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	pictureKey->setPlaceholderText( "optional: pictures are drawn by Google's models" );
 	pictureKey->setToolTip( "\"Make a picture of...\" and the other sides of a building from a photo are drawn by Google's picture models, whichever AI answers" );
 	form->addRow( "Gemini key (pictures)", pictureKey );
+#if LCM_WITH_TRIPO
 	QLineEdit* tripoKey = new QLineEdit( m_tripoKey, &dialog );
 	tripoKey->setObjectName( "aiTripoKey" );
 	tripoKey->setEchoMode( QLineEdit::Password );
@@ -2816,6 +2849,7 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	for ( const Tripo::Model& t : Tripo::TextureQualities() ) tripoTexture->addItem( t.label, t.id );
 	tripoTexture->setCurrentIndex( std::max( 0, tripoTexture->findData( m_tripoTexture ) ) );
 	form->addRow( "Tripo texture", tripoTexture );
+#endif
 
 	QNetworkAccessManager* net = new QNetworkAccessManager( &dialog );
 	QTimer* settle = new QTimer( &dialog ); // (the list is read once the key has stopped changing)
@@ -2989,9 +3023,11 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 		m_runAtOnce  = runAtOnce->isChecked();
 		m_chatStyle  = style->currentData().toString();
 		m_reportName = name->text().trimmed();
+#if LCM_WITH_TRIPO
 		m_tripoKey   = tripoKey->text().trimmed();
 		m_tripoModel   = tripoModel->currentData().toString();
 		m_tripoTexture = tripoTexture->currentData().toString();
+#endif
 	}
 	closing();
 	if ( accepted )
@@ -4731,6 +4767,7 @@ static QJsonObject localViewsAction( const QString& prompt, bool attached )
 //! the picture into a las file", "make the picture 3d"; with a picture sent ('attached'), also "make a 3d model", "convert
 //! to las", "3d model of this building". And one from sizes alone: "make a 3d house 12 by 10 m with 2 storeys and a gable
 //! roof". Not a model of the scan ("make a 3d model of this scan": make_model) nor the scan's buildings in 3D
+#if LCM_WITH_TRIPO
 //! Recognises "turn tripo on", "switch off tripo", "disable tripo", "stop using tripo", "use tripo from now on": the Tripo
 //! button's switch, in words
 static QJsonObject localTripoAction( const QString& prompt )
@@ -4747,6 +4784,7 @@ static QJsonObject localTripoAction( const QString& prompt )
 	action["on"]        = on;
 	return action;
 }
+#endif
 
 //! Recognises "how many credits left", "tripo balance", "how many tokens did i use", "credits and tokens", "token usage"
 static QJsonObject localCreditsAction( const QString& prompt )
@@ -4779,8 +4817,10 @@ static QJsonObject localScanViewsAction( const QString& prompt, bool attached, b
 	if ( !pictures || !scan || !model ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "scan_views_model";
+#if LCM_WITH_TRIPO
 	if ( rx( "\\b(?:without|no|not with|instead of)\\s+tripo\\b|\\bleica'?s own\\b" ) ) action["engine"] = "leica";
 	else if ( rx( "\\btripo\\b" ) ) action["engine"] = "tripo";
+#endif
 	return action;
 }
 
@@ -4812,9 +4852,11 @@ static QJsonObject localPhotoModelAction( const QString& prompt, bool attached )
 	action["operation"] = "building_from_photo";
 	if ( attached ) action["photo"] = "attached";
 	else if ( fromSizes ) action["photo"] = "none";
+#if LCM_WITH_TRIPO
 	// who makes it: Tripo by name, or Leica's own way ("without tripo"); not said, the Tripo button decides
 	if ( rx( "\\b(?:without|no|not with|instead of)\\s+tripo\\b|\\bleica'?s own\\b|\\b(?:by|with) leica\\b|\\bleica itself\\b" ).hasMatch() ) action["engine"] = "leica";
 	else if ( rx( "\\btripo\\b" ).hasMatch() ) action["engine"] = "tripo";
+#endif
 	if ( size.hasMatch() )
 	{
 		action["width"] = size.captured( 1 ).toDouble();
@@ -9510,7 +9552,9 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	QJsonObject local;
 	// many files or tiles first ("building outlines for every file in a folder" is a batch, not one outline job)
 	local = localOpenFileAction( typed ); // "open C:\data\city.gdb" (the path as typed: no word in it is a job)
+#if LCM_WITH_TRIPO
 	if ( local.isEmpty() ) local = localTripoAction( request ); // "turn tripo on" (the Tripo button, in words)
+#endif
 	if ( local.isEmpty() ) local = localCreditsAction( request ); // "how many credits left", "tokens today"
 	if ( local.isEmpty() ) local = localScanViewsAction( request, false, firstSelectedCloud() != nullptr ); // "3d model from the las using front back left right pictures"
 	if ( local.isEmpty() ) local = localViewsAction( request, false ); // "make it 4 angle" (the last picture's four sides)
@@ -11246,19 +11290,30 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	}
 	if ( op == "scan_views_model" || op == "scan_to_views_model" || op == "model_from_scan_views" )
 	{
+#if LCM_WITH_TRIPO
 		return QStringLiteral( "About to draw the selected scan from the front, the back, the left and the right, make a 3D model from the "
 		                       "four pictures (by Tripo when its button is on) and set it down where the scan is, at its size." );
+#else
+		return QStringLiteral( "About to draw the selected scan from the front, the back, the left and the right, make a 3D model from the "
+		                       "four pictures and set it down where the scan is, at its size." );
+#endif
 	}
 	if ( op == "credits" || op == "show_credits" || op == "usage" || op == "tokens" )
 	{
+#if LCM_WITH_TRIPO
 		return QStringLiteral( "About to read Tripo's credits left and count the AI's tokens today and this month." );
+#else
+		return QStringLiteral( "About to count the AI's tokens today and this month." );
+#endif
 	}
+#if LCM_WITH_TRIPO
 	if ( op == "tripo_switch" || op == "tripo" )
 	{
 		if ( !action.value( "on" ).isBool() ) return QStringLiteral( "About to switch Tripo on or off (the Tripo button)." );
 		return action.value( "on" ).toBool() ? QStringLiteral( "About to switch Tripo on: 3D models from photos will be made by Tripo (on your Tripo credits)." )
 		                                     : QStringLiteral( "About to switch Tripo off: 3D models from photos will be made by Leica itself." );
 	}
+#endif
 	if ( op == "building_from_photo" || op == "photo_to_3d" || op == "image_to_3d" || op == "model_from_photo" || op == "make_building" )
 	{
 		const QString photo = action.value( "photo" ).toString().toLower();
@@ -12427,14 +12482,17 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	{
 		return opPictureViews( action, error );
 	}
+#if LCM_WITH_TRIPO
 	if ( op == "tripo_switch" || op == "tripo" )
 	{
 		return opTripoSwitch( action, error );
 	}
+#endif
 	if ( op == "credits" || op == "show_credits" || op == "usage" || op == "tokens" )
 	{
 		// in words in the chat (the Credits button has the window)
 		QStringList lines;
+#if LCM_WITH_TRIPO
 		if ( m_tripoKey.trimmed().isEmpty() ) lines << QStringLiteral( "Tripo: no key yet (Settings > Tripo key)." );
 		else
 		{
@@ -12450,6 +12508,7 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 			}
 			else lines << QStringLiteral( "Tripo: the credits could not be read - %1" ).arg( problem );
 		}
+#endif
 		const AiUsage::Tokens today = AiUsage::Today( m_provider ), month = AiUsage::ThisMonth( m_provider );
 		const qint64 budget = AiUsage::Budget( m_provider );
 		lines << QStringLiteral( "%1: %2 tokens today (%3 requests, %4 from the cache), %5 this month%6." )
@@ -12463,8 +12522,13 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 			             .arg( m_model, answered.isEmpty() ? QStringLiteral( "none yet" ) : answered )
 			             .arg( at.isValid() ? at.toString( " (d MMM HH:mm)" ) : QString() );
 		}
+#if LCM_WITH_TRIPO
 		lines << QStringLiteral( "%1 does not tell apps the money left on a key: the tokens are counted on this computer. The Credits button "
 		                         "(top of this panel) shows it all, with Tripo's last jobs and a monthly budget." ).arg( AiProvider::Company( m_provider ) );
+#else
+		lines << QStringLiteral( "%1 does not tell apps the money left on a key: the tokens are counted on this computer. The Tokens button "
+		                         "(top of this panel) shows them, with a monthly budget." ).arg( AiProvider::Company( m_provider ) );
+#endif
 		m_lastReport = lines.join( "\n" );
 		return true;
 	}
@@ -21626,8 +21690,13 @@ QString ccAniqAIDlg::testGrabDialogs( const QString& folder )
 QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 {
 	QDialog dialog( this );
+#if LCM_WITH_TRIPO
 	dialog.setWindowTitle( QStringLiteral( "Credits and tokens" ) );
 	dialog.setMinimumWidth( 620 );
+#else
+	dialog.setWindowTitle( QStringLiteral( "Tokens" ) );
+	dialog.setMinimumWidth( 420 );
+#endif
 	QVBoxLayout* layout = new QVBoxLayout( &dialog );
 	QHBoxLayout* boxes  = new QHBoxLayout;
 	layout->addLayout( boxes );
@@ -21661,7 +21730,9 @@ QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 	};
 	QLabel *tBig = nullptr, *tUnder = nullptr, *tLines = nullptr, *aBig = nullptr, *aUnder = nullptr, *aLines = nullptr;
 	QProgressBar *tBar = nullptr, *aBar = nullptr;
+#if LCM_WITH_TRIPO
 	box( QStringLiteral( "Tripo AI · 3D models" ), tBig, tUnder, tBar, tLines );
+#endif
 	box( QStringLiteral( "%1 (%2) · chat and pictures" ).arg( AiProvider::Name( m_provider ), AiProvider::Company( m_provider ) ), aBig, aUnder, aBar, aLines );
 	QLabel* jobs = new QLabel( &dialog );
 	jobs->setWordWrap( true );
@@ -21669,12 +21740,23 @@ QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 	QLabel* links = new QLabel( &dialog );
 	links->setTextFormat( Qt::RichText );
 	links->setOpenExternalLinks( true );
+#if LCM_WITH_TRIPO
 	links->setText( QStringLiteral( "<a href=\"https://developers.tripo3d.ai\">Top up Tripo</a> &nbsp;·&nbsp; "
 	                                "<a href=\"https://%1\">%2 spending cap</a>" ).arg( AiProvider::KeyPage( m_provider ), AiProvider::Name( m_provider ) ) );
+#else
+	jobs->hide();
+	links->setText( QStringLiteral( "<a href=\"https://%1\">%2 spending cap</a>" ).arg( AiProvider::KeyPage( m_provider ), AiProvider::Name( m_provider ) ) );
+#endif
 	layout->addWidget( links );
+#if LCM_WITH_TRIPO
 	QLabel* note = new QLabel( QStringLiteral( "%1 does not tell apps how much money is left on a key, so the tokens and the budget here are counted on this "
 	                                           "computer from the requests Leica makes. When the key's spending cap is reached, the AI stops answering until "
 	                                           "it is raised or the month ends. Tripo's credits are Tripo's own count." ).arg( AiProvider::Company( m_provider ) ), &dialog );
+#else
+	QLabel* note = new QLabel( QStringLiteral( "%1 does not tell apps how much money is left on a key, so the tokens and the budget here are counted on this "
+	                                           "computer from the requests Leica makes. When the key's spending cap is reached, the AI stops answering until "
+	                                           "it is raised or the month ends." ).arg( AiProvider::Company( m_provider ) ), &dialog );
+#endif
 	note->setWordWrap( true );
 	note->setEnabled( false );
 	layout->addWidget( note );
@@ -21687,6 +21769,7 @@ QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 	// filled in (again with "Check again": Tripo asked for its credits)
 	auto fill = [&]( bool askTripo )
 	{
+#if LCM_WITH_TRIPO
 		// Tripo
 		QString problem;
 		double  credits = -1.0;
@@ -21726,6 +21809,9 @@ QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 			if ( last.size() >= 5 ) break;
 		}
 		jobs->setText( last.isEmpty() ? QStringLiteral( "No Tripo jobs from Leica yet." ) : QStringLiteral( "Last Tripo jobs: %1" ).arg( last.join( " · " ) ) );
+#else
+		Q_UNUSED( askTripo );
+#endif
 		// the AI
 		const AiUsage::Tokens today = AiUsage::Today( m_provider ), month = AiUsage::ThisMonth( m_provider );
 		const qint64 budget = AiUsage::Budget( m_provider );
@@ -21763,8 +21849,12 @@ QString ccAniqAIDlg::creditsDialog( const QString& grabTo )
 		dialog.show();
 		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
 		dialog.grab().save( grabTo );
+#if LCM_WITH_TRIPO
 		const QString text = QStringLiteral( "Tripo: %1 %2 | %3 | AI: %4 %5 | %6" ).arg( tBig->text(), tUnder->text(), jobs->text(), aBig->text(), aUnder->text(),
 		                                                                            QString( aLines->text() ).remove( QRegularExpression( "<[^>]+>" ) ) );
+#else
+		const QString text = QStringLiteral( "AI: %1 %2 | %3" ).arg( aBig->text(), aUnder->text(), QString( aLines->text() ).remove( QRegularExpression( "<[^>]+>" ) ) );
+#endif
 		dialog.close();
 		return text;
 	}
@@ -42641,10 +42731,12 @@ bool ccAniqAIDlg::askForBuildingSides( const QJsonObject& action )
 	else if ( from.isEmpty() && m_viewsNewer && m_lastViews.size() == 4 ) return false; // (the 4 views just made)
 	else if ( from.startsWith( "attach" ) || from == "sent" || ( from.isEmpty() && !m_madeIsNewer && !m_lastAttached.isEmpty() ) ) photos = m_lastAttached;
 	else return false; // (a picture the AI made: it draws the other sides itself; a file; the sizes alone)
+#if LCM_WITH_TRIPO
 	// Tripo on with its key makes every side from what there is: no waiting for four (the user's 3 pictures waited for a
 	// 4th with Tripo on, 31 Oct)
 	const QString engine = action.value( "engine" ).toString().trimmed().toLower();
 	if ( m_tripoOn && !m_tripoKey.trimmed().isEmpty() && !engine.startsWith( "leica" ) && !engine.startsWith( "own" ) ) return false;
+#endif
 	// the same picture sent more than once counts once (one photo pasted three times was "3 of 4")
 	QList<QByteArray> distinct;
 	for ( const QByteArray& b : photos )
@@ -42659,12 +42751,20 @@ bool ccAniqAIDlg::askForBuildingSides( const QJsonObject& action )
 	const QString same = distinct.size() < photos.size()
 	                         ? QStringLiteral( " (the same picture %1 times counts as one)" ).arg( photos.size() - distinct.size() + 1 )
 	                         : QString();
+#if LCM_WITH_TRIPO
 	const QString text = QStringLiteral( "For an accurate 3D model I need **four photos** of the building: the **front**, the **back**, the **left** side and "
 	                                     "the **right** side. You sent %1%4 - send the other %2 with the **Image** button (together or one by one) and the "
 	                                     "model is made as soon as all four are here.\n\nOr say *draw the other sides* and the AI draws them from %3 "
 	                                     "(a guess at what they look like), or *build it anyway* to make it from %3 now. With the **Tripo** button on, "
 	                                     "Tripo makes it at once from what there is." )
 	                         .arg( n ).arg( 4 - n ).arg( n == 1 ? QStringLiteral( "this photo" ) : QStringLiteral( "these photos" ) ).arg( same );
+#else
+	const QString text = QStringLiteral( "For an accurate 3D model I need **four photos** of the building: the **front**, the **back**, the **left** side and "
+	                                     "the **right** side. You sent %1%4 - send the other %2 with the **Image** button (together or one by one) and the "
+	                                     "model is made as soon as all four are here.\n\nOr say *draw the other sides* and the AI draws them from %3 "
+	                                     "(a guess at what they look like), or *build it anyway* to make it from %3 now." )
+	                         .arg( n ).arg( 4 - n ).arg( n == 1 ? QStringLiteral( "this photo" ) : QStringLiteral( "these photos" ) ).arg( same );
+#endif
 	appendBlock( "Assistant", "#62c462", text, true );
 	if ( m_steps ) m_steps->assistant( text );
 	remember( "model", text );
@@ -42941,8 +43041,12 @@ bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 	// alone, light, its colours in a texture - not a box from the pictures (the test of 22 Kuching scans, 2 Nov: half of the
 	// scan within 6 cm of it instead of 1.4 to 5 m; "shape": "pictures" still makes the box). Tripo on: the pictures go to Tripo
 	{
+#if LCM_WITH_TRIPO
 		const QString engine = action.value( "engine" ).toString().trimmed().toLower();
 		const bool    tripoNow = engine.startsWith( "tripo" ) || ( m_tripoOn && !m_tripoKey.trimmed().isEmpty() && !engine.startsWith( "leica" ) && !engine.startsWith( "own" ) );
+#else
+		const bool    tripoNow = false;
+#endif
 		if ( !tripoNow && action.value( "shape" ).toString().toLower() != QLatin1String( "pictures" ) )
 		{
 			QJsonObject mm;
@@ -42951,11 +43055,18 @@ bool ccAniqAIDlg::opScanViewsModel( const QJsonObject& action, QString& error )
 			mm["for"]       = "sketchup";
 			mm["triangles"] = action.value( "triangles" ).toDouble( 80000.0 );
 			if ( !opMakeModel( scan, mm, error ) ) return false;
+#if LCM_WITH_TRIPO
 			m_lastReport = QStringLiteral( "4 pictures of \"%1\" drawn from its points, straight on (front, back, left, right): %2 - with Tripo on, they "
 			                               "are what Tripo makes its model from.\nThe model: shaped by the scan itself (Tripo is off) - its roofs as "
 			                               "scanned, its walls straight down to the ground.\n" )
 			                   .arg( scan->getName(), QDir::toNativeSeparators( folder ) )
 			               + m_lastReport;
+#else
+			m_lastReport = QStringLiteral( "4 pictures of \"%1\" drawn from its points, straight on (front, back, left, right): %2\nThe model: shaped by "
+			                               "the scan itself - its roofs as scanned, its walls straight down to the ground.\n" )
+			                   .arg( scan->getName(), QDir::toNativeSeparators( folder ) )
+			               + m_lastReport;
+#endif
 			return true;
 		}
 	}
@@ -43217,9 +43328,13 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	// AI to read)
 	bool sidesKnown = !knownSide.isEmpty();
 	for ( int k : knownSide ) sidesKnown = sidesKnown && k >= 0;
+#if LCM_WITH_TRIPO
 	const QString engineAsked = action.value( "engine" ).toString().trimmed().toLower();
 	const bool    tripoUnread = sidesKnown && action.value( "width" ).isDouble() && !m_tripoKey.trimmed().isEmpty() && m_tripoOn
 	                         && !engineAsked.startsWith( "leica" ) && !engineAsked.startsWith( "own" );
+#else
+	const bool    tripoUnread = false;
+#endif
 	if ( !photos.isEmpty() && !tripoUnread )
 	{
 		if ( m_apiKey.isEmpty() )
@@ -43556,6 +43671,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		               .arg( measured.isEmpty() ? QString() : QStringLiteral( ", " ) + measured );
 	}
 
+#if LCM_WITH_TRIPO
 	// ---- Tripo (its button on, or asked for by name): the model made by Tripo from the photos - every side Gemini placed -
 	// downloaded as a GLB, turned to face the front, sized to the front's width Leica measured ----
 	const QString engine = action.value( "engine" ).toString().trimmed().toLower();
@@ -43735,6 +43851,7 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 		m_app->dispToConsole( "[Leica AI] " + QString( report ).replace( "\n", " | " ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 		return true;
 	}
+#endif
 
 	const double eaves = spec.storeys * spec.storeyHeight;
 	auto rgbOf = []( const QImage& photo )
@@ -44124,7 +44241,9 @@ bool ccAniqAIDlg::opBuildingFromPhoto( const QJsonObject& action, QString& error
 	if ( !readNote.isEmpty() ) report += "\n" + readNote;
 	if ( !sidesNote.isEmpty() ) report += "\n" + sidesNote;
 	if ( !sameNote.isEmpty() ) report += "\n" + sameNote;
+#if LCM_WITH_TRIPO
 	if ( !tripoNote.isEmpty() ) report += "\n" + tripoNote;
+#endif
 	if ( !photos.isEmpty() && !missing.isEmpty() )
 		report += QStringLiteral( "\nNo photo of the %1: drawn as a guess from what was seen. For an accurate model send four photos - the front, the "
 		                          "back, the left and the right side." ).arg( missing.join( ", the " ) );

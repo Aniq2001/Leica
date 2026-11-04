@@ -25,6 +25,9 @@
 
 #include "ccAiProvider.h"
 
+// LCM_WITH_TRIPO (LcmAiSources.cmake): 1 in the developer edition; 0 in the user edition (the dongle one), which has no
+// Tripo at all - no button, no key, no code. Not defined counts as 0
+
 class ccGenericMesh;
 class ccGLWindowInterface;
 class ccMainAppInterface;
@@ -343,13 +346,17 @@ protected:
 	//! windows, colours; the front wall cut out of the photo, straightened, as the front's texture) - a textured model and
 	//! the same building as coloured points
 	bool opBuildingFromPhoto( const QJsonObject& action, QString& error );
+#if LCM_WITH_TRIPO
 	//! Tripo on or off ("turn tripo on"), as the Tripo button does
 	bool opTripoSwitch( const QJsonObject& action, QString& error );
+#endif
 	//! A 3D model of the selected scan from four pictures drawn from its points (front, back, left, right)
 	bool opScanViewsModel( const QJsonObject& action, QString& error );
 	//! The building alone, out of a scan (the ground round it left out, every point under it kept); null: not told apart
 	ccPointCloud* buildingPointsOf( ccPointCloud* cloud, QString& how );
+#if LCM_WITH_TRIPO
 	void setTripoOn( bool on );
+#endif
 	//! "make it 4 angle": the back, left and right of the building in a picture (sent, or the last made) drawn by the picture
 	//! model, the four shown side by side; "image to 3d model" next builds from them
 	bool opPictureViews( const QJsonObject& action, QString& error );
@@ -410,7 +417,9 @@ protected:
 	QPushButton*    m_settingsButton;
 	QPushButton*    m_creditsButton = nullptr; //!< Credits and tokens
 	QCheckBox*      m_includeScene;
+#if LCM_WITH_TRIPO
 	QPushButton*    m_tripoButton = nullptr; //!< Tripo on / off: 3D models from photos made by Tripo
+#endif
 	QPushButton*    m_styleButton = nullptr; //!< the panel's look: the ten themes of Settings > Style, one click away
 	QPushButton*    m_effortButton = nullptr; //!< how hard the AI thinks: Auto, Low, Medium, High, Max
 	QPushButton*    m_chatButton = nullptr;   //!< the chat's look: twenty chat styles
@@ -455,11 +464,13 @@ protected:
 	QString m_apiKey;    //!< ... its key
 	QString m_model;     //!< ... its model
 	QString m_geminiKey; //!< the Gemini key: pictures are made by Google's models whichever AI answers
+#if LCM_WITH_TRIPO
 	QString m_tripoKey;  //!< the Tripo key (Settings): 3D models from photos made by Tripo, on the user's credits
 	bool    m_tripoOn = false; //!< the Tripo button: photos to 3D by Tripo instead of Leica's own way
 	QString m_tripoModel;   //!< Tripo's model (Settings; empty: its newest)
-	ccHObject* m_lastBuildingGroup = nullptr; //!< the group opBuildingFromPhoto added last (for opScanViewsModel, right after it)
 	QString m_tripoTexture; //!< ... and texture quality ("standard", "detailed")
+#endif
+	ccHObject* m_lastBuildingGroup = nullptr; //!< the group opBuildingFromPhoto added last (for opScanViewsModel, right after it)
 	bool    m_runAtOnce = true; //!< run actions straight away (no Run button)
 	QString m_chatStyle;          //!< "steps" (the step report) or one of ChatStyles' text styles ("classic", "bubbles"...)
 	QString m_reportName;         //!< the name on the PDF report

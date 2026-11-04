@@ -57,6 +57,11 @@
 #include <Windows.h>
 #endif
 
+#if LCM_DONGLE
+// Leica Cloud Mapper's user edition: the licence dongle
+#include "LcmLicence.h"
+#endif
+
 static bool IsCommandLine(int argc, char** argv)
 {
 #ifdef Q_OS_MAC
@@ -164,6 +169,16 @@ int main(int argc, char** argv)
 	ccApplication::InitOpenGL();
 
 	ccApplication app(argc, argv, commandLine);
+
+#if LCM_DONGLE
+	// the user edition: nothing runs without the licence dongle (the command line neither), and unplugging it ends
+	// the program at once
+	if (!LcmLicence::CheckAtStartup(commandLine))
+	{
+		return EXIT_FAILURE;
+	}
+	LcmLicence::Watch();
+#endif
 
 	if (!commandLine)
 	{

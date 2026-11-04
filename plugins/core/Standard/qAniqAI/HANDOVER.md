@@ -43,6 +43,25 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 4 Nov 2026: two editions - the user one (licence dongle, no Tripo) and the developer one
+
+The user: "do a 2 different setup 1 with dongle for the user. for the user u have to remove tripo function inside AI
+... completely. and second setup is for ME(dev)... i want the application to be terminated at ONCE whenever the user
+unplug the dongle... i dont want any folder exe that can be open without using dongle except the second setup".
+
+- `LCM_EDITION` (CMake, `leica/licence/LcmLicence.cmake`): `dev` (build folder `build`) or `user` (`build_user`).
+  The whole picture, the setups and `make_setups.ps1`: the root `CLAUDE.md`, "Two editions".
+- **No Tripo in the user edition**: `LcmAiSources.cmake` defines `LCM_WITH_TRIPO` (0 / 1) and adds `ccTripo.*` only for
+  dev. Fenced with `#if LCM_WITH_TRIPO`: the AI instructions about Tripo (engine, scan views, credits, `tripo_switch`),
+  the Tripo button, its settings and Settings rows (key, model, texture), `setTripoOn` / `opTripoSwitch`,
+  `localTripoAction` and the "with / without tripo" engine words, the describe texts, the Credits window's Tripo box
+  (the user edition's button says **Tokens**), the Tripo branch of `opBuildingFromPhoto`, `tripoNow` in
+  `opScanViewsModel` (always the scan-shaped model), `tripoUnread`, the "Tripo button on" sentence when sides are asked
+  for, `AiUsage`'s Tripo jobs / balance, the step name. Not defined counts as 0. **A new Tripo line goes inside the fence.**
+- **The dongle**: `LcmLicence::ForPlugin()` at the top of `qAniqAI::getActions` and `qDsmToDtm::getActions` (the user
+  edition only, `LCM_DONGLE`): the application has checked already (a flag on qApp); copied into another program, the
+  plugin checks itself, then watches. No dongle: no AI actions.
+
 ## 2 Nov 2026: 3D buildings from photos - shaped by the four outlines, true size, sides as named
 
 The user: "some of the building i see just square triangle ... i want it detail as possible by using 4 angles method

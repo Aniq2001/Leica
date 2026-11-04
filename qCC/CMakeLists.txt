@@ -58,6 +58,19 @@ target_link_libraries( ${PROJECT_NAME}
 		Qt6::OpenGL
 )
 
+# Leica Cloud Mapper's user edition (LCM_EDITION user): the licence dongle checked at the start and watched while it
+# runs (leica/licence), Feitian's library next to the exe
+include( ${CMAKE_SOURCE_DIR}/leica/licence/LcmLicence.cmake )
+lcm_add_licence( ${PROJECT_NAME} )
+if( LCM_EDITION STREQUAL "user" )
+	install( FILES ${LCM_LICENCE_DIR}/Rockey4ND_X64.dll DESTINATION ${CLOUDCOMPARE_DEST_FOLDER} )
+endif()
+# hidapi.dll (the 3D mouse library CCAppCommon needs to load at all): the install left it out - the developer folder's
+# copy was put there by hand (3 Sep), a fresh install (the user edition's) did not start without it
+if( WIN32 AND TARGET hidapi::hidapi )
+	install( FILES $<TARGET_FILE:hidapi::hidapi> DESTINATION ${CLOUDCOMPARE_DEST_FOLDER} )
+endif()
+
 if( CCCORELIB_USE_QT_CONCURRENT )
 	# We want *deployqt to handle this dependency, so instead of just copying the file
 	# link to the target.
