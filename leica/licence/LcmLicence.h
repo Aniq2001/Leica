@@ -7,9 +7,11 @@
 //
 // The licence is in the ROCKEY4ND dongle (written by the developer kit's DongleSetup) and is checked by DongleGuard:
 // signed by the developer's key, made for this dongle's hardware id, for this product, not expired.
-// The application checks it before anything else (the command line too) and then watches the dongle: unplugged, or
-// the licence no longer good, the program ends at once - from a thread of its own, so a long job holding the window
-// does not delay it. The AI plugins check too, for when they are copied into another program.
+// The application checks it before anything else (the command line too) and then watches the dongle, from a thread of
+// its own (a long job holding the window does not delay it): unplugged, or the licence no longer good, every window of
+// the program is locked under a "SOFTWARE LOCKED" box - plugged back in + Retry unlocks it with the work still there,
+// Cancel closes the program (the user's friend's DongleGuard way, chosen 4 Nov; on the command line it closes at once).
+// The AI plugins check too, for when they are copied into another program.
 
 namespace LcmLicence
 {
@@ -18,7 +20,8 @@ namespace LcmLicence
 	bool CheckAtStartup( bool commandLine );
 
 	//! From now on: the dongle unplugged (Windows' device message, or the look every second) or the licence no longer
-	//! good (checked every minute) ends the process at once. Once per process (later calls do nothing)
+	//! good (checked every minute) locks the program until it is back (Retry) or closed (Cancel). Once per process
+	//! (later calls do nothing)
 	void Watch();
 
 	//! For a plugin: true when the licence is good - checked by the application at its start, else now (with the

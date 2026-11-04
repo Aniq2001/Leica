@@ -95,7 +95,7 @@ turn back on without asking: Animation, Broom, Compass, Facets, Hough Normals, H
 | | User edition (given to users) | Developer edition (the user's own, never given out) |
 |---|---|---|
 | CMake | `LCM_EDITION=user`, build folder **`build_user`** (made with `-C leica/licence/user-edition.cmake`) | `LCM_EDITION=dev` (default), build folder `build` |
-| Dongle | ROCKEY4ND with its "DLIC" licence required at the start (command line too); unplugged = the process ends at once | none |
+| Dongle | ROCKEY4ND with its "DLIC" licence required at the start (command line too); unplugged = every window locked under a "SOFTWARE LOCKED" box (Retry with it back: unlocked, work kept; Cancel / x: closed) | none |
 | Tripo | not compiled in (`LCM_WITH_TRIPO=0`: no button, key, settings, AI instructions; `ccTripo.cpp` left out) | in |
 | Credits and tokens | not compiled in (`LCM_WITH_USAGE=0`: no button, window, "credits" operation, token count; `ccAiUsage.cpp` left out) | in |
 | Installed to | `C:\CloudCompare\UserEdition\CloudCompare` (only `LeicaCloudMapper.exe` + `Rockey4ND_X64.dll`) | `C:\CloudCompare\CloudCompare` |
@@ -106,8 +106,10 @@ turn back on without asking: Animation, Broom, Compass, Facets, Hough Normals, H
 - Licence code: `leica/licence/` - `DongleGuard.*` + `DongleGuardConfig.h` copied from the developer kit
   (`Downloads\Telegram Desktop\software-2-developer-kit`; the config holds the dongle's read passwords: never print
   it), `LcmLicence.*` (start check with Try again / Exit; a watch thread: Windows' device-removal message + a look
-  every second for `VID_096E&PID_0006`, the full licence every minute; failure = `TerminateProcess`, a note for the
-  next start). `Rockey4ND_X64.dll` is loaded only if its SHA-256 is Feitian's signed one (a new DLL needs its hash
+  every second for `VID_096E&PID_0006`, the full licence every minute; failure = the windows locked with Retry / Cancel
+  - the friend's DongleGuard.hpp behaviour, chosen by the user; Cancel = `TerminateProcess` + a note for the next start).
+  The public key is the one from `software-2-developer-kit (2)` (4 Nov 09:55): the friend made a new key; a licence
+  signed with another key fails as BadSignature, and each new key needs a rebuild. `Rockey4ND_X64.dll` is loaded only if its SHA-256 is Feitian's signed one (a new DLL needs its hash
   in `LcmLicence.cpp`). Called from `qCC/main.cpp` and the two AI plugins' `getActions` (`LcmLicence::ForPlugin`).
 - Every new Tripo line in the AI goes inside `#if LCM_WITH_TRIPO`. Build both trees after AI changes.
 - `C:\CloudCompare\CloudCompare` also holds `LeicaCloudMapper_Core.exe`, `LeicaCloudMapperLauncher.exe`,

@@ -64,6 +64,9 @@ unplug the dongle... i dont want any folder exe that can be open without using d
 - **Newest models** for both editions (the user: "i want it latest model for the user also and for me also"):
   `AiProvider::DefaultModel` = `gemini-4-argon`, `gpt-6.1-terra`, `claude-opus-5-5`; once (setting `newestModels` =
   "2026-11") every AI's saved model is moved to it; `reasoning_effort` sent to gpt-6 and later too.
+- **Unplugged = locked, not closed** (the user chose the friend's DongleGuard.hpp way after testing): every window
+  greyed out under a "SOFTWARE LOCKED" box; Retry with the dongle back unlocks (work kept), Cancel closes. The
+  friend's new public key (kit (2), 09:55) is in `DongleGuardConfig.h`. Tested: locked at once, Retry unlocked in 0.4 s.
 - **The dongle**: `LcmLicence::ForPlugin()` at the top of `qAniqAI::getActions` and `qDsmToDtm::getActions` (the user
   edition only, `LCM_DONGLE`): the application has checked already (a flag on qApp); copied into another program, the
   plugin checks itself, then watches. No dongle: no AI actions.

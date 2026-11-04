@@ -27,13 +27,17 @@
 #pragma comment( lib, "setupapi.lib" )
 #pragma comment( lib, "cfgmgr32.lib" )
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <cwchar>
 #include <iterator>
+#include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace LcmLicence
 {
@@ -55,6 +59,13 @@ namespace
 	const GUID kHidInterface = { 0x4D1E55B2, 0xF16F, 0x11CF, { 0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
 
 	HANDLE s_wake = nullptr; //!< set when Windows says a HID device went
+	bool   s_commandLine = false; //!< started on the command line (no window to lock)
+	DWORD  s_watchThread = 0;     //!< the watch thread (its "locked" box is not locked)
+
+	// the program's windows locked while the dongle is away
+	std::mutex        s_lockMutex;
+	std::vector<HWND> s_lockedWindows;
+	std::atomic<bool> s_locking{ false };
 
 	bool sha256Of( HANDLE file, uint8_t out[32] )
 	{
@@ -163,8 +174,65 @@ namespace
 		return ERROR_SUCCESS;
 	}
 
+	BOOL CALLBACK lockWindow( HWND window, LPARAM )
+	{
+		DWORD process = 0;
+		const DWORD thread = GetWindowThreadProcessId( window, &process );
+		if ( process != GetCurrentProcessId() || thread == s_watchThread || !IsWindowVisible( window ) || !IsWindowEnabled( window ) ) return TRUE;
+		EnableWindow( window, FALSE );
+		std::lock_guard<std::mutex> hold( s_lockMutex );
+		s_lockedWindows.push_back( window );
+		return TRUE;
+	}
+
+	//! Every window of the program greyed out, again every 0.3 s while locked (a window a running job opens, or one
+	//! Qt enables again). A thread of its own: EnableWindow waits while a long job holds the windows' thread
+	void lockerLoop()
+	{
+		while ( s_locking )
+		{
+			EnumWindows( lockWindow, 0 );
+			Sleep( 300 );
+		}
+	}
+
+	//! The dongle gone, or its licence no longer good (the user's friend's DongleGuard way, chosen by the user on 4 Nov):
+	//! every window locked and a "SOFTWARE LOCKED" box on top - plugged back in + Retry: unlocked, the work still
+	//! there; Cancel: the program closes. On the command line (no window): it closes at once
+	void lockUntilBack( DongleGuard::Status status )
+	{
+		if ( s_commandLine ) stop( status == DongleGuard::Status::NoDongle ? "unplugged" : "licence" );
+		s_locking = true;
+		std::thread locker( lockerLoop );
+		for ( ;; )
+		{
+			const std::wstring text =
+			    L"SOFTWARE LOCKED - the licence dongle was removed or could not be verified while Leica Cloud Mapper was running.\n\n"
+			    + QString::fromUtf8( DongleGuard::Describe( status ) ).toStdWString()
+			    + L"\n\nPlug the licence dongle back in and click Retry to unlock Leica Cloud Mapper (your work is still there), "
+			      L"or click Cancel to close it (work not saved is lost).\n\n(Status: "
+			    + QString::fromLatin1( DongleGuard::Name( status ) ).toStdWString() + L")";
+			if ( MessageBoxW( nullptr, text.c_str(), L"Leica Cloud Mapper - licence dongle",
+			                  MB_RETRYCANCEL | MB_ICONWARNING | MB_SYSTEMMODAL | MB_TOPMOST | MB_SETFOREGROUND ) != IDRETRY )
+				stop( donglePresent() ? "licence" : "unplugged" );
+			status = runCheck().status;
+			if ( status == DongleGuard::Status::Valid ) break;
+		}
+		// unlocked: the windows this locked enabled again
+		s_locking = false;
+		locker.join();
+		std::vector<HWND> locked;
+		{
+			std::lock_guard<std::mutex> hold( s_lockMutex );
+			locked.swap( s_lockedWindows );
+		}
+		for ( HWND window : locked )
+			if ( IsWindow( window ) ) EnableWindow( window, TRUE );
+	}
+
 	void watchLoop( bool lookEverySecond )
 	{
+		s_watchThread = GetCurrentThreadId();
 		using Clock = std::chrono::steady_clock;
 		const auto every = std::chrono::minutes( DongleGuardConfig::kRecheckMinutes );
 		auto next = Clock::now() + every;
@@ -179,7 +247,12 @@ namespace
 					if ( !donglePresent() )
 					{
 						Sleep( 250 );
-						if ( !donglePresent() ) stop( "unplugged" );
+						if ( !donglePresent() )
+						{
+							lockUntilBack( DongleGuard::Status::NoDongle );
+							next = Clock::now() + every;
+							break;
+						}
 					}
 					else if ( told ) Sleep( 250 );
 				}
@@ -187,11 +260,13 @@ namespace
 			if ( Clock::now() >= next )
 			{
 				// the whole licence (three tries: a read can fail while another program talks to the dongle)
-				for ( int tries = 1; runCheck().status != DongleGuard::Status::Valid; ++tries )
+				DongleGuard::Status status = runCheck().status;
+				for ( int tries = 1; status != DongleGuard::Status::Valid && tries < 3; ++tries )
 				{
-					if ( tries == 3 ) stop( donglePresent() ? "licence" : "unplugged" );
 					Sleep( 1500 );
+					status = runCheck().status;
 				}
+				if ( status != DongleGuard::Status::Valid ) lockUntilBack( status );
 				next = Clock::now() + every;
 			}
 		}
@@ -200,6 +275,7 @@ namespace
 
 bool CheckAtStartup( bool commandLine )
 {
+	s_commandLine = commandLine;
 	if ( qApp && qApp->property( kOkProperty ).toBool() ) return true;
 	const QString closed = takeStopNote();
 	for ( ;; )
