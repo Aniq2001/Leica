@@ -216,8 +216,10 @@ if cfg.get("telegram", True):
         w.setframerate(48000)
         w.writeframes(b"\x00" * (48000 * 4 * seconds))
     tmp = os.path.splitext(dst)[0] + ".tmp.mp4"
+    # backslashes: Windows' StorageFile cannot open "C:/..." (an output written with forward slashes got no sound track)
     res = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(here, "with_silence.ps1"),
-                          "-In", dst, "-Wav", wav, "-Out", tmp], capture_output=True, text=True)
+                          "-In", os.path.normpath(dst), "-Wav", os.path.normpath(wav), "-Out", os.path.normpath(tmp)],
+                         capture_output=True, text=True)
     if os.path.exists(tmp) and os.path.getsize(tmp) > 100000 and b"mp4a" in open(tmp, "rb").read():
         os.replace(tmp, dst)
         print(f"{dst}: H.264 with a silent sound track (plays as a video on Telegram), {os.path.getsize(dst) / 1e6:.1f} MB")
