@@ -1214,6 +1214,151 @@ namespace SurveyTools
 			}
 			out.push_back( l );
 		}
+		// ---- the walls tidied on the scan (the user, 5 Nov 2026, on a handheld scan of a shophouse: "fix the walls"): what
+		// stands with no floor either side goes (a wall seen through a window, a neighbour's); the two faces of one wall drawn
+		// as two walls (their pairing missed) are one; pieces of one wall broken where the high cut has it whole are joined ----
+		{
+			std::vector<unsigned char> hOcc2( N, 0 );
+			for ( size_t i = 0; i < wall.size() / 2; ++i )
+			{
+				double u, v;
+				int    c, r;
+				uvOf( wall[2 * i], wall[2 * i + 1], u, v );
+				if ( cellOf( u, v, c, r ) ) hOcc2[static_cast<size_t>( r ) * cols + c] = 1;
+			}
+			auto cellIs = [&]( const std::vector<unsigned char>& o, double u, double v )
+			{
+				int c, r;
+				return cellOf( u, v, c, r ) && o[static_cast<size_t>( r ) * cols + c] != 0;
+			};
+			struct W { bool axis = false, alongU = true; double ua = 0, va = 0, ub = 0, vb = 0, fixed = 0, a = 0, b = 0, t = 0; };
+			auto toW = [&]( const PlanLine& l )
+			{
+				W w;
+				uvOf( l.x0 - m_ox, l.y0 - m_oy, w.ua, w.va );
+				uvOf( l.x1 - m_ox, l.y1 - m_oy, w.ub, w.vb );
+				const double du = std::fabs( w.ub - w.ua ), dv = std::fabs( w.vb - w.va );
+				w.alongU = du >= dv;
+				w.axis   = std::min( du, dv ) <= 0.02 * std::max( du, dv );
+				w.fixed  = w.alongU ? 0.5 * ( w.va + w.vb ) : 0.5 * ( w.ua + w.ub );
+				w.a      = w.alongU ? std::min( w.ua, w.ub ) : std::min( w.va, w.vb );
+				w.b      = w.alongU ? std::max( w.ua, w.ub ) : std::max( w.va, w.vb );
+				w.t      = l.thick * unit;
+				return w;
+			};
+			std::vector<char> drop( out.size(), 0 );
+			// (no floor within 50 cm either side, along nineteen twentieths of it: nothing of a room there)
+			if ( haveFloor )
+				for ( size_t k = 0; k < out.size(); ++k )
+				{
+					if ( out[k].kind != 0 ) continue;
+					const W      w   = toW( out[k] );
+					const double len = std::hypot( w.ub - w.ua, w.vb - w.va );
+					if ( len <= 0.0 ) continue;
+					const double nu = -( w.vb - w.va ) / len, nv = ( w.ub - w.ua ) / len;
+					int steps = 0, plus = 0, minus = 0;
+					for ( double s = 0.0; s <= len; s += cell )
+					{
+						const double u = w.ua + ( w.ub - w.ua ) * s / len, v = w.va + ( w.vb - w.va ) * s / len;
+						bool p = false, m = false;
+						for ( double off = 0.5 * w.t + cell; off <= 0.5 * w.t + 0.5 * unit; off += cell )
+						{
+							p = p || cellIs( floor, u + nu * off, v + nv * off );
+							m = m || cellIs( floor, u - nu * off, v - nv * off );
+						}
+						++steps;
+						plus += p ? 1 : 0;
+						minus += m ? 1 : 0;
+					}
+					if ( steps && plus * 20 < steps && minus * 20 < steps ) drop[k] = 1;
+				}
+			// (... unless that would take a quarter of the walls or more: the floor is not in the scan then - its floor cut
+			// away, or not seen - and the test tells nothing: "ground floor.las" lost 63 of its 65 m of wall to it)
+			{
+				double all = 0.0, gone2 = 0.0;
+				for ( size_t k = 0; k < out.size(); ++k )
+				{
+					if ( out[k].kind != 0 ) continue;
+					const double len = std::hypot( out[k].x1 - out[k].x0, out[k].y1 - out[k].y0 );
+					all += len;
+					gone2 += drop[k] ? len : 0.0;
+				}
+				if ( gone2 > 0.25 * all ) std::fill( drop.begin(), drop.end(), 0 );
+			}
+			// (two walls along the same way, their bands within 12 cm of each other over half the shorter one: one wall, as
+			// thick as the two)
+			for ( size_t i = 0; i < out.size(); ++i )
+			{
+				if ( out[i].kind != 0 || drop[i] ) continue;
+				for ( size_t j = i + 1; j < out.size(); ++j )
+				{
+					if ( out[j].kind != 0 || drop[j] || drop[i] ) continue;
+					W p = toW( out[i] ), q = toW( out[j] );
+					if ( !p.axis || !q.axis || p.alongU != q.alongU ) continue;
+					const double gap = std::fabs( p.fixed - q.fixed ) - 0.5 * ( p.t + q.t );
+					const double overlap = std::min( p.b, q.b ) - std::max( p.a, q.a );
+					if ( gap > 0.12 * unit || overlap < 0.5 * std::min( p.b - p.a, q.b - q.a ) ) continue;
+					const double lo = std::min( p.fixed - 0.5 * p.t, q.fixed - 0.5 * q.t ), hi = std::max( p.fixed + 0.5 * p.t, q.fixed + 0.5 * q.t );
+					if ( hi - lo > 0.7 * unit ) continue;
+					const double a = std::min( p.a, q.a ), b = std::max( p.b, q.b ), c = 0.5 * ( lo + hi );
+					PlanLine l = out[i];
+					if ( p.alongU ) { xyOf( a, c, l.x0, l.y0 ); xyOf( b, c, l.x1, l.y1 ); }
+					else            { xyOf( c, a, l.x0, l.y0 ); xyOf( c, b, l.x1, l.y1 ); }
+					l.thick = ( hi - lo ) / unit;
+					out[i]  = l;
+					drop[j] = 1;
+				}
+			}
+			// (pieces of one wall - in line within 5 cm, as thick - with up to 1.2 m between them that the high cut has on
+			// six tenths of it, and no door or window in it: one)
+			for ( bool joined = true; joined; )
+			{
+				joined = false;
+				for ( size_t i = 0; i < out.size() && !joined; ++i )
+				{
+					if ( out[i].kind != 0 || drop[i] ) continue;
+					for ( size_t j = 0; j < out.size() && !joined; ++j )
+					{
+						if ( j == i || out[j].kind != 0 || drop[j] ) continue;
+						W p = toW( out[i] ), q = toW( out[j] );
+						if ( !p.axis || !q.axis || p.alongU != q.alongU || std::fabs( p.fixed - q.fixed ) > 0.05 * unit || q.a < p.b ) continue;
+						const double gap = q.a - p.b;
+						if ( gap > 1.2 * unit ) continue;
+						int steps = 0, seen = 0;
+						for ( double t = p.b; t <= q.a; t += cell )
+						{
+							++steps;
+							bool any = false;
+							for ( double off = -0.5 * p.t - cell; off <= 0.5 * p.t + cell; off += cell )
+								any = any || cellIs( hOcc2, p.alongU ? t : p.fixed + off, p.alongU ? p.fixed + off : t );
+							seen += any ? 1 : 0;
+						}
+						if ( steps && seen * 10 < steps * 6 ) continue;
+						bool opening = false;
+						for ( const PlanLine& o : out )
+						{
+							if ( o.kind == 0 ) continue;
+							const W ow = toW( o );
+							const double mid = 0.5 * ( ow.a + ow.b );
+							if ( ow.alongU == p.alongU && std::fabs( ow.fixed - p.fixed ) <= 0.3 * unit && mid >= p.b - 0.1 * unit && mid <= q.a + 0.1 * unit ) opening = true;
+						}
+						if ( opening ) continue;
+						PlanLine l = out[i];
+						const double c = 0.5 * ( p.fixed + q.fixed );
+						if ( p.alongU ) { xyOf( p.a, c, l.x0, l.y0 ); xyOf( q.b, c, l.x1, l.y1 ); }
+						else            { xyOf( c, p.a, l.x0, l.y0 ); xyOf( c, q.b, l.x1, l.y1 ); }
+						l.thick = 0.5 * ( p.t + q.t ) / unit;
+						out[i]  = l;
+						drop[j] = 1;
+						joined  = true;
+					}
+				}
+			}
+			std::vector<PlanLine> kept;
+			for ( size_t k = 0; k < out.size(); ++k )
+				if ( !drop[k] ) kept.push_back( out[k] );
+			out.swap( kept );
+		}
 		out.insert( out.end(), freeOpenings.begin(), freeOpenings.end() );
 		// the walls' ends taken to the middle of the wall across them (they met its face)
 		TidyPlan( out, angle, m_params );
