@@ -18,7 +18,8 @@
 //   --routes <file>           the same for every line of a file (text after a tab is ignored: an expected answer)
 //   --tree [file]             print the DB tree (with polyline vertices, global coordinates, when written to a file)
 //   --clouds <dir> <text>     write each cloud whose name contains <text> as <dir>\<n>.f32 (x y z float, global
-//                             minus the first point's rounded coordinates) with names.txt
+//                             minus the first point's rounded coordinates) with names.txt; <n>.rgb its colours
+//                             (3 bytes a point) and <n>.cls its LAS classes, when it has them
 //   --every <n>               (before --clouds) write only every n-th point
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
@@ -804,6 +805,19 @@ int main( int argc, char** argv )
 							buf.push_back( static_cast<float>( G.x - ox ) ); buf.push_back( static_cast<float>( G.y - oy ) ); buf.push_back( static_cast<float>( G.z - oz ) );
 						}
 						f.write( reinterpret_cast<const char*>( buf.data() ), static_cast<qint64>( buf.size() * sizeof( float ) ) );
+						// its colours too, when it has them (<n>.rgb, three bytes a point: the floors in the scan's own colours)
+						if ( c->hasColors() )
+						{
+							std::vector<unsigned char> rgb;
+							rgb.reserve( buf.size() );
+							for ( unsigned p = 0; p < c->size(); p += every )
+							{
+								const ccColor::Rgba& col = c->getPointColor( p );
+								rgb.push_back( col.r ); rgb.push_back( col.g ); rgb.push_back( col.b );
+							}
+							QFile fr( QDir( dirName ).filePath( QStringLiteral( "%1.rgb" ).arg( n ) ) );
+							if ( fr.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) fr.write( reinterpret_cast<const char*>( rgb.data() ), static_cast<qint64>( rgb.size() ) );
+						}
 						// the LAS classes too, when it has them (<n>.cls, one byte a point)
 						const int sfIndex = c->getScalarFieldIndexByName( "Classification" );
 						if ( sfIndex >= 0 )

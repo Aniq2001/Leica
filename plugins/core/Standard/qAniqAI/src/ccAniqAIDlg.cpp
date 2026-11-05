@@ -414,9 +414,13 @@ static const char* SYSTEM_PROMPT =
     "in a front view). The floors are found as large "
     "horizontal surfaces with a storey on them (indoor scans); with none inside, storeys of about 3.3 m (storey) are "
     "assumed. A scan of the outside only (drone, airborne, street) gets its buildings from building outlines first, each "
-    "split into storeys of about 3.3 m from its foot to its roof (inside: true / false overrides the check). save_as \"las\" / \"laz\" / \"bin\" / \"e57\" saves each level in a \"<name>_split\" folder with a side view "
+    "split into storeys of about 3.3 m from its foot to its roof (inside: true / false overrides the check). One building "
+    "scanned inside and out: each level keeps to the building's footprint, what is round it (ground, cars, trees) in "
+    "\"... - around the building\". cut: [2] or [1, 3] cuts those levels out (1 = the lowest, the ground floor), each a cloud "
+    "of its own shown alone - without cut a window offers the floors to tick and the look. look: \"original\" (each floor in "
+    "the scan's own colours, no colour added) or \"colour\" (each floor in its own colour, as so far). save_as \"las\" / \"laz\" / \"bin\" / \"e57\" saves each level (only the ones cut, with cut) in a \"<name>_split\" folder with a side view "
     "picture of the levels. Use it for: split the building into levels / floors / storeys, divide by level, floor by "
-    "floor, each floor separately, the outline of every level.\n"
+    "floor, each floor separately, the outline of every level, cut floor 2, give me level 3 only, cut each floor I want.\n"
     "{\"operation\": \"ground_vegetation_view\", \"show\": \"dtm\"}\n"
     "   After ground_vegetation: switches the newest result between its views - show trees, dtm, dtm_plain, low, all "
     "(zoom true also zooms to fit). Use it for: show the dtm coloured by height, show the dtm in black, show the trees "
@@ -997,6 +1001,11 @@ building outlines without the floors => {"operation": "building_outlines", "mode
 split the building into levels => {"operation": "split_levels"}
 split the building into levels and show the points in colour => {"operation": "split_levels", "show_points": true}
 divide the building by floor and save each level as las => {"operation": "split_levels", "save_as": "las"}
+cut floor 2 of the building => {"operation": "split_levels", "cut": [2]}
+divide the building by floor and cut levels 1 and 3 => {"operation": "split_levels", "cut": [1, 3]}
+give me only the top floor and save it as las => {"operation": "split_levels", "cut": ["top"], "save_as": "las"}
+split by floor in the original colours => {"operation": "split_levels", "look": "original"}
+cut each floor without different colours => {"operation": "split_levels", "look": "original"}
 remove this building from the dtm => {"operation": "edit_dtm", "mode": "remove"}
 put back the hill inside the polygon => {"operation": "edit_dtm", "mode": "restore"}
 flatten the pond in the dtm => {"operation": "edit_dtm", "mode": "flatten"}
@@ -4809,9 +4818,11 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
 	const bool split = rx( "\\b(split|divide|separate|seperate|cut|break|segment|slice|asingkan|pisahkan|bahagikan)\\b.*\\b(levels?|floors?|storeys?|stories|storys?|tingkat|aras)\\b|"
 	                       "\\b(levels?|floors?|storeys?) (by|per) (levels?|floors?|storeys?)\\b|\\b(by|per|each|every) (levels?|floors?|storeys?)\\b|"
-	                       "\\b(outlines?|footprints?) (of|for|on) (each|every|all the) (levels?|floors?|storeys?)\\b|\\blevel 1,? level 2\\b" ).hasMatch();
+	                       "\\b(outlines?|footprints?) (of|for|on) (each|every|all the) (levels?|floors?|storeys?)\\b|\\blevel 1,? level 2\\b|"
+	                       "\\b(?:levels?|floors?|storeys?) \\d+(?:\\s*(?:,|and|&)\\s*\\d+)* only\\b|\\b(?:only|just) (?:the )?(?:levels?|floors?|storeys?) \\d+\\b" ).hasMatch();
 	if ( !split ) return QJsonObject();
-	if ( rx( "\\b(floor ?plans?|plan view|walls? and doors|rooms?|dtm|dsm|terrain|ground|contours?|tiles?|volume|sections?|by height)\\b" ).hasMatch() ) return QJsonObject();
+	// ("the ground floor" is a floor to cut, not the ground)
+	if ( rx( "\\b(floor ?plans?|plan view|walls? and doors|rooms?|dtm|dsm|terrain|ground(?! ?floors?)|contours?|tiles?|volume|sections?|by height)\\b" ).hasMatch() ) return QJsonObject();
 	// "cut it floor by floor and outline each floor inside, including the chairs": the floor plan (its levels cut one by one)
 	if ( rx( "\\b(furniture|chairs?|tables?|desks?|cabinets?|sofas?|kerusi|meja|perabot|inside|interior|indoors?)\\b" ).hasMatch() ) return QJsonObject();
 	// a level that is a height, not a storey: "cut and fill above base level 12.5 m", "sea level", "the water level"
@@ -4825,6 +4836,30 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 	if ( b.hasMatch() ) action["buildings"] = QJsonArray{ b.captured( 1 ).toInt() };
 	const QRegularExpressionMatch st = rx( "\\b(\\d+(?:\\.\\d+)?) ?m (storeys?|floors?|levels?)\\b|\\b(storey|floor|level) height (of )?(\\d+(?:\\.\\d+)?)" );
 	if ( st.hasMatch() ) action["storey"] = ( st.captured( 1 ).isEmpty() ? st.captured( 5 ) : st.captured( 1 ) ).toDouble();
+	// the floors to cut out (the user, 5 Nov 2026: "the building can divided 1 by 1 which is u can cut each floor u want"):
+	// "cut level 2", "cut floors 1 and 3", "level 2 only", "the ground floor" (1, the lowest), "the top floor" - not "the
+	// first floor", the ground floor to some and the one above it to others
+	{
+		QJsonArray cut;
+		static const QRegularExpression numbered( "\\b(?:levels?|floors?|storeys?|tingkat|aras)\\s*(\\d+(?:\\s*(?:,|and|&|dan)\\s*\\d+)*)\\b(?! ?m\\b)",
+		                                          QRegularExpression::CaseInsensitiveOption );
+		static const QRegularExpression nonDigits( "\\D+" );
+		for ( QRegularExpressionMatchIterator it = numbered.globalMatch( prompt ); it.hasNext(); )
+			for ( const QString& number : it.next().captured( 1 ).split( nonDigits, Qt::SkipEmptyParts ) )
+				if ( number.toInt() >= 1 && number.toInt() <= 200 ) cut.append( number.toInt() );
+		if ( rx( "\\bground floor\\b" ).hasMatch() ) cut.append( 1 );
+		if ( rx( "\\b(top|highest|last|uppermost) (floor|level|storey)\\b" ).hasMatch() ) cut.append( QStringLiteral( "top" ) );
+		if ( cut.isEmpty() && rx( "\\b(cut|separate|seperate)\\b.*\\b(each|every|all(?: the)?) (floors?|levels?|storeys?)\\b" ).hasMatch() ) cut.append( QStringLiteral( "all" ) );
+		if ( !cut.isEmpty() ) action["cut"] = cut;
+	}
+	// the floors' look: the scan's own colours ("in the original colours", "without different colours") or each floor in
+	// its own colour (as so far)
+	// ("each floor in its own colour" is the coloured look: asked first)
+	if ( rx( "\\bcolou?r(?:ed)? by (?:level|floor|storey)\\b|\\b(?:floor|level)s? (?:in )?(?:its|their) own colou?rs?\\b|\\b(?:a|in) different colou?rs?\\b" ).hasMatch()
+	     && !rx( "\\b(without|no) (?:the )?different colou?rs?\\b" ).hasMatch() )
+		action["look"] = "colour";
+	else if ( rx( "\\b(original|real|true|natural|rgb|scan'?s?(?: own)?) colou?rs?\\b|\\b(without|no) (?:the )?(?:different |level |floor )?colou?rs?\\b|\\bnot colou?red\\b" ).hasMatch() )
+		action["look"] = "original";
 	// the outlines are shown; the points of each level in colour only when asked
 	if ( rx( "\\b(show|with|see|keep) (the |all the )?(coloured |colored )?points\\b|\\bin colou?rs?\\b|\\bcolou?red (points|levels|clouds)\\b" ).hasMatch() )
 		action["show_points"] = true;
@@ -23063,10 +23098,12 @@ namespace
 	ccColor::Rgb levelColour( size_t k );
 
 	//! A side view of a building's levels, as a plot: each level's points in its colour, seen across the building's
-	//! length (its main horizontal direction), height up, with a legend - the picture a "split by level" is checked with
-	bool writeLevelsSideView( const std::vector<const ccPointCloud*>& levels, const QString& path )
+	//! length (its main horizontal direction), height up, with a legend - the picture a "split by level" is checked with,
+	//! and the one the floors to cut are picked on ('colours': each level's, else levelColour of its place; 'original': the
+	//! points in the scan's own colours, where it has them)
+	QImage levelsSideView( const std::vector<const ccPointCloud*>& levels, const std::vector<ccColor::Rgb>& colours = {}, bool original = false )
 	{
-		if ( levels.empty() ) return false;
+		if ( levels.empty() ) return QImage();
 		// the building's length direction from all its points (a sample)
 		double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, n = 0;
 		for ( const ccPointCloud* c : levels )
@@ -23075,22 +23112,30 @@ namespace
 				const CCVector3d G = c->toGlobal3d( *c->getPoint( i ) );
 				sx += G.x; sy += G.y; sxx += G.x * G.x; syy += G.y * G.y; sxy += G.x * G.y; n += 1;
 			}
-		if ( n < 10 ) return false;
+		if ( n < 10 ) return QImage();
+		auto colourOf = [&]( size_t k ) { return k < colours.size() ? colours[k] : levelColour( k ); };
 		const double mx = sx / n, my = sy / n;
 		const double cxx = sxx / n - mx * mx, cyy = syy / n - my * my, cxy = sxy / n - mx * my;
 		const double angle = 0.5 * std::atan2( 2.0 * cxy, cxx - cyy );
 		const double ux = std::cos( angle ), uy = std::sin( angle );
 		double u0 = 1e300, u1 = -1e300, z0 = 1e300, z1 = -1e300;
 		std::vector<std::vector<std::pair<float, float>>> pts( levels.size() );
+		std::vector<std::vector<QRgb>> own( levels.size() ); // (the scan's colours, for 'original')
 		for ( size_t k = 0; k < levels.size(); ++k )
 		{
 			const ccPointCloud* c = levels[k];
+			const bool rgb = original && c->hasColors();
 			const unsigned step = std::max( 1u, c->size() / 150000u );
 			for ( unsigned i = 0; i < c->size(); i += step )
 			{
 				const CCVector3d G = c->toGlobal3d( *c->getPoint( i ) );
 				const double u = ( G.x - mx ) * ux + ( G.y - my ) * uy;
 				pts[k].push_back( { static_cast<float>( u ), static_cast<float>( G.z ) } );
+				if ( original )
+				{
+					const ccColor::Rgba& p = rgb ? c->getPointColor( i ) : ccColor::Rgba( 90, 90, 90, 255 );
+					own[k].push_back( qRgb( p.r, p.g, p.b ) );
+				}
 				u0 = std::min( u0, u ); u1 = std::max( u1, u ); z0 = std::min( z0, G.z ); z1 = std::max( z1, G.z );
 			}
 		}
@@ -23103,10 +23148,23 @@ namespace
 		const double ox = left + 0.5 * ( ( W - left - right ) - ( u1 - u0 ) * sc ), oz = H - bottom - 0.5 * ( ( H - topM - bottom ) - ( z1 - z0 ) * sc );
 		for ( size_t k = 0; k < levels.size(); ++k )
 		{
-			const ccColor::Rgb c = levelColour( k );
+			const ccColor::Rgb c = colourOf( k );
 			painter.setPen( QColor( c.r, c.g, c.b ) );
-			for ( const auto& p : pts[k] ) painter.drawPoint( QPointF( ox + ( p.first - u0 ) * sc, oz - ( p.second - z0 ) * sc ) );
+			for ( size_t j = 0; j < pts[k].size(); ++j )
+			{
+				if ( original ) painter.setPen( QColor( own[k][j] ) );
+				painter.drawPoint( QPointF( ox + ( pts[k][j].first - u0 ) * sc, oz - ( pts[k][j].second - z0 ) * sc ) );
+			}
 		}
+		// (the scan's own colours: a thin line at each floor, so the floors still show)
+		if ( original )
+			for ( size_t k = 1; k < levels.size(); ++k )
+			{
+				const double floorZ = levels[k]->getMetaData( "LCM.floorZ" ).toDouble();
+				if ( floorZ <= z0 || floorZ >= z1 ) continue;
+				painter.setPen( QPen( QColor( 200, 16, 46 ), 2, Qt::DashLine ) );
+				painter.drawLine( QPointF( left, oz - ( floorZ - z0 ) * sc ), QPointF( W - right, oz - ( floorZ - z0 ) * sc ) );
+			}
 		// axes: metres along the building and heights
 		painter.setPen( QColor( 60, 60, 60 ) );
 		painter.drawRect( QRectF( left - 10, topM - 10, W - left - right + 20, H - topM - bottom + 20 ) );
@@ -23135,7 +23193,7 @@ namespace
 		painter.drawRect( lx, ly, boxW, rowH * static_cast<int>( levels.size() ) + 8 );
 		for ( size_t k = 0; k < levels.size(); ++k )
 		{
-			const ccColor::Rgb c = levelColour( k );
+			const ccColor::Rgb c = original ? ccColor::Rgb( 90, 90, 90 ) : colourOf( k );
 			painter.setPen( Qt::NoPen );
 			painter.setBrush( QColor( c.r, c.g, c.b ) );
 			painter.drawEllipse( QPointF( lx + 16, ly + 15 + rowH * static_cast<int>( k ) ), 6, 6 );
@@ -23143,7 +23201,13 @@ namespace
 			painter.drawText( QRectF( lx + 30, ly + 5 + rowH * static_cast<int>( k ), boxW - 36, rowH ), Qt::AlignLeft | Qt::AlignVCenter, levels[k]->getName() );
 		}
 		painter.end();
-		return img.save( path, "PNG" );
+		return img;
+	}
+
+	bool writeLevelsSideView( const std::vector<const ccPointCloud*>& levels, const QString& path )
+	{
+		const QImage img = levelsSideView( levels );
+		return !img.isNull() && img.save( path, "PNG" );
 	}
 
 	//! The colours of the levels (as a plotting program draws its series: blue, orange, green, red, purple...)
@@ -42486,6 +42550,92 @@ bool ccAniqAIDlg::opGroundVegetationView( const QJsonObject& action, QString& er
 	return true;
 }
 
+//! After a split into levels: how to show the floors and which to cut out (the user, 5 Nov 2026: "the building can divided
+//! 1 by 1 which is u can cut each floor u want", then "give two option make like the already in leica and make the original
+//! and can cut each floor without differents colour"). Two pictures of the building from the side to pick from - each floor
+//! in its own colour (as Leica did) or in the scan's own colours ('original') - a tick box a floor to cut out, and whether
+//! to save the ones ticked as LAS files. 'picked': the places in 'levels' ticked (may be none). False when closed. With
+//! 'grabTo', a picture of it saved there instead (the test harness)
+static bool chooseFloorsToCut( QWidget* parent, const std::vector<const ccPointCloud*>& levels, const QStringList& labels,
+                               const std::vector<ccColor::Rgb>& colours, std::vector<size_t>& picked, bool& save, bool& original,
+                               const QString& grabTo = QString() )
+{
+	QDialog dialog( parent );
+	dialog.setWindowTitle( QStringLiteral( "Split by floor" ) );
+	QVBoxLayout* layout = new QVBoxLayout( &dialog );
+	layout->addWidget( new QLabel( QStringLiteral( "<b>How do you want the floors?</b> Click one." ), &dialog ) );
+	QHBoxLayout* looks = new QHBoxLayout;
+	layout->addLayout( looks );
+	std::vector<QToolButton*> lookButtons;
+	auto look = [&]( bool own, const QString& title, const QString& tip )
+	{
+		QToolButton* button = new QToolButton( &dialog );
+		button->setCheckable( true );
+		button->setAutoExclusive( true );
+		button->setToolButtonStyle( Qt::ToolButtonTextUnderIcon );
+		const QImage side = levelsSideView( levels, colours, own );
+		if ( !side.isNull() ) button->setIcon( QIcon( QPixmap::fromImage( side.scaledToWidth( 400, Qt::SmoothTransformation ) ) ) );
+		button->setIconSize( QSize( 400, 180 ) );
+		button->setText( title );
+		QFont f = button->font();
+		f.setBold( true );
+		button->setFont( f );
+		button->setToolTip( tip );
+		button->setCursor( Qt::PointingHandCursor );
+		looks->addWidget( button );
+		lookButtons.push_back( button );
+	};
+	look( false, QStringLiteral( "Each floor in its own colour" ), QStringLiteral( "As Leica showed the floors so far: level 1 blue, level 2 orange, level 3 green..." ) );
+	look( true, QStringLiteral( "Original colours" ), QStringLiteral( "Each floor in the scan's own colours, no colour added" ) );
+	lookButtons[original ? 1 : 0]->setChecked( true );
+	layout->addWidget( new QLabel( QStringLiteral( "<b>Cut out floors</b> (tick them: each becomes a point cloud of its own, shown alone; the others stay in the tree):" ), &dialog ) );
+	std::vector<QCheckBox*> boxes;
+	for ( size_t k = 0; k < levels.size() && k < static_cast<size_t>( labels.size() ); ++k )
+	{
+		QCheckBox* box = new QCheckBox( labels[static_cast<int>( k )], &dialog );
+		QPixmap swatch( 16, 16 );
+		const ccColor::Rgb& c = k < colours.size() ? colours[k] : ccColor::Rgb( 128, 128, 128 );
+		swatch.fill( QColor( c.r, c.g, c.b ) );
+		box->setIcon( QIcon( swatch ) );
+		layout->addWidget( box );
+		boxes.push_back( box );
+	}
+	QCheckBox* saveBox = new QCheckBox( QStringLiteral( "Also save the floors I tick as LAS files" ), &dialog );
+	layout->addWidget( saveBox );
+	QHBoxLayout* buttons = new QHBoxLayout;
+	QPushButton* cancel = new QPushButton( QStringLiteral( "Cancel" ), &dialog );
+	cancel->setToolTip( QStringLiteral( "The split as it is: each floor in its own colour, nothing cut out" ) );
+	QPushButton* done = new QPushButton( QStringLiteral( "Split by floor" ), &dialog );
+	done->setDefault( true );
+	auto label = [done, &boxes]()
+	{
+		const long ticked = std::count_if( boxes.begin(), boxes.end(), []( const QCheckBox* b ) { return b->isChecked(); } );
+		done->setText( ticked == 0 ? QStringLiteral( "Split by floor" ) : QStringLiteral( "Split and cut out %1 floor%2" ).arg( ticked ).arg( ticked == 1 ? "" : "s" ) );
+	};
+	for ( QCheckBox* box : boxes ) QObject::connect( box, &QCheckBox::toggled, &dialog, label );
+	QObject::connect( cancel, &QPushButton::clicked, &dialog, &QDialog::reject );
+	QObject::connect( done, &QPushButton::clicked, &dialog, &QDialog::accept );
+	buttons->addWidget( cancel );
+	buttons->addStretch();
+	buttons->addWidget( done );
+	layout->addLayout( buttons );
+	if ( !grabTo.isEmpty() )
+	{
+		if ( !boxes.empty() ) boxes.back()->setChecked( true ); // (as it looks with a floor ticked)
+		dialog.show();
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		dialog.grab().save( grabTo );
+		return false;
+	}
+	if ( dialog.exec() != QDialog::Accepted ) return false;
+	picked.clear();
+	for ( size_t k = 0; k < boxes.size(); ++k )
+		if ( boxes[k]->isChecked() ) picked.push_back( k );
+	save     = saveBox->isChecked() && !picked.empty();
+	original = lookButtons[1]->isChecked();
+	return true;
+}
+
 // ---------------------------------------------------------------------------
 // Split buildings into their levels (floors), saved as files in a "<cloud>_split" folder when asked, with a side view
 // picture of the levels. The helpers (findLevelFloors...) are with the building outlines, which find the floors too.
@@ -42522,6 +42672,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		std::vector<unsigned> indices;
 		BuildingOutlines::Ring outline; // the building's own outline (local), when it came from the outlines
 		bool                  outside = false; // scanned from outside only: no floors to find, storeys estimated
+		bool                  whole   = false; // the whole scan taken for one building (no outlines, one building found)
 	};
 	std::vector<Piece> pieces;
 	std::vector<std::pair<ccPointCloud*, std::vector<unsigned>>> arounds; // the points outside the buildings found
@@ -42650,6 +42801,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			p.cloud   = cloud;
 			p.name    = cloud->getName();
 			p.outside = outsideOnly;
+			p.whole   = true;
 			p.indices.resize( cloud->size() );
 			for ( unsigned i = 0; i < cloud->size(); ++i ) p.indices[i] = i;
 			pieces.push_back( std::move( p ) );
@@ -42748,7 +42900,37 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		const LevelSplit split = findLevelFloors( cloud, piece.indices, scale, storey, minStorey, piece.outside );
 		const size_t n = split.floors.size();
 		if ( n == 0 || piece.indices.empty() ) continue;
-		const BuildingLevels levels = levelsOf( cloud, piece.indices, split, scale, piece.outline );
+		BuildingLevels levels = levelsOf( cloud, piece.indices, split, scale, piece.outline );
+		// the whole scan taken for one building (scanned inside and out: no outlines, one building found): each level keeps to
+		// the building's footprint - its levels' outlines and a metre round them - and what is outside it goes to "around the
+		// building" (the ground, cars and trees round it): on TSS_Indoor_OutDoor the ground floor held 41 of the scan's 52
+		// million points, the whole outdoor scan with it, and it could not be cut out on its own ("keep_around": true keeps it)
+		size_t movedAround = 0;
+		if ( piece.whole && !action.value( "keep_around" ).toBool( false ) )
+		{
+			std::vector<FootprintMask> masks;
+			for ( const BuildingOutlines::Ring& ring : levels.rings )
+				if ( ring.size() >= 3 ) masks.push_back( ringMask( ring, 1.0 * scale, scale ) );
+			masks.erase( std::remove_if( masks.begin(), masks.end(), []( const FootprintMask& m ) { return m.on.empty(); } ), masks.end() );
+			if ( !masks.empty() )
+			{
+				std::vector<unsigned> around;
+				for ( std::vector<unsigned>& points : levels.points )
+				{
+					std::vector<unsigned> kept;
+					kept.reserve( points.size() );
+					for ( unsigned i : points )
+					{
+						const CCVector3* P = cloud->getPoint( i );
+						const bool in = std::any_of( masks.begin(), masks.end(), [&]( const FootprintMask& m ) { return m.has( P->x, P->y ); } );
+						( in ? kept : around ).push_back( i );
+					}
+					points.swap( kept );
+				}
+				movedAround = around.size();
+				if ( !around.empty() ) arounds.push_back( { cloud, std::move( around ) } );
+			}
+		}
 		const std::vector<std::vector<unsigned>>& perLevel = levels.points;
 		const size_t guessed = split.estimated ? n : n - std::min( n, split.seen ); // levels above the last floor seen
 		ccHObject* buildingGroup = new ccHObject( QStringLiteral( "%1 (%2 level%3%4)" ).arg( piece.name ).arg( n ).arg( n == 1 ? "" : "s" )
@@ -42772,6 +42954,9 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			if ( !level ) { failed << QStringLiteral( "%1 level %2 (not enough memory)" ).arg( piece.name ).arg( k + 1 ); continue; }
 			level->copyGlobalShiftAndScale( *cloud );
 			level->setName( QStringLiteral( "%1 - level %2 (floor at %3)" ).arg( piece.name ).arg( k + 1 ).arg( floorGlobal, 0, 'f', 2 ) );
+			level->setMetaData( "LCM.level", static_cast<int>( k + 1 ) );
+			level->setMetaData( "LCM.levels", static_cast<int>( n ) );
+			level->setMetaData( "LCM.floorZ", floorGlobal );
 			level->setTempColor( levelColour( k ), true );
 			level->setEnabled( showPoints );
 			level->setVisible( true );
@@ -42839,6 +43024,10 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		buildingGroup->addChild( pointsGroup );
 		group->addChild( buildingGroup );
 		levelClouds.push_back( { piece.name, made } );
+		if ( movedAround > 0 )
+			notes << QStringLiteral( "each level keeps to the building's footprint: %1 points round it (the ground, cars and trees outside) are in "
+			                         "\"%2 - around the building\" (hidden)" )
+			             .arg( english.toString( static_cast<qulonglong>( movedAround ) ), cloud->getName() );
 		report << QStringLiteral( "  %1: %2%3%4" ).arg( piece.name ).arg( levelLines.join( ", " ) )
 		              .arg( split.roof ? QStringLiteral( "; roof at %1 m" ).arg( cloud->toGlobal3d( CCVector3d( 0, 0, split.roofZ ) ).z, 0, 'f', 2 ) : QString() )
 		              .arg( split.estimated && n == 1 ? QStringLiteral( " - one storey (no floors seen inside, and lower than two storeys of about %1 m)" ).arg( storey )
@@ -42861,13 +43050,105 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 		ccPointCloud* rest = cloneShown( entry.first, &ref );
 		if ( !rest ) continue;
 		rest->copyGlobalShiftAndScale( *entry.first );
-		rest->setName( entry.first->getName() + QStringLiteral( " - around the buildings" ) );
+		rest->setName( entry.first->getName() + ( levelClouds.size() == 1 ? QStringLiteral( " - around the building" ) : QStringLiteral( " - around the buildings" ) ) );
 		rest->setEnabled( false );
 		group->addChild( rest );
 	}
 
-	// ---- saving: each level as a file in a "<name>_split" folder, and a side view picture of the levels ----
-	const QString wanted = action.value( "save_as" ).toString( action.value( "format" ).toString() ).toLower();
+	// ---- the floors to cut out: each a cloud of its own, shown alone in its own colours ("cut": [2], or ticked in a window
+	// on a side view of the building - the user, 5 Nov 2026: "the building can divided 1 by 1 ... u can cut each floor u want") ----
+	std::vector<ccPointCloud*> allLevels;
+	for ( const auto& entry : levelClouds ) allLevels.insert( allLevels.end(), entry.second.begin(), entry.second.end() );
+	std::vector<ccPointCloud*> cutOut;
+	bool saveCut = false;
+	// the floors' look: each in its level's colour (as so far) or in the scan's own colours ("look": "original"; the window's
+	// two pictures, the last choice kept)
+	QSettings lookSettings;
+	bool original = action.contains( "look" ) ? action.value( "look" ).toString().toLower() == QLatin1String( "original" )
+	                                          : lookSettings.value( "qAniqAI/floorsLook" ).toString() == QLatin1String( "original" );
+	{
+		auto levelOf = []( const ccPointCloud* c ) { return c->getMetaData( "LCM.level" ).toInt(); };
+		const QJsonValue cutValue = action.value( "cut" );
+		QJsonArray asked = cutValue.isArray() ? cutValue.toArray() : cutValue.isUndefined() || cutValue.isNull() ? QJsonArray() : QJsonArray{ cutValue };
+		for ( ccPointCloud* c : allLevels )
+		{
+			for ( const QJsonValue& v : asked )
+			{
+				const QString word = v.toString().toLower();
+				const bool top = word == "top" || word == "highest" || word == "last";
+				if ( ( v.isDouble() && v.toInt() == levelOf( c ) ) || ( top && levelOf( c ) == c->getMetaData( "LCM.levels" ).toInt() ) || word == "all" || word == "each" )
+				{
+					cutOut.push_back( c );
+					break;
+				}
+			}
+		}
+		if ( !asked.isEmpty() && cutOut.empty() )
+			notes << QStringLiteral( "no level %1 to cut out (the levels are 1 to %2, 1 the lowest)" )
+			             .arg( QString::fromUtf8( QJsonDocument( asked ).toJson( QJsonDocument::Compact ) ) ).arg( allLevels.empty() ? 0 : levelOf( allLevels.back() ) );
+		// without "cut": the floors offered in a window, when there are two or more (not in a batch, nor in the test harness;
+		// "grab_floors": a picture of the window for the harness)
+		const bool canAsk = asked.isEmpty() && allLevels.size() >= 2 && m_batchOutputFolder.isEmpty() && !action.value( "choose" ).isBool();
+		if ( ( canAsk && QGuiApplication::platformName() != QLatin1String( "offscreen" ) ) || action.contains( "grab_floors" ) || action.value( "choose" ).toBool( false ) )
+		{
+			std::vector<const ccPointCloud*> shown( allLevels.begin(), allLevels.end() );
+			std::vector<ccColor::Rgb> colours;
+			QStringList labels;
+			for ( const ccPointCloud* c : allLevels )
+			{
+				const int k = levelOf( c );
+				colours.push_back( levelColour( static_cast<size_t>( std::max( 1, k ) - 1 ) ) );
+				labels << QStringLiteral( "%1Level %2%3 - floor at %4 m (%5 points)" )
+				              .arg( levelClouds.size() > 1 ? c->getName().section( " - ", 0, 0 ) + QStringLiteral( ", " ) : QString() )
+				              .arg( k ).arg( k == 1 ? QStringLiteral( " (ground floor)" ) : k == c->getMetaData( "LCM.levels" ).toInt() ? QStringLiteral( " (top floor)" ) : QString() )
+				              .arg( c->getMetaData( "LCM.floorZ" ).toDouble(), 0, 'f', 2 ).arg( english.toString( c->size() ) );
+			}
+			std::vector<size_t> picked;
+			if ( chooseFloorsToCut( this, shown, labels, colours, picked, saveCut, original, action.value( "grab_floors" ).toString() ) )
+			{
+				for ( size_t k : picked ) cutOut.push_back( allLevels[k] );
+				lookSettings.setValue( "qAniqAI/floorsLook", original ? QStringLiteral( "original" ) : QStringLiteral( "colour" ) );
+			}
+		}
+	}
+	if ( original )
+	{
+		// the scan's own colours: every floor its own cloud as the scan shows it, no colour added - shown, all of them unless
+		// some are cut out (then only those)
+		for ( ccPointCloud* c : allLevels )
+		{
+			c->enableTempColor( false );
+			c->showColors( c->hasColors() );
+			if ( cutOut.empty() ) c->setEnabled( true );
+		}
+	}
+	if ( !cutOut.empty() )
+	{
+		// cut out: taken from "points level by level" to a group of their own, shown alone - in the level's colour, or the
+		// scan's own with "original"; the outlines and the other floors are hidden, in the tree
+		ccHObject* cutGroup = new ccHObject( QStringLiteral( "Floors cut out (%1)" ).arg( cutOut.size() ) );
+		for ( ccPointCloud* c : cutOut )
+		{
+			if ( ccHObject* parent = c->getParent() ) parent->detachChild( c );
+			c->setEnabled( true );
+			c->setName( c->getName() + QStringLiteral( " - cut out" ) );
+			cutGroup->addChild( c );
+		}
+		for ( unsigned i = 0; i < group->getChildrenNumber(); ++i ) group->getChild( i )->setEnabled( false );
+		group->addChild( cutGroup );
+		QStringList names;
+		for ( const ccPointCloud* c : cutOut ) names << QStringLiteral( "level %1" ).arg( c->getMetaData( "LCM.level" ).toInt() );
+		report << QStringLiteral( "Cut out: %1 - each a cloud of its own in \"%2\", shown alone %3 (the other floors and the outlines are "
+		                          "hidden in the tree: tick them to see them)." )
+		              .arg( names.join( ", " ), cutGroup->getName(),
+		                    original ? QStringLiteral( "in the scan's own colours" ) : QStringLiteral( "in its floor's colour" ) );
+	}
+	else if ( original )
+		report << QStringLiteral( "Each floor is shown in the scan's own colours, a cloud of its own (untick one in the tree to see the others alone)." );
+
+	// ---- saving: each level (only the ones cut out, when some are) as a file in a "<name>_split" folder, and a side view
+	// picture of the levels ----
+	const QString wanted = saveCut ? QStringLiteral( "las" ) : action.value( "save_as" ).toString( action.value( "format" ).toString() ).toLower();
 	if ( !wanted.isEmpty() && wanted != "none" )
 	{
 		const QString format = cloudFormat( wanted );
@@ -42894,6 +43175,7 @@ bool ccAniqAIDlg::opSplitLevels( const QJsonObject& action, QString& error )
 			{
 				for ( ccPointCloud* level : entry.second )
 				{
+					if ( !cutOut.empty() && std::find( cutOut.begin(), cutOut.end(), level ) == cutOut.end() ) continue;
 					progress.step( QStringLiteral( "Saving %1..." ).arg( level->getName() ) );
 					const QString path = folder + "/" + safeFileName( level->getName() ) + "." + format;
 					QString saveError;
