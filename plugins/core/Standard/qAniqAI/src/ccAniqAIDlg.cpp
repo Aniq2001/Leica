@@ -8699,6 +8699,8 @@ void ccAniqAIDlg::onRedo()
 static bool saveOneEntity( QWidget* parent, ccHObject* entity, const QString& format, const QString& suggestedName, QString& savedPath,
                            QString& error ); // with the DTM code further down
 static QStringList saveFormatsIn( const QJsonObject& action ); // with the footprint code further down
+static QString prjTextOf( const ccHObject* entity, int epsg, ccMainAppInterface* app ); // with the shapefile code further down
+static bool writePrjText( const QString& beside, const QString& prj ); // with the DXF writers further down
 static bool isAnywayRequest( const QString& text ); // with the building from photos further down
 
 //! The jobs whose results are made from the selected cloud (the same-scan rule in runPending). Not the ones that
@@ -16160,6 +16162,9 @@ static bool saveOneEntity( QWidget* parent, ccHObject* entity, const QString& fo
 		error = QStringLiteral( "Saving %1 failed." ).arg( path );
 		return false;
 	}
+	// a DXF (CloudCompare's: a model, lines) with the .prj ArcGIS Pro places it by, as the AI's own DXF have
+	if ( format.compare( "dxf", Qt::CaseInsensitive ) == 0 && writePrjText( path, prjTextOf( entity, 0, s_kmzApp ) ) )
+		s_lastSaveNote = QStringLiteral( "+ .prj beside it: where it is on the map, for ArcGIS Pro" );
 
 	savedPath = QDir::toNativeSeparators( path );
 	return true;
@@ -20532,9 +20537,87 @@ static QString compassName( double dx, double dy )
 
 // ---- writers. They do not depend on optional build features (dxflib, shapelib) ----
 
-//! AutoCAD R12 DXF: outlines on BUILDINGS, courtyards on COURTYARDS, a label per building
+//! The box round what a DXF draws, for its header
+struct DxfBox
+{
+	CCVector3d lo = CCVector3d( std::numeric_limits<double>::max(), std::numeric_limits<double>::max(), std::numeric_limits<double>::max() );
+	CCVector3d hi = CCVector3d( -std::numeric_limits<double>::max(), -std::numeric_limits<double>::max(), -std::numeric_limits<double>::max() );
+	void add( double x, double y, double z )
+	{
+		lo.x = std::min( lo.x, x ); lo.y = std::min( lo.y, y ); lo.z = std::min( lo.z, z );
+		hi.x = std::max( hi.x, x ); hi.y = std::max( hi.y, y ); hi.z = std::max( hi.z, z );
+	}
+	void add( const CCVector3d& p ) { add( p.x, p.y, p.z ); }
+	bool valid() const { return lo.x <= hi.x; }
+};
+
+//! The start of an AutoCAD R12 DXF, up to its ENTITIES: the header with the drawing's extents and the active viewport
+//! fitted to them - AutoCAD and DXF viewers open zoomed on the drawing (without them they open on an empty view round
+//! 0,0, hundreds of kilometres from a drawing in map coordinates) - then the CONTINUOUS line type, the layers (name,
+//! AutoCAD colour number) and the STANDARD text style
+static void putDxfStart( QTextStream& out, const std::vector<std::pair<QString, QString>>& layers, const DxfBox& box )
+{
+	auto put = [&]( int code, const QString& value ) { out << code << "\n" << value << "\n"; };
+	auto num = []( double v ) { return QString::number( v, 'f', 3 ); };
+	const CCVector3d lo = box.valid() ? box.lo : CCVector3d( 0, 0, 0 );
+	const CCVector3d hi = box.valid() ? box.hi : CCVector3d( 1, 1, 0 );
+
+	put( 0, "SECTION" ); put( 2, "HEADER" );
+	put( 9, "$ACADVER" ); put( 1, "AC1009" );
+	put( 9, "$INSBASE" ); put( 10, "0.0" ); put( 20, "0.0" ); put( 30, "0.0" );
+	put( 9, "$EXTMIN" ); put( 10, num( lo.x ) ); put( 20, num( lo.y ) ); put( 30, num( lo.z ) );
+	put( 9, "$EXTMAX" ); put( 10, num( hi.x ) ); put( 20, num( hi.y ) ); put( 30, num( hi.z ) );
+	put( 9, "$LIMMIN" ); put( 10, num( lo.x ) ); put( 20, num( lo.y ) );
+	put( 9, "$LIMMAX" ); put( 10, num( hi.x ) ); put( 20, num( hi.y ) );
+	put( 0, "ENDSEC" );
+
+	put( 0, "SECTION" ); put( 2, "TABLES" );
+	// the view it opens on: the whole drawing from above with a margin, tall enough for its width in a window 1.3 times
+	// as wide as high (a wider window shows more round it)
+	const double viewHeight = std::max( std::max( hi.y - lo.y, 1.0 ), std::max( hi.x - lo.x, 1.0 ) / 1.3 ) * 1.1;
+	put( 0, "TABLE" ); put( 2, "VPORT" ); put( 70, "1" );
+	put( 0, "VPORT" ); put( 2, "*ACTIVE" ); put( 70, "0" );
+	put( 10, "0.0" ); put( 20, "0.0" ); put( 11, "1.0" ); put( 21, "1.0" );
+	put( 12, num( ( lo.x + hi.x ) / 2.0 ) ); put( 22, num( ( lo.y + hi.y ) / 2.0 ) ); // the view's centre
+	put( 13, "0.0" ); put( 23, "0.0" ); put( 14, "1.0" ); put( 24, "1.0" ); put( 15, "10.0" ); put( 25, "10.0" );
+	put( 16, "0.0" ); put( 26, "0.0" ); put( 36, "1.0" ); // looking down
+	put( 17, "0.0" ); put( 27, "0.0" ); put( 37, "0.0" );
+	put( 40, num( viewHeight ) ); put( 41, "1.3" ); put( 42, "50.0" ); put( 43, "0.0" ); put( 44, "0.0" );
+	put( 50, "0.0" ); put( 51, "0.0" );
+	put( 71, "0" ); put( 72, "100" ); put( 73, "1" ); put( 74, "3" ); put( 75, "0" ); put( 76, "0" ); put( 77, "0" ); put( 78, "0" );
+	put( 0, "ENDTAB" );
+	put( 0, "TABLE" ); put( 2, "LTYPE" ); put( 70, "1" );
+	put( 0, "LTYPE" ); put( 2, "CONTINUOUS" ); put( 70, "0" ); put( 3, "Solid line" );
+	put( 72, "65" ); put( 73, "0" ); put( 40, "0.0" );
+	put( 0, "ENDTAB" );
+	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( layers.size() ) );
+	for ( const auto& layer : layers )
+	{
+		put( 0, "LAYER" ); put( 2, layer.first ); put( 70, "0" ); put( 62, layer.second ); put( 6, "CONTINUOUS" );
+	}
+	put( 0, "ENDTAB" );
+	put( 0, "TABLE" ); put( 2, "STYLE" ); put( 70, "1" );
+	put( 0, "STYLE" ); put( 2, "STANDARD" ); put( 70, "0" ); put( 40, "0.0" ); put( 41, "1.0" ); put( 50, "0.0" ); put( 71, "0" );
+	put( 42, "1.0" ); put( 3, "txt" ); put( 4, "" );
+	put( 0, "ENDTAB" );
+	put( 0, "ENDSEC" );
+}
+
+//! The .prj beside a drawing or shapefile ('beside': its path) with the coordinate system 'prj' (Esri WKT): ArcGIS Pro reads
+//! "<drawing>.prj" to put a CAD file in its place on the map - a DXF has no coordinate system of its own. Nothing when
+//! 'prj' is empty (the scan does not say where it is)
+static bool writePrjText( const QString& beside, const QString& prj )
+{
+	if ( prj.isEmpty() ) return false;
+	QFile file( QFileInfo( beside ).path() + "/" + QFileInfo( beside ).completeBaseName() + ".prj" );
+	if ( !file.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) return false;
+	return file.write( prj.toUtf8() ) == prj.toUtf8().size();
+}
+
+//! AutoCAD R12 DXF: outlines on BUILDINGS, courtyards on COURTYARDS, a label per building; 'prj' (Esri WKT), when known,
+//! goes in a .prj beside it
 static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineRecord>& records, const QString& mainLayer,
-                              const QString& secondLayer, QString& error )
+                              const QString& secondLayer, QString& error, const QString& prj = QString() )
 {
 	QFile file( path );
 	if ( !file.open( QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text ) )
@@ -20546,19 +20629,27 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	auto put = [&]( int code, const QString& value ) { out << code << "\n" << value << "\n"; };
 	auto num = []( double v ) { return QString::number( v, 'f', 3 ); };
 
-	put( 0, "SECTION" ); put( 2, "HEADER" );
-	put( 9, "$ACADVER" ); put( 1, "AC1009" );
-	put( 0, "ENDSEC" );
+	// the extents: every corner drawn below
+	DxfBox box;
+	for ( const OutlineRecord& record : records )
+	{
+		for ( const BuildingOutlines::Ring& ring : record.rings )
+			for ( const BuildingOutlines::Point& p : ring ) { box.add( p.x, p.y, record.lineZ ); box.add( p.x, p.y, record.baseZ ); }
+		for ( const BuildingOutlines::Point& p : record.bottom ) box.add( p.x, p.y, record.baseZ );
+		for ( const BuildingOutlines::Point& p : record.second ) box.add( p.x, p.y, record.lineZ );
+		for ( const BuildingOutlines::Ring& column : record.columns )
+			for ( const BuildingOutlines::Point& p : column ) box.add( p.x, p.y, record.baseZ );
+		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l )
+			for ( const BuildingOutlines::Point& p : record.levelRings[l] ) box.add( p.x, p.y, record.floors[l] );
+		for ( const std::vector<std::vector<CCVector3d>>* set : { &record.columns3d, &record.sides, &record.windows, &record.doors, &record.roofLines, &record.roofSteps } )
+			for ( const std::vector<CCVector3d>& line : *set )
+				for ( const CCVector3d& p : line ) box.add( p );
+		for ( const CCVector3d& p : record.frame ) box.add( p );
+	}
 
-	put( 0, "SECTION" ); put( 2, "TABLES" );
-	put( 0, "TABLE" ); put( 2, "LTYPE" ); put( 70, "1" );
-	put( 0, "LTYPE" ); put( 2, "CONTINUOUS" ); put( 70, "0" ); put( 3, "Solid line" );
-	put( 72, "65" ); put( 73, "0" ); put( 40, "0.0" );
-	put( 0, "ENDTAB" );
 	// a layer for each level of the buildings' floors (level 1 blue, 2 orange, 3 green, 4 red... as on screen)
 	size_t levelLayers = 0;
 	for ( const OutlineRecord& record : records ) levelLayers = std::max( levelLayers, record.levelRings.size() );
-	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( 12 + levelLayers ) );
 	// the roof truss's layer in the AutoCAD colour nearest the one drawn (yellow unless asked); a flat roof's steps in green
 	QString trussAci = "2";
 	if ( !records.empty() )
@@ -20573,21 +20664,13 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			if ( d < best ) { best = d; trussAci = a.aci; }
 		}
 	}
-	const QString layers[12][2] = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
-	                                { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
-	                                { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", trussAci }, { mainLayer + "_ROOF_STEPS", "3" },
-	                                { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" } };
-	for ( const auto& layer : layers )
-	{
-		put( 0, "LAYER" ); put( 2, layer[0] ); put( 70, "0" ); put( 62, layer[1] ); put( 6, "CONTINUOUS" );
-	}
+	std::vector<std::pair<QString, QString>> layers = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
+	                                                    { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
+	                                                    { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", trussAci }, { mainLayer + "_ROOF_STEPS", "3" },
+	                                                    { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" } };
 	static const char* levelColours[10] = { "5", "30", "3", "1", "6", "34", "221", "8", "50", "4" };
-	for ( size_t l = 0; l < levelLayers; ++l )
-	{
-		put( 0, "LAYER" ); put( 2, QStringLiteral( "%1_LEVEL_%2" ).arg( mainLayer ).arg( l + 1 ) ); put( 70, "0" ); put( 62, levelColours[l % 10] ); put( 6, "CONTINUOUS" );
-	}
-	put( 0, "ENDTAB" );
-	put( 0, "ENDSEC" );
+	for ( size_t l = 0; l < levelLayers; ++l ) layers.emplace_back( QStringLiteral( "%1_LEVEL_%2" ).arg( mainLayer ).arg( l + 1 ), levelColours[l % 10] );
+	putDxfStart( out, layers, box );
 
 	put( 0, "SECTION" ); put( 2, "ENTITIES" );
 	for ( const OutlineRecord& record : records )
@@ -20725,6 +20808,10 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		put( 40, num( textHeight ) );
 		put( 1, QStringLiteral( "%1 (%2 m%3)" ).arg( record.label ).arg( ( record.roofZ - record.baseZ ) * record.metresPerZ, 0, 'f', 1 )
 		            .arg( record.storeys > 0 ? QStringLiteral( ", %1 storey%2" ).arg( record.storeys ).arg( record.storeys == 1 ? "" : "s" ) : QString() ) );
+		// centred on the building's middle (left-aligned, the label started there and ran off to the side)
+		put( 72, "1" );
+		put( 11, num( record.centreX ) ); put( 21, num( record.centreY ) ); put( 31, num( record.lineZ ) );
+		put( 73, "2" );
 	}
 	put( 0, "ENDSEC" );
 	put( 0, "EOF" );
@@ -20734,6 +20821,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		error = QStringLiteral( "Writing %1 failed." ).arg( path );
 		return false;
 	}
+	writePrjText( path, prj );
 	return true;
 }
 
@@ -27296,6 +27384,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			settings.setValue( "saveDir", QFileInfo( chosen ).absolutePath() );
 			const QString stem = QFileInfo( chosen ).path() + "/" + QFileInfo( chosen ).completeBaseName();
+			// where on Earth, for the .prj beside the DXF and the shapefile (ArcGIS Pro places them by it)
+			const QString prj = prjTextOf( cloud, action.value( "epsg" ).toInt( 0 ), m_app );
 			for ( const QString& format : formats )
 			{
 				const QString path = stem + "." + format;
@@ -27304,8 +27394,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				if      ( format == "dxf" )     ok = writeOutlinesDxf( path, savedRecords,
 				                                                       footprints ? QStringLiteral( "FOOTPRINTS" ) : QStringLiteral( "BUILDINGS" ),
 				                                                       footprints ? QStringLiteral( "FOOTPRINTS_SQUARED" ) : QStringLiteral( "TRUE_EDGES" ),
-				                                                       writeError );
-				else if ( format == "shp" )     ok = writeOutlinesShp( path, savedRecords, writeError );
+				                                                       writeError, prj );
+				else if ( format == "shp" )
+				{
+					ok = writeOutlinesShp( path, savedRecords, writeError );
+					if ( ok ) writePrjText( path, prj );
+				}
 				else if ( format == "geojson" )
 				{
 					QString placed;
@@ -27336,7 +27430,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				else                            ok = writeOutlinesCsv( path, savedRecords, writeError );
 				if ( ok && format != "gdb" && format != "kmz" && format != "kml" && format != "geojson" && format != "ifc" )
 				{
-					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? QStringLiteral( " (+ .shx, .dbf)" ) : QString() );
+					const bool withPrj = ( format == "dxf" || format == "shp" ) && !prj.isEmpty();
+					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? ( withPrj ? QStringLiteral( " (+ .shx, .dbf, .prj)" ) : QStringLiteral( " (+ .shx, .dbf)" ) )
+					                                                 : withPrj ? QStringLiteral( " (+ .prj: where it is on the map, for ArcGIS Pro)" ) : QString() );
 				}
 				if ( ok && format == "shp" && columnsFound > 0 )
 				{
@@ -33589,9 +33685,10 @@ namespace
 	}
 }
 
-//! AutoCAD R12 DXF of lines and texts on named layers (colours are AutoCAD colour numbers)
+//! AutoCAD R12 DXF of lines and texts on named layers (colours are AutoCAD colour numbers); 'prj' (Esri WKT), when known,
+//! goes in a .prj beside it
 static bool writeLinesDxf( const QString& path, const std::map<QString, int>& layers, const std::vector<DxfLine>& lines,
-                           const std::vector<DxfText>& texts, QString& error )
+                           const std::vector<DxfText>& texts, QString& error, const QString& prj = QString() )
 {
 	QFile file( path );
 	if ( !file.open( QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text ) )
@@ -33603,22 +33700,14 @@ static bool writeLinesDxf( const QString& path, const std::map<QString, int>& la
 	auto put = [&]( int code, const QString& value ) { out << code << "\n" << value << "\n"; };
 	auto num = []( double v ) { return QString::number( v, 'f', 3 ); };
 
-	put( 0, "SECTION" ); put( 2, "HEADER" );
-	put( 9, "$ACADVER" ); put( 1, "AC1009" );
-	put( 0, "ENDSEC" );
-
-	put( 0, "SECTION" ); put( 2, "TABLES" );
-	put( 0, "TABLE" ); put( 2, "LTYPE" ); put( 70, "1" );
-	put( 0, "LTYPE" ); put( 2, "CONTINUOUS" ); put( 70, "0" ); put( 3, "Solid line" );
-	put( 72, "65" ); put( 73, "0" ); put( 40, "0.0" );
-	put( 0, "ENDTAB" );
-	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( layers.size() ) );
-	for ( const auto& layer : layers )
-	{
-		put( 0, "LAYER" ); put( 2, layer.first ); put( 70, "0" ); put( 62, QString::number( layer.second ) ); put( 6, "CONTINUOUS" );
-	}
-	put( 0, "ENDTAB" );
-	put( 0, "ENDSEC" );
+	DxfBox box;
+	for ( const DxfLine& line : lines )
+		if ( line.pts.size() >= 2 )
+			for ( const CCVector3d& p : line.pts ) box.add( p );
+	for ( const DxfText& text : texts ) box.add( text.at );
+	std::vector<std::pair<QString, QString>> layerTable;
+	for ( const auto& layer : layers ) layerTable.emplace_back( layer.first, QString::number( layer.second ) );
+	putDxfStart( out, layerTable, box );
 
 	put( 0, "SECTION" ); put( 2, "ENTITIES" );
 	for ( const DxfLine& line : lines )
@@ -33677,6 +33766,7 @@ static bool writeLinesDxf( const QString& path, const std::map<QString, int>& la
 		error = QStringLiteral( "Writing %1 failed." ).arg( QDir::toNativeSeparators( path ) );
 		return false;
 	}
+	writePrjText( path, prj );
 	return true;
 }
 
@@ -33936,6 +34026,21 @@ static QString writePrjBeside( const ccHObject* cloud, const QString& shpPath, i
 	QString       error;
 	if ( !writeBinary( path, proj.toUtf8(), error ) ) { note = error; return QString(); }
 	return path;
+}
+
+//! The .prj text (Esri WKT) for where 'entity' is, for the .prj beside a DXF: the EPSG code asked for ('epsg', one this
+//! build knows), else its own or its scan's coordinate system (crsOf: the AI's EPSG, the LAS file's WKT or GeoTIFF keys);
+//! empty when nothing says
+static QString prjTextOf( const ccHObject* entity, int epsg, ccMainAppInterface* app )
+{
+	if ( epsg > 0 )
+	{
+		const QString asked = prjTextFor( epsg );
+		if ( !asked.isEmpty() ) return asked;
+	}
+	const ScanCrs crs  = crsOf( entity, app );
+	const QString text = crs.epsg > 0 ? prjTextFor( crs.epsg ) : QString();
+	return text.isEmpty() ? crs.wkt : text;
 }
 
 //! An open line between two points (local coordinates of 'ref')
@@ -34941,7 +35046,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 							layers.emplace( r.layer, 3 );
 						}
 					}
-					ok = writeLinesDxf( path, layers, lines, texts, writeError );
+					ok = writeLinesDxf( path, layers, lines, texts, writeError, prjTextOf( cloud, epsgIn( action ), m_app ) );
 				}
 				else
 				{
@@ -35414,7 +35519,7 @@ bool ccAniqAIDlg::opFootprintPolygons( const QJsonObject& action, QString& error
 			std::map<QString, int> layers;
 			collectPolylinesForDxf( group, lines, layers, false );
 			QString writeError;
-			if ( writeLinesDxf( path, layers, lines, std::vector<DxfText>(), writeError ) ) savedFiles << QDir::toNativeSeparators( path );
+			if ( writeLinesDxf( path, layers, lines, std::vector<DxfText>(), writeError, prjTextOf( cloudOf, epsgIn( action ), m_app ) ) ) savedFiles << QDir::toNativeSeparators( path );
 			else saveNotes << writeError;
 		}
 		else saveNotes << QStringLiteral( "the footprint polygons can be saved as shp (a shapefile), geojson or dxf, not %1" ).arg( format );
@@ -35908,7 +36013,8 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 			if ( path.isEmpty() ) continue;
 			std::map<QString, int> layers{ { QStringLiteral( "POLYGONS" ), 3 } };
 			QString writeError;
-			if ( writeLinesDxf( path, layers, dxfLines, std::vector<DxfText>(), writeError ) ) savedFiles << QDir::toNativeSeparators( path );
+			if ( writeLinesDxf( path, layers, dxfLines, std::vector<DxfText>(), writeError, prjTextOf( scan ? scan : firstSelectedCloud(), epsgIn( action ), m_app ) ) )
+				savedFiles << QDir::toNativeSeparators( path );
 			else saveNotes << writeError;
 		}
 		else if ( format == "obj" || format == "ply" || format == "stl" || format == "fbx" || format == "off" || format == "vtk" || format == "3ds" )
@@ -38066,7 +38172,7 @@ bool ccAniqAIDlg::opFootprintLines( ccPointCloud* cloud, const QJsonObject& acti
 				std::vector<DxfLine>   lines;
 				std::map<QString, int> layers;
 				collectPolylinesForDxf( group, lines, layers, false );
-				ok = writeLinesDxf( path, layers, lines, std::vector<DxfText>(), writeError );
+				ok = writeLinesDxf( path, layers, lines, std::vector<DxfText>(), writeError, prjTextOf( cloud, epsgIn( action ), m_app ) );
 			}
 			else
 			{
@@ -38749,7 +38855,7 @@ bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )
 						texts.push_back( t );
 					}
 					layers.emplace( QStringLiteral( "CHANGE_LABELS" ), 7 );
-					ok = writeLinesDxf( path, layers, lines, texts, writeError );
+					ok = writeLinesDxf( path, layers, lines, texts, writeError, prjTextOf( before, epsgIn( action ), m_app ) );
 				}
 				else if ( format == "csv" )
 				{
@@ -39405,6 +39511,7 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 		cloudX1 = std::max( g0.x, g1.x ); cloudY1 = std::max( g0.y, g1.y );
 	}
 	std::map<QString, int> allLayers;
+	QString                batchPrj; // where the scans are, for the .prj beside the drawing of all the lines
 	QStringList perJob, failures;
 	int         filesWritten = 0, jobsDone = 0, jobsFailed = 0;
 	bool        stopped = false;
@@ -39711,7 +39818,9 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 		{
 			const QString path = uniquePath( safeFileName( job.name + " - lines" ), QStringLiteral( "dxf" ) );
 			QString writeError;
-			if ( writeLinesDxf( path, layers, lines, {}, writeError ) ) { written << QFileInfo( path ).fileName(); ++filesWritten; }
+			const QString jobPrj = prjTextOf( cloud, epsgIn( action ), m_app );
+			if ( batchPrj.isEmpty() ) batchPrj = jobPrj; // (the first scan's, for the drawing of them all too)
+			if ( writeLinesDxf( path, layers, lines, {}, writeError, jobPrj ) ) { written << QFileInfo( path ).fileName(); ++filesWritten; }
 			else failures << QStringLiteral( "%1: %2" ).arg( job.name, writeError );
 			if ( combine )
 			{
@@ -39769,7 +39878,8 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 	{
 		combinedName = QStringLiteral( "%1 - all lines.dxf" ).arg( tiles ? safeFileName( big->getName() ) : QStringLiteral( "All files" ) );
 		QString writeError;
-		if ( writeLinesDxf( QDir( outputFolder ).filePath( combinedName ), allLayers, allLines, {}, writeError ) ) ++filesWritten;
+		if ( writeLinesDxf( QDir( outputFolder ).filePath( combinedName ), allLayers, allLines, {}, writeError, tiles && big ? prjTextOf( big, epsgIn( action ), m_app ) : batchPrj ) )
+			++filesWritten;
 		else { failures << writeError; combinedName.clear(); }
 	}
 
