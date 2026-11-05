@@ -26,6 +26,7 @@ namespace FloorPlanSheet
 		double  unit  = 1.0;  //!< grid units per metre
 		QString title;        //!< the building or scan
 		QString level;        //!< "Level 1 - floor at 40.08 m"
+		bool    furniture = true; //!< the furniture drawn (else only used to name the rooms - "rooms only, no furniture")
 	};
 
 	//! The styles: 0 Architect, 1 Blueprint, 2 Coloured rooms, 3 Leica dark, 4 Presentation, 5 CAD lines, 6 Hand sketch,
@@ -61,6 +62,12 @@ namespace FloorPlanSheet
 		double  width = 0.0, depth = 0.0; //!< m, its box along the plan's walls
 	};
 	std::vector<Space> OpenSpaces( const Plan& plan );
+
+	//! What of the plan is inside the building (the user, 5 Nov 2026: "i want the floorplan only inside the office"), from the
+	//! spaces its walls close in once their gaps up to 2 m are closed: 'lines' - each plan line borders one (not a porch's
+	//! wall, a fence, a shed standing outside) - and 'objects' - each piece of furniture stands in one. All of it when the
+	//! walls close nothing in
+	void Inside( const Plan& plan, std::vector<bool>& lines, std::vector<bool>& objects );
 
 	//! The plan as a CAD drawing, drawn the way the Architect style draws it, in the plan's own coordinates (grid units, as its
 	//! lines; angles in degrees anticlockwise): the walls as their two faces and filled, the doors with their leaf and swing,

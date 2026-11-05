@@ -546,9 +546,11 @@ static const char* SYSTEM_PROMPT =
     "split_levels does (floors: \"surfaces\" takes every level surface instead), cuts a 20 cm slice 1.2 m above each and "
     "draws the walls as straight lines, with doors (gaps open to the floor) "
     "and windows (wall under them), wall ends joined at the corners, and each room closed all round by walls, doors and "
-    "windows outlined with its area; the furniture on each floor (chairs, tables, cabinets...: what stands 0.3 to 2.2 m "
-    "on the floor under its ceiling) outlined in magenta and named with its size and height (furniture: false leaves it "
-    "out); and each level's own points cut out of the scan, its floor to 2.5 m up (see_in_height), the floors above and "
+    "windows outlined with its area and named by what it probably is; only the inside of the building (what stands "
+    "outside it - a porch, a fence, parked cars - left out unless keep_outside: true); the furniture on each floor (chairs, "
+    "tables, cabinets...: what stands 0.3 to 2.2 m on the floor under its ceiling) is found to name the rooms but drawn "
+    "only with furniture: true (outlined in magenta and named with its size and height; furniture: false does not look "
+    "for it); and each level's own points cut out of the scan, its floor to 2.5 m up (see_in_height), the floors above and "
     "below cut away (level_points: false: none), one level shown at a time. levels: \"all\" (default), a number (1 = the "
     "lowest floor, the ground floor) or a list; or "
     "floor_z (the floor's real height) when the floor is not found. cut_height (m above the floor, 1.2), "
@@ -1091,8 +1093,9 @@ floor plan save as dxf => {"operation": "floor_plan", "levels": "all", "save_as"
 floor plan of level 2 => {"operation": "floor_plan", "levels": 2}
 pelan lantai => {"operation": "floor_plan", "levels": "all"}
 as built plan with doors and windows => {"operation": "floor_plan", "levels": "all"}
-cut the building floor by floor and outline each floor inside including the chairs => {"operation": "floor_plan", "levels": "all"}
-outline the ground floor inside including the furniture => {"operation": "floor_plan", "levels": 1}
+cut the building floor by floor and outline each floor inside including the chairs => {"operation": "floor_plan", "levels": "all", "furniture": true}
+outline the ground floor inside including the furniture => {"operation": "floor_plan", "levels": 1, "furniture": true}
+floor plan of the office, rooms only => {"operation": "floor_plan", "levels": "all"}
 floor plan without furniture => {"operation": "floor_plan", "levels": "all", "furniture": false}
 what changed between these two scans => {"operation": "compare", "cell_size": 0.5}
 compare the two scans => {"operation": "compare", "cell_size": 0.5}
@@ -2309,7 +2312,7 @@ static QPixmap floorPlanPicture( bool architect, int w, int h, qreal dpr )
 //! button like that with image floorplan thick wall so they can see the image"), and whether to save it as a DXF too.
 //! 'styleKey': the sheet's style - "cad" (the outline), "architect" - or "more" (the list of the ten styles). False when
 //! closed; with 'grabTo', a picture of it saved there instead (the test harness)
-static bool chooseFloorPlan( QWidget* parent, QString& styleKey, bool& saveDxf, const QString& grabTo = QString() )
+static bool chooseFloorPlan( QWidget* parent, QString& styleKey, bool& saveDxf, bool& withFurniture, const QString& grabTo = QString() )
 {
 	QSettings settings;
 	QDialog dialog( parent );
@@ -2356,6 +2359,10 @@ static bool chooseFloorPlan( QWidget* parent, QString& styleKey, bool& saveDxf, 
 	QCheckBox* dxf = new QCheckBox( QStringLiteral( "Also save it as a DXF file (for AutoCAD and ArcGIS Pro)" ), &dialog );
 	dxf->setChecked( settings.value( "qAniqAI/planDxf", true ).toBool() );
 	layout->addWidget( dxf );
+	// (rooms only by default - the user, 5 Nov 2026: "the floorplan i want it can detect room only NO FURNITURES")
+	QCheckBox* furniture = new QCheckBox( QStringLiteral( "Draw the furniture too (chairs, tables, cabinets)" ), &dialog );
+	furniture->setChecked( settings.value( "qAniqAI/planFurniture", false ).toBool() );
+	layout->addWidget( furniture );
 	QHBoxLayout* buttons = new QHBoxLayout;
 	QPushButton* more = new QPushButton( QStringLiteral( "More styles..." ), &dialog );
 	more->setToolTip( QStringLiteral( "Blueprint, coloured rooms, Leica dark, hand sketch... ten styles for the printed sheet" ) );
@@ -2374,8 +2381,10 @@ static bool chooseFloorPlan( QWidget* parent, QString& styleKey, bool& saveDxf, 
 		return false;
 	}
 	if ( dialog.exec() != QDialog::Accepted ) return false;
-	saveDxf = dxf->isChecked();
+	saveDxf       = dxf->isChecked();
+	withFurniture = furniture->isChecked();
 	settings.setValue( "qAniqAI/planDxf", saveDxf );
+	settings.setValue( "qAniqAI/planFurniture", withFurniture );
 	return true;
 }
 
@@ -2471,8 +2480,8 @@ void ccAniqAIDlg::buildQuickBar()
 				}
 				QSettings settings;
 				QString key;
-				bool    dxf = false;
-				if ( !chooseFloorPlan( this, key, dxf ) || !m_askButton->isEnabled() ) return;
+				bool    dxf = false, furniture = false;
+				if ( !chooseFloorPlan( this, key, dxf, furniture ) || !m_askButton->isEnabled() ) return;
 				if ( key == "more" )
 				{
 					// the sheet's ten styles (the outline is "Outline plan", the architect's "Architect plan")
@@ -2497,6 +2506,7 @@ void ccAniqAIDlg::buildQuickBar()
 				if ( key != "all" ) settings.setValue( "qAniqAI/planStyle", key );
 				const QString typing = m_promptEdit->toPlainText();
 				m_promptEdit->setPlainText( ( key == "all" ? QStringLiteral( "floor plan, all styles" ) : m_quickPrompts[i].second )
+				                            + ( furniture ? QStringLiteral( ", with the furniture" ) : QString() )
 				                            + ( dxf ? QStringLiteral( ", save as dxf" ) : QString() ) );
 				s_promptFromButton = true;
 				onAsk();
@@ -5704,6 +5714,8 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	if ( fz.hasMatch() ) action["floor_z"] = fz.captured( 1 ).toDouble();
 	if ( wants( "\\b(walls? only|only (the )?walls|no (doors|windows|openings))\\b" ) ) action["openings"] = false;
 	if ( wants( "\\b(walls? only|only (the )?walls|(without|no|leave out|skip)( the)? (furniture|chairs?))\\b" ) ) action["furniture"] = false;
+	// (the furniture is drawn only when asked for - by default the rooms only, the user's "detect room only NO FURNITURES")
+	else if ( furniture || wants( "\\b(with|including|include|and|plus) (the |all the )?(furniture|chairs?|tables?|desks?|perabot)\\b" ) ) action["furniture"] = true;
 	if ( wants( "\\b(keep|with|include|including|show)( the)? (outside|cars|vehicles|fences)\\b" ) ) action["keep_outside"] = true;
 	// the sheet's style: "floor plan, blueprint style", "like an architect", "colour the rooms"; the ten side by side: "all styles"
 	if ( wants( "\\b(all|every|10|ten)( the)? styles?\\b|\\bstyles? side by side\\b|\\b(show|list) (me )?(the )?styles\\b" ) ) action["style"] = "all";
@@ -22277,8 +22289,8 @@ QString ccAniqAIDlg::testGrabDialogs( const QString& folder )
 	askWhereOnEarth( this, QStringLiteral( "Google Earth" ), 3375, QDir( folder ).filePath( QStringLiteral( "where-on-earth.png" ) ), &offer );
 	lines << QStringLiteral( "WHERE ON EARTH: %1" ).arg( offer );
 	QString planKey;
-	bool    planDxf = false;
-	chooseFloorPlan( this, planKey, planDxf, QDir( folder ).filePath( QStringLiteral( "floor-plan-choice.png" ) ) );
+	bool    planDxf = false, planFurniture = false;
+	chooseFloorPlan( this, planKey, planDxf, planFurniture, QDir( folder ).filePath( QStringLiteral( "floor-plan-choice.png" ) ) );
 	lines << QStringLiteral( "FLOOR PLAN CHOICE: %1" ).arg( QDir( folder ).filePath( QStringLiteral( "floor-plan-choice.png" ) ) );
 #if LCM_WITH_USAGE
 	lines << QStringLiteral( "CREDITS: %1" ).arg( creditsDialog( QDir( folder ).filePath( QStringLiteral( "credits.png" ) ) ) );
@@ -34956,7 +34968,11 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	// the furniture on each floor (chairs, tables, cabinets...: "including the chairs"), and each floor's own points cut out
 	// of the scan - from its floor to 2.5 m up, under its ceiling, so the rooms show from above - one floor at a time
 	const bool   findFurniture = action.value( "furniture" ).toBool( true );
-	// what the cut went through outside that is no wall (parked cars, fences): left out unless "keep_outside"
+	// the furniture is found to name the rooms (a table and chairs: a meeting room) but drawn only when asked ("furniture":
+	// true, "floor plan with the furniture") - the user, 5 Nov 2026: "the floorplan i want it can detect room only NO FURNITURES"
+	const bool   drawFurniture = findFurniture && action.value( "furniture" ).toBool( false );
+	// what the cut went through outside that is no wall (parked cars, fences), and what stands outside the building (its
+	// porch's walls, a shed: "i want the floorplan only inside the office"): left out unless "keep_outside"
 	const bool   keepOutside   = action.value( "keep_outside" ).toBool( false );
 	const bool   needGrid      = findFurniture || !keepOutside;
 	const bool   levelPoints   = action.value( "level_points" ).toBool( true );
@@ -35111,6 +35127,20 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			}
 			plans[k].swap( kept );
 		}
+		// only the inside of the building: what does not border a space its walls close in - the porch's walls, a fence or
+		// a shed outside - is set aside with the rest
+		if ( !keepOutside && !plans[k].empty() )
+		{
+			FloorPlanSheet::Plan probe;
+			probe.lines = plans[k];
+			probe.angle = angle;
+			probe.unit  = scale;
+			std::vector<bool> inside, unused;
+			FloorPlanSheet::Inside( probe, inside, unused );
+			std::vector<SurveyTools::PlanLine> kept;
+			for ( size_t j = 0; j < plans[k].size(); ++j ) ( inside[j] ? kept : outsideLines ).push_back( plans[k][j] );
+			plans[k].swap( kept );
+		}
 
 		ccHObject* levelGroup = new ccHObject( QStringLiteral( "%1 - floor at %2 m" ).arg( levelName ).arg( realZ( wanted[k].z ), 0, 'f', 2 ) );
 		ccHObject* walls   = new ccHObject( "Walls" );
@@ -35173,7 +35203,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 				aside->addChild( poly );
 			}
 			stats[k].outside = static_cast<int>( aside->getChildrenNumber() );
-			aside->setName( QStringLiteral( "Left out: %1 line(s) round low things outside - parked cars, fences (no walls of the building)" ).arg( stats[k].outside ) );
+			aside->setName( QStringLiteral( "Left out: %1 line(s) outside the building - parked cars, fences, a porch (no walls of its inside)" ).arg( stats[k].outside ) );
 			aside->setEnabled( false );
 			levelGroup->addChild( aside );
 		}
@@ -35208,6 +35238,21 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		{
 			furnitureOf[k] = work[k].furniture->finish( plans[k] );
 			work[k].furniture.reset();
+			// only what stands inside the building (not the tables on a porch outside)
+			if ( !keepOutside && !furnitureOf[k].empty() )
+			{
+				FloorPlanSheet::Plan probe;
+				probe.lines   = plans[k];
+				probe.objects = furnitureOf[k];
+				probe.angle   = angle;
+				probe.unit    = scale;
+				std::vector<bool> unused, inside;
+				FloorPlanSheet::Inside( probe, unused, inside );
+				std::vector<SurveyTools::PlanObject> kept;
+				for ( size_t j = 0; j < furnitureOf[k].size(); ++j )
+					if ( inside[j] ) kept.push_back( furnitureOf[k][j] );
+				furnitureOf[k].swap( kept );
+			}
 			ccHObject* furnitureGroup = new ccHObject( "Furniture" );
 			int number = 0;
 			for ( const SurveyTools::PlanObject& o : furnitureOf[k] )
@@ -35227,7 +35272,8 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			}
 			stats[k].furniture = static_cast<int>( furnitureGroup->getChildrenNumber() );
 			furnitureGroup->setName( QStringLiteral( "Furniture (%1: %2)" ).arg( stats[k].furniture ).arg( furnitureText( stats[k] ) ) );
-			if ( stats[k].furniture > 0 ) levelGroup->addChild( furnitureGroup ); else delete furnitureGroup;
+			// (rooms only unless the furniture is asked for: found, it names the rooms, but is not drawn)
+			if ( stats[k].furniture > 0 && drawFurniture ) levelGroup->addChild( furnitureGroup ); else delete furnitureGroup;
 		}
 
 		// each room named by what it probably is (its size and shape, the furniture in it) and the name shown on its floor
@@ -35284,6 +35330,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			sheet.lines   = plans[k];
 			sheet.rooms   = roomsOf[k];
 			sheet.objects = furnitureOf[k];
+			sheet.furniture = drawFurniture;
 			sheet.angle   = angle;
 			sheet.unit    = scale;
 			sheet.title   = cloud->getName();
@@ -35372,6 +35419,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			                                        .arg( english.toString( stats[k].roomArea, 'f', 0 ) ).arg( squared() )
 			                                  : QString() )
 			                  .arg( !findFurniture ? QString()
+			                        : !drawFurniture ? QString()
 			                        : stats[k].furniture > 0 ? QStringLiteral( ", %1 piece(s) of furniture inside (%2)" ).arg( stats[k].furniture ).arg( furnitureText( stats[k] ) )
 			                                                 : QStringLiteral( ", no furniture seen inside (nothing scanned standing on this floor under its ceiling)" ) );
 		}
@@ -35451,6 +35499,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 						plan.lines   = plans[k];
 						plan.rooms   = roomsOf[k];
 						plan.objects = furnitureOf[k];
+						plan.furniture = drawFurniture;
 						plan.angle   = anglesOf[k];
 						plan.unit    = scale;
 						plan.title   = cloud->getName();
@@ -35556,7 +35605,37 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 							layers.emplace( label.layer, 3 );
 						}
 					}
-					ok = writeLinesDxf( path, layers, lines, texts, writeError, prjTextOf( cloud, epsgIn( action ), m_app ) );
+					// a file a floor when there are several, each with its own layers (L1_WALLS... in "<name> - Level 1.dxf"): on top
+					// of each other in one file, the floors' walls, rooms and names were a tangle (the user's screenshot, 5 Nov 2026)
+					std::vector<size_t> drawn;
+					for ( size_t k = 0; k < wanted.size(); ++k )
+						if ( stats[k].walls > 0 ) drawn.push_back( k );
+					const QString prj = prjTextOf( cloud, epsgIn( action ), m_app );
+					if ( drawn.size() <= 1 )
+						ok = writeLinesDxf( path, layers, lines, texts, writeError, prj );
+					else
+					{
+						ok = true;
+						for ( size_t k : drawn )
+						{
+							const QString levelStem = wanted[k].number > 0 ? QStringLiteral( "L%1_" ).arg( wanted[k].number ) : QStringLiteral( "FLOOR_" );
+							const QString levelName = wanted[k].number > 0 ? QStringLiteral( "Level %1" ).arg( wanted[k].number ) : QStringLiteral( "Floor" );
+							std::vector<DxfLine>   levelLines;
+							std::vector<DxfText>   levelTexts;
+							std::map<QString, int> levelLayers;
+							for ( const DxfLine& l : lines )
+								if ( l.layer.startsWith( levelStem ) ) levelLines.push_back( l );
+							for ( const DxfText& t : texts )
+								if ( t.layer.startsWith( levelStem ) ) levelTexts.push_back( t );
+							for ( const auto& layer : layers )
+								if ( layer.first.startsWith( levelStem ) ) levelLayers.insert( layer );
+							const QString levelPath = QStringLiteral( "%1 - %2.dxf" ).arg( stem, levelName );
+							if ( writeLinesDxf( levelPath, levelLayers, levelLines, levelTexts, writeError, prj ) )
+								savedFiles << QDir::toNativeSeparators( levelPath ) + QStringLiteral( " (%1: outline plan)" ).arg( levelName );
+							else ok = false;
+						}
+						if ( ok ) continue; // (listed above, a file a floor)
+					}
 				}
 				else
 				{
@@ -35600,6 +35679,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 							int piece = 0;
 							for ( const SurveyTools::PlanObject& o : furnitureOf[k] )
 							{
+								if ( !drawFurniture ) break; // (rooms only)
 								const CCVector3d at = cloud->toGlobal3d( CCVector3d( o.cx, o.cy, wanted[k].z ) );
 								out << wanted[k].number << "," << QString::number( at.z, 'f', 3 ) << "," << SurveyTools::PlanObjectName( o.kind ) << "," << ++piece << ","
 								    << QString::number( o.width, 'f', 3 ) << "," << QString::number( o.area, 'f', 2 ) << ","
@@ -35646,7 +35726,10 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	              .arg( a + 90.0, 0, 'f', 1 )
 	              .arg( band * 100.0, 0, 'f', 0 )
 	              .arg( cut );
-	if ( findFurniture )
+	if ( findFurniture && !drawFurniture )
+		report << QStringLiteral( "  Rooms only: the inside of the building, its rooms named (an office, a meeting room... from what stands in them), no furniture "
+		                          "drawn - \"floor plan with the furniture\" draws it; \"keep outside\" keeps what stands outside the building." );
+	if ( drawFurniture )
 	{
 		report << QStringLiteral( "  Furniture: anything standing 0.3 to 2.2 m tall on a floor under its ceiling, apart from the walls - each piece in magenta "
 		                          "as its rectangle, named by what it probably is from its size and height: "
@@ -35655,7 +35738,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		                          "left out. \"Without furniture\" leaves it out." );
 	}
 	report << QString();
-	const QString shownParts = QString( findFurniture ? QStringLiteral( ", magenta furniture" ) : QString() )
+	const QString shownParts = QString( drawFurniture ? QStringLiteral( ", magenta furniture" ) : QString() )
 	                           + ( levelPoints ? QStringLiteral( ", the level's own points (its floor to %1 m up: the floors above and below cut away, "
 	                                                             "the ceiling left off so the rooms show from above)" ).arg( seeInto, 0, 'f', 1 ) : QString() )
 	                           + ( keepCuts ? QStringLiteral( ", and the slice each level was cut from (hidden, to check against)" ) : QString() );

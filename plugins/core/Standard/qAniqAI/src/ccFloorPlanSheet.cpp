@@ -457,7 +457,7 @@ namespace
 			}
 
 			// ---- the furniture ----
-			if ( l.furnitureOn )
+			if ( l.furnitureOn && plan.furniture )
 			{
 				for ( const SurveyTools::PlanObject& o : plan.objects )
 				{
@@ -682,6 +682,133 @@ std::vector<QString> RoomNames( const Plan& plan )
 	return names;
 }
 
+namespace
+{
+	//! The plan on a raster (metres, turned), for what its walls close in: the walls, doors and windows drawn as wide as their
+	//! thickness plus 'reach' either side - which closes gaps up to twice that - and what the outside reaches flooded
+	struct Closure
+	{
+		double x0 = 0.0, y1 = 0.0, cell = 0.0; //!< the raster's left and top (metres, turned) and its cell (m)
+		int    nx = 0, ny = 0;
+		std::vector<int> label;                //!< -1 wall, -2 outside, 0 closed in
+		QPointF px( const QPointF& m ) const { return QPointF( ( m.x() - x0 ) / cell, ( y1 - m.y() ) / cell ); }
+		QPointF metres( int i ) const { return QPointF( x0 + ( i % nx + 0.5 ) * cell, y1 - ( i / nx + 0.5 ) * cell ); }
+		int at( const QPointF& m ) const
+		{
+			const QPointF q = px( m );
+			const int x = static_cast<int>( q.x() ), y = static_cast<int>( q.y() );
+			return x >= 0 && y >= 0 && x < nx && y < ny ? y * nx + x : -1;
+		}
+	};
+
+	bool closureOf( const Plan& plan, const Frame& f, double minX, double minY, double maxX, double maxY, double reach, Closure& c )
+	{
+		const double pad = reach + 0.5;
+		const double W = maxX - minX + 2 * pad, D = maxY - minY + 2 * pad;
+		c.cell = std::max( 0.08, std::sqrt( W * D / 3.0e6 ) );
+		c.nx   = static_cast<int>( std::ceil( W / c.cell ) );
+		c.ny   = static_cast<int>( std::ceil( D / c.cell ) );
+		c.x0   = minX - pad;
+		c.y1   = maxY + pad;
+		if ( c.nx < 8 || c.ny < 8 ) return false;
+		QImage mask( c.nx, c.ny, QImage::Format_Grayscale8 );
+		mask.fill( 0 );
+		{
+			QPainter p( &mask );
+			for ( const SurveyTools::PlanLine& line : plan.lines )
+			{
+				const double t = wallThickness( f, line, minX, minY, maxX, maxY );
+				p.setPen( QPen( QColor( 255, 255, 255 ), ( t + 2 * reach ) / c.cell, Qt::SolidLine, Qt::RoundCap ) );
+				p.drawLine( c.px( f.metres( line.x0, line.y0 ) ), c.px( f.metres( line.x1, line.y1 ) ) );
+			}
+		}
+		const int nx = c.nx, ny = c.ny;
+		c.label.assign( static_cast<size_t>( nx ) * ny, 0 );
+		for ( int y = 0; y < ny; ++y )
+		{
+			const uchar* row = mask.constScanLine( y );
+			for ( int x = 0; x < nx; ++x )
+				if ( row[x] > 127 ) c.label[static_cast<size_t>( y ) * nx + x] = -1;
+		}
+		// the outside: from the raster's edge
+		std::vector<int> queue;
+		for ( int y = 0; y < ny; ++y )
+			for ( int x = 0; x < nx; ++x )
+				if ( ( x == 0 || y == 0 || x + 1 == nx || y + 1 == ny ) && c.label[static_cast<size_t>( y ) * nx + x] == 0 )
+				{
+					c.label[static_cast<size_t>( y ) * nx + x] = -2;
+					queue.push_back( y * nx + x );
+				}
+		for ( size_t q = 0; q < queue.size(); ++q )
+		{
+			const int i = queue[q], x = i % nx, y = i / nx;
+			const int next[4] = { x > 0 ? i - 1 : -1, x + 1 < nx ? i + 1 : -1, y > 0 ? i - nx : -1, y + 1 < ny ? i + nx : -1 };
+			for ( int j : next )
+				if ( j >= 0 && c.label[j] == 0 )
+				{
+					c.label[j] = -2;
+					queue.push_back( j );
+				}
+		}
+		return true;
+	}
+}
+
+void Inside( const Plan& plan, std::vector<bool>& lines, std::vector<bool>& objects )
+{
+	lines.assign( plan.lines.size(), true );
+	objects.assign( plan.objects.size(), true );
+	Frame f;
+	f.ca   = std::cos( plan.angle );
+	f.sa   = std::sin( plan.angle );
+	f.unit = plan.unit > 0.0 ? plan.unit : 1.0;
+	double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+	const double reach = 1.0;
+	Closure c;
+	if ( !extentOf( plan, f, minX, minY, maxX, maxY ) || !closureOf( plan, f, minX, minY, maxX, maxY, reach, c ) ) return;
+	// the building: each piece of the raster the outside does not reach (its walls, as wide as drawn, and what they close in),
+	// kept when it closes in a space of 8 m2 or more - a wall standing on its own outside (a porch, a fence, a shed's) is a
+	// piece of its own with nothing closed in. (Testing the lines against the closed-in cells alone lost the small offices
+	// of TSS: their walls drawn 1 m wider fill them)
+	const size_t N = c.label.size();
+	std::vector<int> piece( N, -1 );
+	std::vector<char> keepPiece;
+	std::vector<int> queue;
+	for ( size_t s = 0; s < N; ++s )
+	{
+		if ( c.label[s] == -2 || piece[s] >= 0 ) continue;
+		const int id = static_cast<int>( keepPiece.size() );
+		size_t closedIn = 0;
+		piece[s] = id;
+		queue.assign( 1, static_cast<int>( s ) );
+		for ( size_t q = 0; q < queue.size(); ++q )
+		{
+			const int i = queue[q], x = i % c.nx, y = i / c.nx;
+			closedIn += c.label[i] == 0 ? 1 : 0;
+			const int next[4] = { x > 0 ? i - 1 : -1, x + 1 < c.nx ? i + 1 : -1, y > 0 ? i - c.nx : -1, y + 1 < c.ny ? i + c.nx : -1 };
+			for ( int j : next )
+				if ( j >= 0 && c.label[j] != -2 && piece[j] < 0 )
+				{
+					piece[j] = id;
+					queue.push_back( j );
+				}
+		}
+		keepPiece.push_back( closedIn * c.cell * c.cell >= 8.0 ? 1 : 0 );
+	}
+	if ( std::none_of( keepPiece.begin(), keepPiece.end(), []( char k ) { return k != 0; } ) ) return; // (nothing closed in: all of it kept)
+	auto inBuilding = [&]( const QPointF& m ) { const int i = c.at( m ); return i >= 0 && piece[i] >= 0 && keepPiece[piece[i]]; };
+	for ( size_t k = 0; k < plan.lines.size(); ++k )
+	{
+		const SurveyTools::PlanLine& line = plan.lines[k];
+		const QPointF a = f.metres( line.x0, line.y0 ), b = f.metres( line.x1, line.y1 );
+		const int steps = std::max( 1, static_cast<int>( std::hypot( b.x() - a.x(), b.y() - a.y() ) / c.cell ) );
+		bool in = false;
+		for ( int s = 0; s <= steps && !in; ++s ) in = inBuilding( a + ( b - a ) * ( static_cast<double>( s ) / steps ) );
+		lines[k] = in;
+	}
+	for ( size_t k = 0; k < plan.objects.size(); ++k ) objects[k] = inBuilding( f.metres( plan.objects[k].cx, plan.objects[k].cy ) );
+}
+
 std::vector<Space> OpenSpaces( const Plan& plan )
 {
 	Frame f;
@@ -690,26 +817,15 @@ std::vector<Space> OpenSpaces( const Plan& plan )
 	f.unit = plan.unit > 0.0 ? plan.unit : 1.0;
 	double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
 	if ( !extentOf( plan, f, minX, minY, maxX, maxY ) ) return {};
-	// a raster of the plan (metres, turned): the walls, doors and windows drawn as wide as their thickness plus 1 m either
-	// side, which closes gaps up to 2 m; what the outside cannot reach is closed in
-	const double reach = 1.0, pad = reach + 0.5;
-	const double W = maxX - minX + 2 * pad, D = maxY - minY + 2 * pad;
-	const double cell = std::max( 0.08, std::sqrt( W * D / 3.0e6 ) );
-	const int    nx = static_cast<int>( std::ceil( W / cell ) ), ny = static_cast<int>( std::ceil( D / cell ) );
-	if ( nx < 8 || ny < 8 ) return {};
-	auto px = [&]( const QPointF& m ) { return QPointF( ( m.x() - ( minX - pad ) ) / cell, ( ( maxY + pad ) - m.y() ) / cell ); };
-	QImage mask( nx, ny, QImage::Format_Grayscale8 ), rooms( nx, ny, QImage::Format_Grayscale8 );
-	mask.fill( 0 );
+	// what the walls close in once their gaps up to 2 m are closed (walls drawn 1 m wider either side)
+	const double reach = 1.0;
+	Closure closure;
+	if ( !closureOf( plan, f, minX, minY, maxX, maxY, reach, closure ) ) return {};
+	const int    nx = closure.nx, ny = closure.ny;
+	const double cell = closure.cell;
+	auto px = [&]( const QPointF& m ) { return closure.px( m ); };
+	QImage rooms( nx, ny, QImage::Format_Grayscale8 );
 	rooms.fill( 0 );
-	{
-		QPainter p( &mask );
-		for ( const SurveyTools::PlanLine& line : plan.lines )
-		{
-			const double t = wallThickness( f, line, minX, minY, maxX, maxY );
-			p.setPen( QPen( QColor( 255, 255, 255 ), ( t + 2 * reach ) / cell, Qt::SolidLine, Qt::RoundCap ) );
-			p.drawLine( px( f.metres( line.x0, line.y0 ) ), px( f.metres( line.x1, line.y1 ) ) );
-		}
-	}
 	{
 		QPainter p( &rooms );
 		p.setPen( Qt::NoPen );
@@ -721,14 +837,10 @@ std::vector<Space> OpenSpaces( const Plan& plan )
 			if ( poly.size() >= 3 ) p.drawPolygon( poly );
 		}
 	}
-	// 0 free, -1 wall or outside, else the space's number
-	std::vector<int> label( static_cast<size_t>( nx ) * ny, 0 );
-	for ( int y = 0; y < ny; ++y )
-	{
-		const uchar* row = mask.constScanLine( y );
-		for ( int x = 0; x < nx; ++x )
-			if ( row[x] > 127 ) label[static_cast<size_t>( y ) * nx + x] = -1;
-	}
+	// 0 closed in, -1 wall or outside, else the space's number
+	std::vector<int>& label = closure.label;
+	for ( int& v : label )
+		if ( v == -2 ) v = -1;
 	std::vector<int> queue;
 	auto flood = [&]( int start, int value, std::vector<int>* cells )
 	{
@@ -747,13 +859,6 @@ std::vector<Space> OpenSpaces( const Plan& plan )
 				}
 		}
 	};
-	for ( int x = 0; x < nx; ++x )
-		for ( int y : { 0, ny - 1 } )
-			if ( label[static_cast<size_t>( y ) * nx + x] == 0 ) flood( y * nx + x, -1, nullptr );
-	for ( int y = 0; y < ny; ++y )
-		for ( int x : { 0, nx - 1 } )
-			if ( label[static_cast<size_t>( y ) * nx + x] == 0 ) flood( y * nx + x, -1, nullptr );
-
 	const double sq = cell * cell;
 	std::vector<int> slot( label.size(), -1 ); // (a cell's place in the space's list, while one is looked at)
 	std::vector<Space> spaces;
@@ -814,7 +919,7 @@ std::vector<Space> OpenSpaces( const Plan& plan )
 		size_t best = 0;
 		for ( size_t c = 1; c < cells.size(); ++c )
 			if ( dist[c] > dist[best] ) best = c;
-		const QPointF m( minX - pad + ( cells[best] % nx + 0.5 ) * cell, maxY + pad - ( cells[best] / nx + 0.5 ) * cell );
+		const QPointF m = closure.metres( cells[best] );
 		// what it probably is, from its size, its shape and the furniture in it
 		int furniture[6] = { 0, 0, 0, 0, 0, 0 };
 		for ( const SurveyTools::PlanObject& o : plan.objects )
@@ -1162,6 +1267,7 @@ bool ToCad( const Plan& plan, Cad& cad )
 	// ---- the furniture, its signs as on the sheet (in the plan's own coordinates already) ----
 	for ( const SurveyTools::PlanObject& o : plan.objects )
 	{
+		if ( !plan.furniture ) break;
 		std::vector<QPointF> s;
 		for ( size_t j = 0; j + 1 < o.outline.size(); j += 2 ) s.emplace_back( o.outline[j], o.outline[j + 1] );
 		if ( s.size() < 4 ) continue;
