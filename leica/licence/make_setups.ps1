@@ -34,6 +34,8 @@ if ( -not $SkipBuild ) {
 $pairs = @(
 	@( "$src\build\qCC\Release\LeicaCloudMapper.exe", "$dev\LeicaCloudMapper.exe" ),
 	@( "$src\build\plugins\core\Standard\qAniqAI\Release\QANIQAI_PLUGIN.dll", "$dev\plugins\QANIQAI_PLUGIN.dll" ),
+	@( "$src\build\libs\qCC_glWindow\Release\QCC_GL_LIB.dll", "$dev\QCC_GL_LIB.dll" ), # (the 3D view's look: white since 5 Nov)
+	@( "$src\build_user\libs\qCC_glWindow\Release\QCC_GL_LIB.dll", "$user\QCC_GL_LIB.dll" ),
 	@( "$src\build_user\qCC\Release\LeicaCloudMapper.exe", "$user\LeicaCloudMapper.exe" ),
 	@( "$src\build_user\plugins\core\Standard\qAniqAI\Release\QANIQAI_PLUGIN.dll", "$user\plugins\QANIQAI_PLUGIN.dll" ),
 	@( "$src\build_user\plugins\core\Standard\qDsmToDtm\Release\QDSMTODTM_PLUGIN.dll", "$user\plugins\QDSMTODTM_PLUGIN.dll" ),
