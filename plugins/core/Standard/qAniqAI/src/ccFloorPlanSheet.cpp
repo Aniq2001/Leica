@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <random>
 
 namespace FloorPlanSheet
@@ -165,6 +166,83 @@ namespace
 
 	QString metresText( double m ) { return QStringLiteral( "%1 m" ).arg( m, 0, 'f', m < 10.0 ? 2 : 1 ); }
 
+	//! The extent of the plan's walls, doors and windows (metres, turned), with the 0.3 m margin the sheet leaves round them
+	bool extentOf( const Plan& plan, const Frame& f, double& minX, double& minY, double& maxX, double& maxY )
+	{
+		bool any = false;
+		minX = minY = 1e30;
+		maxX = maxY = -1e30;
+		for ( const SurveyTools::PlanLine& line : plan.lines )
+			for ( const QPointF& m : { f.metres( line.x0, line.y0 ), f.metres( line.x1, line.y1 ) } )
+			{
+				minX = std::min( minX, m.x() ); maxX = std::max( maxX, m.x() );
+				minY = std::min( minY, m.y() ); maxY = std::max( maxY, m.y() );
+				any  = true;
+			}
+		minX -= 0.3; minY -= 0.3; maxX += 0.3; maxY += 0.3;
+		return any;
+	}
+
+	//! A wall's thickness (m): 25 cm along the outside (within a metre of the plan's edge, 'min/max' with the margin), 15 cm inside
+	double wallThickness( const Frame& f, const SurveyTools::PlanLine& line, double minX, double minY, double maxX, double maxY )
+	{
+		const QPointF a = f.metres( line.x0, line.y0 ), b = f.metres( line.x1, line.y1 ), m = ( a + b ) / 2;
+		const double edge = std::min( { m.x() - minX, maxX - m.x(), m.y() - minY, maxY - m.y() } );
+		return edge < 1.3 ? 0.25 : 0.15;
+	}
+
+	//! What a room probably is (its outline 'm' in metres turned, its area m2, the furniture standing in it by kind - see
+	//! SurveyTools::PlanObjectName), not numbered yet
+	QString roomKind( const QPolygonF& m, double area, const int kinds[6] )
+	{
+		const QRectF bb = m.boundingRect();
+		const double longSide = std::max( bb.width(), bb.height() ), shortSide = std::min( bb.width(), bb.height() );
+		const int    chairs = kinds[1] + kinds[5], tables = kinds[2], cabinets = kinds[3], sofas = kinds[4];
+		if ( area < 3.0 ) return QStringLiteral( "Store" );
+		if ( longSide / std::max( 0.1, shortSide ) > 3.0 && shortSide < 2.6 ) return QStringLiteral( "Corridor" );
+		if ( area > 100.0 ) return QStringLiteral( "Hall" );
+		if ( tables >= 1 && chairs >= 4 ) return QStringLiteral( "Meeting room" );
+		if ( sofas >= 1 && chairs <= 2 ) return QStringLiteral( "Lounge" );
+		if ( tables >= 1 || chairs >= 1 ) return QStringLiteral( "Office" );
+		if ( cabinets >= 2 ) return QStringLiteral( "Store room" );
+		return QStringLiteral( "Room" );
+	}
+
+	//! The sides of the building, for its dimension chains
+	enum Side { Top = 0, Bottom, Left, Right };
+
+	//! A dimension chain along one side of the building (metres, turned; 'minX'... its own extent, no margin), as the
+	//! architect's plan has one along each side (the user's example, 5 Nov 2026): the stops where the walls square to the
+	//! side (a metre long or more) come up to it, and the side's two ends; stops less than 0.5 m apart taken as one. With no
+	//! wall coming up to it, the side's whole length
+	std::vector<double> chainStops( const Plan& plan, const Frame& f, Side side, double minX, double minY, double maxX, double maxY )
+	{
+		const bool   alongX = side == Top || side == Bottom; // (the chain runs along X; its stops are x)
+		const double lo = alongX ? minX : minY, hi = alongX ? maxX : maxY;
+		std::vector<double> inner;
+		for ( const SurveyTools::PlanLine& line : plan.lines )
+		{
+			if ( line.kind != 0 ) continue;
+			const QPointF a = f.metres( line.x0, line.y0 ), b = f.metres( line.x1, line.y1 );
+			const double along  = alongX ? std::fabs( b.y() - a.y() ) : std::fabs( b.x() - a.x() );
+			const double across = alongX ? std::fabs( b.x() - a.x() ) : std::fabs( b.y() - a.y() );
+			if ( along < 1.0 || across > 0.3 * along ) continue;
+			const bool reaches = side == Top    ? std::max( a.y(), b.y() ) >= maxY - 0.6
+			                   : side == Bottom ? std::min( a.y(), b.y() ) <= minY + 0.6
+			                   : side == Left   ? std::min( a.x(), b.x() ) <= minX + 0.6
+			                                    : std::max( a.x(), b.x() ) >= maxX - 0.6;
+			if ( !reaches ) continue;
+			const double at = alongX ? ( a.x() + b.x() ) / 2 : ( a.y() + b.y() ) / 2;
+			if ( at > lo + 0.5 && at < hi - 0.5 ) inner.push_back( at );
+		}
+		std::sort( inner.begin(), inner.end() );
+		std::vector<double> stops{ lo };
+		for ( double s : inner )
+			if ( s - stops.back() >= 0.5 ) stops.push_back( s );
+		stops.push_back( hi );
+		return stops;
+	}
+
 	//! the sheet itself, on a painter whose window is the A3 sheet in tenths of a millimetre
 	bool paint( QPainter& p, const Plan& plan, int style, QString& scaleNote )
 	{
@@ -174,24 +252,17 @@ namespace
 		f.sa = std::sin( plan.angle );
 		f.unit = plan.unit > 0.0 ? plan.unit : 1.0;
 		// the extent: the walls, doors and windows
-		bool any = false;
-		double minX = 1e30, minY = 1e30, maxX = -1e30, maxY = -1e30;
-		for ( const SurveyTools::PlanLine& line : plan.lines )
-			for ( const QPointF& m : { f.metres( line.x0, line.y0 ), f.metres( line.x1, line.y1 ) } )
-			{
-				minX = std::min( minX, m.x() ); maxX = std::max( maxX, m.x() );
-				minY = std::min( minY, m.y() ); maxY = std::max( maxY, m.y() );
-				any  = true;
-			}
-		if ( !any ) return false;
-		minX -= 0.3; minY -= 0.3; maxX += 0.3; maxY += 0.3;
+		double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+		if ( !extentOf( plan, f, minX, minY, maxX, maxY ) ) return false;
 		f.minX = minX; f.minY = minY; f.maxX = maxX; f.maxY = maxY;
 		const double W = maxX - minX, D = maxY - minY;
 
-		// the plan's room on the sheet (the title block under it, the dimensions round it) and its scale: the largest of the
-		// usual scales it fits at
-		const double margin = 100.0, titleH = 250.0, dimRoom = l.dims ? 170.0 : 40.0;
-		const QRectF area( margin + dimRoom, margin + 60.0, kSheetW - 2 * margin - dimRoom - 60.0, kSheetH - 2 * margin - titleH - dimRoom - 80.0 );
+		// the plan's room on the sheet (the title block under it, a dimension chain along each side - as the architect's plan
+		// the user showed, 5 Nov 2026 - and the north arrow clear of the top one) and its scale: the largest of the usual
+		// scales it fits at
+		const double margin = 100.0, titleH = 250.0, dimRoom = l.dims ? 170.0 : 40.0, farSide = l.dims ? 150.0 : 0.0;
+		const QRectF area( margin + dimRoom, margin + 60.0 + farSide, kSheetW - 2 * margin - dimRoom - 60.0 - farSide,
+		                   kSheetH - 2 * margin - titleH - dimRoom - 80.0 - farSide );
 		static const double scales[] = { 20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000, 1250, 1500, 2000, 2500, 5000, 10000 };
 		double den = scales[std::size( scales ) - 1];
 		for ( double s : scales )
@@ -210,20 +281,18 @@ namespace
 		p.setRenderHint( QPainter::TextAntialiasing, true );
 		std::mt19937 rng( 7 );
 
-		// the walls' thickness: 25 cm along the outside (within a metre of the plan's edge), 15 cm inside
-		auto thickness = [&]( const SurveyTools::PlanLine& line )
-		{
-			const QPointF a = f.metres( line.x0, line.y0 ), b = f.metres( line.x1, line.y1 ), m = ( a + b ) / 2;
-			const double edge = std::min( { m.x() - minX, maxX - m.x(), m.y() - minY, maxY - m.y() } );
-			return edge < 1.3 ? 0.25 : 0.15;
-		};
+		// the walls' thickness: 25 cm along the outside, 15 cm inside
+		auto thickness = [&]( const SurveyTools::PlanLine& line ) { return wallThickness( f, line, minX, minY, maxX, maxY ); };
 
-		// the rooms (metres, turned), the largest first
-		struct Room { QPolygonF m, s; double area; QPointF label; };
+		// the rooms (metres, turned), the largest first, each named by what it probably is
+		struct Room { QPolygonF m, s; double area; QPointF label; QString name; };
 		std::vector<Room> rooms;
-		for ( const SurveyTools::PlanRoom& r : plan.rooms )
+		const std::vector<QString> names = RoomNames( plan );
+		for ( size_t i = 0; i < plan.rooms.size(); ++i )
 		{
+			const SurveyTools::PlanRoom& r = plan.rooms[i];
 			Room room;
+			room.name = names[i];
 			for ( size_t j = 0; j + 1 < r.outline.size(); j += 2 )
 			{
 				room.m << f.metres( r.outline[j], r.outline[j + 1] );
@@ -367,7 +436,7 @@ namespace
 						const double th = s * ( kPi / 2 ) / 24.0;
 						arc << f.sheet( hinge + ( nn * std::cos( th ) + toward * std::sin( th ) ) * w );
 					}
-					p.setPen( QPen( l.opening, 1.8, Qt::DashLine ) );
+					p.setPen( QPen( l.opening, 1.6 ) ); // (solid and thin, as the architect's plan draws a swing)
 					p.drawPolyline( arc );
 				};
 				if ( len > 1.4 && len <= 2.6 ) // (a double door)
@@ -430,8 +499,8 @@ namespace
 							p.drawEllipse( c, r, r );
 							break;
 						}
-						default:
-							p.setPen( QPen( l.furniture, 2.0, Qt::DashLine ) );
+						default: // (something not known for what it is: faint, so it does not crowd the plan)
+							p.setPen( QPen( l.faint, 1.4, Qt::DashLine ) );
 							p.drawPolygon( s );
 							break;
 					}
@@ -441,42 +510,58 @@ namespace
 			// ---- the rooms' names and areas ----
 			if ( l.labels )
 			{
-				int numbered = 0;
-				for ( const Room& r : rooms )
+				// (sized to the room: smaller in a small one, and no wider than the room - a long name in a narrow room ran
+				// over its walls)
+				auto label = [&]( const QPointF& at, double shortSide, double roomWidth, const QStringList& text )
 				{
-					const QRectF bb = r.m.boundingRect();
-					const double longSide = std::max( bb.width(), bb.height() ), shortSide = std::min( bb.width(), bb.height() );
-					QString name = r.area < 3.0 ? QStringLiteral( "Store" )
-					             : ( longSide / std::max( 0.1, shortSide ) > 3.0 && shortSide < 2.6 ) ? QStringLiteral( "Corridor" )
-					             : r.area > 100.0 ? QStringLiteral( "Hall" )
-					                              : QStringLiteral( "Room %1" ).arg( ++numbered );
-					QStringList text{ name, QStringLiteral( "%1 m%2" ).arg( r.area, 0, 'f', 1 ).arg( QChar( 0x00B2 ) ) };
-					if ( l.allDims ) text << QStringLiteral( "%1 x %2 m" ).arg( bb.width(), 0, 'f', 2 ).arg( bb.height(), 0, 'f', 2 );
-					// (sized to the room: smaller in a small one)
-					const double roomW = std::min( bb.width(), bb.height() ) * f.k;
-					const double size  = std::max( 16.0, std::min( 34.0, roomW / 5.0 ) );
+					double size = std::max( 16.0, std::min( 34.0, shortSide * f.k / 5.0 ) );
+					double widest = 0.0;
+					for ( int i = 0; i < text.size(); ++i )
+						widest = std::max( widest, QFontMetricsF( fontOf( i == 0 ? size : size * 0.8, i == 0 ) ).horizontalAdvance( text[i] ) );
+					const double room = 0.9 * roomWidth * f.k;
+					if ( widest > room && widest > 0.0 ) size = std::max( 11.0, size * room / widest );
 					p.setPen( l.text );
 					const QFontMetricsF fm( fontOf( size, true ) );
-					double y = r.label.y() - text.size() * fm.height() / 2;
+					double y = at.y() - text.size() * fm.height() / 2;
 					for ( int i = 0; i < text.size(); ++i )
 					{
 						p.setFont( fontOf( i == 0 ? size : size * 0.8, i == 0 ) );
 						const QFontMetricsF m( p.font() );
-						p.drawText( QRectF( r.label.x() - 600, y, 1200, m.height() ), Qt::AlignCenter, text[i] );
+						p.drawText( QRectF( at.x() - 600, y, 1200, m.height() ), Qt::AlignCenter, text[i] );
 						y += m.height();
 					}
+				};
+				for ( const Room& r : rooms )
+				{
+					const QRectF bb = r.m.boundingRect();
+					QStringList text{ r.name, QStringLiteral( "%1 m%2" ).arg( r.area, 0, 'f', 1 ).arg( QChar( 0x00B2 ) ) };
+					if ( l.allDims ) text << QStringLiteral( "%1 x %2 m" ).arg( bb.width(), 0, 'f', 2 ).arg( bb.height(), 0, 'f', 2 );
+					label( r.label, std::min( bb.width(), bb.height() ), bb.width(), text );
 				}
+				// the spaces the rooms leave out (an open hall), each named too, as on the architect's plan every space is
+				for ( const Space& s : OpenSpaces( plan ) )
+					label( f.at( s.at.x(), s.at.y() ), std::min( s.width, s.depth ), s.width,
+					       { s.name, QStringLiteral( "about %1 m%2" ).arg( s.area, 0, 'f', 0 ).arg( QChar( 0x00B2 ) ) } );
 			}
 		}
 
-		// ---- the dimensions: the whole building along the bottom and the left, each wall too for a survey ----
+		// ---- the dimensions: a chain along each side - each piece between two walls that meet it - each wall too for a survey ----
 		if ( l.dims )
 		{
 			// (the building's own extent, without the margin)
-			const QPointF bl = f.sheet( QPointF( minX + 0.3, minY + 0.3 ) ), br = f.sheet( QPointF( maxX - 0.3, minY + 0.3 ) ),
-			              tl = f.sheet( QPointF( minX + 0.3, maxY - 0.3 ) );
-			dimension( p, l, bl, br, QPointF( 0, 1 ), 110.0, metresText( W - 0.6 ), 30.0 );
-			dimension( p, l, bl, tl, QPointF( -1, 0 ), 110.0, metresText( D - 0.6 ), 30.0 );
+			const double bx0 = minX + 0.3, by0 = minY + 0.3, bx1 = maxX - 0.3, by1 = maxY - 0.3;
+			for ( Side side : { Top, Bottom, Left, Right } )
+			{
+				const std::vector<double> stops = chainStops( plan, f, side, bx0, by0, bx1, by1 );
+				const bool    alongX = side == Top || side == Bottom;
+				const double  at     = side == Top ? by1 : side == Bottom ? by0 : side == Left ? bx0 : bx1;
+				const QPointF out    = side == Top ? QPointF( 0, -1 ) : side == Bottom ? QPointF( 0, 1 ) : side == Left ? QPointF( -1, 0 ) : QPointF( 1, 0 ); // (on the sheet, y down)
+				for ( size_t i = 0; i + 1 < stops.size(); ++i )
+				{
+					const QPointF a = alongX ? QPointF( stops[i], at ) : QPointF( at, stops[i] ), b = alongX ? QPointF( stops[i + 1], at ) : QPointF( at, stops[i + 1] );
+					dimension( p, l, f.sheet( a ), f.sheet( b ), out, 110.0, metresText( stops[i + 1] - stops[i] ), stops.size() > 2 ? 26.0 : 30.0 );
+				}
+			}
 			if ( l.allDims )
 				for ( const SurveyTools::PlanLine& line : plan.lines )
 				{
@@ -561,10 +646,210 @@ int StyleCount()
 	return 10;
 }
 
+std::vector<QString> RoomNames( const Plan& plan )
+{
+	Frame f;
+	f.ca   = std::cos( plan.angle );
+	f.sa   = std::sin( plan.angle );
+	f.unit = plan.unit > 0.0 ? plan.unit : 1.0;
+	const size_t n = plan.rooms.size();
+	std::vector<QString> kind( n );
+	std::vector<double>  area( n, 0.0 );
+	for ( size_t r = 0; r < n; ++r )
+	{
+		const SurveyTools::PlanRoom& room = plan.rooms[r];
+		QPolygonF m, g;
+		for ( size_t j = 0; j + 1 < room.outline.size(); j += 2 )
+		{
+			m << f.metres( room.outline[j], room.outline[j + 1] );
+			g << QPointF( room.outline[j], room.outline[j + 1] );
+		}
+		area[r] = room.area / ( f.unit * f.unit );
+		int kinds[6] = { 0, 0, 0, 0, 0, 0 };
+		for ( const SurveyTools::PlanObject& o : plan.objects )
+			if ( g.size() >= 3 && g.containsPoint( QPointF( o.cx, o.cy ), Qt::OddEvenFill ) ) ++kinds[std::max( 0, std::min( 5, o.kind ) )];
+		kind[r] = m.size() >= 3 ? roomKind( m, area[r], kinds ) : QStringLiteral( "Room" );
+	}
+	// numbered, the largest first, when there are several of a kind ("Room" always)
+	std::vector<size_t> order( n );
+	for ( size_t i = 0; i < n; ++i ) order[i] = i;
+	std::stable_sort( order.begin(), order.end(), [&]( size_t a, size_t b ) { return area[a] > area[b]; } );
+	std::map<QString, int> total, counted;
+	for ( const QString& k : kind ) ++total[k];
+	std::vector<QString> names( n );
+	for ( size_t i : order )
+		names[i] = ( total[kind[i]] > 1 || kind[i] == QLatin1String( "Room" ) ) ? QStringLiteral( "%1 %2" ).arg( kind[i] ).arg( ++counted[kind[i]] ) : kind[i];
+	return names;
+}
+
+std::vector<Space> OpenSpaces( const Plan& plan )
+{
+	Frame f;
+	f.ca   = std::cos( plan.angle );
+	f.sa   = std::sin( plan.angle );
+	f.unit = plan.unit > 0.0 ? plan.unit : 1.0;
+	double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+	if ( !extentOf( plan, f, minX, minY, maxX, maxY ) ) return {};
+	// a raster of the plan (metres, turned): the walls, doors and windows drawn as wide as their thickness plus 1 m either
+	// side, which closes gaps up to 2 m; what the outside cannot reach is closed in
+	const double reach = 1.0, pad = reach + 0.5;
+	const double W = maxX - minX + 2 * pad, D = maxY - minY + 2 * pad;
+	const double cell = std::max( 0.08, std::sqrt( W * D / 3.0e6 ) );
+	const int    nx = static_cast<int>( std::ceil( W / cell ) ), ny = static_cast<int>( std::ceil( D / cell ) );
+	if ( nx < 8 || ny < 8 ) return {};
+	auto px = [&]( const QPointF& m ) { return QPointF( ( m.x() - ( minX - pad ) ) / cell, ( ( maxY + pad ) - m.y() ) / cell ); };
+	QImage mask( nx, ny, QImage::Format_Grayscale8 ), rooms( nx, ny, QImage::Format_Grayscale8 );
+	mask.fill( 0 );
+	rooms.fill( 0 );
+	{
+		QPainter p( &mask );
+		for ( const SurveyTools::PlanLine& line : plan.lines )
+		{
+			const double t = wallThickness( f, line, minX, minY, maxX, maxY );
+			p.setPen( QPen( QColor( 255, 255, 255 ), ( t + 2 * reach ) / cell, Qt::SolidLine, Qt::RoundCap ) );
+			p.drawLine( px( f.metres( line.x0, line.y0 ) ), px( f.metres( line.x1, line.y1 ) ) );
+		}
+	}
+	{
+		QPainter p( &rooms );
+		p.setPen( Qt::NoPen );
+		p.setBrush( QColor( 255, 255, 255 ) );
+		for ( const SurveyTools::PlanRoom& r : plan.rooms )
+		{
+			QPolygonF poly;
+			for ( size_t j = 0; j + 1 < r.outline.size(); j += 2 ) poly << px( f.metres( r.outline[j], r.outline[j + 1] ) );
+			if ( poly.size() >= 3 ) p.drawPolygon( poly );
+		}
+	}
+	// 0 free, -1 wall or outside, else the space's number
+	std::vector<int> label( static_cast<size_t>( nx ) * ny, 0 );
+	for ( int y = 0; y < ny; ++y )
+	{
+		const uchar* row = mask.constScanLine( y );
+		for ( int x = 0; x < nx; ++x )
+			if ( row[x] > 127 ) label[static_cast<size_t>( y ) * nx + x] = -1;
+	}
+	std::vector<int> queue;
+	auto flood = [&]( int start, int value, std::vector<int>* cells )
+	{
+		queue.assign( 1, start );
+		label[start] = value;
+		for ( size_t q = 0; q < queue.size(); ++q )
+		{
+			const int i = queue[q], x = i % nx, y = i / nx;
+			if ( cells ) cells->push_back( i );
+			const int next[4] = { x > 0 ? i - 1 : -1, x + 1 < nx ? i + 1 : -1, y > 0 ? i - nx : -1, y + 1 < ny ? i + nx : -1 };
+			for ( int j : next )
+				if ( j >= 0 && label[j] == 0 )
+				{
+					label[j] = value;
+					queue.push_back( j );
+				}
+		}
+	};
+	for ( int x = 0; x < nx; ++x )
+		for ( int y : { 0, ny - 1 } )
+			if ( label[static_cast<size_t>( y ) * nx + x] == 0 ) flood( y * nx + x, -1, nullptr );
+	for ( int y = 0; y < ny; ++y )
+		for ( int x : { 0, nx - 1 } )
+			if ( label[static_cast<size_t>( y ) * nx + x] == 0 ) flood( y * nx + x, -1, nullptr );
+
+	const double sq = cell * cell;
+	std::vector<int> slot( label.size(), -1 ); // (a cell's place in the space's list, while one is looked at)
+	std::vector<Space> spaces;
+	std::vector<QString> kinds;
+	int next = 0;
+	for ( int start = 0; start < nx * ny; ++start )
+	{
+		if ( label[start] != 0 ) continue;
+		std::vector<int> cells;
+		flood( start, ++next, &cells );
+		// its area with the 1 m taken off along its edge put back; a room already found is not counted again
+		size_t inRoom = 0, edge = 0;
+		int    x0 = nx, y0 = ny, x1 = 0, y1 = 0;
+		for ( int i : cells )
+		{
+			const int x = i % nx, y = i / nx;
+			if ( rooms.constScanLine( y )[x] > 127 ) ++inRoom;
+			if ( x == 0 || y == 0 || x + 1 == nx || y + 1 == ny || label[i - 1] != next || label[i + 1] != next || label[i - nx] != next || label[i + nx] != next ) ++edge;
+			x0 = std::min( x0, x ); x1 = std::max( x1, x ); y0 = std::min( y0, y ); y1 = std::max( y1, y );
+		}
+		const double area = cells.size() * sq + edge * cell * reach + 4 * reach * reach;
+		if ( area < 8.0 || inRoom > 0.3 * cells.size() ) continue;
+		// its name's place: furthest in from its edge (8 neighbours, in cells)
+		std::vector<int> dist( cells.size(), -1 );
+		for ( size_t c = 0; c < cells.size(); ++c ) slot[cells[c]] = static_cast<int>( c );
+		std::vector<size_t> wave;
+		for ( size_t c = 0; c < cells.size(); ++c )
+		{
+			const int i = cells[c], x = i % nx, y = i / nx;
+			bool border = false;
+			for ( int dy = -1; dy <= 1 && !border; ++dy )
+				for ( int dx = -1; dx <= 1 && !border; ++dx )
+				{
+					const int xx = x + dx, yy = y + dy;
+					border = xx < 0 || yy < 0 || xx >= nx || yy >= ny || label[static_cast<size_t>( yy ) * nx + xx] != next;
+				}
+			if ( border )
+			{
+				dist[c] = 0;
+				wave.push_back( c );
+			}
+		}
+		for ( size_t w = 0; w < wave.size(); ++w )
+		{
+			const int i = cells[wave[w]], x = i % nx, y = i / nx;
+			for ( int dy = -1; dy <= 1; ++dy )
+				for ( int dx = -1; dx <= 1; ++dx )
+				{
+					const int xx = x + dx, yy = y + dy;
+					if ( xx < 0 || yy < 0 || xx >= nx || yy >= ny ) continue;
+					const int c = slot[static_cast<size_t>( yy ) * nx + xx];
+					if ( c < 0 || dist[c] >= 0 ) continue;
+					dist[c] = dist[wave[w]] + 1;
+					wave.push_back( static_cast<size_t>( c ) );
+				}
+		}
+		for ( int i : cells ) slot[i] = -1;
+		size_t best = 0;
+		for ( size_t c = 1; c < cells.size(); ++c )
+			if ( dist[c] > dist[best] ) best = c;
+		const QPointF m( minX - pad + ( cells[best] % nx + 0.5 ) * cell, maxY + pad - ( cells[best] / nx + 0.5 ) * cell );
+		// what it probably is, from its size, its shape and the furniture in it
+		int furniture[6] = { 0, 0, 0, 0, 0, 0 };
+		for ( const SurveyTools::PlanObject& o : plan.objects )
+		{
+			const QPointF q = px( f.metres( o.cx, o.cy ) );
+			const int     x = static_cast<int>( q.x() ), y = static_cast<int>( q.y() );
+			if ( x >= 0 && y >= 0 && x < nx && y < ny && label[static_cast<size_t>( y ) * nx + x] == next ) ++furniture[std::max( 0, std::min( 5, o.kind ) )];
+		}
+		Space s;
+		s.width = ( x1 - x0 + 1 ) * cell + 2 * reach;
+		s.depth = ( y1 - y0 + 1 ) * cell + 2 * reach;
+		const QPolygonF box( QRectF( 0, 0, s.width, s.depth ) );
+		QString kind = roomKind( box, area, furniture );
+		if ( kind == QLatin1String( "Room" ) || kind == QLatin1String( "Store" ) ) kind = QStringLiteral( "Open area" );
+		s.at   = QPointF( ( m.x() * f.ca - m.y() * f.sa ) * f.unit, ( m.x() * f.sa + m.y() * f.ca ) * f.unit );
+		s.area = area;
+		spaces.push_back( s );
+		kinds.push_back( kind );
+	}
+	// numbered when there are several of a kind, the largest first
+	std::vector<size_t> order( spaces.size() );
+	for ( size_t i = 0; i < order.size(); ++i ) order[i] = i;
+	std::stable_sort( order.begin(), order.end(), [&]( size_t a, size_t b ) { return spaces[a].area > spaces[b].area; } );
+	std::map<QString, int> total, counted;
+	for ( const QString& k : kinds ) ++total[k];
+	for ( size_t i : order ) spaces[i].name = total[kinds[i]] > 1 ? QStringLiteral( "%1 %2" ).arg( kinds[i] ).arg( ++counted[kinds[i]] ) : kinds[i];
+	return spaces;
+}
+
 QString StyleName( int style )
 {
-	static const char* names[] = { "Architect", "Blueprint", "Coloured rooms", "Leica dark", "Presentation",
-	                               "CAD lines", "Hand sketch", "Measured survey", "Minimal", "Outline only" };
+	// (customers' words, 5 Nov 2026: the floor plan's button offers the "Outline plan" and the "Architect plan"; the filled
+	// footprint, "Outline only" before, is the "Footprint only" so that the two are not taken for each other)
+	static const char* names[] = { "Architect plan", "Blueprint", "Coloured rooms", "Leica dark", "Presentation",
+	                               "Outline plan", "Hand sketch", "Measured survey", "Minimal", "Footprint only" };
 	return QString::fromLatin1( names[std::max( 0, std::min( 9, style ) )] );
 }
 
@@ -577,12 +862,12 @@ QString StyleKey( int style )
 QString StyleNote( int style )
 {
 	static const char* notes[] = {
-		"black walls, door swings, windows, rooms named with their area, furniture, dimensions - on white",
+		"thick black walls, doors with their swing, windows, each room named with its size, furniture, measurements along every side",
 		"white lines on blue paper",
 		"each room a soft colour, its name and area",
 		"Leica red walls on black",
 		"wood floors, grey walls with a shadow, furniture",
-		"thin lines only, like the DXF for AutoCAD",
+		"thin lines of the walls, doors and windows, each room named - to trace over in AutoCAD",
 		"pencil lines on cream paper",
 		"every wall and room measured",
 		"walls, doors and windows only",
@@ -598,7 +883,7 @@ int StyleFromWords( const QString& text )
 		"\\b(colou?r(?:ed|ful)? rooms?|rooms? colou?red|colou?r (?:the|each) rooms?|estate agent|real estate|pastel)\\b",
 		"\\b(leica (?:dark|red|style)|dark (?:style|mode|theme)|black background|on black)\\b",
 		"\\b(presentation|wood(?:en)? floors?|render(?:ed)? plan|with shadows?)\\b",
-		"\\b(cad|autocad|line drawing|lines only|thin lines)\\b",
+		"\\b(cad|autocad|line drawing|lines only|thin lines|outline (?:floor ?)?plan|plan outline|thin outline)\\b",
 		"\\b(sketch|hand ?drawn|pencil|by hand)\\b",
 		"\\b(measured|survey(?:or)? style|all dimensions|every dimension|dimensioned)\\b",
 		"\\b(minimal|simple|clean|walls,? doors and windows only)\\b",
@@ -669,5 +954,302 @@ QImage Preview( const Plan& plan, int width )
 		p.drawImage( QRect( x, y + label, cw, ch ), one );
 	}
 	return out;
+}
+
+namespace
+{
+	//! A polygon with no holes in the pieces a DXF SOLID fills: itself when it is convex with three or four corners, else
+	//! triangles (ear clipping)
+	std::vector<std::vector<QPointF>> solidPieces( QPolygonF poly )
+	{
+		std::vector<std::vector<QPointF>> out;
+		if ( poly.size() > 1 && poly.first() == poly.last() ) poly.removeLast();
+		auto cross = []( const QPointF& a, const QPointF& b, const QPointF& c ) { return ( b.x() - a.x() ) * ( c.y() - a.y() ) - ( b.y() - a.y() ) * ( c.x() - a.x() ); };
+		std::vector<QPointF> v( poly.begin(), poly.end() );
+		// (repeated corners and corners on a straight line dropped)
+		for ( bool again = true; again && v.size() > 3; )
+		{
+			again = false;
+			for ( size_t i = 0; i < v.size() && v.size() > 3; ++i )
+			{
+				const QPointF a = v[( i + v.size() - 1 ) % v.size()], b = v[i], c = v[( i + 1 ) % v.size()];
+				const double  ab = QLineF( a, b ).length(), bc = QLineF( b, c ).length();
+				if ( ab < 1e-9 || bc < 1e-9 || std::fabs( cross( a, b, c ) ) <= 1e-6 * ab * bc )
+				{
+					v.erase( v.begin() + static_cast<std::ptrdiff_t>( i ) );
+					again = true;
+					break;
+				}
+			}
+		}
+		if ( v.size() < 3 ) return out;
+		double twice = 0.0;
+		for ( size_t i = 0; i < v.size(); ++i ) twice += v[i].x() * v[( i + 1 ) % v.size()].y() - v[( i + 1 ) % v.size()].x() * v[i].y();
+		if ( twice < 0.0 ) std::reverse( v.begin(), v.end() ); // (anticlockwise)
+		auto convexAt = [&]( size_t i ) { return cross( v[( i + v.size() - 1 ) % v.size()], v[i], v[( i + 1 ) % v.size()] ) > 0.0; };
+		bool convex = true;
+		for ( size_t i = 0; i < v.size() && convex; ++i ) convex = convexAt( i );
+		if ( convex && v.size() <= 4 )
+		{
+			out.push_back( v );
+			return out;
+		}
+		for ( size_t guard = 0; v.size() > 3 && guard < 100000; ++guard )
+		{
+			bool clipped = false;
+			for ( size_t i = 0; i < v.size(); ++i )
+			{
+				const size_t ia = ( i + v.size() - 1 ) % v.size(), ic = ( i + 1 ) % v.size();
+				const QPointF a = v[ia], b = v[i], c = v[ic];
+				if ( cross( a, b, c ) <= 0.0 ) continue; // (a corner turned in: no ear)
+				bool inside = false;
+				for ( size_t j = 0; j < v.size() && !inside; ++j )
+				{
+					if ( j == ia || j == i || j == ic ) continue;
+					const QPointF& q = v[j];
+					inside = cross( a, b, q ) >= 0.0 && cross( b, c, q ) >= 0.0 && cross( c, a, q ) >= 0.0;
+				}
+				if ( inside ) continue;
+				out.push_back( { a, b, c } );
+				v.erase( v.begin() + static_cast<std::ptrdiff_t>( i ) );
+				clipped = true;
+				break;
+			}
+			if ( !clipped ) break; // (a tangle: what is left stays unfilled, its faces are drawn anyway)
+		}
+		if ( v.size() == 3 && cross( v[0], v[1], v[2] ) > 0.0 ) out.push_back( v );
+		return out;
+	}
+
+	//! A rectangle along a line (metres, turned), 'half' either side, its ends 'extend' further
+	QPolygonF bandMetres( const QPointF& a, const QPointF& b, double half, double extend )
+	{
+		const QPointF d = b - a;
+		const double  len = std::hypot( d.x(), d.y() );
+		if ( len < 1e-9 ) return QPolygonF();
+		const QPointF u = d / len, n( -u.y(), u.x() );
+		const QPointF a2 = a - u * extend, b2 = b + u * extend;
+		return QPolygonF( { a2 + n * half, b2 + n * half, b2 - n * half, a2 - n * half } );
+	}
+}
+
+bool ToCad( const Plan& plan, Cad& cad )
+{
+	Frame f;
+	f.ca   = std::cos( plan.angle );
+	f.sa   = std::sin( plan.angle );
+	f.unit = plan.unit > 0.0 ? plan.unit : 1.0;
+	double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+	if ( !extentOf( plan, f, minX, minY, maxX, maxY ) ) return false;
+	const double unit = f.unit;
+	// metres turned -> the plan's own coordinates (the inverse of Frame::metres); a direction there is turned by 'turn' degrees
+	auto grid = [&]( const QPointF& m ) { return QPointF( ( m.x() * f.ca - m.y() * f.sa ) * unit, ( m.x() * f.sa + m.y() * f.ca ) * unit ); };
+	auto gridOf = [&]( const QPolygonF& m )
+	{
+		std::vector<QPointF> g;
+		for ( const QPointF& q : m ) g.push_back( grid( q ) );
+		return g;
+	};
+	const double turn = plan.angle * 180.0 / kPi;
+	auto readable = []( double deg )
+	{
+		while ( deg > 90.0 ) deg -= 180.0;
+		while ( deg <= -90.0 ) deg += 180.0;
+		return deg;
+	};
+	double square = turn; // (the building's own axis nearest the drawing's X: the rooms' names run along it)
+	while ( square > 45.0 ) square -= 90.0;
+	while ( square <= -45.0 ) square += 90.0;
+	auto addLine = [&]( const char* layer, std::vector<QPointF> pts, bool closed )
+	{
+		if ( pts.size() >= 2 ) cad.lines.push_back( { QString::fromLatin1( layer ), std::move( pts ), closed } );
+	};
+	auto addText = [&]( const char* layer, const QPointF& at, double heightM, double angle, const QString& text )
+	{
+		cad.texts.push_back( { QString::fromLatin1( layer ), at, heightM * unit, angle, text } );
+	};
+	auto thickness = [&]( const SurveyTools::PlanLine& line ) { return wallThickness( f, line, minX, minY, maxX, maxY ); };
+
+	// the rooms (metres, turned), for the doors' swing
+	std::vector<QPolygonF> roomsM;
+	for ( const SurveyTools::PlanRoom& r : plan.rooms )
+	{
+		QPolygonF m;
+		for ( size_t j = 0; j + 1 < r.outline.size(); j += 2 ) m << f.metres( r.outline[j], r.outline[j + 1] );
+		roomsM.push_back( m );
+	}
+
+	// ---- the walls: their faces, the openings cut out, and filled (each wall's piece, so the fill has no holes) ----
+	QPainterPath walls, openings;
+	walls.setFillRule( Qt::WindingFill );
+	openings.setFillRule( Qt::WindingFill );
+	for ( const SurveyTools::PlanLine& line : plan.lines )
+	{
+		const QPointF a = f.metres( line.x0, line.y0 ), b = f.metres( line.x1, line.y1 );
+		const double  t = thickness( line );
+		if ( line.kind == 0 ) walls.addPolygon( bandMetres( a, b, t / 2, t / 2 ) );
+		else if ( std::hypot( b.x() - a.x(), b.y() - a.y() ) >= 0.2 ) openings.addPolygon( bandMetres( a, b, t / 2 + 0.02, 0.0 ) );
+	}
+	walls    = walls.simplified();
+	openings = openings.simplified();
+	for ( QPolygonF ring : walls.subtracted( openings ).toSubpathPolygons() )
+	{
+		if ( ring.size() > 1 && ring.first() == ring.last() ) ring.removeLast();
+		if ( ring.size() >= 3 ) addLine( "WALLS", gridOf( ring ), true );
+	}
+	for ( const SurveyTools::PlanLine& line : plan.lines )
+	{
+		if ( line.kind != 0 ) continue;
+		const double t = thickness( line );
+		QPainterPath one;
+		one.addPolygon( bandMetres( f.metres( line.x0, line.y0 ), f.metres( line.x1, line.y1 ), t / 2, t / 2 ) );
+		for ( const QPolygonF& piece : ( openings.isEmpty() ? one : one.subtracted( openings ) ).toSubpathPolygons() )
+			for ( const std::vector<QPointF>& s : solidPieces( piece ) )
+			{
+				Cad::Solid solid;
+				solid.layer = QStringLiteral( "WALLS_FILL" );
+				for ( const QPointF& q : s ) solid.pts.push_back( grid( q ) );
+				cad.solids.push_back( solid );
+			}
+	}
+
+	// ---- the doors and windows, as the sheet draws them ----
+	for ( const SurveyTools::PlanLine& line : plan.lines )
+	{
+		if ( line.kind == 0 ) continue;
+		const QPointF a = f.metres( line.x0, line.y0 ), b = f.metres( line.x1, line.y1 );
+		const double  t = thickness( line ), len = std::hypot( b.x() - a.x(), b.y() - a.y() );
+		if ( len < 0.2 ) continue;
+		const QPointF u = ( b - a ) / len, n( -u.y(), u.x() );
+		if ( line.kind == 2 )
+		{
+			// a window: the wall's two faces and the glass between them, the jambs across
+			for ( double off : { -t / 2, 0.0, t / 2 } ) addLine( "WINDOWS", { grid( a + n * off ), grid( b + n * off ) }, false );
+			addLine( "WINDOWS", { grid( a - n * ( t / 2 ) ), grid( a + n * ( t / 2 ) ) }, false );
+			addLine( "WINDOWS", { grid( b - n * ( t / 2 ) ), grid( b + n * ( t / 2 ) ) }, false );
+			continue;
+		}
+		// a door: its leaf open square to the wall and its swing to the other jamb, into a room where one side is a room
+		int side = 1;
+		{
+			const QPointF mid = ( a + b ) / 2;
+			auto inRoom = [&]( const QPointF& m ) { for ( const QPolygonF& r : roomsM ) if ( r.size() >= 3 && r.containsPoint( m, Qt::OddEvenFill ) ) return true; return false; };
+			if ( inRoom( mid - n * 0.6 ) && !inRoom( mid + n * 0.6 ) ) side = -1;
+		}
+		const QPointF nn = n * static_cast<double>( side );
+		auto leaf = [&]( const QPointF& hinge, const QPointF& toward, double w )
+		{
+			addLine( "DOORS", { grid( hinge ), grid( hinge + nn * w ) }, false );
+			double from = std::atan2( nn.y(), nn.x() ) * 180.0 / kPi + turn, to = std::atan2( toward.y(), toward.x() ) * 180.0 / kPi + turn;
+			if ( nn.x() * toward.y() - nn.y() * toward.x() < 0.0 ) std::swap( from, to ); // (anticlockwise from the start to the end)
+			cad.arcs.push_back( { QStringLiteral( "DOORS" ), grid( hinge ), w * unit, std::fmod( from + 720.0, 360.0 ), std::fmod( to + 720.0, 360.0 ) } );
+		};
+		if ( len > 1.4 && len <= 2.6 ) // (a double door)
+		{
+			leaf( a, u, len / 2 );
+			leaf( b, -u, len / 2 );
+		}
+		else if ( len <= 1.4 )
+			leaf( a, u, len );
+		else // (a wide opening - a shop front, a garage: its jambs and a line across)
+		{
+			addLine( "DOORS", { grid( a - n * ( t / 2 ) ), grid( a + n * ( t / 2 ) ) }, false );
+			addLine( "DOORS", { grid( b - n * ( t / 2 ) ), grid( b + n * ( t / 2 ) ) }, false );
+			addLine( "DOORS", { grid( a ), grid( b ) }, false );
+		}
+	}
+
+	// ---- the furniture, its signs as on the sheet (in the plan's own coordinates already) ----
+	for ( const SurveyTools::PlanObject& o : plan.objects )
+	{
+		std::vector<QPointF> s;
+		for ( size_t j = 0; j + 1 < o.outline.size(); j += 2 ) s.emplace_back( o.outline[j], o.outline[j + 1] );
+		if ( s.size() < 4 ) continue;
+		const QPointF e0 = s[1] - s[0], e1 = s[2] - s[1];
+		const bool    firstLong = std::hypot( e0.x(), e0.y() ) >= std::hypot( e1.x(), e1.y() );
+		const QPointF c = ( s[0] + s[1] + s[2] + s[3] ) / 4;
+		const QPointF U = firstLong ? e0 : e1, V = firstLong ? e1 : e0;
+		auto pt = [&]( double x, double y ) { return c + U * x + V * y; };
+		if ( o.kind == 5 ) // a stool
+		{
+			cad.arcs.push_back( { QStringLiteral( "FURNITURE" ), c, std::min( std::hypot( U.x(), U.y() ), std::hypot( V.x(), V.y() ) ) / 2, 0.0, 360.0 } );
+			continue;
+		}
+		addLine( "FURNITURE", s, true );
+		switch ( o.kind )
+		{
+			case 1: addLine( "FURNITURE", { pt( -0.5, 0.3 ), pt( 0.5, 0.3 ) }, false ); break; // a chair's back
+			case 2: addLine( "FURNITURE", { pt( -0.42, -0.38 ), pt( 0.42, -0.38 ), pt( 0.42, 0.38 ), pt( -0.42, 0.38 ) }, true ); break; // a table's rim
+			case 3: addLine( "FURNITURE", { s[0], s[2] }, false ); addLine( "FURNITURE", { s[1], s[3] }, false ); break; // a cabinet, crossed
+			case 4: // a sofa's back and arms
+				addLine( "FURNITURE", { pt( -0.5, 0.25 ), pt( 0.5, 0.25 ) }, false );
+				addLine( "FURNITURE", { pt( -0.38, 0.25 ), pt( -0.38, -0.5 ) }, false );
+				addLine( "FURNITURE", { pt( 0.38, 0.25 ), pt( 0.38, -0.5 ) }, false );
+				break;
+			default: break;
+		}
+	}
+
+	// ---- the rooms' names and areas, on the floor in the middle of each ----
+	const std::vector<QString> names = RoomNames( plan );
+	const double sq = square * kPi / 180.0;
+	const QPointF up( -std::sin( sq ), std::cos( sq ) ); // (across the text, in the plan)
+	// (a text's height: to the room's size, and its name no wider than the room - about 0.6 of its height a letter)
+	auto fitted = [&]( double shortSide, double width, const QString& name )
+	{
+		const double h = std::max( 0.18, std::min( 0.4, shortSide / 8.0 ) );
+		const double wide = 0.6 * h * std::max( 1, static_cast<int>( name.size() ) );
+		return wide > 0.9 * width ? std::max( 0.1, h * 0.9 * width / wide ) : h;
+	};
+	for ( size_t i = 0; i < plan.rooms.size(); ++i )
+	{
+		if ( roomsM[i].size() < 3 ) continue;
+		const QRectF bb = roomsM[i].boundingRect();
+		const double h = fitted( std::min( bb.width(), bb.height() ), bb.width(), names[i] );
+		const QPointF c( plan.rooms[i].cx, plan.rooms[i].cy );
+		const double area = plan.rooms[i].area / ( unit * unit );
+		addText( "ROOM_NAMES", c + up * ( 0.6 * h * unit ), h, square, names[i] );
+		addText( "ROOM_NAMES", c - up * ( 0.6 * h * unit ), 0.8 * h, square, QStringLiteral( "%1 m%2" ).arg( area, 0, 'f', 1 ).arg( QChar( 0x00B2 ) ) );
+	}
+	// the spaces the rooms leave out (an open hall), named too
+	for ( const Space& s : OpenSpaces( plan ) )
+	{
+		const double h = fitted( std::min( s.width, s.depth ), s.width, s.name );
+		addText( "ROOM_NAMES", s.at + up * ( 0.6 * h * unit ), h, square, s.name );
+		addText( "ROOM_NAMES", s.at - up * ( 0.6 * h * unit ), 0.8 * h, square, QStringLiteral( "about %1 m%2" ).arg( s.area, 0, 'f', 0 ).arg( QChar( 0x00B2 ) ) );
+	}
+
+	// ---- the dimensions: a chain along each side, each piece between two walls that meet it ----
+	const double bx0 = minX + 0.3, by0 = minY + 0.3, bx1 = maxX - 0.3, by1 = maxY - 0.3;
+	const double textH = std::max( 0.12, std::min( 0.35, std::max( bx1 - bx0, by1 - by0 ) / 80.0 ) );
+	const double off1 = std::max( 0.6, 4.0 * textH );
+	auto dimension = [&]( const QPointF& a, const QPointF& b, const QPointF& n, double off, double height )
+	{
+		const double len = std::hypot( b.x() - a.x(), b.y() - a.y() );
+		if ( len < 0.05 ) return;
+		const QPointF u = ( b - a ) / len, a2 = a + n * off, b2 = b + n * off, tick = ( u + n ) * ( 0.6 * height );
+		addLine( "DIMENSIONS", { grid( a + n * 0.1 ), grid( a2 + n * 0.15 ) }, false );
+		addLine( "DIMENSIONS", { grid( b + n * 0.1 ), grid( b2 + n * 0.15 ) }, false );
+		addLine( "DIMENSIONS", { grid( a2 ), grid( b2 ) }, false );
+		addLine( "DIMENSIONS", { grid( a2 - tick ), grid( a2 + tick ) }, false );
+		addLine( "DIMENSIONS", { grid( b2 - tick ), grid( b2 + tick ) }, false );
+		addText( "DIMENSIONS", grid( ( a2 + b2 ) / 2 + n * ( 0.8 * height ) ), height, readable( std::atan2( u.y(), u.x() ) * 180.0 / kPi + turn ), metresText( len ) );
+	};
+	for ( Side side : { Top, Bottom, Left, Right } )
+	{
+		const std::vector<double> stops = chainStops( plan, f, side, bx0, by0, bx1, by1 );
+		const bool    alongX = side == Top || side == Bottom;
+		const double  at     = side == Top ? by1 : side == Bottom ? by0 : side == Left ? bx0 : bx1;
+		const QPointF out    = side == Top ? QPointF( 0, 1 ) : side == Bottom ? QPointF( 0, -1 ) : side == Left ? QPointF( -1, 0 ) : QPointF( 1, 0 );
+		for ( size_t i = 0; i + 1 < stops.size(); ++i )
+			dimension( alongX ? QPointF( stops[i], at ) : QPointF( at, stops[i] ), alongX ? QPointF( stops[i + 1], at ) : QPointF( at, stops[i + 1] ), out, off1,
+			           stops.size() > 2 ? 0.85 * textH : textH );
+	}
+
+	// ---- the title, under the plan (along its bottom, as the dimension there) ----
+	const QPointF below( ( bx0 + bx1 ) / 2, by0 - off1 - 5.0 * textH );
+	addText( "TITLE", grid( below ), 2.0 * textH, readable( turn ), QStringLiteral( "FLOOR PLAN - %1" ).arg( plan.level ) );
+	if ( !plan.title.isEmpty() ) addText( "TITLE", grid( below - QPointF( 0, 3.0 * textH ) ), 1.2 * textH, readable( turn ), plan.title );
+	return true;
 }
 }

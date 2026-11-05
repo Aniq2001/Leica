@@ -71,6 +71,7 @@
 #include <QJsonArray>
 #include <QMimeData>
 #include <QPainter>
+#include <QPainterPath>
 #include <QTextDocument>
 #include <QTextImageFormat>
 #include <QUrl>
@@ -2165,6 +2166,210 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	onClear(); // the welcome message
 }
 
+//! A small picture of what a floor plan gives, for its button (a flat of three rooms): the architect's - thick black walls,
+//! door swings, windows, the rooms named with their size, furniture, measurements - or the outline, the walls', doors' and
+//! windows' thin lines as Leica draws them
+static QPixmap floorPlanPicture( bool architect, int w, int h, qreal dpr )
+{
+	QPixmap picture( QSize( w, h ) * dpr );
+	picture.setDevicePixelRatio( dpr );
+	picture.fill( Qt::white );
+	QPainter p( &picture );
+	p.setRenderHint( QPainter::Antialiasing, true );
+	// the flat in 100 x 70 units, room round it for the measurements
+	const QRectF box( 0.13 * w, 0.17 * h, 0.80 * w, 0.72 * h );
+	auto at = [&]( double x, double y ) { return QPointF( box.left() + x / 100.0 * box.width(), box.top() + y / 70.0 * box.height() ); };
+	struct Run { double x0, y0, x1, y1; bool outer; };
+	const Run walls[] = { { 0, 0, 18, 0, true }, { 34, 0, 62, 0, true }, { 80, 0, 100, 0, true }, { 100, 0, 100, 70, true },
+	                      { 0, 70, 55, 70, true }, { 68, 70, 100, 70, true }, { 0, 0, 0, 70, true },
+	                      { 45, 0, 45, 40, false }, { 45, 52, 45, 70, false }, { 45, 35, 70, 35, false }, { 82, 35, 100, 35, false } };
+	const Run windows[] = { { 18, 0, 34, 0, true }, { 62, 0, 80, 0, true } };
+	struct Door { double hx, hy, w; int dirX, dirY, swingX, swingY; }; // hinge, width (units), along the wall, into the room
+	const Door doors[] = { { 45, 40, 12, 0, 1, 1, 0 }, { 70, 35, 12, 1, 0, 0, 1 }, { 55, 70, 13, 1, 0, 0, -1 } };
+	const double unitX = box.width() / 100.0, unitY = box.height() / 70.0;
+	if ( architect )
+	{
+		p.setPen( Qt::NoPen );
+		p.setBrush( QColor( 20, 20, 20 ) );
+		for ( const Run& r : walls )
+		{
+			const double t = ( r.outer ? 3.2 : 2.0 ) * unitX; // (thick outside, thinner inside, overlapping at the corners)
+			const QPointF a = at( r.x0, r.y0 ), b = at( r.x1, r.y1 );
+			p.drawRect( QRectF( QPointF( std::min( a.x(), b.x() ) - t / 2, std::min( a.y(), b.y() ) - t / 2 ),
+			                    QPointF( std::max( a.x(), b.x() ) + t / 2, std::max( a.y(), b.y() ) + t / 2 ) ) );
+		}
+		p.setPen( QPen( QColor( 120, 120, 120 ), 1.0 ) );
+		for ( const Run& r : windows )
+			for ( double off : { -1.6, 0.0, 1.6 } ) p.drawLine( at( r.x0, r.y0 ) + QPointF( 0, off * unitX ), at( r.x1, r.y1 ) + QPointF( 0, off * unitX ) );
+		for ( const Door& d : doors )
+		{
+			const QPointF hinge = at( d.hx, d.hy );
+			const double  rx = d.w * unitX, ry = d.w * unitY;
+			p.setPen( QPen( QColor( 20, 20, 20 ), 1.6 ) );
+			p.drawLine( hinge, hinge + QPointF( d.swingX * rx, d.swingY * ry ) );
+			QPainterPath swing( hinge + QPointF( d.swingX * rx, d.swingY * ry ) );
+			for ( int s = 1; s <= 16; ++s )
+			{
+				const double th = s * ( 3.14159265358979 / 2 ) / 16.0;
+				swing.lineTo( hinge + QPointF( ( d.swingX * std::cos( th ) + d.dirX * std::sin( th ) ) * rx, ( d.swingY * std::cos( th ) + d.dirY * std::sin( th ) ) * ry ) );
+			}
+			p.setPen( QPen( QColor( 60, 60, 60 ), 1.0 ) );
+			p.setBrush( Qt::NoBrush );
+			p.drawPath( swing );
+		}
+		// furniture: a sofa, a bed, a table and its chairs
+		p.setPen( QPen( QColor( 110, 110, 110 ), 1.0 ) );
+		p.drawRect( QRectF( at( 6, 50 ), at( 26, 60 ) ) );
+		p.drawLine( at( 6, 57 ), at( 26, 57 ) );
+		p.drawRect( QRectF( at( 70, 6 ), at( 94, 26 ) ) );
+		p.drawLine( at( 70, 11 ), at( 94, 11 ) );
+		p.drawRect( QRectF( at( 78, 46 ), at( 92, 58 ) ) );
+		for ( double cx : { 80.0, 87.0 } )
+		{
+			p.drawRect( QRectF( at( cx, 42 ), at( cx + 4, 45 ) ) );
+			p.drawRect( QRectF( at( cx, 59 ), at( cx + 4, 62 ) ) );
+		}
+		// the rooms' names and sizes
+		auto label = [&]( double x, double y, const QString& name, const QString& size )
+		{
+			QFont f( QStringLiteral( "Segoe UI" ) );
+			f.setPixelSize( std::max( 9, h / 17 ) );
+			f.setBold( true );
+			p.setFont( f );
+			p.setPen( QColor( 30, 30, 30 ) );
+			const QPointF c = at( x, y );
+			p.drawText( QRectF( c.x() - 60, c.y() - f.pixelSize() - 1, 120, f.pixelSize() + 2 ), Qt::AlignCenter, name );
+			f.setBold( false );
+			f.setPixelSize( std::max( 8, h / 21 ) );
+			p.setFont( f );
+			p.drawText( QRectF( c.x() - 60, c.y() + 1, 120, f.pixelSize() + 2 ), Qt::AlignCenter, size );
+		};
+		label( 22, 28, QStringLiteral( "Living room" ), QStringLiteral( "31.5 m%1" ).arg( QChar( 0x00B2 ) ) );
+		label( 60, 18, QStringLiteral( "Bedroom" ), QStringLiteral( "19.3 m%1" ).arg( QChar( 0x00B2 ) ) );
+		label( 62, 54, QStringLiteral( "Kitchen" ), QStringLiteral( "19.3 m%1" ).arg( QChar( 0x00B2 ) ) );
+		// the measurements along the top and the left
+		p.setPen( QPen( QColor( 40, 40, 40 ), 1.0 ) );
+		QFont f( QStringLiteral( "Segoe UI" ) );
+		f.setPixelSize( std::max( 8, h / 22 ) );
+		p.setFont( f );
+		const double top = box.top() - 0.09 * h, left = box.left() - 0.08 * w;
+		p.drawLine( QPointF( at( 0, 0 ).x(), top ), QPointF( at( 100, 0 ).x(), top ) );
+		for ( double x : { 0.0, 45.0, 100.0 } )
+		{
+			const double sx = at( x, 0 ).x();
+			p.drawLine( QPointF( sx - 3, top + 3 ), QPointF( sx + 3, top - 3 ) );
+			p.drawLine( QPointF( sx, top - 4 ), QPointF( sx, box.top() - 4 ) );
+		}
+		p.drawText( QRectF( at( 0, 0 ).x(), top - f.pixelSize() - 3, at( 45, 0 ).x() - at( 0, 0 ).x(), f.pixelSize() + 2 ), Qt::AlignCenter, QStringLiteral( "4.50 m" ) );
+		p.drawText( QRectF( at( 45, 0 ).x(), top - f.pixelSize() - 3, at( 100, 0 ).x() - at( 45, 0 ).x(), f.pixelSize() + 2 ), Qt::AlignCenter, QStringLiteral( "5.50 m" ) );
+		p.drawLine( QPointF( left, at( 0, 0 ).y() ), QPointF( left, at( 0, 70 ).y() ) );
+		for ( double y : { 0.0, 70.0 } )
+		{
+			const double sy = at( 0, y ).y();
+			p.drawLine( QPointF( left - 3, sy + 3 ), QPointF( left + 3, sy - 3 ) );
+			p.drawLine( QPointF( left - 4, sy ), QPointF( box.left() - 4, sy ) );
+		}
+		p.save();
+		p.translate( left - 3, ( at( 0, 0 ).y() + at( 0, 70 ).y() ) / 2 );
+		p.rotate( -90 );
+		p.drawText( QRectF( -40, -f.pixelSize() - 2, 80, f.pixelSize() + 2 ), Qt::AlignCenter, QStringLiteral( "7.00 m" ) );
+		p.restore();
+	}
+	else
+	{
+		// the outline: thin lines, as the plan shows in the 3D view and its DXF has them
+		p.setPen( QPen( QColor( 45, 45, 45 ), 1.4 ) );
+		for ( const Run& r : walls ) p.drawLine( at( r.x0, r.y0 ), at( r.x1, r.y1 ) );
+		p.setPen( QPen( QColor( 40, 110, 230 ), 1.6 ) );
+		for ( const Run& r : windows ) p.drawLine( at( r.x0, r.y0 ), at( r.x1, r.y1 ) );
+		p.setPen( QPen( QColor( 240, 140, 20 ), 1.6 ) );
+		for ( const Door& d : doors ) p.drawLine( at( d.hx, d.hy ), at( d.hx + d.dirX * d.w, d.hy + d.dirY * d.w ) );
+		QFont f( QStringLiteral( "Segoe UI" ) );
+		f.setPixelSize( std::max( 8, h / 21 ) );
+		p.setFont( f );
+		p.setPen( QColor( 120, 120, 120 ) );
+		p.drawText( QRectF( at( 0, 22 ), at( 45, 34 ) ), Qt::AlignCenter, QStringLiteral( "Living room" ) );
+		p.drawText( QRectF( at( 45, 12 ), at( 100, 24 ) ), Qt::AlignCenter, QStringLiteral( "Bedroom" ) );
+		p.drawText( QRectF( at( 45, 48 ), at( 100, 60 ) ), Qt::AlignCenter, QStringLiteral( "Kitchen" ) );
+	}
+	return picture;
+}
+
+//! The floor plan's button: which plan to make, each shown as a picture of what it gives (the user, 5 Nov 2026: "when the
+//! user click the button it will ask the user wanna do outline for floorplan or the floorplan like the image", "do the
+//! button like that with image floorplan thick wall so they can see the image"), and whether to save it as a DXF too.
+//! 'styleKey': the sheet's style - "cad" (the outline), "architect" - or "more" (the list of the ten styles). False when
+//! closed; with 'grabTo', a picture of it saved there instead (the test harness)
+static bool chooseFloorPlan( QWidget* parent, QString& styleKey, bool& saveDxf, const QString& grabTo = QString() )
+{
+	QSettings settings;
+	QDialog dialog( parent );
+	dialog.setWindowTitle( QStringLiteral( "Floor plan" ) );
+	QVBoxLayout* layout = new QVBoxLayout( &dialog );
+	QLabel* heading = new QLabel( QStringLiteral( "<b>Which floor plan do you want?</b><br>Click the one to make." ), &dialog );
+	layout->addWidget( heading );
+	QHBoxLayout* row = new QHBoxLayout;
+	layout->addLayout( row );
+	const QString last = settings.value( "qAniqAI/planStyle", "architect" ).toString();
+	auto choice = [&]( bool architect, const QString& title, const QString& text, const QString& key )
+	{
+		QVBoxLayout* column = new QVBoxLayout;
+		QToolButton* button = new QToolButton( &dialog );
+		button->setObjectName( "aiPlanChoice" );
+		button->setToolButtonStyle( Qt::ToolButtonTextUnderIcon );
+		button->setIcon( QIcon( floorPlanPicture( architect, 300, 200, dialog.devicePixelRatioF() ) ) );
+		button->setIconSize( QSize( 300, 200 ) );
+		button->setText( title );
+		QFont f = button->font();
+		f.setBold( true );
+		f.setPointSizeF( f.pointSizeF() * 1.15 );
+		button->setFont( f );
+		button->setCursor( Qt::PointingHandCursor );
+		button->setToolTip( text );
+		button->setAutoRaise( false );
+		if ( key == last || ( key == "architect" && last != "cad" ) ) button->setFocus();
+		QObject::connect( button, &QToolButton::clicked, &dialog, [&dialog, &styleKey, key]() { styleKey = key; dialog.accept(); } );
+		column->addWidget( button );
+		QLabel* about = new QLabel( text, &dialog );
+		about->setWordWrap( true );
+		about->setMaximumWidth( 320 );
+		column->addWidget( about );
+		column->addStretch();
+		row->addLayout( column );
+	};
+	choice( false, QStringLiteral( "Outline plan" ),
+	        QStringLiteral( "Thin lines of the walls, doors and windows, each room named. Quick to check and to trace over in AutoCAD." ),
+	        QStringLiteral( "cad" ) );
+	choice( true, QStringLiteral( "Architect plan" ),
+	        QStringLiteral( "Thick black walls, doors with their swing, windows, each room named with its size, the furniture and the "
+	                        "measurements along every side - like an estate agent's plan, ready to print." ),
+	        QStringLiteral( "architect" ) );
+	QCheckBox* dxf = new QCheckBox( QStringLiteral( "Also save it as a DXF file (for AutoCAD and ArcGIS Pro)" ), &dialog );
+	dxf->setChecked( settings.value( "qAniqAI/planDxf", true ).toBool() );
+	layout->addWidget( dxf );
+	QHBoxLayout* buttons = new QHBoxLayout;
+	QPushButton* more = new QPushButton( QStringLiteral( "More styles..." ), &dialog );
+	more->setToolTip( QStringLiteral( "Blueprint, coloured rooms, Leica dark, hand sketch... ten styles for the printed sheet" ) );
+	QObject::connect( more, &QPushButton::clicked, &dialog, [&dialog, &styleKey]() { styleKey = QStringLiteral( "more" ); dialog.accept(); } );
+	QPushButton* cancel = new QPushButton( QStringLiteral( "Cancel" ), &dialog );
+	QObject::connect( cancel, &QPushButton::clicked, &dialog, &QDialog::reject );
+	buttons->addWidget( more );
+	buttons->addStretch();
+	buttons->addWidget( cancel );
+	layout->addLayout( buttons );
+	if ( !grabTo.isEmpty() )
+	{
+		dialog.show();
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		dialog.grab().save( grabTo );
+		return false;
+	}
+	if ( dialog.exec() != QDialog::Accepted ) return false;
+	saveDxf = dxf->isChecked();
+	settings.setValue( "qAniqAI/planDxf", saveDxf );
+	return true;
+}
+
 QList<QPair<QString, QString>> ccAniqAIDlg::standardQuickPrompts()
 {
 	// the everyday jobs, in the words the local matchers know (no AI call, no key needed)
@@ -2239,12 +2444,13 @@ void ccAniqAIDlg::buildQuickBar()
 		button->setToolTip( QStringLiteral( "Runs \"%1\"\nCtrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
 		                        .arg( m_quickPrompts[i].second ) );
 		button->setContextMenuPolicy( Qt::CustomContextMenu );
-		// the floor plan's button: its list of the sheet's ten styles (the user: "i want button for this change", 2 Nov) - a
-		// style picked is the plan's style from then on; Ctrl+click puts the prompt in the box as for the others
+		// the floor plan's button: which plan first - the outline or the architect's, each shown as a picture of it, and a DXF
+		// with it or not (the user, 5 Nov 2026); "More styles..." lists the sheet's ten (the user: "i want button for this
+		// change", 2 Nov). The plan picked is the plan's style from then on; Ctrl+click puts the prompt in the box as for the others
 		if ( QRegularExpression( "\\bfloor ?plans?\\b", QRegularExpression::CaseInsensitiveOption ).match( m_quickPrompts[i].second ).hasMatch() )
 		{
 			button->setText( m_quickPrompts[i].first + QStringLiteral( " ▾" ) );
-			button->setToolTip( QStringLiteral( "Runs \"%1\" - pick the plan's style first (10 styles; the last one is ticked)\n"
+			button->setToolTip( QStringLiteral( "Runs \"%1\" - choose the outline plan or the architect plan first (and a DXF with it)\n"
 			                                    "Ctrl+click: put it in the box to change it first. Right-click: edit, remove or add buttons" )
 			                        .arg( m_quickPrompts[i].second ) );
 			connect( button, &QToolButton::clicked, this, [this, i, button]()
@@ -2255,26 +2461,34 @@ void ccAniqAIDlg::buildQuickBar()
 					return;
 				}
 				QSettings settings;
-				const QString current = settings.value( "qAniqAI/planStyle", "architect" ).toString();
-				QMenu menu( this );
-				QAction* heading = menu.addAction( QStringLiteral( "Floor plan - the sheet's style:" ) );
-				heading->setEnabled( false );
-				for ( int s = 0; s < FloorPlanSheet::StyleCount(); ++s )
+				QString key;
+				bool    dxf = false;
+				if ( !chooseFloorPlan( this, key, dxf ) || !m_askButton->isEnabled() ) return;
+				if ( key == "more" )
 				{
-					QAction* a = menu.addAction( QStringLiteral( "%1.  %2  -  %3" ).arg( s + 1 ).arg( FloorPlanSheet::StyleName( s ), FloorPlanSheet::StyleNote( s ) ) );
-					a->setCheckable( true );
-					a->setChecked( FloorPlanSheet::StyleKey( s ) == current );
-					a->setData( FloorPlanSheet::StyleKey( s ) );
+					// the sheet's ten styles (the outline is "Outline plan", the architect's "Architect plan")
+					const QString current = settings.value( "qAniqAI/planStyle", "architect" ).toString();
+					QMenu menu( this );
+					QAction* heading = menu.addAction( QStringLiteral( "Floor plan - the sheet's style:" ) );
+					heading->setEnabled( false );
+					for ( int s = 0; s < FloorPlanSheet::StyleCount(); ++s )
+					{
+						QAction* a = menu.addAction( QStringLiteral( "%1.  %2  -  %3" ).arg( s + 1 ).arg( FloorPlanSheet::StyleName( s ), FloorPlanSheet::StyleNote( s ) ) );
+						a->setCheckable( true );
+						a->setChecked( FloorPlanSheet::StyleKey( s ) == current );
+						a->setData( FloorPlanSheet::StyleKey( s ) );
+					}
+					menu.addSeparator();
+					QAction* all = menu.addAction( QStringLiteral( "See all 10 styles side by side" ) );
+					all->setData( QStringLiteral( "all" ) );
+					QAction* chosen = menu.exec( button->mapToGlobal( QPoint( 0, button->height() ) ) );
+					if ( !chosen || !m_askButton->isEnabled() ) return;
+					key = chosen->data().toString();
 				}
-				menu.addSeparator();
-				QAction* all = menu.addAction( QStringLiteral( "See all 10 styles side by side" ) );
-				all->setData( QStringLiteral( "all" ) );
-				QAction* chosen = menu.exec( button->mapToGlobal( QPoint( 0, button->height() ) ) );
-				if ( !chosen || !m_askButton->isEnabled() ) return;
-				const QString key = chosen->data().toString();
 				if ( key != "all" ) settings.setValue( "qAniqAI/planStyle", key );
 				const QString typing = m_promptEdit->toPlainText();
-				m_promptEdit->setPlainText( key == "all" ? QStringLiteral( "floor plan, all styles" ) : m_quickPrompts[i].second );
+				m_promptEdit->setPlainText( ( key == "all" ? QStringLiteral( "floor plan, all styles" ) : m_quickPrompts[i].second )
+				                            + ( dxf ? QStringLiteral( ", save as dxf" ) : QString() ) );
 				s_promptFromButton = true;
 				onAsk();
 				s_promptFromButton = false;
@@ -20123,6 +20337,30 @@ static int scalarFieldIndex( const ccPointCloud* cloud, const QString& name )
 	return -1;
 }
 
+//! A line's colour as drawn in the 3D view. On a light, plain view - white by default since 5 Nov 2026, so that the
+//! outlines are easy to see for someone who does not see colours well ("the old man cant see the colours well") - a white
+//! line (a floor plan's walls, a building's true edge, its 3D frame) is near black and a light colour (lime green, yellow,
+//! cyan) darker in its own hue: on white they were faint
+static ccColor::Rgb onView( const ccColor::Rgb& colour )
+{
+	const ccColor::Rgbub& bk = ccGui::Parameters().backgroundCol;
+	const bool lightView = !ccGui::Parameters().drawBackgroundGradient && 0.299 * bk.r + 0.587 * bk.g + 0.114 * bk.b > 140.0;
+	if ( !lightView ) return colour;
+	if ( colour.r > 220 && colour.g > 220 && colour.b > 220 ) return ccColor::Rgb( 35, 35, 35 );
+	const double lum = 0.299 * colour.r + 0.587 * colour.g + 0.114 * colour.b;
+	if ( lum <= 100.0 ) return colour;
+	const double k = 95.0 / lum;
+	return ccColor::Rgb( static_cast<unsigned char>( colour.r * k ), static_cast<unsigned char>( colour.g * k ), static_cast<unsigned char>( colour.b * k ) );
+}
+
+//! A line's width as drawn in the 3D view: a pixel wider on a light, plain view (at least 2), the outlines easy to make out there
+static int onViewWidth( int width )
+{
+	const ccColor::Rgbub& bk = ccGui::Parameters().backgroundCol;
+	const bool lightView = !ccGui::Parameters().drawBackgroundGradient && 0.299 * bk.r + 0.587 * bk.g + 0.114 * bk.b > 140.0;
+	return lightView ? std::max( 2, width + 1 ) : width;
+}
+
 //! A closed polyline through the ring at height z (local coordinates of 'ref')
 static ccPolyline* outlinePolyline( const BuildingOutlines::Ring& ring, double z, ccPointCloud* ref,
                                     const QString& name, const ccColor::Rgb& colour, int width )
@@ -20153,9 +20391,9 @@ static ccPolyline* outlinePolyline( const BuildingOutlines::Ring& ring, double z
 	line->addChild( vertices );
 	vertices->setEnabled( false );
 	line->setName( name );
-	line->setColor( colour );
+	line->setColor( onView( colour ) );
 	line->showColors( true );
-	line->setWidth( width );
+	line->setWidth( onViewWidth( width ) );
 	line->copyGlobalShiftAndScale( *ref );
 	return line;
 }
@@ -20189,9 +20427,9 @@ static ccPolyline* polyline3d( const std::vector<CCVector3d>& pts, ccPointCloud*
 	line->addChild( vertices );
 	vertices->setEnabled( false );
 	line->setName( name );
-	line->setColor( colour );
+	line->setColor( onView( colour ) );
 	line->showColors( true );
-	line->setWidth( width );
+	line->setWidth( onViewWidth( width ) );
 	line->copyGlobalShiftAndScale( *ref );
 	return line;
 }
@@ -20564,6 +20802,7 @@ static void putDxfStart( QTextStream& out, const std::vector<std::pair<QString, 
 
 	put( 0, "SECTION" ); put( 2, "HEADER" );
 	put( 9, "$ACADVER" ); put( 1, "AC1009" );
+	put( 9, "$DWGCODEPAGE" ); put( 3, "ANSI_1252" ); // (the writers write Latin-1: "m²" in a room's name)
 	put( 9, "$INSBASE" ); put( 10, "0.0" ); put( 20, "0.0" ); put( 30, "0.0" );
 	put( 9, "$EXTMIN" ); put( 10, num( lo.x ) ); put( 20, num( lo.y ) ); put( 30, num( lo.z ) );
 	put( 9, "$EXTMAX" ); put( 10, num( hi.x ) ); put( 20, num( hi.y ) ); put( 30, num( hi.z ) );
@@ -20626,6 +20865,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		return false;
 	}
 	QTextStream out( &file );
+	out.setEncoding( QStringConverter::Latin1 ); // (as the header's ANSI_1252 says)
 	auto put = [&]( int code, const QString& value ) { out << code << "\n" << value << "\n"; };
 	auto num = []( double v ) { return QString::number( v, 'f', 3 ); };
 
@@ -22001,6 +22241,10 @@ QString ccAniqAIDlg::testGrabDialogs( const QString& folder )
 	QString offer;
 	askWhereOnEarth( this, QStringLiteral( "Google Earth" ), 3375, QDir( folder ).filePath( QStringLiteral( "where-on-earth.png" ) ), &offer );
 	lines << QStringLiteral( "WHERE ON EARTH: %1" ).arg( offer );
+	QString planKey;
+	bool    planDxf = false;
+	chooseFloorPlan( this, planKey, planDxf, QDir( folder ).filePath( QStringLiteral( "floor-plan-choice.png" ) ) );
+	lines << QStringLiteral( "FLOOR PLAN CHOICE: %1" ).arg( QDir( folder ).filePath( QStringLiteral( "floor-plan-choice.png" ) ) );
 #if LCM_WITH_USAGE
 	lines << QStringLiteral( "CREDITS: %1" ).arg( creditsDialog( QDir( folder ).filePath( QStringLiteral( "credits.png" ) ) ) );
 #endif
@@ -33640,6 +33884,23 @@ namespace
 		CCVector3d at;
 		double     height = 1.0;
 		QString    text;
+		bool       centred = false; //!< centred on 'at' (else it starts there)
+		double     angle   = 0.0;   //!< degrees anticlockwise
+	};
+
+	//! A filled triangle or four-sided piece for a DXF file (a SOLID: a wall of an architect's floor plan), corners in order round it
+	struct DxfSolid
+	{
+		QString                 layer;
+		std::vector<CCVector3d> pts;
+	};
+
+	//! An arc or a circle for a DXF file (a door's swing): degrees anticlockwise, 0 to 360 a circle
+	struct DxfArc
+	{
+		QString    layer;
+		CCVector3d centre;
+		double     radius = 0.0, start = 0.0, end = 360.0;
 	};
 
 	//! A valid R12 layer name: capitals, digits, _ and -, at most 31 characters
@@ -33685,10 +33946,11 @@ namespace
 	}
 }
 
-//! AutoCAD R12 DXF of lines and texts on named layers (colours are AutoCAD colour numbers); 'prj' (Esri WKT), when known,
-//! goes in a .prj beside it
+//! AutoCAD R12 DXF of lines and texts on named layers (colours are AutoCAD colour numbers), and filled pieces and arcs (an
+//! architect's floor plan); 'prj' (Esri WKT), when known, goes in a .prj beside it
 static bool writeLinesDxf( const QString& path, const std::map<QString, int>& layers, const std::vector<DxfLine>& lines,
-                           const std::vector<DxfText>& texts, QString& error, const QString& prj = QString() )
+                           const std::vector<DxfText>& texts, QString& error, const QString& prj = QString(),
+                           const std::vector<DxfSolid>& solids = {}, const std::vector<DxfArc>& arcs = {} )
 {
 	QFile file( path );
 	if ( !file.open( QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text ) )
@@ -33697,6 +33959,7 @@ static bool writeLinesDxf( const QString& path, const std::map<QString, int>& la
 		return false;
 	}
 	QTextStream out( &file );
+	out.setEncoding( QStringConverter::Latin1 ); // (the header's ANSI_1252: "m²" read as such, not "mÂ²")
 	auto put = [&]( int code, const QString& value ) { out << code << "\n" << value << "\n"; };
 	auto num = []( double v ) { return QString::number( v, 'f', 3 ); };
 
@@ -33705,6 +33968,13 @@ static bool writeLinesDxf( const QString& path, const std::map<QString, int>& la
 		if ( line.pts.size() >= 2 )
 			for ( const CCVector3d& p : line.pts ) box.add( p );
 	for ( const DxfText& text : texts ) box.add( text.at );
+	for ( const DxfSolid& solid : solids )
+		for ( const CCVector3d& p : solid.pts ) box.add( p );
+	for ( const DxfArc& arc : arcs )
+	{
+		box.add( arc.centre + CCVector3d( arc.radius, arc.radius, 0.0 ) );
+		box.add( arc.centre - CCVector3d( arc.radius, arc.radius, 0.0 ) );
+	}
 	std::vector<std::pair<QString, QString>> layerTable;
 	for ( const auto& layer : layers ) layerTable.emplace_back( layer.first, QString::number( layer.second ) );
 	putDxfStart( out, layerTable, box );
@@ -33751,12 +34021,41 @@ static bool writeLinesDxf( const QString& path, const std::map<QString, int>& la
 		}
 		put( 0, "SEQEND" ); put( 8, line.layer );
 	}
+	for ( const DxfSolid& solid : solids )
+	{
+		// (a SOLID's corners go 1, 2, 4, 3 round it; a triangle repeats its third)
+		if ( solid.pts.size() < 3 ) continue;
+		const CCVector3d& p3 = solid.pts.size() >= 4 ? solid.pts[3] : solid.pts[2];
+		put( 0, "SOLID" ); put( 8, solid.layer );
+		put( 10, num( solid.pts[0].x ) ); put( 20, num( solid.pts[0].y ) ); put( 30, num( solid.pts[0].z ) );
+		put( 11, num( solid.pts[1].x ) ); put( 21, num( solid.pts[1].y ) ); put( 31, num( solid.pts[1].z ) );
+		put( 12, num( p3.x ) ); put( 22, num( p3.y ) ); put( 32, num( p3.z ) );
+		put( 13, num( solid.pts[2].x ) ); put( 23, num( solid.pts[2].y ) ); put( 33, num( solid.pts[2].z ) );
+	}
+	for ( const DxfArc& arc : arcs )
+	{
+		const bool circle = arc.end - arc.start >= 359.999;
+		put( 0, circle ? "CIRCLE" : "ARC" ); put( 8, arc.layer );
+		put( 10, num( arc.centre.x ) ); put( 20, num( arc.centre.y ) ); put( 30, num( arc.centre.z ) );
+		put( 40, num( arc.radius ) );
+		if ( !circle )
+		{
+			put( 50, num( arc.start ) ); put( 51, num( arc.end ) );
+		}
+	}
 	for ( const DxfText& text : texts )
 	{
 		put( 0, "TEXT" ); put( 8, text.layer );
 		put( 10, num( text.at.x ) ); put( 20, num( text.at.y ) ); put( 30, num( text.at.z ) );
 		put( 40, num( text.height ) );
 		put( 1, text.text );
+		if ( text.angle != 0.0 ) put( 50, num( text.angle ) );
+		if ( text.centred )
+		{
+			put( 72, "1" );
+			put( 11, num( text.at.x ) ); put( 21, num( text.at.y ) ); put( 31, num( text.at.z ) );
+			put( 73, "2" );
+		}
 	}
 	put( 0, "ENDSEC" );
 	put( 0, "EOF" );
@@ -34682,6 +34981,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	};
 	const bool findRooms = action.value( "rooms" ).toBool( true );
 	std::vector<std::vector<SurveyTools::PlanLine>> plans( wanted.size() );
+	std::vector<double> anglesOf( wanted.size(), 0.0 ); // each level's main direction, for the architect's DXF
 	ccHObject* firstShown = nullptr;
 	// the sheet: each floor drawn like an architect's plan (the user, 2 Nov: a picture of an estate agent's plan, "should be
 	// like this") in the style asked for - by the Floor plan button's list, or in words ("floor plan, blueprint style") - else
@@ -34714,6 +35014,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		progress.step( QStringLiteral( "Drawing the walls of %1 (%2 of %3)..." ).arg( levelName.toLower() ).arg( k + 1 ).arg( wanted.size() ) );
 		double angle = 0.0;
 		plans[k]     = work[k].plan->build( angle );
+		anglesOf[k]  = angle;
 		work[k].plan.reset();
 
 		// what the cut went through outside that is no wall of the building - a parked car, a fence, a planter: low and under
@@ -34813,7 +35114,8 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			levelGroup->addChild( aside );
 		}
 
-		// the rooms: spaces closed in all round by walls, doors and windows
+		// the rooms: spaces closed in all round by walls, doors and windows (named once the furniture in them is known)
+		std::vector<ccPolyline*> roomLines;
 		if ( findRooms && stats[k].walls > 0 )
 		{
 			roomsOf[k] = SurveyTools::FindRooms( plans[k], angle, prm );
@@ -34826,6 +35128,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 				const double area = room.area / ( scale * scale );
 				ccPolyline* poly = polyline3d( pts, cloud, QStringLiteral( "Room %1 (%2 m%3)" ).arg( ++number ).arg( area, 0, 'f', 1 ).arg( QChar( 0x00B2 ) ),
 				                               ccColor::Rgb( 90, 200, 90 ), 1 );
+				roomLines.push_back( poly );
 				if ( !poly ) continue;
 				poly->setMetaData( "dxf_layer", QString( layerStem + "ROOMS" ) );
 				roomGroup->addChild( poly );
@@ -34861,6 +35164,53 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 			stats[k].furniture = static_cast<int>( furnitureGroup->getChildrenNumber() );
 			furnitureGroup->setName( QStringLiteral( "Furniture (%1: %2)" ).arg( stats[k].furniture ).arg( furnitureText( stats[k] ) ) );
 			if ( stats[k].furniture > 0 ) levelGroup->addChild( furnitureGroup ); else delete furnitureGroup;
+		}
+
+		// each room named by what it probably is (its size and shape, the furniture in it) and the name shown on its floor
+		// in the 3D view, as on the sheet and in the DXF (the user, 5 Nov 2026: "put label on the floor so they understand
+		// what room is that")
+		if ( !roomLines.empty() )
+		{
+			FloorPlanSheet::Plan named;
+			named.rooms   = roomsOf[k];
+			named.objects = furnitureOf[k];
+			named.angle   = angle;
+			named.unit    = scale;
+			const std::vector<QString> names = FloorPlanSheet::RoomNames( named );
+			for ( size_t r = 0; r < roomLines.size() && r < names.size(); ++r )
+			{
+				if ( !roomLines[r] ) continue;
+				roomLines[r]->setName( QStringLiteral( "%1 (%2 m%3)" ).arg( names[r] ).arg( roomsOf[k][r].area / ( scale * scale ), 0, 'f', 1 ).arg( QChar( 0x00B2 ) ) );
+				roomLines[r]->showNameIn3D( true );
+			}
+		}
+		// the spaces the rooms leave out - an open hall that runs into a corridor - named on their floor too: a small mark
+		// at the middle of each (not in the DXF: there it is a text)
+		if ( findRooms && stats[k].walls > 0 )
+		{
+			FloorPlanSheet::Plan whole;
+			whole.lines   = plans[k];
+			whole.rooms   = roomsOf[k];
+			whole.objects = furnitureOf[k];
+			whole.angle   = angle;
+			whole.unit    = scale;
+			const std::vector<FloorPlanSheet::Space> spaces = FloorPlanSheet::OpenSpaces( whole );
+			if ( !spaces.empty() )
+			{
+				ccHObject* spaceGroup = new ccHObject( QStringLiteral( "Open spaces (%1)" ).arg( spaces.size() ) );
+				const double r = 0.15 * scale;
+				for ( const FloorPlanSheet::Space& s : spaces )
+				{
+					const double x = s.at.x(), y = s.at.y();
+					ccPolyline* mark = polyline3d( { CCVector3d( x - r, y, z ), CCVector3d( x, y - r, z ), CCVector3d( x + r, y, z ), CCVector3d( x, y + r, z ) }, cloud,
+					                               QStringLiteral( "%1 (about %2 m%3)" ).arg( s.name ).arg( s.area, 0, 'f', 0 ).arg( QChar( 0x00B2 ) ), ccColor::Rgb( 90, 200, 90 ), 1 );
+					if ( !mark ) continue;
+					mark->setMetaData( "dxf_skip", true );
+					mark->showNameIn3D( true );
+					spaceGroup->addChild( mark );
+				}
+				if ( spaceGroup->getChildrenNumber() > 0 ) levelGroup->addChild( spaceGroup ); else delete spaceGroup;
+			}
 		}
 
 		// the sheet of this floor: a PNG for the panel and an A3 PDF at a true scale (Documents\Leica Cloud Mapper\Floor plans)
@@ -35017,7 +35367,84 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 				const QString path = stem + "." + format;
 				QString       writeError;
 				bool          ok = false;
-				if ( format == "dxf" )
+				if ( format == "dxf" && sheetStyle != 5 )
+				{
+					// the architect's plan, as the sheet draws it (all the styles but the "Outline plan", the thin lines below):
+					// the walls filled with their faces, doors with their swing, windows, the rooms' names and areas, the
+					// furniture, a dimension chain along each side and the title - a file a floor (on top of each other in one
+					// file, the floors' thick walls would be a tangle), in real coordinates at the floor's height
+					std::vector<size_t> drawn;
+					for ( size_t k = 0; k < wanted.size(); ++k )
+						if ( stats[k].walls > 0 ) drawn.push_back( k );
+					const QString prj = prjTextOf( cloud, epsgIn( action ), m_app );
+					static const std::map<QString, int> colours = { { "WALLS", 7 }, { "WALLS_FILL", 7 }, { "DOORS", 7 }, { "WINDOWS", 8 },
+					                                                { "ROOM_NAMES", 7 }, { "FURNITURE", 8 }, { "DIMENSIONS", 7 }, { "TITLE", 7 } };
+					ok = !drawn.empty();
+					for ( size_t k : drawn )
+					{
+						const QString levelName = wanted[k].number > 0 ? QStringLiteral( "Level %1" ).arg( wanted[k].number ) : QStringLiteral( "Floor" );
+						FloorPlanSheet::Plan plan;
+						plan.lines   = plans[k];
+						plan.rooms   = roomsOf[k];
+						plan.objects = furnitureOf[k];
+						plan.angle   = anglesOf[k];
+						plan.unit    = scale;
+						plan.title   = cloud->getName();
+						plan.level   = QStringLiteral( "%1 - floor at %2 m" ).arg( levelName ).arg( realZ( wanted[k].z ), 0, 'f', 2 );
+						FloorPlanSheet::Cad cad;
+						if ( !FloorPlanSheet::ToCad( plan, cad ) ) continue;
+						const double z = wanted[k].z;
+						auto world = [&]( const QPointF& q ) { return cloud->toGlobal3d( CCVector3d( q.x(), q.y(), z ) ); };
+						const double toWorld = ( world( QPointF( 1.0, 0.0 ) ) - world( QPointF( 0.0, 0.0 ) ) ).norm(); // (the cloud's global scale)
+						std::map<QString, int> layers;
+						auto layerOf = [&]( const QString& name )
+						{
+							auto it = colours.find( name );
+							layers.emplace( name, it != colours.end() ? it->second : 7 );
+							return name;
+						};
+						std::vector<DxfLine> lines;
+						for ( const FloorPlanSheet::Cad::Line& l : cad.lines )
+						{
+							DxfLine line;
+							line.layer  = layerOf( l.layer );
+							line.closed = l.closed;
+							for ( const QPointF& q : l.pts ) line.pts.push_back( world( q ) );
+							lines.push_back( std::move( line ) );
+						}
+						std::vector<DxfSolid> solids;
+						for ( const FloorPlanSheet::Cad::Solid& s : cad.solids )
+						{
+							DxfSolid solid;
+							solid.layer = layerOf( s.layer );
+							for ( const QPointF& q : s.pts ) solid.pts.push_back( world( q ) );
+							solids.push_back( std::move( solid ) );
+						}
+						std::vector<DxfArc> arcs;
+						for ( const FloorPlanSheet::Cad::Arc& a : cad.arcs )
+							arcs.push_back( { layerOf( a.layer ), world( a.centre ), a.radius * toWorld, a.start, a.end } );
+						std::vector<DxfText> texts;
+						for ( const FloorPlanSheet::Cad::Text& t : cad.texts )
+						{
+							DxfText text;
+							text.layer   = layerOf( t.layer );
+							text.at      = world( t.at );
+							text.height  = t.height * toWorld;
+							text.text    = t.text;
+							text.centred = true;
+							text.angle   = t.angle;
+							texts.push_back( text );
+						}
+						const QString levelPath = drawn.size() > 1 ? QStringLiteral( "%1 - %2.dxf" ).arg( stem, levelName ) : path;
+						if ( writeLinesDxf( levelPath, layers, lines, texts, writeError, prj, solids, arcs ) )
+							savedFiles << QDir::toNativeSeparators( levelPath ) + QStringLiteral( " (%1: architect's plan - walls filled, doors, windows, rooms named, dimensions%2)" )
+							                                                         .arg( levelName, prj.isEmpty() ? QString() : QStringLiteral( "; + .prj for ArcGIS Pro" ) );
+						else ok = false; // (its error said once, below)
+					}
+					if ( ok ) continue; // (listed above, a file a floor)
+					if ( writeError.isEmpty() ) writeError = QStringLiteral( "no floor with walls to draw" );
+				}
+				else if ( format == "dxf" )
 				{
 					std::vector<DxfLine> lines;
 					std::map<QString, int> layers;
@@ -35034,16 +35461,35 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 						               .arg( realZ( wanted[k].z ), 0, 'f', 2 );
 						texts.push_back( t );
 						layers.emplace( t.layer, 2 );
-						int number = 0;
-						for ( const SurveyTools::PlanRoom& room : roomsOf[k] )
+						FloorPlanSheet::Plan named; // (each room named by what it probably is, as on its floor in the 3D view)
+						named.rooms   = roomsOf[k];
+						named.objects = furnitureOf[k];
+						named.angle   = anglesOf[k];
+						named.unit    = scale;
+						const std::vector<QString> names = FloorPlanSheet::RoomNames( named );
+						for ( size_t r = 0; r < roomsOf[k].size(); ++r )
 						{
-							DxfText r;
-							r.layer  = ( wanted[k].number > 0 ? QStringLiteral( "L%1_" ).arg( wanted[k].number ) : QStringLiteral( "FLOOR_" ) ) + "ROOM_LABELS";
-							r.at     = cloud->toGlobal3d( CCVector3d( room.cx, room.cy, wanted[k].z ) );
-							r.height = 0.3;
-							r.text   = QStringLiteral( "R%1 %2 m2" ).arg( ++number ).arg( room.area / ( scale * scale ), 0, 'f', 1 );
-							texts.push_back( r );
-							layers.emplace( r.layer, 3 );
+							const SurveyTools::PlanRoom& room = roomsOf[k][r];
+							DxfText label;
+							label.layer   = ( wanted[k].number > 0 ? QStringLiteral( "L%1_" ).arg( wanted[k].number ) : QStringLiteral( "FLOOR_" ) ) + "ROOM_LABELS";
+							label.at      = cloud->toGlobal3d( CCVector3d( room.cx, room.cy, wanted[k].z ) );
+							label.height  = 0.3;
+							label.centred = true;
+							label.text    = QStringLiteral( "%1 %2 m%3" ).arg( names[r] ).arg( room.area / ( scale * scale ), 0, 'f', 1 ).arg( QChar( 0x00B2 ) );
+							texts.push_back( label );
+							layers.emplace( label.layer, 3 );
+						}
+						named.lines = plans[k];
+						for ( const FloorPlanSheet::Space& s : FloorPlanSheet::OpenSpaces( named ) )
+						{
+							DxfText label;
+							label.layer   = ( wanted[k].number > 0 ? QStringLiteral( "L%1_" ).arg( wanted[k].number ) : QStringLiteral( "FLOOR_" ) ) + "ROOM_LABELS";
+							label.at      = cloud->toGlobal3d( CCVector3d( s.at.x(), s.at.y(), wanted[k].z ) );
+							label.height  = 0.3;
+							label.centred = true;
+							label.text    = QStringLiteral( "%1 about %2 m%3" ).arg( s.name ).arg( s.area, 0, 'f', 0 ).arg( QChar( 0x00B2 ) );
+							texts.push_back( label );
+							layers.emplace( label.layer, 3 );
 						}
 					}
 					ok = writeLinesDxf( path, layers, lines, texts, writeError, prjTextOf( cloud, epsgIn( action ), m_app ) );
@@ -35149,20 +35595,21 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 	                           + ( levelPoints ? QStringLiteral( ", the level's own points (its floor to %1 m up: the floors above and below cut away, "
 	                                                             "the ceiling left off so the rooms show from above)" ).arg( seeInto, 0, 'f', 1 ) : QString() )
 	                           + ( keepCuts ? QStringLiteral( ", and the slice each level was cut from (hidden, to check against)" ) : QString() );
-	report << QStringLiteral( "\"%1\" is in the tree, one group per level: white walls, orange doors, blue windows, green rooms%2. %3 the scan is hidden "
-	                          "so the plan shows from the top (nothing is deleted)." )
+	report << QStringLiteral( "\"%1\" is in the tree, one group per level: %4 walls, orange doors, blue windows, green rooms named on their floor%2. %3 the "
+	                          "scan is hidden so the plan shows from the top (nothing is deleted)." )
 	              .arg( group->getName() )
 	              .arg( shownParts )
 	              .arg( firstShown && wanted.size() > 1 ? QStringLiteral( "%1 is shown, the others hidden - tick another level (and untick this one) to see it alone;" )
 	                                                          .arg( firstShown->getName().section( " - ", 0, 0 ) )
-	                                                    : QStringLiteral( "The plan is shown;" ) );
+	                                                    : QStringLiteral( "The plan is shown;" ) )
+	              .arg( onView( wallColour ).r < 128 ? QStringLiteral( "dark" ) : QStringLiteral( "white" ) );
 	if ( !savedFiles.isEmpty() ) report << QStringLiteral( "Saved: %1" ).arg( savedFiles.join( ", " ) );
 	if ( !saveNotes.isEmpty() ) report << QStringLiteral( "Not saved: %1" ).arg( saveNotes.join( "; " ) );
 	if ( formats.isEmpty() ) report << QStringLiteral( "To get it for AutoCAD, ask for the floor plan again with \"save as dxf\" (layers L1_WALLS, L1_DOORS, L1_WINDOWS... per level)." );
 	if ( allStyles && !sheetPictures.isEmpty() )
 		report << QStringLiteral( "The ten styles of the sheet side by side (in the panel): pick one with the Floor plan button's list, or ask "
-		                          "\"floor plan, blueprint style\" (architect, blueprint, coloured rooms, Leica dark, presentation, CAD lines, "
-		                          "hand sketch, measured survey, minimal, outline only)." );
+		                          "\"floor plan, blueprint style\" (architect plan, blueprint, coloured rooms, Leica dark, presentation, outline plan, "
+		                          "hand sketch, measured survey, minimal, footprint only)." );
 	else if ( !sheetFiles.isEmpty() )
 		report << QStringLiteral( "The plan as a sheet, %1 style (%2 - in the panel, and as an A3 PDF to print at its scale): %3. Another style: "
 		                          "the Floor plan button's list, or \"floor plan, blueprint style\"; all ten side by side: \"floor plan, all styles\"." )

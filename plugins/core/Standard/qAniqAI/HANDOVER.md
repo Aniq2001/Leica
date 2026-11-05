@@ -43,6 +43,35 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 5 Nov 2026: DXF fixed, the architect's floor plan, rooms named, a white 3D view
+
+- **DXF** ("can you fix DXF" - "saved DXF looks wrong"): the AI's R12 DXF (`writeOutlinesDxf`, `writeLinesDxf`) had only
+  `$ACADVER` in its header. Both now share `putDxfStart`: `$EXTMIN/$EXTMAX`, `$LIMMIN/MAX`, an `*ACTIVE` viewport fitted to
+  the drawing (AutoCAD opened on an empty view round 0,0), `$DWGCODEPAGE ANSI_1252` (the writers write Latin-1: "m²"),
+  the STANDARD style. Every DXF save writes `<name>.prj` (`prjTextOf`: the EPSG asked for, else `crsOf` the scan's) -
+  checked with ArcGIS Pro's arcpy (`D:\ARCGISPRO\bin\Python\envs\arcgispro-py3\python.exe`, the D: drive plugged in):
+  "Unknown" coordinate system before, WGS 84 / UTM 49N (DUN Kuching) and GDM2000 / East Malaysia BRSO (TSS) after.
+  CloudCompare's own DXF (a model, through `saveOneEntity`) and the building outlines' shapefile get the .prj too.
+- **Architect floor plan** (the user's estate-agent plan, "like this", "for the architecture drawn only"):
+  `FloorPlanSheet::ToCad` draws the plan as the sheet's Architect style does - walls as faces (`WALLS`) and filled
+  (`WALLS_FILL`, R12 SOLIDs: each wall's band minus the openings, ear-clipped), door leaves and swings (`ARC`), windows,
+  furniture, the rooms' names and areas, a dimension chain along each side (`chainStops`: where the walls square to a
+  side reach it; the sheet has them too now) and a title. `opFloorPlan` writes it for every style but the Outline plan
+  (style 5), **a file a floor** ("<name> - Level 1.dxf"...), in real coordinates. `writeLinesDxf` takes SOLIDs and ARCs.
+- **Rooms named** ("put label on the floor so they understand what room is that"): `FloorPlanSheet::RoomNames` from the
+  size, shape and furniture (Corridor, Store, Hall, Meeting room, Lounge, Office, Store room, Room n); `OpenSpaces` names
+  the spaces the rooms leave out (an open hall: walls drawn 1 m wider either side close gaps up to 2 m; "about N m²").
+  On the sheet, in both DXFs and on the floor in the 3D view (`showNameIn3D` on the room outlines, a small mark per
+  open space). Names shrink to fit their room.
+- **The Floor plan button** asks first (`chooseFloorPlan`): two picture buttons, "Outline plan" (thin lines) and
+  "Architect plan" (thick walls...), "Also save it as a DXF" (remembered, `qAniqAI/planDxf`), "More styles..." (the ten).
+  Styles renamed for customers: 0 "Architect plan", 5 "Outline plan", 9 "Footprint only". `--grab-dialogs` takes its picture.
+- **White 3D view by default** ("the old man cant see the colours well, make it white that easy to see when doing
+  outline"): `ccGuiParameters.cpp` - white, plain, black text, dark grey points without colours; a view kept from before
+  is switched once (`OpenGL/leicaWhiteView`). On a light view the AI's lines (`onView`, `onViewWidth` in the two polyline
+  makers) are darker (white -> near black, light colours darker in their hue) and a pixel wider.
+- Harness: `set QT_QPA_FONTDIR=C:\Windows\Fonts` before run_harness.cmd, or the offscreen sheets' text is empty boxes.
+
 ## 4 Nov 2026: IFC (BIM) export for architects - Revit, ArchiCAD, Tekla, ArcGIS Pro
 
 The user picked "export for architects (IFC)" from a list of ideas. `ccIfcWriter.h/.cpp` writes IFC 4 as text (no

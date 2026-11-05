@@ -30,6 +30,16 @@
 //! Unique instance of ccGui
 static ccSingleton<ccGui> s_gui;
 
+// Leica Cloud Mapper: the 3D view is white by default (5 Nov 2026: "make this background white as default ... the old man
+// cant see the colours well, make it white that easy to see when doing outline"), plain, with black text and dark grey
+// points where a cloud has no colours (white points vanished on it); before, Leica red fading to black (ccColor::defaultBkgColor)
+static constexpr ccColor::Rgbub c_viewBackground(255, 255, 255);
+static constexpr ccColor::Rgba  c_viewText(0, 0, 0, ccColor::MAX);
+static constexpr ccColor::Rgba  c_viewPoints(45, 45, 45, ccColor::MAX);
+static constexpr bool           c_viewGradient = false;
+//! A view kept from before (the red one) is switched to the white one once ("OpenGL/leicaWhiteView"); a colour chosen after that stays
+static constexpr int c_whiteViewVersion = 1;
+
 const ccGui::ParamStruct& ccGui::Parameters()
 {
 	if (!s_gui.instance)
@@ -70,15 +80,15 @@ void ccGui::ParamStruct::reset()
 	meshFrontDiff      = ccColor::defaultMeshFrontDiff;
 	meshBackDiff       = ccColor::defaultMeshBackDiff;
 	meshSpecular       = ccColor::middle;
-	pointsDefaultCol   = ccColor::defaultColor;
-	textDefaultCol     = ccColor::defaultColor;
-	backgroundCol      = ccColor::defaultBkgColor;
+	pointsDefaultCol   = c_viewPoints;
+	textDefaultCol     = c_viewText;
+	backgroundCol      = c_viewBackground;
 	labelBackgroundCol = ccColor::defaultLabelBkgColor;
 	labelMarkerCol     = ccColor::defaultLabelMarkerColor;
 	bbDefaultCol       = ccColor::yellow;
 
 	lightDoubleSided       = true;
-	drawBackgroundGradient = true;
+	drawBackgroundGradient = c_viewGradient;
 	drawRoundedPoints      = false;
 	decimateMeshOnMove     = true;
 	minLoDMeshSize         = 2500000;
@@ -128,15 +138,15 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	meshFrontDiff      = ccColor::Rgbaf(reinterpret_cast<float*>(settings.value("meshFrontDiff", QByteArray::fromRawData((const char*)ccColor::defaultMeshFrontDiff.rgba, c_fColorArraySize)).toByteArray().data()));
 	meshBackDiff       = ccColor::Rgbaf(reinterpret_cast<float*>(settings.value("meshBackDiff", QByteArray::fromRawData((const char*)ccColor::defaultMeshBackDiff.rgba, c_fColorArraySize)).toByteArray().data()));
 	meshSpecular       = ccColor::Rgbaf(reinterpret_cast<float*>(settings.value("meshSpecular", QByteArray::fromRawData((const char*)ccColor::middle.rgba, c_fColorArraySize)).toByteArray().data()));
-	pointsDefaultCol   = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("pointsDefaultRGBAColor", QByteArray::fromRawData((const char*)ccColor::defaultColor.rgba, c_ub4ColorArraySize)).toByteArray().data()));
-	textDefaultCol     = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("textDefaultRGBAColor", QByteArray::fromRawData((const char*)ccColor::defaultColor.rgba, c_ub4ColorArraySize)).toByteArray().data()));
-	backgroundCol      = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("backgroundColor", QByteArray::fromRawData((const char*)ccColor::defaultBkgColor.rgb, c_ub3ColorArraySize)).toByteArray().data()));
+	pointsDefaultCol   = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("pointsDefaultRGBAColor", QByteArray::fromRawData((const char*)c_viewPoints.rgba, c_ub4ColorArraySize)).toByteArray().data()));
+	textDefaultCol     = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("textDefaultRGBAColor", QByteArray::fromRawData((const char*)c_viewText.rgba, c_ub4ColorArraySize)).toByteArray().data()));
+	backgroundCol      = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("backgroundColor", QByteArray::fromRawData((const char*)c_viewBackground.rgb, c_ub3ColorArraySize)).toByteArray().data()));
 	labelBackgroundCol = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("labelBackgroundRGBAColor", QByteArray::fromRawData((const char*)ccColor::defaultLabelBkgColor.rgba, c_ub4ColorArraySize)).toByteArray().data()));
 	labelMarkerCol     = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("labelMarkerRGBAColor", QByteArray::fromRawData((const char*)ccColor::defaultLabelMarkerColor.rgba, c_ub4ColorArraySize)).toByteArray().data()));
 	bbDefaultCol       = ccColor::Rgbaub(reinterpret_cast<unsigned char*>(settings.value("bbDefaultRGBAColor", QByteArray::fromRawData((const char*)ccColor::yellow.rgba, c_ub4ColorArraySize)).toByteArray().data()));
 
 	lightDoubleSided        = settings.value("lightDoubleSided", true).toBool();
-	drawBackgroundGradient  = settings.value("backgroundGradient", true).toBool();
+	drawBackgroundGradient  = settings.value("backgroundGradient", c_viewGradient).toBool();
 	drawRoundedPoints       = settings.value("drawRoundedPoints", false).toBool();
 	decimateMeshOnMove      = settings.value("meshDecimation", true).toBool();
 	minLoDMeshSize          = settings.value("minLoDMeshSize", 2500000).toUInt();
@@ -158,6 +168,20 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	singleClickPicking    = settings.value("singleClickPicking", true).toBool();
 	pickingCursorShape    = static_cast<Qt::CursorShape>(settings.value("cursorShape", static_cast<int>(Qt::CrossCursor)).toInt());
 	logVerbosityLevel     = static_cast<ccLog::MessageLevelFlags>(settings.value("logVerbosityLevel", static_cast<int>(ccLog::LOG_STANDARD)).toInt());
+
+	// the view kept from before the white one (Leica red fading to black): switched to it once
+	if (settings.value("leicaWhiteView", 0).toInt() < c_whiteViewVersion)
+	{
+		backgroundCol          = c_viewBackground;
+		drawBackgroundGradient = c_viewGradient;
+		textDefaultCol         = c_viewText;
+		pointsDefaultCol       = c_viewPoints;
+		settings.setValue("backgroundColor", QByteArray((const char*)backgroundCol.rgb, c_ub3ColorArraySize));
+		settings.setValue("backgroundGradient", drawBackgroundGradient);
+		settings.setValue("textDefaultRGBAColor", QByteArray((const char*)textDefaultCol.rgba, c_ub4ColorArraySize));
+		settings.setValue("pointsDefaultRGBAColor", QByteArray((const char*)pointsDefaultCol.rgba, c_ub4ColorArraySize));
+		settings.setValue("leicaWhiteView", c_whiteViewVersion);
+	}
 
 	settings.endGroup();
 }
