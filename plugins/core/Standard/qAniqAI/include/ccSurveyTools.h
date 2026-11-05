@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
 #include <vector>
 
 namespace SurveyTools
@@ -55,7 +56,14 @@ namespace SurveyTools
 	{
 		double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
 		int    kind = 0; //!< 0 wall, 1 door (opening down to the floor), 2 window (wall under it)
+		//! m: the wall's thickness as measured on the scan (PlanBuilder::measure) - the line is then the wall's middle; 0: not
+		//! measured, the line is a face of the wall (as PlanBuilder::build finds them). A door or window: its wall's
+		double thick = 0.0;
 	};
+
+	//! The faces of a plan's walls (each measured wall its two faces, else the line itself) - for what wants the faces the cut
+	//! went through, as PlanBuilder::build gives them (the furniture beside the walls)
+	std::vector<PlanLine> WallFaces( const std::vector<PlanLine>& lines, double unit );
 
 	struct PlanParams
 	{
@@ -95,13 +103,34 @@ namespace SurveyTools
 		explicit PlanBuilder( const PlanParams& params );
 		void addCut( double x, double y ); //!< a point of the cut
 		void addLow( double x, double y ); //!< a point of the low cut (under window sills)
+		void addFloor( double x, double y ); //!< a point of the floor itself (a few cm either side of its level): where it is open floor
+		//! A point of a high cut, under the ceiling (2.15 to 2.45 m up): only what goes on up is there - the walls, not the desks,
+		//! shelves and partitions the 1.2 m cut goes through. With enough of them the walls are found in it (the doors and windows
+		//! still in the 1.2 m cut: gaps in a wall there, its lintel above them)
+		void addHigh( double x, double y, double z );
 		//! The plan; 'angle' = the main direction used (radians)
 		std::vector<PlanLine> build( double& angle ) const;
+		//! The plan's walls measured on the scan (the user, 5 Nov 2026: "the floor plan isnt accurate MAKE IT MOREEE ACCURATE",
+		//! with a video of an architect tracing each wall's two faces on the cut): each face put where its points are (their
+		//! middle, not its 5 cm cell); the two faces of one wall - parallel, 10 to 65 cm apart, nothing between them in the cut
+		//! and no floor (the inside of the wall) - one wall on its middle, as thick as they are apart; a face seen alone given
+		//! its wall on the side with no floor (a facade scanned from inside: outwards); the doors and windows put on their
+		//! wall's middle. Sets PlanLine::thick. 'angle' as build() gave it
+		void measure( std::vector<PlanLine>& lines, double angle ) const;
 		size_t cutPoints() const { return m_cut.size() / 2; }
 
 	private:
 		PlanParams m_params;
-		std::vector<float> m_cut, m_low;
+		std::vector<float> m_cut, m_low, m_high;
+		std::vector<float> m_highZ;    //!< the high cut's heights (from the first one's)
+		double m_hz0 = 0.0;
+		//! the high cut's points on something going on up through it (a wall), not on a flat top (a tall cabinet, a shelf, a
+		//! light fitting, a duct): their 5 cm cell's points spanning half the cut's height or more
+		std::vector<float> standingHigh() const;
+		bool useHigh() const { return m_high.size() / 2 >= std::max<size_t>( 2000, m_cut.size() / 40 ); } //!< enough of a high cut to find the walls in
+		std::vector<uint64_t> m_floor; //!< the floor's 2.5 cm cells (from the origin), each once after compactFloor()
+		size_t m_floorKept = 0;        //!< how many were left by the last compactFloor()
+		void compactFloor();
 		double m_ox = 0.0, m_oy = 0.0; //!< offset kept out of the floats
 		bool   m_haveOrigin = false;
 	};

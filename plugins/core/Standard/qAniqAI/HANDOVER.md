@@ -43,6 +43,30 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 5 Nov 2026 (afternoon): each floor cut on its own, elevations with the heights
+
+The boss (James Bong, Telegram): "u need to cut the las ... all lvl 1 2 and 3 all inside one file ... need zoom on side
+view"; the user: "cut floor 1 file another floor", "to make sure each floor height is correct you have to cut 1 floor",
+"architecture want side view also", "not only top view for floor plan, also height for that building".
+- **TSS_Indoor_OutDoor checked** (zoomed square-on facades in the scan's colours, two rows of upper windows): 3 storeys -
+  floors 40.08 (ground: open car park + shops), 43.98, 46.73, roof deck 50.08, parapet top ~52.1 m. The split was right;
+  each saved LAS holds one floor only (z 34.5-43.9 / 43.9-46.7 / 46.7-52.7). Inside, only the ground floor was scanned.
+- **Elevations** (`buildingElevations` in the levels namespace, plain inputs: cloud, point indices, outline ring in the
+  cloud's coordinates, floor Z list, roof Z; returns `Elevation`: facing, length, QImage, outline / windows / doors /
+  levels for a DXF): one per side of the building's outline (sides under 3 m and turns under 20 deg merged), points 1.5 m
+  inside to 2.5 m outside the side, drawn far-first in the scan's colours; floor lines named "LEVEL n" with Z and height
+  from the ground floor, ROOF and TOP, storey heights and the building's height on the left, a scale bar. Windows / doors
+  from the outlines' `BuildWallGrid` + `Openings`, the silhouette from `Silhouette`. `writeElevationsDxf` (before
+  opSplitLevels, uses writeLinesDxf unchanged): elevations side by side, layers ELEVATION, _WINDOWS, _DOORS, _LEVELS,
+  _TEXT, _DIMENSIONS; opens in Leica's DXF reader. One floor alone: `firstLevel` + `ceilingZ` (the floor above; the top
+  floor up to its top with the roof marked).
+- **split_levels saves them** with the floor files ("<name> - north elevation.png", "<name> - elevations.dxf", "<name> -
+  level 2 alone - north side.png" for each floor saved: the check of each floor's height). `"elevations": true` saves
+  them without point files (a folder is asked), `false` leaves them out. Phrases: "side view / elevations with the
+  heights / floor levels", "architect side view" -> split_levels elevations (plain "elevations of the building" stays the
+  outlines on all sides); "cut each floor into its own las file" -> cut all + save las.
+- The floor plan job (other session) can call `buildingElevations` for its sheet. TSS run: 22-26 s with the elevations.
+
 ## 5 Nov 2026: DXF fixed, the architect's floor plan, rooms named, a white 3D view
 
 - **DXF** ("can you fix DXF" - "saved DXF looks wrong"): the AI's R12 DXF (`writeOutlinesDxf`, `writeLinesDxf`) had only

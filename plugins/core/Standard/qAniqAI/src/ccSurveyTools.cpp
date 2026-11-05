@@ -11,10 +11,12 @@
 #include <algorithm>
 #include <bitset>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <unordered_map>
 #include <utility>
 
 namespace SurveyTools
@@ -228,6 +230,996 @@ namespace SurveyTools
 		m_low.push_back( static_cast<float>( y - m_oy ) );
 	}
 
+	void PlanBuilder::addHigh( double x, double y, double z )
+	{
+		if ( !m_haveOrigin ) { m_ox = x; m_oy = y; m_haveOrigin = true; }
+		if ( m_highZ.empty() ) m_hz0 = z;
+		m_high.push_back( static_cast<float>( x - m_ox ) );
+		m_high.push_back( static_cast<float>( y - m_oy ) );
+		m_highZ.push_back( static_cast<float>( z - m_hz0 ) );
+	}
+
+	std::vector<float> PlanBuilder::standingHigh() const
+	{
+		const size_t n = m_high.size() / 2;
+		if ( m_highZ.size() != n || n == 0 ) return m_high;
+		// the cut's own height (its 1% to its 99%)
+		std::vector<float> zs( m_highZ );
+		std::nth_element( zs.begin(), zs.begin() + n / 100, zs.end() );
+		const float zlo = zs[n / 100];
+		std::nth_element( zs.begin(), zs.begin() + ( n * 99 ) / 100, zs.end() );
+		const float zhi = zs[( n * 99 ) / 100];
+		const float need = 0.5f * ( zhi - zlo );
+		if ( need <= 0.0f ) return m_high;
+		const double cell = 0.05 * ( m_params.unit > 0.0 ? m_params.unit : 1.0 );
+		auto keyOf = [&]( size_t i )
+		{
+			const auto ix = static_cast<int32_t>( std::floor( m_high[2 * i] / cell ) ), iy = static_cast<int32_t>( std::floor( m_high[2 * i + 1] / cell ) );
+			return ( static_cast<uint64_t>( static_cast<uint32_t>( ix ) ) << 32 ) | static_cast<uint32_t>( iy );
+		};
+		std::unordered_map<uint64_t, std::pair<float, float>> span;
+		span.reserve( n / 4 );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			auto it = span.find( keyOf( i ) );
+			if ( it == span.end() ) span.emplace( keyOf( i ), std::make_pair( m_highZ[i], m_highZ[i] ) );
+			else
+			{
+				it->second.first  = std::min( it->second.first, m_highZ[i] );
+				it->second.second = std::max( it->second.second, m_highZ[i] );
+			}
+		}
+		std::vector<float> out;
+		out.reserve( m_high.size() );
+		for ( size_t i = 0; i < n; ++i )
+		{
+			const auto& s = span[keyOf( i )];
+			if ( s.second - s.first < need ) continue;
+			out.push_back( m_high[2 * i] );
+			out.push_back( m_high[2 * i + 1] );
+		}
+		return out;
+	}
+
+	void PlanBuilder::addFloor( double x, double y )
+	{
+		if ( !m_haveOrigin ) { m_ox = x; m_oy = y; m_haveOrigin = true; }
+		const double c  = 0.025 * ( m_params.unit > 0.0 ? m_params.unit : 1.0 );
+		const auto   ix = static_cast<int32_t>( std::floor( ( x - m_ox ) / c ) ), iy = static_cast<int32_t>( std::floor( ( y - m_oy ) / c ) );
+		m_floor.push_back( ( static_cast<uint64_t>( static_cast<uint32_t>( ix ) ) << 32 ) | static_cast<uint32_t>( iy ) );
+		// (a floor has millions of points, a few in each cell: kept once a cell)
+		if ( m_floor.size() >= ( size_t( 1 ) << 22 ) && m_floor.size() >= 2 * m_floorKept ) compactFloor();
+	}
+
+	void PlanBuilder::compactFloor()
+	{
+		std::sort( m_floor.begin(), m_floor.end() );
+		m_floor.erase( std::unique( m_floor.begin(), m_floor.end() ), m_floor.end() );
+		m_floorKept = m_floor.size();
+	}
+
+	std::vector<PlanLine> WallFaces( const std::vector<PlanLine>& lines, double unit )
+	{
+		std::vector<PlanLine> faces;
+		for ( const PlanLine& l : lines )
+		{
+			const double len = std::hypot( l.x1 - l.x0, l.y1 - l.y0 );
+			if ( l.kind != 0 || l.thick <= 0.0 || len <= 0.0 )
+			{
+				faces.push_back( l );
+				continue;
+			}
+			const double h = 0.5 * l.thick * unit;
+			const double nx = -( l.y1 - l.y0 ) / len * h, ny = ( l.x1 - l.x0 ) / len * h;
+			for ( double s : { 1.0, -1.0 } )
+			{
+				PlanLine f = l;
+				f.x0 += s * nx; f.y0 += s * ny; f.x1 += s * nx; f.y1 += s * ny;
+				f.thick = 0.0;
+				faces.push_back( f );
+			}
+		}
+		return faces;
+	}
+
+	void PlanBuilder::measure( std::vector<PlanLine>& lines, double angle ) const
+	{
+		const size_t n = m_cut.size() / 2;
+		if ( n < 50 || lines.empty() || !m_haveOrigin ) return;
+		const double unit = m_params.unit > 0.0 ? m_params.unit : 1.0;
+		const double cell = m_params.cell * unit;
+		const double ca = std::cos( angle ), sa = std::sin( angle );
+		// the plan's frame: u along its main direction, v across (from the origin of the points)
+		auto uvOf = [&]( double xr, double yr, double& u, double& v ) { u = xr * ca + yr * sa; v = -xr * sa + yr * ca; };
+		auto xyOf = [&]( double u, double v, double& x, double& y ) { x = u * ca - v * sa + m_ox; y = u * sa + v * ca + m_oy; };
+
+		// ---- the faces: the plan's wall lines, each along u (its v fixed) or along v ----
+		struct Face
+		{
+			bool   alongU = true;
+			double fixed = 0.0, a = 0.0, b = 0.0; // (grid units, in the frame)
+			double pos = 0.0, lo = 0.0, hi = 0.0; // where its points are: their densest place, and their 10% and 90%
+			int    ia = 0, ib = -1;               // its cells along
+		};
+		std::vector<Face> faces;
+		std::vector<PlanLine> others;
+		double u0 = std::numeric_limits<double>::max(), v0 = u0, u1 = -u0, v1 = -u0;
+		for ( const PlanLine& l : lines )
+		{
+			double ua, va, ub, vb;
+			uvOf( l.x0 - m_ox, l.y0 - m_oy, ua, va );
+			uvOf( l.x1 - m_ox, l.y1 - m_oy, ub, vb );
+			u0 = std::min( { u0, ua, ub } ); u1 = std::max( { u1, ua, ub } );
+			v0 = std::min( { v0, va, vb } ); v1 = std::max( { v1, va, vb } );
+			if ( l.kind != 0 ) { others.push_back( l ); continue; }
+			Face f;
+			f.alongU = std::fabs( ub - ua ) >= std::fabs( vb - va );
+			f.fixed  = f.alongU ? 0.5 * ( va + vb ) : 0.5 * ( ua + ub );
+			f.a      = f.alongU ? std::min( ua, ub ) : std::min( va, vb );
+			f.b      = f.alongU ? std::max( ua, ub ) : std::max( va, vb );
+			f.pos = f.lo = f.hi = f.fixed;
+			faces.push_back( f );
+		}
+		if ( faces.empty() ) return;
+		const double extentU0 = u0, extentU1 = u1, extentV0 = v0, extentV1 = v1; // (the walls' own extent)
+		u0 -= 1.0 * unit; v0 -= 1.0 * unit; u1 += 1.0 * unit; v1 += 1.0 * unit;
+		const int cols = static_cast<int>( ( u1 - u0 ) / cell ) + 1, rows = static_cast<int>( ( v1 - v0 ) / cell ) + 1;
+		if ( static_cast<double>( cols ) * rows > 100.0e6 ) return;
+		const size_t N = static_cast<size_t>( cols ) * rows;
+		auto cellOf = [&]( double u, double v, int& c, int& r )
+		{
+			c = static_cast<int>( std::floor( ( u - u0 ) / cell ) );
+			r = static_cast<int>( std::floor( ( v - v0 ) / cell ) );
+			return c >= 0 && r >= 0 && c < cols && r < rows;
+		};
+		// a face's cells along it, and the raster's cell at 'along' / 'across' for a face along u or v
+		auto alongCell = [&]( bool alongU, double value ) { return static_cast<int>( std::floor( ( value - ( alongU ? u0 : v0 ) ) / cell ) ); };
+		auto acrossCell = [&]( bool alongU, double value ) { return static_cast<int>( std::floor( ( value - ( alongU ? v0 : u0 ) ) / cell ) ); };
+		auto index = [&]( bool alongU, int along, int across ) -> long long
+		{
+			const int c = alongU ? along : across, r = alongU ? across : along;
+			return c >= 0 && r >= 0 && c < cols && r < rows ? static_cast<long long>( r ) * cols + c : -1;
+		};
+		for ( Face& f : faces )
+		{
+			f.ia = alongCell( f.alongU, f.a + 0.25 * cell );
+			f.ib = alongCell( f.alongU, f.b - 0.25 * cell );
+		}
+
+		// ---- the cuts (1.2 m and under the ceiling), and the floor, on that raster ----
+		const std::vector<float> standing = useHigh() ? standingHigh() : std::vector<float>();
+		const std::vector<float>& wall = useHigh() ? standing : m_cut; // (the cut the walls were found in: its points put the faces)
+		std::vector<uint16_t> count( N, 0 );
+		for ( const std::vector<float>* pts : { &m_cut, &wall } )
+			for ( size_t i = 0; i < pts->size() / 2; ++i )
+			{
+				double u, v;
+				int    c, r;
+				uvOf( ( *pts )[2 * i], ( *pts )[2 * i + 1], u, v );
+				if ( cellOf( u, v, c, r ) && count[static_cast<size_t>( r ) * cols + c] < 65535 ) ++count[static_cast<size_t>( r ) * cols + c];
+			}
+		std::vector<unsigned char> floor( N, 0 );
+		const bool haveFloor = !m_floor.empty();
+		if ( haveFloor )
+		{
+			std::vector<uint64_t> keys( m_floor );
+			std::sort( keys.begin(), keys.end() );
+			keys.erase( std::unique( keys.begin(), keys.end() ), keys.end() );
+			const double fc = 0.025 * unit;
+			for ( uint64_t k : keys )
+			{
+				double u, v;
+				int    c, r;
+				uvOf( ( static_cast<int32_t>( static_cast<uint32_t>( k >> 32 ) ) + 0.5 ) * fc, ( static_cast<int32_t>( static_cast<uint32_t>( k ) ) + 0.5 ) * fc, u, v );
+				if ( cellOf( u, v, c, r ) ) floor[static_cast<size_t>( r ) * cols + c] = 1;
+			}
+		}
+		auto full = [&]( long long i ) { return i >= 0 && count[static_cast<size_t>( i )] >= m_params.minPoints; };
+		auto open = [&]( long long i ) { return i >= 0 && floor[static_cast<size_t>( i )] != 0; };
+
+		// ---- each face where its points are: the cut's points within 2 cells of it, each to its nearest face ----
+		const int    win  = 2;
+		const int    bins = ( 2 * win + 1 ) * 10; // (half-centimetre bins at 5 cm cells)
+		const double binW = cell / 10.0;
+		{
+			std::vector<int>   nearest[2] = { std::vector<int>( N, -1 ), std::vector<int>( N, -1 ) }; // (faces along u, along v)
+			std::vector<float> nearD[2]   = { std::vector<float>( N, 1e30f ), std::vector<float>( N, 1e30f ) };
+			for ( size_t fi = 0; fi < faces.size(); ++fi )
+			{
+				const Face& f = faces[fi];
+				const int   k = f.alongU ? 0 : 1, mid = acrossCell( f.alongU, f.fixed );
+				for ( int along = f.ia; along <= f.ib; ++along )
+					for ( int across = mid - win - 1; across <= mid + win + 1; ++across )
+					{
+						const long long i = index( f.alongU, along, across );
+						if ( i < 0 ) continue;
+						const double centre = ( f.alongU ? v0 : u0 ) + ( across + 0.5 ) * cell;
+						const float  d      = static_cast<float>( std::fabs( centre - f.fixed ) );
+						if ( d <= ( win + 0.5 ) * cell && d < nearD[k][static_cast<size_t>( i )] )
+						{
+							nearD[k][static_cast<size_t>( i )]   = d;
+							nearest[k][static_cast<size_t>( i )] = static_cast<int>( fi );
+						}
+					}
+			}
+			std::vector<int> hist( faces.size() * bins, 0 );
+			for ( size_t i = 0; i < wall.size() / 2; ++i )
+			{
+				double u, v;
+				int    c, r;
+				uvOf( wall[2 * i], wall[2 * i + 1], u, v );
+				if ( !cellOf( u, v, c, r ) ) continue;
+				const size_t at = static_cast<size_t>( r ) * cols + c;
+				for ( int k = 0; k < 2; ++k )
+				{
+					const int fi = nearest[k][at];
+					if ( fi < 0 ) continue;
+					const double across = k == 0 ? v : u;
+					const int    bin    = static_cast<int>( std::floor( ( across - ( faces[fi].fixed - ( win + 0.5 ) * cell ) ) / binW ) );
+					if ( bin >= 0 && bin < bins ) ++hist[static_cast<size_t>( fi ) * bins + bin];
+				}
+			}
+			for ( size_t fi = 0; fi < faces.size(); ++fi )
+			{
+				Face&      f = faces[fi];
+				const int* h = &hist[fi * bins];
+				int total = 0;
+				for ( int b = 0; b < bins; ++b ) total += h[b];
+				if ( total < 10 ) continue;
+				const double start = f.fixed - ( win + 0.5 ) * cell;
+				// the face: the densest 1.5 cm, and the middle of the points within 2 cm of it
+				int peak = 0, peakCount = -1;
+				for ( int b = 1; b + 1 < bins; ++b )
+				{
+					const int c3 = h[b - 1] + h[b] + h[b + 1];
+					if ( c3 > peakCount ) { peakCount = c3; peak = b; }
+				}
+				double sum = 0.0, weight = 0.0;
+				for ( int b = std::max( 0, peak - 4 ); b <= std::min( bins - 1, peak + 4 ); ++b )
+				{
+					sum += ( b + 0.5 ) * h[b];
+					weight += h[b];
+				}
+				f.pos = start + ( weight > 0.0 ? sum / weight : peak + 0.5 ) * binW;
+				int seen = 0;
+				bool haveLo = false;
+				for ( int b = 0; b < bins; ++b )
+				{
+					seen += h[b];
+					if ( !haveLo && seen * 10 >= total ) { f.lo = start + ( b + 0.5 ) * binW; haveLo = true; }
+					if ( seen * 10 >= total * 9 ) { f.hi = start + ( b + 0.5 ) * binW; break; }
+				}
+			}
+		}
+
+		// ---- the two faces of one wall ----
+		struct Pair { size_t i, j; double d; };
+		std::vector<Pair> pairs;
+		const double minT = 0.09 * unit, maxT = ( haveFloor ? 0.65 : 0.4 ) * unit; // (without the floor to tell a wall's inside from a gap: thinner only)
+		for ( size_t i = 0; i < faces.size(); ++i )
+			for ( size_t j = i + 1; j < faces.size(); ++j )
+			{
+				const Face& p = faces[i];
+				const Face& q = faces[j];
+				if ( p.alongU != q.alongU ) continue;
+				const double d = std::fabs( p.pos - q.pos );
+				if ( d < minT || d > maxT ) continue;
+				const int oa = std::max( p.ia, q.ia ), ob = std::min( p.ib, q.ib );
+				const double overlap = ( ob - oa + 1 ) * cell;
+				if ( overlap < std::max( 0.3 * unit, 0.5 * std::min( p.b - p.a, q.b - q.a ) ) ) continue;
+				// between them, a cell clear of each: nothing in the cut and no floor - the inside of the wall (a corridor or a gap
+				// between two walls has its floor)
+				const double lo = std::min( p.pos, q.pos ) + cell, hi = std::max( p.pos, q.pos ) - cell;
+				int cells = 0, filled = 0, floored = 0;
+				for ( int along = oa; along <= ob; ++along )
+					for ( int across = acrossCell( p.alongU, lo ); across <= acrossCell( p.alongU, hi ); ++across )
+					{
+						const double centre = ( p.alongU ? v0 : u0 ) + ( across + 0.5 ) * cell;
+						if ( centre < lo || centre > hi ) continue;
+						const long long at = index( p.alongU, along, across );
+						++cells;
+						filled  += full( at ) ? 1 : 0;
+						floored += open( at ) ? 1 : 0;
+					}
+				if ( cells > 0 && ( filled * 100 > cells * 15 || floored * 100 > cells * 20 ) ) continue;
+				pairs.push_back( { i, j, d } );
+			}
+		std::sort( pairs.begin(), pairs.end(), []( const Pair& a, const Pair& b ) { return a.d < b.d; } );
+		std::vector<std::vector<int>> partner( faces.size() );
+		for ( size_t i = 0; i < faces.size(); ++i ) partner[i].assign( static_cast<size_t>( std::max( 0, faces[i].ib - faces[i].ia + 1 ) ), -1 );
+		for ( const Pair& pr : pairs )
+		{
+			const Face& p = faces[pr.i];
+			const Face& q = faces[pr.j];
+			for ( int along = std::max( p.ia, q.ia ); along <= std::min( p.ib, q.ib ); ++along )
+			{
+				int& a = partner[pr.i][static_cast<size_t>( along - p.ia )];
+				int& b = partner[pr.j][static_cast<size_t>( along - q.ia )];
+				if ( a < 0 && b < 0 ) { a = static_cast<int>( pr.j ); b = static_cast<int>( pr.i ); }
+			}
+		}
+
+		// ---- the walls: each piece of a face with one partner along it, or none ----
+		struct Piece
+		{
+			bool   alongU = true;
+			double a = 0.0, b = 0.0, centre = 0.0, thick = 0.0;
+			size_t face = 0;
+			int    other = -1; // the partner face (-1: a face alone)
+		};
+		std::vector<Piece> pieces;
+		for ( size_t i = 0; i < faces.size(); ++i )
+		{
+			const Face& f = faces[i];
+			const std::vector<int>& pt = partner[i];
+			if ( pt.empty() )
+			{
+				pieces.push_back( { f.alongU, f.a, f.b, f.pos, 0.0, i, -1 } );
+				continue;
+			}
+			size_t s = 0;
+			while ( s < pt.size() )
+			{
+				size_t e = s;
+				while ( e + 1 < pt.size() && pt[e + 1] == pt[s] ) ++e;
+				const double origin = f.alongU ? u0 : v0;
+				const double a = s == 0 ? f.a : origin + ( f.ia + static_cast<int>( s ) ) * cell;
+				const double b = e + 1 == pt.size() ? f.b : origin + ( f.ia + static_cast<int>( e ) + 1 ) * cell;
+				const int    o = pt[s];
+				if ( o < 0 ) pieces.push_back( { f.alongU, a, b, f.pos, 0.0, i, -1 } );
+				else if ( static_cast<int>( i ) < o )
+				{
+					const Face& g = faces[static_cast<size_t>( o )];
+					// (where the partner's face goes on further than this one's, its own piece left over is taken in below)
+					pieces.push_back( { f.alongU, a, b, 0.5 * ( f.pos + g.pos ), std::fabs( f.pos - g.pos ), i, o } );
+				}
+				s = e + 1;
+			}
+		}
+		// a face's short piece left over at the end of a wall (the outer face of a corner goes on to the corner past the inner
+		// one): part of the wall
+		std::vector<char> gone( pieces.size(), 0 );
+		for ( size_t k = 0; k < pieces.size(); ++k )
+		{
+			Piece& lone = pieces[k];
+			if ( lone.other >= 0 || lone.b - lone.a >= 0.4 * unit ) continue;
+			for ( Piece& w : pieces )
+			{
+				if ( w.other < 0 || w.alongU != lone.alongU || ( w.face != lone.face && static_cast<size_t>( w.other ) != lone.face ) ) continue;
+				if ( std::fabs( lone.b - w.a ) <= 1.01 * cell ) { w.a = std::min( w.a, lone.a ); gone[k] = 1; break; }
+				if ( std::fabs( lone.a - w.b ) <= 1.01 * cell ) { w.b = std::max( w.b, lone.b ); gone[k] = 1; break; }
+			}
+		}
+		// a face seen alone: its wall on the side with no floor, as thick as the plan's measured walls of its kind (outside or in)
+		std::vector<double> outerT, innerT;
+		auto outer = [&]( bool alongU, double at )
+		{
+			return alongU ? std::min( at - extentV0, extentV1 - at ) < 1.0 * unit : std::min( at - extentU0, extentU1 - at ) < 1.0 * unit;
+		};
+		for ( size_t k = 0; k < pieces.size(); ++k )
+			if ( !gone[k] && pieces[k].other >= 0 && pieces[k].b - pieces[k].a >= 0.5 * unit ) ( outer( pieces[k].alongU, pieces[k].centre ) ? outerT : innerT ).push_back( pieces[k].thick );
+		auto median = []( std::vector<double> v, double otherwise )
+		{
+			if ( v.size() < 2 ) return otherwise;
+			std::nth_element( v.begin(), v.begin() + v.size() / 2, v.end() );
+			return v[v.size() / 2];
+		};
+		const double outerDefault = median( outerT, 0.25 * unit ), innerDefault = median( innerT, 0.15 * unit );
+		// the outside of the building: what the edge of the raster reaches round the walls' cut grown 60 cm (its doors, windows
+		// and gaps closed) - a face alone with the outside on one side and the inside on the other has its wall outwards (a facade
+		// with furniture along it inside and pavement outside fooled the floor's test: TSS)
+		std::vector<unsigned char> outside( N, 0 );
+		{
+			const std::vector<float>& src = wall;
+			std::vector<unsigned char> block( N, 0 );
+			{
+				std::vector<uint16_t> cnt( N, 0 );
+				for ( size_t i = 0; i < src.size() / 2; ++i )
+				{
+					double u, v;
+					int    c, r;
+					uvOf( src[2 * i], src[2 * i + 1], u, v );
+					if ( cellOf( u, v, c, r ) && cnt[static_cast<size_t>( r ) * cols + c] < 65535 ) ++cnt[static_cast<size_t>( r ) * cols + c];
+				}
+				for ( size_t i = 0; i < N; ++i ) block[i] = cnt[i] >= m_params.minPoints ? 1 : 0;
+			}
+			// (grown: a square 60 cm either side, a row then a column at a time)
+			const int g = std::max( 1, static_cast<int>( std::round( 0.6 * unit / cell ) ) );
+			std::vector<unsigned char> rowsGrown( N, 0 );
+			for ( int r = 0; r < rows; ++r )
+			{
+				int last = -1000000;
+				for ( int c = 0; c < cols; ++c ) if ( block[static_cast<size_t>( r ) * cols + c] ) last = c; else if ( c - last <= g ) rowsGrown[static_cast<size_t>( r ) * cols + c] = 1;
+				last = 1000000;
+				for ( int c = cols - 1; c >= 0; --c ) if ( block[static_cast<size_t>( r ) * cols + c] ) last = c; else if ( last - c <= g ) rowsGrown[static_cast<size_t>( r ) * cols + c] = 1;
+				for ( int c = 0; c < cols; ++c ) if ( block[static_cast<size_t>( r ) * cols + c] ) rowsGrown[static_cast<size_t>( r ) * cols + c] = 1;
+			}
+			std::vector<unsigned char> grown( N, 0 );
+			for ( int c = 0; c < cols; ++c )
+			{
+				int last = -1000000;
+				for ( int r = 0; r < rows; ++r ) if ( rowsGrown[static_cast<size_t>( r ) * cols + c] ) last = r; else if ( r - last <= g ) grown[static_cast<size_t>( r ) * cols + c] = 1;
+				last = 1000000;
+				for ( int r = rows - 1; r >= 0; --r ) if ( rowsGrown[static_cast<size_t>( r ) * cols + c] ) last = r; else if ( last - r <= g ) grown[static_cast<size_t>( r ) * cols + c] = 1;
+				for ( int r = 0; r < rows; ++r ) if ( rowsGrown[static_cast<size_t>( r ) * cols + c] ) grown[static_cast<size_t>( r ) * cols + c] = 1;
+			}
+			std::vector<size_t> queue;
+			for ( int r = 0; r < rows; ++r )
+				for ( int c = 0; c < cols; ++c )
+				{
+					const size_t i = static_cast<size_t>( r ) * cols + c;
+					if ( ( r == 0 || c == 0 || r + 1 == rows || c + 1 == cols ) && !grown[i] ) { outside[i] = 1; queue.push_back( i ); }
+				}
+			for ( size_t q = 0; q < queue.size(); ++q )
+			{
+				const size_t i = queue[q];
+				const int    c = static_cast<int>( i % cols ), r = static_cast<int>( i / cols );
+				const long long next[4] = { c > 0 ? static_cast<long long>( i ) - 1 : -1, c + 1 < cols ? static_cast<long long>( i ) + 1 : -1,
+				                            r > 0 ? static_cast<long long>( i ) - cols : -1, r + 1 < rows ? static_cast<long long>( i ) + cols : -1 };
+				for ( long long j : next )
+					if ( j >= 0 && !grown[static_cast<size_t>( j )] && !outside[static_cast<size_t>( j )] ) { outside[static_cast<size_t>( j )] = 1; queue.push_back( static_cast<size_t>( j ) ); }
+			}
+		}
+		// (along a face from (ua, va) to (ub, vb), its + side the normal (nu, nv): +1 the outside on its + side and the inside on
+		// its -, -1 the other way round, 0 not that)
+		auto outwards = [&]( double ua, double va, double ub, double vb, double nu, double nv )
+		{
+			const double len = std::hypot( ub - ua, vb - va ), off = 0.8 * unit;
+			int plusOut = 0, minusOut = 0, n2 = 0;
+			for ( double t = 0.0; t <= len; t += 0.25 * unit )
+			{
+				const double u = ua + ( ub - ua ) * ( len > 0.0 ? t / len : 0.0 ), v = va + ( vb - va ) * ( len > 0.0 ? t / len : 0.0 );
+				int c1, r1, c2, r2;
+				if ( !cellOf( u + nu * off, v + nv * off, c1, r1 ) || !cellOf( u - nu * off, v - nv * off, c2, r2 ) ) continue;
+				const bool po = outside[static_cast<size_t>( r1 ) * cols + c1] != 0, mo = outside[static_cast<size_t>( r2 ) * cols + c2] != 0;
+				++n2;
+				if ( po && !mo ) ++plusOut;
+				if ( mo && !po ) ++minusOut;
+			}
+			if ( n2 && plusOut * 2 > n2 ) return 1;
+			if ( n2 && minusOut * 2 > n2 ) return -1;
+			return 0;
+		};
+		for ( size_t k = 0; k < pieces.size(); ++k )
+		{
+			Piece& w = pieces[k];
+			if ( gone[k] || w.other >= 0 ) continue;
+			const Face& f = faces[w.face];
+			const bool  isOuter = outer( w.alongU, f.pos );
+			const double t = isOuter ? outerDefault : innerDefault;
+			// the floor on each side, 5 to 30 cm off the face
+			int cells = 0, plus = 0, minus = 0;
+			const int mid = acrossCell( w.alongU, f.pos );
+			for ( int along = alongCell( w.alongU, w.a + 0.25 * cell ); along <= alongCell( w.alongU, w.b - 0.25 * cell ); ++along )
+			{
+				++cells;
+				bool p = false, m = false;
+				for ( int d = 1; d <= 6; ++d )
+				{
+					p = p || open( index( w.alongU, along, mid + d ) );
+					m = m || open( index( w.alongU, along, mid - d ) );
+				}
+				plus += p ? 1 : 0;
+				minus += m ? 1 : 0;
+			}
+			const double fp = cells ? static_cast<double>( plus ) / cells : 0.0, fm = cells ? static_cast<double>( minus ) / cells : 0.0;
+			const double spread = f.hi - f.lo;
+			const int    out = w.alongU ? outwards( w.a, f.pos, w.b, f.pos, 0.0, 1.0 ) : outwards( f.pos, w.a, f.pos, w.b, 1.0, 0.0 );
+			if ( out != 0 ) { w.centre = f.pos + 0.5 * out * outerDefault; w.thick = outerDefault; } // (a facade: its wall outwards)
+			else if ( fp >= 0.2 && fm >= 0.2 && spread >= 0.06 * unit && spread <= 0.2 * unit )
+			{
+				w.centre = 0.5 * ( f.lo + f.hi ); // (a thin partition, both its faces in one line of the cut)
+				w.thick  = spread;
+			}
+			else if ( fp >= 0.25 && fm <= 0.08 ) { w.centre = f.pos - 0.5 * t; w.thick = t; } // (the room on the + side: the wall goes to the -)
+			else if ( fm >= 0.25 && fp <= 0.08 ) { w.centre = f.pos + 0.5 * t; w.thick = t; }
+			else if ( fp >= 0.2 && fm >= 0.2 ) { w.thick = std::max( 0.05 * unit, spread ); } // (floor both sides, one face: glass, a board)
+			else if ( isOuter )
+			{
+				// (no floor either side to tell: a facade's wall goes outwards)
+				const double mid2 = w.alongU ? 0.5 * ( extentV0 + extentV1 ) : 0.5 * ( extentU0 + extentU1 );
+				w.centre = f.pos + ( f.pos > mid2 ? 0.5 : -0.5 ) * t;
+				w.thick  = t;
+			}
+			else w.thick = t;
+		}
+
+		// ---- walls at an angle to the plan's two directions (TSS: its east facade 10 degrees off; a corner cut across): found
+		// in what of the high cut the walls so far leave unexplained, each fitted to its points - a straight wall along the two
+		// directions only drew such a facade as a run drifting 30 cm off it ----
+		struct Free
+		{
+			double th = 0.0, rho = 0.0;  // its line: u cos th + v sin th = rho (grid units)
+			double t0 = 0.0, t1 = 0.0;   // along it: t = -u sin th + v cos th
+			double thick = 0.0;          // (grid units; 0 a face not yet given its wall)
+		};
+		std::vector<Free> frees;
+		std::vector<PlanLine> freeOpenings;
+		if ( useHigh() )
+		{
+			auto occOf = [&]( const std::vector<float>& pts, int need )
+			{
+				std::vector<uint16_t> cnt( N, 0 );
+				for ( size_t i = 0; i < pts.size() / 2; ++i )
+				{
+					double u, v;
+					int    c, r;
+					uvOf( pts[2 * i], pts[2 * i + 1], u, v );
+					if ( cellOf( u, v, c, r ) && cnt[static_cast<size_t>( r ) * cols + c] < 65535 ) ++cnt[static_cast<size_t>( r ) * cols + c];
+				}
+				std::vector<unsigned char> o( N, 0 );
+				for ( size_t i = 0; i < N; ++i ) o[i] = cnt[i] >= need ? 1 : 0;
+				return o;
+			};
+			const std::vector<unsigned char> hOcc = occOf( wall, m_params.minPoints ), cOcc = occOf( m_cut, m_params.minPoints ), lOcc = occOf( m_low, 1 );
+			auto cellAt = [&]( double u, double v ) -> long long
+			{
+				int c, r;
+				return cellOf( u, v, c, r ) ? static_cast<long long>( r ) * cols + c : -1;
+			};
+			auto near3 = [&]( const std::vector<unsigned char>& o, double u, double v )
+			{
+				int c, r;
+				if ( !cellOf( u, v, c, r ) ) return false;
+				for ( int dr = -1; dr <= 1; ++dr )
+					for ( int dc = -1; dc <= 1; ++dc )
+					{
+						const int cc = c + dc, rr = r + dr;
+						if ( cc >= 0 && rr >= 0 && cc < cols && rr < rows && o[static_cast<size_t>( rr ) * cols + cc] ) return true;
+					}
+				return false;
+			};
+			// how much of each wall so far has its faces on the high cut (a run standing in for a wall at an angle drifts off it)
+			std::vector<double> onHigh( pieces.size(), 0.0 );
+			for ( size_t k = 0; k < pieces.size(); ++k )
+			{
+				if ( gone[k] ) continue;
+				const Piece& w = pieces[k];
+				int steps = 0, onFace = 0;
+				for ( double t = w.a; t <= w.b; t += cell )
+				{
+					++steps;
+					bool face = false;
+					for ( double off : { -0.5 * w.thick, 0.5 * w.thick } )
+						face = face || near3( hOcc, w.alongU ? t : w.centre + off, w.alongU ? w.centre + off : t );
+					onFace += face ? 1 : 0;
+				}
+				onHigh[k] = steps ? static_cast<double>( onFace ) / steps : 0.0;
+			}
+			// what the walls so far explain: 12 cm round the band of each one on the high cut
+			std::vector<unsigned char> explained( N, 0 );
+			for ( size_t k = 0; k < pieces.size(); ++k )
+			{
+				if ( gone[k] || onHigh[k] < 0.6 ) continue;
+				const Piece& w = pieces[k];
+				const double h = 0.5 * w.thick + 0.12 * unit;
+				for ( int along = alongCell( w.alongU, w.a - 0.12 * unit ); along <= alongCell( w.alongU, w.b + 0.12 * unit ); ++along )
+					for ( int across = acrossCell( w.alongU, w.centre - h ); across <= acrossCell( w.alongU, w.centre + h ); ++across )
+					{
+						const long long i = index( w.alongU, along, across );
+						if ( i >= 0 ) explained[static_cast<size_t>( i )] = 1;
+					}
+			}
+			std::vector<std::pair<double, double>> res; // (the unexplained cells' middles)
+			for ( int r = 0; r < rows; ++r )
+				for ( int c = 0; c < cols; ++c )
+				{
+					const size_t i = static_cast<size_t>( r ) * cols + c;
+					if ( hOcc[i] && !explained[i] ) res.emplace_back( u0 + ( c + 0.5 ) * cell, v0 + ( r + 0.5 ) * cell );
+				}
+			// the high cut's points by cell, to fit a wall to its own points
+			std::vector<unsigned> start( N + 1, 0 ), order;
+			{
+				std::vector<long long> at( wall.size() / 2, -1 );
+				for ( size_t i = 0; i < at.size(); ++i )
+				{
+					double u, v;
+					uvOf( wall[2 * i], wall[2 * i + 1], u, v );
+					at[i] = cellAt( u, v );
+					if ( at[i] >= 0 ) ++start[static_cast<size_t>( at[i] ) + 1];
+				}
+				for ( size_t i = 0; i < N; ++i ) start[i + 1] += start[i];
+				order.assign( start[N], 0 );
+				std::vector<unsigned> fill( start.begin(), start.end() - 1 );
+				for ( size_t i = 0; i < at.size(); ++i )
+					if ( at[i] >= 0 ) order[fill[static_cast<size_t>( at[i] )]++] = static_cast<unsigned>( i );
+			}
+			auto pointOn0 = []( const Free& w, double t, double& u, double& v )
+			{
+				u = w.rho * std::cos( w.th ) - t * std::sin( w.th );
+				v = w.rho * std::sin( w.th ) + t * std::cos( w.th );
+			};
+			if ( res.size() >= 20 && res.size() < 400000 )
+			{
+				// a Hough transform of the cells, at angles 2 degrees or more off the plan's directions (along them: build()'s)
+				const int nTheta = 720;
+				std::vector<double> cs( nTheta ), sn( nTheta );
+				std::vector<int>    angles;
+				for ( int k = 0; k < nTheta; ++k )
+				{
+					const double th = k * PI / nTheta, m = std::fmod( th, PI / 2.0 );
+					cs[k] = std::cos( th ); sn[k] = std::sin( th );
+					if ( std::min( m, PI / 2.0 - m ) >= 2.0 * PI / 180.0 ) angles.push_back( k );
+				}
+				const double rhoBin = 0.025 * unit;
+				const double R = std::hypot( std::max( std::fabs( u0 ), std::fabs( u1 ) ), std::max( std::fabs( v0 ), std::fabs( v1 ) ) ) + 1.0 * unit;
+				const int nRho = static_cast<int>( 2.0 * R / rhoBin ) + 2;
+				std::vector<int> acc( static_cast<size_t>( nTheta ) * nRho, 0 );
+				std::vector<char> alive( res.size(), 1 );
+				auto vote = [&]( size_t i, int d )
+				{
+					for ( int k : angles )
+					{
+						const int b = static_cast<int>( ( res[i].first * cs[k] + res[i].second * sn[k] + R ) / rhoBin );
+						if ( b >= 0 && b < nRho ) acc[static_cast<size_t>( k ) * nRho + b] += d;
+					}
+				};
+				for ( size_t i = 0; i < res.size(); ++i ) vote( i, 1 );
+				const int minVotes = std::max( 10, static_cast<int>( 1.0 * unit / cell ) ); // (a metre of wall)
+				for ( int iter = 0; iter < 40; ++iter )
+				{
+					size_t bestAt = 0;
+					int    votes  = 0;
+					for ( int k : angles )
+						for ( int b = 1; b + 1 < nRho; ++b )
+						{
+							const size_t i = static_cast<size_t>( k ) * nRho + b;
+							const int    v = acc[i - 1] + acc[i] + acc[i + 1]; // (7.5 cm wide: a face and its noise)
+							if ( v > votes ) { votes = v; bestAt = i; }
+						}
+					if ( votes < minVotes ) break;
+					double th = static_cast<double>( bestAt / nRho ) * PI / nTheta;
+					double rho = ( static_cast<double>( bestAt % nRho ) + 0.5 ) * rhoBin - R;
+					// its cells, along it, in pieces broken where 35 cm have none
+					auto cellsOn = [&]( double t, double r, double width )
+					{
+						std::vector<std::pair<double, size_t>> on;
+						for ( size_t i = 0; i < res.size(); ++i )
+							if ( alive[i] && std::fabs( res[i].first * std::cos( t ) + res[i].second * std::sin( t ) - r ) <= width )
+								on.emplace_back( -res[i].first * std::sin( t ) + res[i].second * std::cos( t ), i );
+						std::sort( on.begin(), on.end() );
+						return on;
+					};
+					const std::vector<std::pair<double, size_t>> on = cellsOn( th, rho, 0.05 * unit );
+					size_t s = 0;
+					while ( s < on.size() )
+					{
+						size_t e = s;
+						while ( e + 1 < on.size() && on[e + 1].first - on[e].first <= 0.35 * unit ) ++e;
+						const double len = on[e].first - on[s].first + cell;
+						const size_t n2 = e - s + 1;
+						if ( len >= 1.0 * unit && n2 * cell >= 0.5 * len )
+						{
+							// fitted to its points (their middle and main direction): the face where the scan has it
+							double mu = 0, mv = 0, suu = 0, svv = 0, suv = 0;
+							size_t np = 0;
+							const double c0 = std::cos( th ), s0 = std::sin( th );
+							for ( size_t q = s; q <= e; ++q )
+							{
+								const long long ci = cellAt( res[on[q].second].first, res[on[q].second].second );
+								if ( ci < 0 ) continue;
+								for ( unsigned k = start[static_cast<size_t>( ci )]; k < start[static_cast<size_t>( ci ) + 1]; ++k )
+								{
+									double u, v;
+									uvOf( wall[2 * order[k]], wall[2 * order[k] + 1], u, v );
+									if ( std::fabs( u * c0 + v * s0 - rho ) > 0.04 * unit ) continue;
+									mu += u; mv += v; ++np;
+								}
+							}
+							if ( np >= 30 )
+							{
+								mu /= static_cast<double>( np ); mv /= static_cast<double>( np );
+								std::vector<double> ts;
+								for ( size_t q = s; q <= e; ++q )
+								{
+									const long long ci = cellAt( res[on[q].second].first, res[on[q].second].second );
+									if ( ci < 0 ) continue;
+									for ( unsigned k = start[static_cast<size_t>( ci )]; k < start[static_cast<size_t>( ci ) + 1]; ++k )
+									{
+										double u, v;
+										uvOf( wall[2 * order[k]], wall[2 * order[k] + 1], u, v );
+										if ( std::fabs( u * c0 + v * s0 - rho ) > 0.04 * unit ) continue;
+										suu += ( u - mu ) * ( u - mu ); svv += ( v - mv ) * ( v - mv ); suv += ( u - mu ) * ( v - mv );
+									}
+								}
+								// (the direction of most spread; the normal across it) - a wall's face is thin: its points within
+								// 1.6 cm of the line fitted (a tree's crown, a bush fills the 4 cm band)
+								const double dir = 0.5 * std::atan2( 2.0 * suv, suu - svv );
+								const double lmin = 0.5 * ( suu + svv ) - std::sqrt( 0.25 * ( suu - svv ) * ( suu - svv ) + suv * suv );
+								const bool   thin = std::sqrt( std::max( 0.0, lmin ) / static_cast<double>( np ) ) <= 0.016 * unit;
+								Free fw;
+								fw.th  = dir + PI / 2.0;
+								fw.rho = mu * std::cos( fw.th ) + mv * std::sin( fw.th );
+								if ( fw.rho < 0.0 ) { fw.th -= PI; fw.rho = -fw.rho; }
+								for ( size_t q = s; q <= e; ++q )
+								{
+									const double u = res[on[q].second].first, v = res[on[q].second].second;
+									ts.push_back( -u * std::sin( fw.th ) + v * std::cos( fw.th ) );
+								}
+								std::sort( ts.begin(), ts.end() );
+								fw.t0 = ts.front() - 0.5 * cell;
+								fw.t1 = ts.back() + 0.5 * cell;
+								// a wall goes from the floor up: the 1.2 m cut has it too, on a quarter of it or more (a duct or a
+								// light fitting under the ceiling has nothing under it)
+								int steps = 0, seen = 0;
+								for ( double t = fw.t0; t <= fw.t1; t += cell )
+								{
+									const double u = fw.rho * std::cos( fw.th ) - t * std::sin( fw.th ), v = fw.rho * std::sin( fw.th ) + t * std::cos( fw.th );
+									++steps;
+									seen += near3( cOcc, u, v ) ? 1 : 0;
+								}
+								// ... and inside the building's walls' extent (not a tree beside it)
+								double ua, va, ub, vb;
+								pointOn0( fw, fw.t0, ua, va );
+								pointOn0( fw, fw.t1, ub, vb );
+								const double m3 = 0.3 * unit;
+								const bool   within = std::min( { ua, ub } ) >= extentU0 - m3 && std::max( { ua, ub } ) <= extentU1 + m3 &&
+								                      std::min( { va, vb } ) >= extentV0 - m3 && std::max( { va, vb } ) <= extentV1 + m3;
+								if ( std::getenv( "LCM_PLAN_DEBUG" ) )
+								{
+									double xa, ya, xb, yb;
+									xyOf( ua, va, xa, ya );
+									xyOf( ub, vb, xb, yb );
+									std::fprintf( stderr, "FREE %.2f,%.2f -> %.2f,%.2f  th %.1f  rms %.3f  seen %d/%d  within %d  thin %d\n", xa, ya, xb, yb,
+									              fw.th * 180.0 / PI, std::sqrt( std::max( 0.0, lmin ) / static_cast<double>( np ) ), seen, steps, within ? 1 : 0, thin ? 1 : 0 );
+								}
+								if ( thin && within && steps && seen * 4 >= steps ) frees.push_back( fw );
+							}
+						}
+						s = e + 1;
+					}
+					// its cells taken out of the votes (8 cm either side: the face's noise)
+					for ( const auto& c : cellsOn( th, rho, 0.08 * unit ) )
+						if ( alive[c.second] ) { vote( c.second, -1 ); alive[c.second] = 0; }
+				}
+			}
+
+			// the two faces of a wall at an angle: parallel, 9 to 65 cm apart, nothing in the cuts between and no floor
+			auto pointOn = [&]( const Free& w, double t, double off, double& u, double& v )
+			{
+				u = ( w.rho + off ) * std::cos( w.th ) - t * std::sin( w.th );
+				v = ( w.rho + off ) * std::sin( w.th ) + t * std::cos( w.th );
+			};
+			std::vector<int> mate( frees.size(), -1 );
+			{
+				struct FP { size_t i, j; double d; };
+				std::vector<FP> fps;
+				for ( size_t i = 0; i < frees.size(); ++i )
+					for ( size_t j = i + 1; j < frees.size(); ++j )
+					{
+						const Free& p = frees[i];
+						const Free& q = frees[j];
+						double dth = std::fmod( std::fabs( p.th - q.th ), PI );
+						dth = std::min( dth, PI - dth );
+						if ( dth > 1.5 * PI / 180.0 ) continue;
+						const bool   same = std::cos( p.th - q.th ) > 0.0;
+						const double d    = std::fabs( p.rho - ( same ? q.rho : -q.rho ) );
+						if ( d < minT || d > maxT ) continue;
+						// (q's along range on p's line)
+						const double qa = same ? q.t0 : -q.t1, qb = same ? q.t1 : -q.t0;
+						const double oa = std::max( p.t0, qa ), ob = std::min( p.t1, qb );
+						if ( ob - oa < std::max( 0.3 * unit, 0.5 * std::min( p.t1 - p.t0, q.t1 - q.t0 ) ) ) continue;
+						const double side = ( same ? q.rho : -q.rho ) > p.rho ? 1.0 : -1.0;
+						int cells2 = 0, filled2 = 0, floored2 = 0;
+						for ( double t = oa; t <= ob; t += cell )
+							for ( double off = cell; off <= d - cell; off += cell )
+							{
+								double u, v;
+								pointOn( p, t, side * off, u, v );
+								const long long at2 = cellAt( u, v );
+								++cells2;
+								filled2  += full( at2 ) ? 1 : 0;
+								floored2 += open( at2 ) ? 1 : 0;
+							}
+						if ( std::getenv( "LCM_PLAN_DEBUG" ) )
+							std::fprintf( stderr, "PAIR? %zu %zu d %.3f cells %d filled %d floored %d\n", i, j, d, cells2, filled2, floored2 );
+						if ( cells2 > 0 && ( filled2 * 100 > cells2 * 15 || floored2 * 100 > cells2 * 20 ) ) continue;
+						fps.push_back( { i, j, d } );
+					}
+				std::sort( fps.begin(), fps.end(), []( const FP& a, const FP& b ) { return a.d < b.d; } );
+				for ( const FP& fp : fps )
+					if ( mate[fp.i] < 0 && mate[fp.j] < 0 ) { mate[fp.i] = static_cast<int>( fp.j ); mate[fp.j] = static_cast<int>( fp.i ); }
+			}
+			std::vector<Free> wallsAt; // (each wall at an angle: its middle line, its thickness)
+			for ( size_t i = 0; i < frees.size(); ++i )
+			{
+				Free w = frees[i];
+				if ( mate[i] >= 0 )
+				{
+					if ( mate[i] < static_cast<int>( i ) ) continue;
+					const Free&  q    = frees[static_cast<size_t>( mate[i] )];
+					const bool   same = std::cos( w.th - q.th ) > 0.0;
+					const double qr   = same ? q.rho : -q.rho;
+					w.t0    = std::min( w.t0, same ? q.t0 : -q.t1 );
+					w.t1    = std::max( w.t1, same ? q.t1 : -q.t0 );
+					w.thick = std::fabs( qr - w.rho );
+					w.rho   = 0.5 * ( w.rho + qr );
+					wallsAt.push_back( w );
+					continue;
+				}
+				// a face alone: its wall on the side with no floor
+				int cells2 = 0, plus = 0, minus = 0;
+				for ( double t = w.t0; t <= w.t1; t += cell )
+				{
+					++cells2;
+					bool p = false, m = false;
+					for ( int d = 1; d <= 6; ++d )
+					{
+						double u, v;
+						pointOn( w, t, d * cell, u, v );
+						p = p || open( cellAt( u, v ) );
+						pointOn( w, t, -d * cell, u, v );
+						m = m || open( cellAt( u, v ) );
+					}
+					plus += p ? 1 : 0;
+					minus += m ? 1 : 0;
+				}
+				double um, vm;
+				pointOn( w, 0.5 * ( w.t0 + w.t1 ), 0.0, um, vm );
+				const bool   isOuter = std::min( { um - extentU0, extentU1 - um, vm - extentV0, extentV1 - vm } ) < 1.0 * unit;
+				const double t       = isOuter ? outerDefault : innerDefault;
+				const double fp = cells2 ? static_cast<double>( plus ) / cells2 : 0.0, fm = cells2 ? static_cast<double>( minus ) / cells2 : 0.0;
+				if ( std::getenv( "LCM_PLAN_DEBUG" ) ) std::fprintf( stderr, "ALONE %zu floor + %.2f - %.2f outer %d t %.3f\n", i, fp, fm, isOuter ? 1 : 0, t );
+				w.thick = t;
+				double ua2, va2, ub2, vb2;
+				pointOn( w, w.t0, 0.0, ua2, va2 );
+				pointOn( w, w.t1, 0.0, ub2, vb2 );
+				const int out = outwards( ua2, va2, ub2, vb2, std::cos( w.th ), std::sin( w.th ) );
+				if ( out != 0 ) { w.thick = outerDefault; w.rho += 0.5 * out * outerDefault; } // (a facade: its wall outwards)
+				else if ( fp >= 0.25 && fm <= 0.08 ) w.rho -= 0.5 * t;
+				else if ( fm >= 0.25 && fp <= 0.08 ) w.rho += 0.5 * t;
+				else if ( isOuter )
+				{
+					// (a facade's wall outwards: away from the plan's middle)
+					const double cu = 0.5 * ( extentU0 + extentU1 ), cv = 0.5 * ( extentV0 + extentV1 );
+					const double toMiddle = cu * std::cos( w.th ) + cv * std::sin( w.th ) - w.rho;
+					w.rho += ( toMiddle > 0.0 ? -0.5 : 0.5 ) * t;
+				}
+				wallsAt.push_back( w );
+			}
+			// the walls along the plan's directions that only stood in for one at an angle: their faces not on the high cut,
+			// alongside one within 60 cm over half their length
+			for ( size_t k = 0; k < pieces.size() && !wallsAt.empty(); ++k )
+			{
+				if ( gone[k] ) continue;
+				const Piece& w = pieces[k];
+				int steps = 0, beside = 0;
+				for ( double t = w.a; t <= w.b; t += cell )
+				{
+					++steps;
+					const double u = w.alongU ? t : w.centre, v = w.alongU ? w.centre : t;
+					for ( const Free& f : wallsAt )
+					{
+						const double along = -u * std::sin( f.th ) + v * std::cos( f.th );
+						if ( std::fabs( u * std::cos( f.th ) + v * std::sin( f.th ) - f.rho ) <= 0.6 * unit && along >= f.t0 - 0.3 * unit && along <= f.t1 + 0.3 * unit )
+						{
+							++beside;
+							break;
+						}
+					}
+				}
+				if ( steps && onHigh[k] < 0.5 && beside * 2 >= steps ) gone[k] = 1;
+			}
+			// the doors and windows in a wall at an angle: gaps in it at 1.2 m (its lintel in the high cut), the wall cut there
+			const int jambCells = std::max( 1, static_cast<int>( std::round( 0.3 * unit / cell ) ) );
+			const double minOpen = m_params.minOpening * unit, maxOpen = m_params.maxOpening * unit;
+			std::vector<Free> cutWalls;
+			for ( const Free& w : wallsAt )
+			{
+				std::vector<double> ts;
+				for ( double t = w.t0; t <= w.t1; t += cell ) ts.push_back( t );
+				auto cutThere = [&]( double t, bool lowCut )
+				{
+					for ( double off = -0.5 * w.thick - cell; off <= 0.5 * w.thick + cell; off += cell )
+					{
+						double u, v;
+						pointOn( w, t, off, u, v );
+						const long long i = cellAt( u, v );
+						if ( i >= 0 && ( lowCut ? lOcc[static_cast<size_t>( i )] : cOcc[static_cast<size_t>( i )] ) ) return true;
+					}
+					return false;
+				};
+				double from = w.t0;
+				size_t q = 0;
+				while ( q < ts.size() )
+				{
+					if ( cutThere( ts[q], false ) ) { ++q; continue; }
+					size_t e = q;
+					while ( e + 1 < ts.size() && !cutThere( ts[e + 1], false ) ) ++e;
+					const double gap = ( e - q + 1 ) * cell;
+					if ( gap >= minOpen && gap <= maxOpen && q >= static_cast<size_t>( jambCells ) && ts.size() - 1 - e >= static_cast<size_t>( jambCells ) )
+					{
+						int lowSeen = 0;
+						for ( size_t z = q; z <= e; ++z ) lowSeen += cutThere( ts[z], true ) ? 1 : 0;
+						Free piece = w;
+						piece.t0 = from;
+						piece.t1 = ts[q];
+						cutWalls.push_back( piece );
+						PlanLine o;
+						double u, v;
+						pointOn( w, ts[q], 0.0, u, v );
+						xyOf( u, v, o.x0, o.y0 );
+						pointOn( w, ts[e] + cell, 0.0, u, v );
+						xyOf( u, v, o.x1, o.y1 );
+						o.kind  = lowSeen * 5 >= static_cast<int>( e - q + 1 ) * 2 ? 2 : 1;
+						o.thick = w.thick / unit;
+						freeOpenings.push_back( o );
+						from = ts[e] + cell;
+					}
+					q = e + 1;
+				}
+				Free last = w;
+				last.t0 = from;
+				if ( last.t1 - last.t0 >= 0.05 * unit ) cutWalls.push_back( last );
+			}
+			frees.swap( cutWalls );
+		}
+
+		// ---- the plan again: the walls, and the doors and windows on their wall's middle ----
+		std::vector<PlanLine> out;
+		std::vector<Piece>    walls;
+		for ( size_t k = 0; k < pieces.size(); ++k )
+		{
+			if ( gone[k] || pieces[k].b - pieces[k].a < 0.05 * unit ) continue;
+			const Piece& w = pieces[k];
+			walls.push_back( w );
+			PlanLine l;
+			if ( w.alongU ) { xyOf( w.a, w.centre, l.x0, l.y0 ); xyOf( w.b, w.centre, l.x1, l.y1 ); }
+			else            { xyOf( w.centre, w.a, l.x0, l.y0 ); xyOf( w.centre, w.b, l.x1, l.y1 ); }
+			l.kind  = 0;
+			l.thick = w.thick / unit;
+			out.push_back( l );
+		}
+		for ( const Free& w : frees )
+		{
+			PlanLine l;
+			const double c = std::cos( w.th ), sn = std::sin( w.th );
+			xyOf( w.rho * c - w.t0 * sn, w.rho * sn + w.t0 * c, l.x0, l.y0 );
+			xyOf( w.rho * c - w.t1 * sn, w.rho * sn + w.t1 * c, l.x1, l.y1 );
+			l.kind  = 0;
+			l.thick = w.thick / unit;
+			out.push_back( l );
+		}
+		for ( PlanLine l : others )
+		{
+			double ua, va, ub, vb;
+			uvOf( l.x0 - m_ox, l.y0 - m_oy, ua, va );
+			uvOf( l.x1 - m_ox, l.y1 - m_oy, ub, vb );
+			// (one the 1.2 m cut found in a wall at an angle drawn along the plan's directions: that wall's own are below)
+			{
+				const double um = 0.5 * ( ua + ub ), vm = 0.5 * ( va + vb );
+				bool onFree = false;
+				for ( const Free& w : frees )
+				{
+					const double along = -um * std::sin( w.th ) + vm * std::cos( w.th );
+					if ( std::fabs( um * std::cos( w.th ) + vm * std::sin( w.th ) - w.rho ) <= 0.35 * unit && along >= w.t0 - 1.5 * unit && along <= w.t1 + 1.5 * unit ) onFree = true;
+				}
+				if ( onFree ) continue;
+			}
+			const bool   alongU = std::fabs( ub - ua ) >= std::fabs( vb - va );
+			const double fixed = alongU ? 0.5 * ( va + vb ) : 0.5 * ( ua + ub );
+			const double a = alongU ? std::min( ua, ub ) : std::min( va, vb ), b = alongU ? std::max( ua, ub ) : std::max( va, vb );
+			const Piece* best = nullptr;
+			for ( const Piece& w : walls )
+			{
+				if ( w.alongU != alongU || std::fabs( w.centre - fixed ) > 0.45 * unit ) continue;
+				if ( std::fabs( w.b - a ) > 0.3 * unit && std::fabs( w.a - b ) > 0.3 * unit ) continue; // (a wall each side of it)
+				if ( !best || std::fabs( w.centre - fixed ) < std::fabs( best->centre - fixed ) ) best = &w;
+			}
+			if ( best )
+			{
+				if ( alongU ) { xyOf( a, best->centre, l.x0, l.y0 ); xyOf( b, best->centre, l.x1, l.y1 ); }
+				else          { xyOf( best->centre, a, l.x0, l.y0 ); xyOf( best->centre, b, l.x1, l.y1 ); }
+				l.thick = best->thick / unit;
+			}
+			out.push_back( l );
+		}
+		out.insert( out.end(), freeOpenings.begin(), freeOpenings.end() );
+		// the walls' ends taken to the middle of the wall across them (they met its face)
+		TidyPlan( out, angle, m_params );
+		lines.swap( out );
+	}
+
 	std::vector<PlanLine> PlanBuilder::build( double& angle ) const
 	{
 		std::vector<PlanLine> plan;
@@ -237,18 +1229,25 @@ namespace SurveyTools
 		const double unit = m_params.unit > 0.0 ? m_params.unit : 1.0;
 		const double cell = m_params.cell * unit;
 
-		// ---- the occupied cells of the cut, for finding the main direction ----
+		// the walls: in the high cut when there is one (under the ceiling only the walls go on up - the user, 5 Nov 2026: "the
+		// floor plant isnt accurate": the 1.2 m cut's desks, shelves and partitions were drawn as walls), else in the 1.2 m cut
+		const bool               high  = useHigh();
+		const std::vector<float> standing = high ? standingHigh() : std::vector<float>();
+		const std::vector<float>& wall = high ? standing : m_cut;
+		const size_t             nw    = wall.size() / 2;
+
+		// ---- the occupied cells of the walls' cut, for finding the main direction ----
 		float x0 = std::numeric_limits<float>::max(), y0 = x0, x1 = -x0, y1 = -x0;
-		for ( size_t i = 0; i < n; ++i )
+		for ( size_t i = 0; i < nw; ++i )
 		{
-			x0 = std::min( x0, m_cut[2 * i] ); x1 = std::max( x1, m_cut[2 * i] );
-			y0 = std::min( y0, m_cut[2 * i + 1] ); y1 = std::max( y1, m_cut[2 * i + 1] );
+			x0 = std::min( x0, wall[2 * i] ); x1 = std::max( x1, wall[2 * i] );
+			y0 = std::min( y0, wall[2 * i + 1] ); y1 = std::max( y1, wall[2 * i + 1] );
 		}
 		std::vector<std::pair<double, double>> centres;
 		{
 			std::map<std::pair<int, int>, int> count;
-			for ( size_t i = 0; i < n; ++i )
-				++count[{ static_cast<int>( ( m_cut[2 * i] - x0 ) / cell ), static_cast<int>( ( m_cut[2 * i + 1] - y0 ) / cell ) }];
+			for ( size_t i = 0; i < nw; ++i )
+				++count[{ static_cast<int>( ( wall[2 * i] - x0 ) / cell ), static_cast<int>( ( wall[2 * i + 1] - y0 ) / cell ) }];
 			for ( const auto& c : count )
 				if ( c.second >= m_params.minPoints ) centres.push_back( { x0 + ( c.first.first + 0.5 ) * cell, y0 + ( c.first.second + 0.5 ) * cell } );
 		}
@@ -288,11 +1287,12 @@ namespace SurveyTools
 		// ---- the cut and the low cut on a grid turned to that direction ----
 		const double ca = std::cos( best ), sa = std::sin( best );
 		double u0 = std::numeric_limits<double>::max(), v0 = u0, u1 = -u0, v1 = -u0;
-		for ( size_t i = 0; i < n; ++i )
-		{
-			const double u = m_cut[2 * i] * ca + m_cut[2 * i + 1] * sa, v = -m_cut[2 * i] * sa + m_cut[2 * i + 1] * ca;
-			u0 = std::min( u0, u ); u1 = std::max( u1, u ); v0 = std::min( v0, v ); v1 = std::max( v1, v );
-		}
+		for ( const std::vector<float>* pts : { &m_cut, &wall } )
+			for ( size_t i = 0; i < pts->size() / 2; ++i )
+			{
+				const double u = ( *pts )[2 * i] * ca + ( *pts )[2 * i + 1] * sa, v = -( *pts )[2 * i] * sa + ( *pts )[2 * i + 1] * ca;
+				u0 = std::min( u0, u ); u1 = std::max( u1, u ); v0 = std::min( v0, v ); v1 = std::max( v1, v );
+			}
 		const int cols = static_cast<int>( ( u1 - u0 ) / cell ) + 3, rows = static_cast<int>( ( v1 - v0 ) / cell ) + 3;
 		if ( static_cast<double>( cols ) * rows > 150.0e6 ) return plan; // over 600 m square at 5 cm: not one building (and 600 MB)
 		u0 -= cell; v0 -= cell;
@@ -318,8 +1318,23 @@ namespace SurveyTools
 			int c, r;
 			if ( at( m_low[2 * i], m_low[2 * i + 1], c, r ) ) low[static_cast<size_t>( r ) * cols + c] = 1;
 		}
-		std::vector<unsigned char> occ( count.size(), 0 );
-		for ( size_t i = 0; i < count.size(); ++i ) occ[i] = count[i] >= m_params.minPoints ? 1 : 0;
+		// (the 1.2 m cut, for the doors and windows: a gap in a wall there)
+		std::vector<unsigned char> cutOcc( count.size(), 0 );
+		for ( size_t i = 0; i < count.size(); ++i ) cutOcc[i] = count[i] >= m_params.minPoints ? 1 : 0;
+		// the walls' cut
+		std::vector<unsigned char> occ;
+		if ( !high ) occ = cutOcc;
+		else
+		{
+			std::vector<uint16_t> highCount( count.size(), 0 );
+			for ( size_t i = 0; i < nw; ++i )
+			{
+				int c, r;
+				if ( at( wall[2 * i], wall[2 * i + 1], c, r ) && highCount[static_cast<size_t>( r ) * cols + c] < 65535 ) ++highCount[static_cast<size_t>( r ) * cols + c];
+			}
+			occ.assign( count.size(), 0 );
+			for ( size_t i = 0; i < count.size(); ++i ) occ[i] = highCount[i] >= m_params.minPoints ? 1 : 0;
+		}
 
 		const int minRun = std::max( 2, static_cast<int>( std::ceil( m_params.minWall * unit / cell ) ) );
 		const int join   = std::max( 1, static_cast<int>( std::round( m_params.joinGap * unit / cell ) ) );
@@ -413,6 +1428,51 @@ namespace SurveyTools
 				}
 				kept.swap( joined );
 			}
+			// a wall found in the high cut runs on over its doors and windows (their lintels): each gap in it at 1.2 m - nothing
+			// there either side of its line, a jamb of 30 cm or more of wall each side - is one, and the wall is cut there
+			std::vector<Run> inWall; // (the openings, as runs: line, first and last cell)
+			std::vector<int> inWallKind;
+			if ( high )
+			{
+				const int jamb = std::max( 1, static_cast<int>( std::round( 0.3 * unit / cell ) ) );
+				auto cutAt = [&]( int line, int pos, bool lowCut )
+				{
+					for ( int d = -2; d <= 2; ++d )
+					{
+						const int l = line + d;
+						if ( l < 0 || l >= lines || pos < 0 || pos >= length ) continue;
+						const int    c = across ? pos : l, rr = across ? l : pos;
+						const size_t i = static_cast<size_t>( rr ) * cols + c;
+						if ( lowCut ? low[i] != 0 : cutOcc[i] != 0 ) return true;
+					}
+					return false;
+				};
+				std::vector<Run> pieces;
+				for ( const Run& r : kept )
+				{
+					int start = r.a; // (the piece of wall going on)
+					int pos   = r.a;
+					while ( pos <= r.b )
+					{
+						if ( cutAt( r.line, pos, false ) ) { ++pos; continue; }
+						int end = pos;
+						while ( end + 1 <= r.b && !cutAt( r.line, end + 1, false ) ) ++end;
+						const int gap = end - pos + 1;
+						if ( gap >= minGap && gap <= maxGap && pos - r.a >= jamb && r.b - end >= jamb )
+						{
+							int lowSeen = 0;
+							for ( int q = pos; q <= end; ++q ) lowSeen += cutAt( r.line, q, true ) ? 1 : 0;
+							pieces.push_back( { r.line, start, pos - 1, r.support, r.across } );
+							inWall.push_back( { r.line, pos, end, 0, r.across } );
+							inWallKind.push_back( lowSeen * 5 >= gap * 2 ? 2 : 1 ); // (wall under it on 40%: a window)
+							start = end + 1;
+						}
+						pos = end + 1;
+					}
+					pieces.push_back( { r.line, start, r.b, r.support, r.across } );
+				}
+				kept.swap( pieces );
+			}
 			// walls, and the openings between two runs of the same wall
 			auto toWorld = [&]( double linePos, double along, double& x, double& y )
 			{
@@ -431,6 +1491,15 @@ namespace SurveyTools
 			}
 			std::sort( kept.begin(), kept.end(), []( const Run& a, const Run& b ) { return a.line != b.line ? a.line < b.line : a.a < b.a; } );
 			std::vector<Run> openings;
+			for ( size_t k = 0; k < inWall.size(); ++k )
+			{
+				openings.push_back( inWall[k] );
+				PlanLine o;
+				toWorld( inWall[k].line, inWall[k].a, o.x0, o.y0 );
+				toWorld( inWall[k].line, inWall[k].b + 1, o.x1, o.y1 );
+				o.kind = inWallKind[k];
+				plan.push_back( o );
+			}
 			for ( size_t i = 0; i < kept.size(); ++i )
 			{
 				// the next run along the same wall (its line within two cells)
@@ -457,7 +1526,7 @@ namespace SurveyTools
 						const int l = line + d;
 						if ( l < 0 || l >= lines ) continue;
 						const int c = across ? pos : l, rr = across ? l : pos;
-						any    = any || occ[static_cast<size_t>( rr ) * cols + c];
+						any    = any || occ[static_cast<size_t>( rr ) * cols + c] || cutOcc[static_cast<size_t>( rr ) * cols + c];
 						anyLow = anyLow || low[static_cast<size_t>( rr ) * cols + c];
 					}
 					blocked += any ? 1 : 0;
@@ -524,6 +1593,7 @@ namespace SurveyTools
 			bool   horiz = true;
 			double fixed = 0.0, a = 0.0, b = 0.0;
 			int    kind = 0;
+			double thick = 0.0; //!< m (PlanLine::thick)
 		};
 
 		struct Frame
@@ -557,6 +1627,7 @@ namespace SurveyTools
 			f.toUV( l.x1, l.y1, u1, v1 );
 			Seg s;
 			s.kind  = l.kind;
+			s.thick = l.thick;
 			s.horiz = std::fabs( u1 - u0 ) >= std::fabs( v1 - v0 );
 			s.fixed = s.horiz ? 0.5 * ( v0 + v1 ) : 0.5 * ( u0 + u1 );
 			s.a     = s.horiz ? std::min( u0, u1 ) : std::min( v0, v1 );
@@ -564,10 +1635,22 @@ namespace SurveyTools
 			return s;
 		}
 
+		//! A line at an angle to the plan's two directions (more than about a degree off them): a wall at an angle, as
+		//! PlanBuilder::measure finds them - not a Seg
+		bool atAngle( const PlanLine& l, const Frame& f )
+		{
+			double u0, v0, u1, v1;
+			f.toUV( l.x0, l.y0, u0, v0 );
+			f.toUV( l.x1, l.y1, u1, v1 );
+			const double du = std::fabs( u1 - u0 ), dv = std::fabs( v1 - v0 );
+			return std::min( du, dv ) > 0.02 * std::max( du, dv );
+		}
+
 		PlanLine toLine( const Seg& s, const Frame& f )
 		{
 			PlanLine l;
-			l.kind = s.kind;
+			l.kind  = s.kind;
+			l.thick = s.thick;
 			if ( s.horiz ) { f.toXY( s.a, s.fixed, l.x0, l.y0 ); f.toXY( s.b, s.fixed, l.x1, l.y1 ); }
 			else           { f.toXY( s.fixed, s.a, l.x0, l.y0 ); f.toXY( s.fixed, s.b, l.x1, l.y1 ); }
 			return l;
@@ -581,8 +1664,13 @@ namespace SurveyTools
 		const double snap = 0.45 * unit, same = 0.03 * unit, touch = 0.05 * unit, shortest = 0.1 * unit;
 		const Frame  f    = frameOf( lines, angle );
 		std::vector<Seg> segs;
+		std::vector<PlanLine> angled; // (walls at an angle, and their doors: kept as they are)
 		segs.reserve( lines.size() );
-		for ( const PlanLine& l : lines ) segs.push_back( toSeg( l, f ) );
+		for ( const PlanLine& l : lines )
+		{
+			if ( atAngle( l, f ) ) angled.push_back( l );
+			else segs.push_back( toSeg( l, f ) );
+		}
 
 		// wall ends taken to the wall across them (twice: a corner made by one end can serve the next)
 		for ( int pass = 0; pass < 2; ++pass )
@@ -636,15 +1724,39 @@ namespace SurveyTools
 				if ( w.a > m.b + touch || w.b < m.a - touch ) continue;
 				const double lm = m.b - m.a, lw = w.b - w.a;
 				m.fixed = ( m.fixed * lm + w.fixed * lw ) / std::max( 1.0e-9, lm + lw );
+				m.thick = ( m.thick > 0.0 && w.thick > 0.0 ) ? ( m.thick * lm + w.thick * lw ) / std::max( 1.0e-9, lm + lw ) : std::max( m.thick, w.thick );
 				m.a = std::min( m.a, w.a ); m.b = std::max( m.b, w.b );
 				joined = true;
 				break;
 			}
 			if ( !joined ) merged.push_back( w );
 		}
+		// a wall's end within 45 cm of a wall at an angle taken to it (where its line meets that wall's)
+		for ( Seg& w : merged )
+			for ( int end = 0; end < 2; ++end )
+			{
+				double& value = end == 0 ? w.a : w.b;
+				double  best = snap, to = value;
+				for ( const PlanLine& g : angled )
+				{
+					if ( g.kind != 0 ) continue;
+					double pu, pv, qu, qv;
+					f.toUV( g.x0, g.y0, pu, pv );
+					f.toUV( g.x1, g.y1, qu, qv );
+					const double dFixed = w.horiz ? qv - pv : qu - pu; // (how the angled wall goes across the line of w)
+					if ( std::fabs( dFixed ) < 1e-9 ) continue;
+					const double lambda = ( w.fixed - ( w.horiz ? pv : pu ) ) / dFixed;
+					const double len = std::hypot( qu - pu, qv - pv ), slack = len > 0.0 ? 0.3 * unit / len : 0.0;
+					if ( lambda < -slack || lambda > 1.0 + slack ) continue;
+					const double at = w.horiz ? pu + lambda * ( qu - pu ) : pv + lambda * ( qv - pv );
+					if ( std::fabs( at - value ) < best ) { best = std::fabs( at - value ); to = at; }
+				}
+				if ( ( end == 0 ? w.b - to : to - w.a ) >= shortest ) value = to;
+			}
 		lines.clear();
 		for ( const Seg& s : merged ) lines.push_back( toLine( s, f ) );
 		for ( const Seg& s : others ) lines.push_back( toLine( s, f ) );
+		lines.insert( lines.end(), angled.begin(), angled.end() );
 	}
 
 	std::vector<PlanRoom> FindRooms( const std::vector<PlanLine>& lines, double angle, const PlanParams& params, double minArea, double maxArea )
@@ -657,9 +1769,22 @@ namespace SurveyTools
 		                        // grown back by the same afterwards, to the wall faces
 		const Frame  f     = frameOf( lines, angle );
 		std::vector<Seg> segs;
+		struct Angled { double pu, pv, qu, qv, thick; }; // (a wall at an angle, in the frame)
+		std::vector<Angled> angled;
 		double u0 = std::numeric_limits<double>::max(), v0 = u0, u1 = -u0, v1 = -u0;
 		for ( const PlanLine& l : lines )
 		{
+			if ( atAngle( l, f ) )
+			{
+				Angled g;
+				f.toUV( l.x0, l.y0, g.pu, g.pv );
+				f.toUV( l.x1, l.y1, g.qu, g.qv );
+				g.thick = l.thick;
+				angled.push_back( g );
+				u0 = std::min( { u0, g.pu, g.qu } ); u1 = std::max( { u1, g.pu, g.qu } );
+				v0 = std::min( { v0, g.pv, g.qv } ); v1 = std::max( { v1, g.pv, g.qv } );
+				continue;
+			}
 			const Seg s = toSeg( l, f );
 			segs.push_back( s );
 			const double su0 = s.horiz ? s.a : s.fixed, su1 = s.horiz ? s.b : s.fixed;
@@ -718,12 +1843,32 @@ namespace SurveyTools
 		auto cellOf = [&]( double value, double origin ) { return static_cast<int>( std::floor( ( value - origin ) / cell ) ); };
 		for ( const Seg& s : segs )
 		{
-			const int c0 = cellOf( s.horiz ? s.a : s.fixed, u0 ) - half;
-			const int c1 = cellOf( s.horiz ? s.b : s.fixed, u0 ) + half;
-			const int r0 = cellOf( s.horiz ? s.fixed : s.a, v0 ) - half;
-			const int r1 = cellOf( s.horiz ? s.fixed : s.b, v0 ) + half;
+			// (a measured wall: from its faces - its line is its middle - so that the room grown back ends at them)
+			const double faceOff = 0.5 * s.thick * unit;
+			const int c0 = cellOf( ( s.horiz ? s.a : s.fixed - faceOff ), u0 ) - half;
+			const int c1 = cellOf( ( s.horiz ? s.b : s.fixed + faceOff ), u0 ) + half;
+			const int r0 = cellOf( ( s.horiz ? s.fixed - faceOff : s.a ), v0 ) - half;
+			const int r1 = cellOf( ( s.horiz ? s.fixed + faceOff : s.b ), v0 ) + half;
 			for ( int r = std::max( 0, r0 ); r <= std::min( rows - 1, r1 ); ++r )
 				for ( int c = std::max( 0, c0 ); c <= std::min( cols - 1, c1 ); ++c ) grid[static_cast<size_t>( r ) * cols + c] = 1;
+		}
+		// the walls at an angle: along their line, as wide as they are and the 2 cells either side
+		for ( const Angled& g : angled )
+		{
+			const double len   = std::hypot( g.qu - g.pu, g.qv - g.pv );
+			const int    steps = std::max( 1, static_cast<int>( len / ( 0.5 * cell ) ) );
+			const int    rad   = half + static_cast<int>( std::ceil( 0.5 * g.thick * unit / cell ) );
+			for ( int k = 0; k <= steps; ++k )
+			{
+				const int c = cellOf( g.pu + ( g.qu - g.pu ) * k / steps, u0 ), r = cellOf( g.pv + ( g.qv - g.pv ) * k / steps, v0 );
+				for ( int dr = -rad; dr <= rad; ++dr )
+					for ( int dc = -rad; dc <= rad; ++dc )
+					{
+						if ( dr * dr + dc * dc > rad * rad ) continue;
+						const int rr = r + dr, cc = c + dc;
+						if ( rr >= 0 && cc >= 0 && rr < rows && cc < cols ) grid[static_cast<size_t>( rr ) * cols + cc] = 1;
+					}
+			}
 		}
 		// the outside: everything reached from the border
 		std::vector<size_t> stack;
@@ -784,12 +1929,77 @@ namespace SurveyTools
 			if ( area < minArea * unit * unit || area > maxArea * unit * unit ) continue;
 			PlanRoom room;
 			room.area = area;
-			for ( const auto& p : outerBoundary( grown, w, h ) )
+			// its outline, each side put on the face of the wall it runs along (the user, 5 Nov 2026: "make sure the accuracy of
+			// floor plan and the calculation for floorplan is ACCURACY ASF" - on the 10 cm raster a side was up to 10 cm off the
+			// wall's face, a room's area a few per cent): the room's size and area wall face to wall face
 			{
-				double x, y;
-				f.toXY( u0 + ( c0 + p.first ) * cell, v0 + ( r0 + p.second ) * cell, x, y );
-				room.outline.push_back( x );
-				room.outline.push_back( y );
+				std::vector<std::pair<double, double>> corner; // (u, v)
+				for ( const auto& p : outerBoundary( grown, w, h ) ) corner.emplace_back( u0 + ( c0 + p.first ) * cell, v0 + ( r0 + p.second ) * cell );
+				const size_t nc = corner.size();
+				bool snapped = nc >= 4 && nc % 2 == 0;
+				std::vector<double> side( nc, 0.0 ); // each side's v (along u) or u (along v)
+				std::vector<char>   alongU( nc, 0 );
+				for ( size_t k = 0; k < nc && snapped; ++k )
+				{
+					const auto& a = corner[k];
+					const auto& b = corner[( k + 1 ) % nc];
+					alongU[k] = std::fabs( b.second - a.second ) < 1e-9 ? 1 : 0;
+					if ( !alongU[k] && std::fabs( b.first - a.first ) > 1e-9 ) { snapped = false; break; }
+					const double fixed = alongU[k] ? a.second : a.first;
+					const double lo = alongU[k] ? std::min( a.first, b.first ) : std::min( a.second, b.second );
+					const double hi = alongU[k] ? std::max( a.first, b.first ) : std::max( a.second, b.second );
+					side[k] = fixed;
+					double bestD = 0.15 * unit;
+					for ( const Seg& s : segs )
+					{
+						if ( s.horiz != ( alongU[k] != 0 ) ) continue;
+						const double half = 0.5 * s.thick * unit;
+						const double overlap = std::min( hi, s.b + half ) - std::max( lo, s.a - half );
+						if ( overlap < std::min( 0.3 * unit, 0.5 * ( hi - lo ) ) ) continue;
+						for ( double face : { s.fixed - half, s.fixed + half } )
+						{
+							const double d = std::fabs( face - fixed );
+							if ( d < bestD ) { bestD = d; side[k] = face; }
+							if ( half <= 0.0 ) break;
+						}
+					}
+				}
+				for ( size_t k = 0; k + 1 < nc && snapped; ++k )
+					if ( alongU[k] == alongU[k + 1] ) snapped = false; // (not a side and a side across in turn)
+				std::vector<std::pair<double, double>> moved( nc );
+				if ( snapped )
+				{
+					// each corner where its two sides meet, and no side turned round or gone
+					for ( size_t k = 0; k < nc; ++k )
+					{
+						const size_t prev = ( k + nc - 1 ) % nc;
+						moved[k] = alongU[k] ? std::make_pair( side[prev], side[k] ) : std::make_pair( side[k], side[prev] );
+					}
+					for ( size_t k = 0; k < nc && snapped; ++k )
+					{
+						const auto& a0 = corner[k];
+						const auto& b0 = corner[( k + 1 ) % nc];
+						const auto& a1 = moved[k];
+						const auto& b1 = moved[( k + 1 ) % nc];
+						const double before = alongU[k] ? b0.first - a0.first : b0.second - a0.second;
+						const double after  = alongU[k] ? b1.first - a1.first : b1.second - a1.second;
+						if ( before * after <= 0.0 || std::fabs( after ) < 0.02 * unit ) snapped = false;
+					}
+				}
+				const std::vector<std::pair<double, double>>& ring = snapped ? moved : corner;
+				double twice = 0.0;
+				for ( size_t k = 0; k < ring.size(); ++k )
+					twice += ring[k].first * ring[( k + 1 ) % ring.size()].second - ring[( k + 1 ) % ring.size()].first * ring[k].second;
+				const double exact = 0.5 * std::fabs( twice );
+				if ( snapped && exact > 0.75 * area && exact < 1.25 * area ) room.area = exact;
+				else if ( snapped ) snapped = false;
+				for ( const auto& c : ( snapped ? moved : corner ) )
+				{
+					double x, y;
+					f.toXY( c.first, c.second, x, y );
+					room.outline.push_back( x );
+					room.outline.push_back( y );
+				}
 			}
 			// the label: the room's cell furthest from its edge
 			std::vector<int> dist( mask.size(), 0 );
