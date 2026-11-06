@@ -1771,7 +1771,11 @@ ccAniqAIDlg::ccAniqAIDlg( ccMainAppInterface* app, QWidget* parent )
 	layout->addWidget( headerBox );
 
 	m_chat = new QTextBrowser( this );
-	m_chat->setOpenExternalLinks( true );
+	// every link opened outside the panel - a picture (a floor plan's sheet, a model's preview) in the PC's picture viewer, a
+	// web address in the browser. Left to the QTextBrowser, a link to a local file opened inside the chat as a page of text: a
+	// picture clicked filled the panel with its bytes (the user, 6 Nov 2026: "after i click image on the chat there is a bug")
+	m_chat->setOpenLinks( false );
+	connect( m_chat, &QTextBrowser::anchorClicked, this, []( const QUrl& url ) { QDesktopServices::openUrl( url ); } );
 	m_chat->setReadOnly( true );
 	// the step report beside it (each job a card, the day's PDF report); the text chat is always written too, so the two
 	// can be switched at any time (Settings > Chat style)
