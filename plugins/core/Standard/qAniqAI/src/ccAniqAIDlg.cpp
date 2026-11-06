@@ -20922,6 +20922,237 @@ static bool writePrjText( const QString& beside, const QString& prj )
 
 //! AutoCAD R12 DXF: outlines on BUILDINGS, courtyards on COURTYARDS, a label per building; 'prj' (Esri WKT), when known,
 //! goes in a .prj beside it
+//! A picture of a DXF just written, beside it as "<name>.png" (the user, 6 Nov 2026: "make it save png also when saving dxf so
+//! they can see without opening dxf file"): the file read back - its polylines, lines, filled pieces, arcs and texts - and
+//! drawn from above on white, each in its layer's AutoCAD colour (7, white or black, as black), with its name and a scale bar
+//! under it. What the DXF has is what the picture shows, whichever job wrote it
+static void writeDxfPicture( const QString& dxfPath )
+{
+	QFile file( dxfPath );
+	if ( !file.open( QIODevice::ReadOnly | QIODevice::Text ) ) return;
+	QTextStream in( &file );
+	in.setEncoding( QStringConverter::Latin1 );
+	std::vector<std::pair<int, QString>> pairs;
+	while ( !in.atEnd() )
+	{
+		const QString code = in.readLine().trimmed();
+		if ( in.atEnd() ) break;
+		pairs.emplace_back( code.toInt(), in.readLine() );
+	}
+	file.close();
+
+	// the AutoCAD colours, as drawn on white (the light ones darker, to be seen)
+	auto colourOf = []( int aci )
+	{
+		switch ( aci )
+		{
+			case 1: return QColor( 220, 20, 30 );
+			case 2: return QColor( 200, 160, 0 );
+			case 3: return QColor( 0, 150, 40 );
+			case 4: return QColor( 0, 150, 170 );
+			case 5: return QColor( 20, 60, 220 );
+			case 6: return QColor( 200, 0, 200 );
+			case 8: return QColor( 95, 95, 95 );
+			case 9: return QColor( 170, 170, 170 );
+			case 30: return QColor( 230, 120, 0 );
+			case 34: return QColor( 170, 80, 0 );
+			case 50: return QColor( 160, 150, 0 );
+			case 221: return QColor( 170, 0, 120 );
+			default: return QColor( 25, 25, 25 ); // 7 (white or black: black on white) and the rest
+		}
+	};
+	struct Item
+	{
+		enum Kind { Line, Solid, Arc, Text } kind = Line;
+		QColor colour;
+		std::vector<QPointF> pts;
+		bool closed = false;
+		double radius = 0.0, start = 0.0, end = 360.0, height = 0.0, angle = 0.0;
+		bool centred = false;
+		QString text;
+	};
+	std::map<QString, int> layerAci;
+	std::vector<Item> items;
+	double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+	auto grow = [&]( double x, double y )
+	{
+		x0 = std::min( x0, x ); y0 = std::min( y0, y ); x1 = std::max( x1, x ); y1 = std::max( y1, y );
+	};
+	bool inEntities = false;
+	for ( size_t i = 0; i < pairs.size(); )
+	{
+		if ( pairs[i].first != 0 ) { ++i; continue; }
+		const QString type = pairs[i].second.trimmed();
+		// the entity's group codes, up to the next 0
+		size_t j = i + 1;
+		std::map<int, QString> g;
+		std::vector<std::pair<int, QString>> all;
+		for ( ; j < pairs.size() && pairs[j].first != 0; ++j )
+		{
+			g.emplace( pairs[j].first, pairs[j].second.trimmed() );
+			all.push_back( pairs[j] );
+		}
+		auto num = [&]( int code, double otherwise = 0.0 ) { auto it = g.find( code ); return it == g.end() ? otherwise : it->second.toDouble(); };
+		if ( type == "SECTION" ) inEntities = g.count( 2 ) && g[2] == "ENTITIES";
+		else if ( type == "LAYER" && g.count( 2 ) ) layerAci[g[2]] = g.count( 62 ) ? std::abs( g[62].toInt() ) : 7;
+		else if ( inEntities )
+		{
+			Item it;
+			const QString layer = g.count( 8 ) ? g[8] : QString();
+			const int aci = g.count( 62 ) ? std::abs( g[62].toInt() ) : ( layerAci.count( layer ) ? layerAci[layer] : 7 );
+			it.colour = colourOf( aci );
+			if ( type == "POLYLINE" )
+			{
+				it.closed = ( static_cast<int>( num( 70 ) ) & 1 ) != 0;
+				// its vertices, to SEQEND
+				size_t k = j;
+				while ( k < pairs.size() )
+				{
+					if ( pairs[k].first == 0 && pairs[k].second.trimmed() == "VERTEX" )
+					{
+						double vx = 0.0, vy = 0.0;
+						size_t m = k + 1;
+						for ( ; m < pairs.size() && pairs[m].first != 0; ++m )
+						{
+							if ( pairs[m].first == 10 ) vx = pairs[m].second.toDouble();
+							if ( pairs[m].first == 20 ) vy = pairs[m].second.toDouble();
+						}
+						it.pts.emplace_back( vx, vy );
+						grow( vx, vy );
+						k = m;
+						continue;
+					}
+					if ( pairs[k].first == 0 && pairs[k].second.trimmed() == "SEQEND" ) break;
+					++k;
+				}
+				j = k;
+				if ( it.pts.size() >= 2 ) items.push_back( it );
+			}
+			else if ( type == "LINE" )
+			{
+				it.pts = { QPointF( num( 10 ), num( 20 ) ), QPointF( num( 11 ), num( 21 ) ) };
+				for ( const QPointF& p : it.pts ) grow( p.x(), p.y() );
+				items.push_back( it );
+			}
+			else if ( type == "SOLID" )
+			{
+				it.kind = Item::Solid; // (corners 1, 2, 4, 3 round it)
+				it.pts = { QPointF( num( 10 ), num( 20 ) ), QPointF( num( 11 ), num( 21 ) ), QPointF( num( 13 ), num( 23 ) ), QPointF( num( 12 ), num( 22 ) ) };
+				for ( const QPointF& p : it.pts ) grow( p.x(), p.y() );
+				items.push_back( it );
+			}
+			else if ( type == "ARC" || type == "CIRCLE" )
+			{
+				it.kind   = Item::Arc;
+				it.pts    = { QPointF( num( 10 ), num( 20 ) ) };
+				it.radius = num( 40 );
+				it.start  = type == "ARC" ? num( 50 ) : 0.0;
+				it.end    = type == "ARC" ? num( 51 ) : 360.0;
+				grow( it.pts[0].x() - it.radius, it.pts[0].y() - it.radius );
+				grow( it.pts[0].x() + it.radius, it.pts[0].y() + it.radius );
+				items.push_back( it );
+			}
+			else if ( type == "TEXT" && g.count( 1 ) )
+			{
+				it.kind    = Item::Text;
+				it.centred = g.count( 72 ) && g[72].toInt() != 0;
+				it.pts     = { it.centred && g.count( 11 ) ? QPointF( num( 11 ), num( 21 ) ) : QPointF( num( 10 ), num( 20 ) ) };
+				it.height  = num( 40, 1.0 );
+				it.angle   = num( 50 );
+				for ( const auto& p : all )
+					if ( p.first == 1 ) it.text = p.second;
+				grow( it.pts[0].x(), it.pts[0].y() );
+				items.push_back( it );
+			}
+		}
+		i = j;
+	}
+	if ( items.empty() || x1 <= x0 || y1 <= y0 ) return;
+
+	// the picture: 2400 pixels its long way, a margin round it, its name and a scale bar under it
+	const double w = x1 - x0, h = y1 - y0, margin = 70.0, caption = 90.0;
+	const double longSide = 2400.0;
+	const double scale = ( longSide - 2 * margin ) / std::max( w, h );
+	const int    W = static_cast<int>( std::ceil( w * scale + 2 * margin ) ), H = static_cast<int>( std::ceil( h * scale + 2 * margin + caption ) );
+	QImage image( std::max( W, 900 ), std::max( H, 500 ), QImage::Format_RGB32 );
+	image.fill( Qt::white );
+	QPainter p( &image );
+	p.setRenderHint( QPainter::Antialiasing, true );
+	p.setRenderHint( QPainter::TextAntialiasing, true );
+	const double ox = ( image.width() - w * scale ) / 2.0, oy = margin;
+	auto at = [&]( const QPointF& q ) { return QPointF( ox + ( q.x() - x0 ) * scale, oy + ( y1 - q.y() ) * scale ); };
+	const double lineWidth = std::max( 1.2, std::min( 2.5, 2400.0 / 1200.0 ) );
+	for ( int pass = 0; pass < 2; ++pass ) // (the filled pieces first, the lines and texts over them)
+		for ( const Item& it : items )
+		{
+			if ( ( pass == 0 ) != ( it.kind == Item::Solid ) ) continue;
+			if ( it.kind == Item::Solid )
+			{
+				QPolygonF poly;
+				for ( const QPointF& q : it.pts ) poly << at( q );
+				p.setPen( QPen( it.colour, 0.8 ) );
+				p.setBrush( it.colour );
+				p.drawPolygon( poly );
+			}
+			else if ( it.kind == Item::Line )
+			{
+				QPolygonF poly;
+				for ( const QPointF& q : it.pts ) poly << at( q );
+				p.setPen( QPen( it.colour, lineWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin ) );
+				p.setBrush( Qt::NoBrush );
+				if ( it.closed ) p.drawPolygon( poly ); else p.drawPolyline( poly );
+			}
+			else if ( it.kind == Item::Arc )
+			{
+				const QPointF c = at( it.pts[0] );
+				const double  r = it.radius * scale;
+				double span = it.end - it.start;
+				while ( span <= 0.0 ) span += 360.0;
+				p.setPen( QPen( it.colour, lineWidth * 0.8 ) );
+				p.setBrush( Qt::NoBrush );
+				p.drawArc( QRectF( c.x() - r, c.y() - r, 2 * r, 2 * r ), static_cast<int>( std::lround( it.start * 16 ) ), static_cast<int>( std::lround( span * 16 ) ) );
+			}
+			else if ( it.kind == Item::Text )
+			{
+				const double px = it.height * scale / 0.7; // (a DXF text's height is its capitals')
+				if ( px < 5.0 ) continue;
+				QFont font( "Segoe UI" );
+				font.setPixelSize( std::max( 1, static_cast<int>( std::lround( px ) ) ) );
+				p.setFont( font );
+				p.setPen( it.colour );
+				p.save();
+				p.translate( at( it.pts[0] ) );
+				p.rotate( -it.angle );
+				const QFontMetricsF fm( font );
+				const double tw = fm.horizontalAdvance( it.text );
+				if ( it.centred ) p.drawText( QRectF( -tw / 2 - 4, -fm.height() / 2, tw + 8, fm.height() ), Qt::AlignCenter, it.text );
+				else p.drawText( QPointF( 0, 0 ), it.text );
+				p.restore();
+			}
+		}
+	// its name and a scale bar
+	{
+		QFont font( "Segoe UI" );
+		font.setPixelSize( 30 );
+		p.setFont( font );
+		p.setPen( QColor( 60, 60, 60 ) );
+		const double y = image.height() - caption + 20;
+		p.drawText( QRectF( margin, y, image.width() - 2 * margin - 520, 50 ), Qt::AlignLeft | Qt::AlignVCenter, QFileInfo( dxfPath ).fileName() + QStringLiteral( "  -  as in the DXF" ) );
+		static const double steps[] = { 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 };
+		double bar = steps[0];
+		for ( double s : steps )
+			if ( s * scale <= 400.0 ) bar = s;
+		const double bx = image.width() - margin - bar * scale, by = y + 18;
+		p.setPen( QPen( QColor( 40, 40, 40 ), 3 ) );
+		p.drawLine( QPointF( bx, by ), QPointF( bx + bar * scale, by ) );
+		p.drawLine( QPointF( bx, by - 8 ), QPointF( bx, by + 8 ) );
+		p.drawLine( QPointF( bx + bar * scale, by - 8 ), QPointF( bx + bar * scale, by + 8 ) );
+		p.drawText( QRectF( bx - 140, by - 50, bar * scale + 280, 36 ), Qt::AlignCenter, QStringLiteral( "%1 m" ).arg( bar ) );
+	}
+	p.end();
+	image.save( QFileInfo( dxfPath ).path() + "/" + QFileInfo( dxfPath ).completeBaseName() + ".png" );
+}
+
 static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineRecord>& records, const QString& mainLayer,
                               const QString& secondLayer, QString& error, const QString& prj = QString() )
 {
@@ -21128,6 +21359,8 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		error = QStringLiteral( "Writing %1 failed." ).arg( path );
 		return false;
 	}
+	file.close();
+	writeDxfPicture( path ); // (a picture of it beside it, to see it without a CAD program)
 	writePrjText( path, prj );
 	return true;
 }
@@ -34427,6 +34660,8 @@ static bool writeLinesDxf( const QString& path, const std::map<QString, int>& la
 		error = QStringLiteral( "Writing %1 failed." ).arg( QDir::toNativeSeparators( path ) );
 		return false;
 	}
+	file.close();
+	writeDxfPicture( path ); // (a picture of it beside it, to see it without a CAD program)
 	writePrjText( path, prj );
 	return true;
 }

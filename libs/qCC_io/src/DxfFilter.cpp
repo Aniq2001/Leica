@@ -648,6 +648,11 @@ class DxfImporter : public DL_CreationAdapter
 				return false;
 		}
 
+		// colour 7 is AutoCAD's "white on a dark background, black on a light one": no colour of its own here, so that it is
+		// drawn in the view's own colour - as white it vanished on Leica's white background (5 Nov 2026)
+		if (colourIndex == 7 || colourIndex < 0 || colourIndex > 255)
+			return false;
+
 		ccColour.r = static_cast<ColorCompType>(dxfColors[colourIndex][0] * ccColor::MAX);
 		ccColour.g = static_cast<ColorCompType>(dxfColors[colourIndex][1] * ccColor::MAX);
 		ccColour.b = static_cast<ColorCompType>(dxfColors[colourIndex][2] * ccColor::MAX);

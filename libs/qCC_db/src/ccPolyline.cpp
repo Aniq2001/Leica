@@ -225,6 +225,8 @@ void ccPolyline::drawMeOnly(CC_DRAW_CONTEXT& context)
 		ccGL::Color(glFunc, getTempColor());
 	else if (colorsShown())
 		ccGL::Color(glFunc, m_rgbColor);
+	else
+		ccGL::Color(glFunc, context.pointsDefaultCol); // (no colour of its own - an AutoCAD colour 7 line: the view's colour)
 
 	// display polyline
 	if (m_width != 0)
