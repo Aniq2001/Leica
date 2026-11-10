@@ -146,9 +146,18 @@ ccAniqAIDlg.cpp.
   most of the rest is I3S's uncompressed geometry (Esri adds a Draco copy). Independent check (`check_slpk_mesh.py` in the session scratchpad):
   layer keys as Esri's (none missing), buffer layout identical to Esri's, every buffer's byte length, face ranges,
   OBJECTIDs, JPEGs and texelCountHint, every corner inside its own and its parents' boxes - OK.
+- **Heights (10 Nov, checked by the user in ArcGIS Pro 3.5)**: the user's Kuching scans carry GNSS heights above the
+  ellipsoid (ground 35-41 m; EGM96 geoid +32.9 m there), so the export turns them to sea level by default
+  (`Tiles3D::GeoidHeight`; "keep the scan's heights" / `"heights": "keep"` leaves them) and marks it in the layer's
+  description (opening turns them back). It writes **no height-system label**: labelled EGM96 (vcsWkid 5773, what
+  ArcGIS's own Create Point Cloud Scene Layer Package writes) Pro drew the points ~30 m above its ground in a global
+  scene; unlabelled they sit on it (the user: "it sits on the ground now"); the scan's own heights labelled 115700
+  (ellipsoid) sat on it too. Measured independently: the points' lowest per 5 m cell are 0.8 m (median) under Esri's
+  World Elevation, read from its LERC tiles with Pro's Python `lerc` (its REST identify / exportImage give wrong values
+  round Borneo). Pro's Validate Scene Layer Package passes every package; arcpy cannot draw a 3D scene (2D camera only).
 - **Not yet**: coarser copies (LOD) of big models; Draco and DDS copies (Esri adds them for speed, optional); 1.6-only
-  packages (no node pages) and Draco-only tiles are refused when opening; not yet opened in ArcGIS Pro (D: was unplugged
-  on 9-10 Nov) - the user's check in Pro is the last step.
+  packages (no node pages) and Draco-only tiles are refused when opening; the 3D models not yet looked at in Pro by the
+  user (the points were).
 
 ## 5 Nov 2026 (afternoon): each floor cut on its own, elevations with the heights
 
