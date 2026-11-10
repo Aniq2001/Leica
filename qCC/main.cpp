@@ -55,6 +55,15 @@
 
 #ifdef _WIN32
 #include <Windows.h>
+
+// Leica Cloud Mapper: on a laptop with two graphics chips, run on the strong one (NVIDIA / AMD) rather than the built-in
+// one; without these the driver puts Leica on the built-in chip and big clouds turn slowly (10 Nov 2026: "make an optimise
+// when load big las ... make it more smoother"; the developer's laptop: GeForce GTX 1650 + Radeon built-in)
+extern "C"
+{
+	__declspec(dllexport) unsigned long NvOptimusEnablement                  = 0x00000001;
+	__declspec(dllexport) int           AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 #if LCM_DONGLE

@@ -40,6 +40,15 @@ static constexpr bool           c_viewGradient = false;
 //! A view kept from before (the red one) is switched to the white one once ("OpenGL/leicaWhiteView"); a colour chosen after that stays
 static constexpr int c_whiteViewVersion = 1;
 
+// Leica Cloud Mapper: a big scan turns smoothly (10 Nov 2026: "make an optimise when load big las ... make it more smoother").
+// A cloud over c_lodCloudPoints points (a mesh over c_lodMeshTriangles triangles) is drawn simplified while the view moves
+// and filled in again as soon as it stops (CloudCompare's level of detail). Before: 50 million, so the user's 10-20 million
+// point scans were drawn in full on every frame. Pictures of the view (renderToImage) are always drawn in full.
+static constexpr unsigned c_lodCloudPoints   = 5000000;
+static constexpr unsigned c_lodMeshTriangles = 2500000;
+//! Settings kept from before (50 million) are switched to these once ("OpenGL/leicaFastView"); a size chosen after that stays
+static constexpr int c_fastViewVersion = 1;
+
 const ccGui::ParamStruct& ccGui::Parameters()
 {
 	if (!s_gui.instance)
@@ -91,9 +100,9 @@ void ccGui::ParamStruct::reset()
 	drawBackgroundGradient = c_viewGradient;
 	drawRoundedPoints      = false;
 	decimateMeshOnMove     = true;
-	minLoDMeshSize         = 2500000;
+	minLoDMeshSize         = c_lodMeshTriangles;
 	decimateCloudOnMove    = true;
-	minLoDCloudSize        = 50000000;
+	minLoDCloudSize        = c_lodCloudPoints;
 	useVBOs                = true;
 	displayCross           = true;
 	pickingCursorShape     = Qt::CrossCursor;
@@ -149,9 +158,9 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	drawBackgroundGradient  = settings.value("backgroundGradient", c_viewGradient).toBool();
 	drawRoundedPoints       = settings.value("drawRoundedPoints", false).toBool();
 	decimateMeshOnMove      = settings.value("meshDecimation", true).toBool();
-	minLoDMeshSize          = settings.value("minLoDMeshSize", 2500000).toUInt();
+	minLoDMeshSize          = settings.value("minLoDMeshSize", c_lodMeshTriangles).toUInt();
 	decimateCloudOnMove     = settings.value("cloudDecimation", true).toBool();
-	minLoDCloudSize         = settings.value("minLoDCloudSize", 50000000).toUInt();
+	minLoDCloudSize         = settings.value("minLoDCloudSize", c_lodCloudPoints).toUInt();
 	useVBOs                 = settings.value("useVBOs", true).toBool();
 	displayCross            = settings.value("crossDisplayed", true).toBool();
 	labelMarkerSize         = static_cast<unsigned>(std::max(0, settings.value("labelMarkerSize", 5).toInt()));
@@ -181,6 +190,22 @@ void ccGui::ParamStruct::fromPersistentSettings()
 		settings.setValue("textDefaultRGBAColor", QByteArray((const char*)textDefaultCol.rgba, c_ub4ColorArraySize));
 		settings.setValue("pointsDefaultRGBAColor", QByteArray((const char*)pointsDefaultCol.rgba, c_ub4ColorArraySize));
 		settings.setValue("leicaWhiteView", c_whiteViewVersion);
+	}
+
+	// the view kept from before the smooth one (big clouds drawn in full while turning): switched to it once
+	if (settings.value("leicaFastView", 0).toInt() < c_fastViewVersion)
+	{
+		decimateCloudOnMove = true;
+		decimateMeshOnMove  = true;
+		useVBOs             = true;
+		minLoDCloudSize     = std::min(minLoDCloudSize, c_lodCloudPoints);
+		minLoDMeshSize      = std::min(minLoDMeshSize, c_lodMeshTriangles);
+		settings.setValue("cloudDecimation", decimateCloudOnMove);
+		settings.setValue("meshDecimation", decimateMeshOnMove);
+		settings.setValue("useVBOs", useVBOs);
+		settings.setValue("minLoDCloudSize", minLoDCloudSize);
+		settings.setValue("minLoDMeshSize", minLoDMeshSize);
+		settings.setValue("leicaFastView", c_fastViewVersion);
 	}
 
 	settings.endGroup();
