@@ -76,6 +76,10 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/src/ccMeasure.cpp
 			${LCM_AI_DIR}/include/ccSlpkIO.h
 			${LCM_AI_DIR}/src/ccSlpkIO.cpp
+			${LCM_AI_DIR}/include/ccTilesIO.h
+			${LCM_AI_DIR}/src/ccTilesIO.cpp
+			# (the EGM96 geoid for 3D Tiles' heights, compiled in: data/EGM96_README.txt)
+			${LCM_AI_DIR}/data/lcm_geodata.qrc
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
 

@@ -17,6 +17,7 @@
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
 #include "ccSlpkIO.h"
+#include "ccTilesIO.h"
 #include "ccIfcWriter.h"
 #include "ccMapCheck.h"
 #include "ccMeasure.h"
@@ -605,6 +606,12 @@ static const char* SYSTEM_PROMPT =
     "\"i3s\", \"for arcgis online\") takes a point cloud (its colours, intensity and LAS classes) or 3D models with their "
     "textures: one model is an integrated mesh, several (or a group of them, such as the 3D buildings) 3D objects, each "
     "one clickable with its name - layer \"objects\" or \"mesh\" chooses; epsg says where it is when the scan does not. "
+    "3dtiles (OGC 3D Tiles: a folder with tileset.json, for Skyline TerraExplorer - which turns it into its own 3DML layer "
+    "when it is imported - and Cesium; also for \"3d tiles\", \"tileset\", \"cesium\", \"terraexplorer\", \"skyline\" and "
+    "\"3dml\", which Leica cannot write itself) and 3tz (the same in one archive file, TerraExplorer 7.3 and later) take a "
+    "point cloud or 3D models with their textures, placed on the globe; epsg says where it is when the scan does not; "
+    "heights \"sea\" when its heights are above sea level (the geoid is added), \"ellipsoid\" when they are GNSS heights "
+    "(the default). "
     "ifc (BIM, for architects: Revit, ArchiCAD, Tekla, ArcGIS Pro; also for \"bim\", \"revit\", \"for the architect\") "
     "takes building outlines, a footprint's 3D buildings (each a building with its walls, floor slabs, a roof and its "
     "measures) and any 3D model (as it is); epsg places it on the map. "
@@ -661,7 +668,8 @@ static const char* SYSTEM_PROMPT =
     "   The footprint's 3D buildings, made with the footprint: each building polygon pulled straight up from the ground to its "
     "roof height (a flat roof: the simplest 3D building, LOD1), each shophouse unit to its own roof, the rest of a block to the "
     "block's. Shows them (\"FOOTPRINT 3D buildings\"); save_as \"obj\", \"ply\", \"stl\" or \"dxf\" writes them as one mesh; "
-    "\"ifc\" (BIM, for architects: Revit, ArchiCAD) writes each block as a building with its walls, floor, roof and measures. "
+    "\"ifc\" (BIM, for architects: Revit, ArchiCAD) writes each block as a building with its walls, floor, roof and measures; "
+    "\"3dtiles\" (or \"3tz\") writes them as 3D Tiles for Skyline TerraExplorer and Cesium, each block a model of its own. "
     "Use it for \"3d buildings\", \"make the polygons into 3d buildings\", \"extrude the footprint\", \"lod1 model of the "
     "footprint\". A 3D model of the scan itself (a mesh of the points) is the model operation, not this.\n"
     "{\"operation\": \"polylines_to_polygons\", \"save_as\": \"shp\", \"3d\": true, \"height\": 12}\n"
@@ -1129,6 +1137,9 @@ save everything as glb => {"operation": "save", "format": "glb", "target": "all"
 save the scan as slpk for arcgis => {"operation": "save", "format": "slpk"}
 export it as a scene layer package for arcgis online, epsg 32649 => {"operation": "save", "format": "slpk", "epsg": 32649}
 save the 3d buildings as slpk, each building its own object => {"operation": "save", "format": "slpk", "layer": "objects"}
+save the model as 3d tiles for terraexplorer => {"operation": "save", "format": "3dtiles"}
+export the scan to 3dml for skyline, heights above sea level, epsg 32649 => {"operation": "save", "format": "3dtiles", "for": "3dml", "heights": "sea", "epsg": 32649}
+save it as 3tz => {"operation": "save", "format": "3tz"}
 convert these files to glb => {"operation": "convert", "format": "glb", "source": "files"}
 convert every file in the folder to glb => {"operation": "convert", "format": "glb", "source": "folder"}
 cross sections every 20 m 30 m wide => {"operation": "sections", "interval": 20, "width": 30}
@@ -3352,7 +3363,8 @@ static QString cloudSaveFormatIn( const QString& prompt )
 static const QStringList& knownFileFormats()
 {
 	static const QStringList known = { "e57", "las", "laz", "ply", "pts", "ptx", "xyz", "txt", "asc", "bin", "obj", "stl", "dxf", "shp",
-	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs", "kmz", "kml", "ifc", "slpk" };
+	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs", "kmz", "kml", "ifc", "slpk",
+	                                   "3dtiles", "3tz" };
 	return known;
 }
 
@@ -3434,12 +3446,20 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		else if ( word == "text" )                              word = "txt";
 		else if ( word == "project" || word == "cloudcompare" ) word = "bin";
 		else if ( word == "gltf" )                              word = "glb";
+		else if ( word == "tileset" || word == "cesium" || word == "3dml" || word == "terraexplorer" || word == "skyline" ) word = "3dtiles";
 		// (a format this installation cannot write, such as E57 without its plug-in: the save says which ones work)
 		if ( formats.contains( word ) || knownFileFormats().contains( word ) )
 		{
 			format = word;
 		}
 	}
+	// "save as 3d tiles", "export it for terraexplorer", "save the model to 3dml for skyline", "as a tileset for cesium":
+	// 3D Tiles (Leica cannot write Skyline's own 3DML; TerraExplorer turns 3D Tiles into it when importing them - 10 Nov
+	// 2026); "3tz": the same as one archive file
+	static const QRegularExpression tiles3d( "\\b(?:3d[\\s-]*tiles?|3dtiles|tilesets?|cesium|terra\\s*explorer|skyline|3dml|3tz)\\b",
+	                                         QRegularExpression::CaseInsensitiveOption );
+	if ( format.isEmpty() && tiles3d.match( prompt ).hasMatch() )
+		format = prompt.contains( QLatin1String( "3tz" ), Qt::CaseInsensitive ) ? QStringLiteral( "3tz" ) : QStringLiteral( "3dtiles" );
 	if ( format.isEmpty() )
 	{
 		// "save it as a scene layer package", "export the scan for arcgis online", "save as i3s": an SLPK (10 Nov 2026)
@@ -3481,6 +3501,17 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		static const QRegularExpression asMesh( "\\b(integrated\\s*mesh|one\\s+surface|as\\s+a\\s+surface)\\b", QRegularExpression::CaseInsensitiveOption );
 		if ( asMesh.match( prompt ).hasMatch() ) action["layer"] = "mesh";
 		else if ( asObjects.match( prompt ).hasMatch() ) action["layer"] = "objects";
+	}
+	// 3D Tiles: what the user asked for by name ("3dml": the report says how TerraExplorer makes it), and the heights -
+	// above sea level (the geoid added) or GNSS heights above the ellipsoid
+	if ( format == "3dtiles" || format == "3tz" )
+	{
+		if ( prompt.contains( QLatin1String( "3dml" ), Qt::CaseInsensitive ) ) action["for"] = "3dml";
+		static const QRegularExpression seaLevel( "\\b(?:above\\s+(?:mean\\s+)?sea\\s*level|(?:mean\\s+)?sea\\s*level\\s+heights?|msl|orthometric|aras\\s+laut|lsd)\\b",
+		                                          QRegularExpression::CaseInsensitiveOption );
+		static const QRegularExpression ellipsoid( "\\b(?:ellipsoid(?:al)?|gnss\\s+heights?|gps\\s+heights?)\\b", QRegularExpression::CaseInsensitiveOption );
+		if ( seaLevel.match( prompt ).hasMatch() ) action["heights"] = "sea";
+		else if ( ellipsoid.match( prompt ).hasMatch() ) action["heights"] = "ellipsoid";
 	}
 	// where on Earth, for a KMZ or a GDB: "save as kmz, epsg 2154", "utm 49n"
 	static const QRegularExpression epsgAt( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b", QRegularExpression::CaseInsensitiveOption );
@@ -5618,6 +5649,9 @@ static QJsonObject localFootprint3dAction( const QString& prompt )
 		if ( sf.hasMatch() ) at.push_back( { sf.capturedStart( 0 ), "shp" } );
 		const QRegularExpressionMatch bim = rx( "\\b(?:bim|revit|archicad|architects?)\\b" ); // (IFC: BIM, for architects)
 		if ( bim.hasMatch() ) at.push_back( { bim.capturedStart( 0 ), "ifc" } );
+		// (3D Tiles for TerraExplorer / Cesium: "save the 3d buildings as 3d tiles", "for terraexplorer", "3dml", "3tz")
+		const QRegularExpressionMatch tiles = rx( "\\b(?:3d[\\s-]*tiles?|3dtiles|tilesets?|cesium|terra\\s*explorer|skyline|3dml|3tz)\\b" );
+		if ( tiles.hasMatch() ) at.push_back( { tiles.capturedStart( 0 ), prompt.contains( QLatin1String( "3tz" ), Qt::CaseInsensitive ) ? "3tz" : "3dtiles" } );
 		std::sort( at.begin(), at.end() );
 		for ( const auto& a : at ) if ( !formats.contains( a.second ) ) formats << a.second;
 	}
@@ -5625,6 +5659,12 @@ static QJsonObject localFootprint3dAction( const QString& prompt )
 	else if ( formats.size() > 1 ) action["save_as"] = QJsonArray::fromStringList( formats );
 	const QRegularExpressionMatch epsg = rx( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b" );
 	if ( epsg.hasMatch() ) action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
+	if ( formats.contains( "3dtiles" ) || formats.contains( "3tz" ) )
+	{
+		if ( rx( "\\b3dml\\b" ).hasMatch() ) action["for"] = "3dml";
+		if ( rx( "\\b(?:above\\s+(?:mean\\s+)?sea\\s*level|(?:mean\\s+)?sea\\s*level\\s+heights?|msl|orthometric|aras\\s+laut|lsd)\\b" ).hasMatch() ) action["heights"] = "sea";
+		else if ( rx( "\\b(?:ellipsoid(?:al)?|gnss\\s+heights?|gps\\s+heights?)\\b" ).hasMatch() ) action["heights"] = "ellipsoid";
+	}
 	return action;
 }
 
@@ -16435,8 +16475,9 @@ static bool saveOneEntity( QWidget* parent, ccHObject* entity, const QString& fo
 	QSettings settings;
 	settings.beginGroup( "qAniqAI" );
 	const QString lastDir = settings.value( "dtmDir", QString() ).toString();
-	const QString path = QFileDialog::getSaveFileName( parent,
-	                                                   QStringLiteral( "Save %1 as %2" ).arg( suggestedName, format.toUpper() ),
+	const bool    tiles3d = chosen && chosen->getFileFilters( false ).join( ";" ).contains( QLatin1String( "3D Tiles" ) ); // (its folder is "*.json")
+	const QString path    = QFileDialog::getSaveFileName( parent,
+	                                                   QStringLiteral( "Save %1 as %2" ).arg( suggestedName, tiles3d ? QStringLiteral( "3D Tiles" ) : format.toUpper() ),
 	                                                   lastDir + "/" + suggestedName + "." + format,
 	                                                   chosen ? chosen->getFileFilters( false ).join( ";;" ) : QStringLiteral( "Wavefront OBJ (*.obj)" ) );
 	if ( path.isEmpty() )
@@ -19767,7 +19808,7 @@ namespace
 	class SlpkProgress
 	{
 	public:
-		SlpkProgress( QWidget* parent, const QString& title )
+		SlpkProgress( QWidget* parent, const QString& title, const QString& logPrefix = QStringLiteral( "SLPK" ) ) : m_prefix( logPrefix )
 		{
 			if ( !parent ) return;
 			m_dialog.reset( new QProgressDialog( QStringLiteral( "Starting..." ), QStringLiteral( "Cancel" ), 0, 100, parent ) );
@@ -19791,7 +19832,7 @@ namespace
 						m_lastTenth = percent / 10;
 					}
 					if ( m_dialog ) m_dialog->setLabelText( step );
-					else ccLog::Print( QStringLiteral( "[SLPK] %1" ).arg( step ) );
+					else ccLog::Print( QStringLiteral( "[%1] %2" ).arg( m_prefix, step ) );
 				}
 				if ( !m_dialog ) return true;
 				m_dialog->setValue( std::clamp( percent, 0, 100 ) );
@@ -19803,6 +19844,7 @@ namespace
 	private:
 		std::unique_ptr<QProgressDialog> m_dialog;
 		QString                          m_last;
+		QString                          m_prefix; //!< (the console's: "SLPK", "3D Tiles")
 		int                              m_lastTenth = -1;
 	};
 
@@ -20383,6 +20425,399 @@ namespace
 	QString SlpkFilter::s_layer;
 	int     SlpkFilter::s_epsg           = 0;
 	double  SlpkFilter::s_maxErrorMetres = 0.005;
+
+	//! "Save as" 3D Tiles (OGC, github.com/CesiumGS/3d-tiles) for the whole program (File > Save, and the assistant's "save
+	//! as 3d tiles", "for terraexplorer", "3tz"): a point cloud (pnts tiles) or 3D models (b3dm, textured) for Skyline
+	//! TerraExplorer - which turns a 3D Tiles mesh into its own 3DML layer when it imports it (Leica cannot write 3DML:
+	//! Skyline's own closed format, 10 Nov 2026) - and for Cesium. A folder with tileset.json and its tiles, or one .3tz
+	//! archive (TerraExplorer 7.3 and later, Cesium). Placed on the globe from the scan's coordinate system as the SLPK is
+	//! (whereOnEarth, then GDAL). Heights above the WGS 84 ellipsoid, as GNSS gives them (the user's Kuching scans: the
+	//! ground by the river at 35-41 m, the geoid there 32.9 m); heights above sea level - the scan's system has a vertical
+	//! datum, or "heights above sea level" - get the EGM96 geoid added. Writer: ccTilesIO
+	class TilesFilter : public FileIOFilter
+	{
+	public:
+		TilesFilter()
+			: FileIOFilter( { "_Leica 3D Tiles Filter", DEFAULT_PRIORITY, QStringList(), "json", QStringList(),
+			                  QStringList{ "3D Tiles - Skyline TerraExplorer / Cesium: a folder with tileset.json (*.json)",
+			                               "3D Tiles archive - TerraExplorer 7.3 and later / Cesium (*.3tz)" },
+			                  Export } )
+		{
+		}
+		bool canSave( CC_CLASS_ENUM type, bool& multiple, bool& exclusive ) const override
+		{
+			// a point cloud; a 3D model, several (a group of them: each one its own model, clickable in Cesium)
+			multiple  = true;
+			exclusive = true;
+			return type == CC_TYPES::POINT_CLOUD || ( type & CC_TYPES::MESH ) == CC_TYPES::MESH || type == CC_TYPES::HIERARCHY_OBJECT;
+		}
+
+		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
+		{
+			s_lastNote.clear();
+			s_lastError.clear();
+			s_written.clear();
+			const ccHObject::Container models = SlpkFilter::modelsIn( entity );
+			ccPointCloud* cloud = nullptr;
+			if ( models.empty() )
+			{
+				cloud = ccHObjectCaster::ToPointCloud( entity );
+				if ( !cloud && entity )
+				{
+					// a group with one scan in it (a file opened): that scan
+					ccHObject::Container clouds;
+					entity->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+					if ( clouds.size() == 1 ) cloud = static_cast<ccPointCloud*>( clouds.front() );
+				}
+				if ( !cloud || cloud->size() == 0 )
+					return refusedSave( "3D Tiles", s_lastError = QStringLiteral( "3D Tiles are made from a point cloud (one scan) or from 3D models: select one of them." ),
+					                    parameters );
+			}
+			ScanCrs crs;
+			if ( !whereOnEarth( models.empty() ? static_cast<ccHObject*>( cloud ) : models.front(), s_epsg, QStringLiteral( "TerraExplorer" ), parameters, crs ) )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			if ( !crs.known() )
+				return refusedSave( "3D Tiles", s_lastError = QStringLiteral( "%1 does not say where on Earth it is, so TerraExplorer could not place it. Ask again with its "
+				                                                              "coordinate system, for example \"save as 3d tiles, epsg 32649\" (WGS 84 / UTM 49N, Sarawak), "
+				                                                              "\"epsg 3376\" (GDM2000 / East Malaysia BRSO) or \"epsg 3375\" (GDM2000 / Peninsula RSO)." )
+				                                                  .arg( models.empty() ? QStringLiteral( "The scan" ) : QStringLiteral( "The model" ) ),
+				                    parameters );
+			const bool seaLevel = s_heights == 1 || ( s_heights == 0 && seaLevelHeights( crs ) );
+			QString folder;
+			const QString path = tilesetPath( filename, folder );
+			if ( path.isEmpty() )
+				return refusedSave( "3D Tiles", s_lastError = QStringLiteral( "Could not make a folder for the tiles beside %1." ).arg( QDir::toNativeSeparators( filename ) ), parameters );
+
+			SlpkProgress progress( parameters.parentWidget, QStringLiteral( "Saving as 3D Tiles" ), QStringLiteral( "3D Tiles" ) );
+			Tiles3D::Progress say = progress.callback();
+			QStringList notes;
+			QString     placed;
+			bool        ok = false;
+			if ( !models.empty() )
+			{
+				// ---- 3D models: each one a model of its own (textures as for a KMZ / GDB, else the colours it shows) ----
+				say( 0, QStringLiteral( "Reading the models" ) );
+				Tiles3D::Mesh mesh;
+				const bool several = models.size() > 1;
+				mesh.name = plainName( several ? entity->getName() : models.front()->getName() );
+				if ( mesh.name.isEmpty() || mesh.name == QLatin1String( "Selection" ) ) mesh.name = several ? QStringLiteral( "3D models" ) : QStringLiteral( "3D model" );
+				std::vector<double> x, y, z;
+				for ( ccHObject* o : models )
+				{
+					ccGenericMesh* m = static_cast<ccGenericMesh*>( o );
+					Tiles3D::MeshFeature f = featureOf( m, mesh.images );
+					int same = 1; // (two models of the same name told apart: "<name> (2)")
+					for ( const Tiles3D::MeshFeature& g : mesh.features )
+						if ( g.name == f.name || g.name.startsWith( f.name + QStringLiteral( " (" ) ) ) ++same;
+					if ( same > 1 ) f.name += QStringLiteral( " (%1)" ).arg( same );
+					const double perMetre = unitsPerMetre( m->getAssociatedCloud() );
+					for ( const auto& v : f.vertices )
+					{
+						x.push_back( v[0] );
+						y.push_back( v[1] );
+						z.push_back( v[2] / perMetre );
+					}
+					mesh.features.push_back( std::move( f ) );
+				}
+				say( 1, QStringLiteral( "Placing the models on the globe" ) );
+				if ( !toGlobe( x, y, z, crs, seaLevel, placed ) ) return refusedSave( "3D Tiles", s_lastError, parameters );
+				size_t k = 0;
+				for ( Tiles3D::MeshFeature& f : mesh.features )
+					for ( auto& v : f.vertices )
+					{
+						v = { x[k], y[k], z[k] };
+						++k;
+					}
+				std::vector<double>().swap( x );
+				std::vector<double>().swap( y );
+				std::vector<double>().swap( z );
+				mesh.description = QStringLiteral( "Leica Cloud Mapper - %1%2" ).arg( mesh.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString() );
+				ok = Tiles3D::WriteMesh( path, mesh, say, notes, s_lastError );
+			}
+			else
+			{
+				// ---- a point cloud: its points, colours (or the colours of the field it shows), intensity and LAS classes ----
+				say( 0, QStringLiteral( "Reading the points" ) );
+				const unsigned n = cloud->size();
+				Tiles3D::PointCloud pc;
+				pc.name = plainName( cloud->getName() );
+				if ( pc.name.isEmpty() ) pc.name = QStringLiteral( "Point cloud" );
+				const double perMetre = unitsPerMetre( cloud );
+				std::vector<double> x( n ), y( n ), z( n );
+				for ( unsigned i = 0; i < n; ++i )
+				{
+					const CCVector3d g = cloud->toGlobal3d( *cloud->getPoint( i ) );
+					x[i] = g.x;
+					y[i] = g.y;
+					z[i] = g.z / perMetre;
+				}
+				const bool scale = !cloud->hasColors() && cloud->sfShown() && cloud->getCurrentDisplayedScalarField();
+				if ( cloud->hasColors() || scale )
+				{
+					pc.rgb.resize( 3 * static_cast<size_t>( n ) );
+					for ( unsigned i = 0; i < n; ++i )
+					{
+						ccColor::Rgb c( 128, 128, 128 );
+						if ( scale )
+						{
+							if ( const ccColor::Rgb* s = cloud->getPointScalarValueColor( i ) ) c = *s;
+						}
+						else
+						{
+							const ccColor::Rgba& a = cloud->getPointColor( i );
+							c = ccColor::Rgb( a.r, a.g, a.b );
+						}
+						pc.rgb[3 * static_cast<size_t>( i )]     = c.r;
+						pc.rgb[3 * static_cast<size_t>( i ) + 1] = c.g;
+						pc.rgb[3 * static_cast<size_t>( i ) + 2] = c.b;
+					}
+				}
+				for ( unsigned s = 0; s < cloud->getNumberOfScalarFields(); ++s )
+				{
+					const CCCoreLib::ScalarField* sf = cloud->getScalarField( static_cast<int>( s ) );
+					const QString sfName = QString::fromStdString( sf->getName() );
+					if ( sfName.compare( QLatin1String( "Intensity" ), Qt::CaseInsensitive ) == 0 && pc.intensity.empty() )
+					{
+						pc.intensity.resize( n );
+						for ( unsigned i = 0; i < n; ++i )
+						{
+							const ScalarType v = sf->getValue( i );
+							pc.intensity[i] = std::isfinite( v ) ? static_cast<uint16_t>( std::clamp( v, ScalarType( 0 ), ScalarType( 65535 ) ) ) : 0;
+						}
+					}
+					else if ( sfName.compare( QLatin1String( "Classification" ), Qt::CaseInsensitive ) == 0 && pc.classes.empty() )
+					{
+						pc.classes.resize( n );
+						for ( unsigned i = 0; i < n; ++i )
+						{
+							const ScalarType v = sf->getValue( i );
+							pc.classes[i] = std::isfinite( v ) ? static_cast<uint8_t>( std::clamp( v, ScalarType( 0 ), ScalarType( 255 ) ) ) : 0;
+						}
+					}
+				}
+				say( 1, QStringLiteral( "Placing the points on the globe" ) );
+				if ( !toGlobe( x, y, z, crs, seaLevel, placed ) ) return refusedSave( "3D Tiles", s_lastError, parameters );
+				pc.lonLatHeight.resize( 3 * static_cast<size_t>( n ) );
+				for ( unsigned i = 0; i < n; ++i )
+				{
+					pc.lonLatHeight[3 * static_cast<size_t>( i )]     = x[i];
+					pc.lonLatHeight[3 * static_cast<size_t>( i ) + 1] = y[i];
+					pc.lonLatHeight[3 * static_cast<size_t>( i ) + 2] = z[i];
+				}
+				std::vector<double>().swap( x );
+				std::vector<double>().swap( y );
+				std::vector<double>().swap( z );
+				pc.description = QStringLiteral( "Leica Cloud Mapper - %1%2" ).arg( pc.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString() );
+				ok = Tiles3D::WritePointCloud( path, pc, say, notes, s_lastError );
+			}
+			if ( !ok )
+			{
+				if ( s_lastError == QLatin1String( "Save cancelled." ) ) return CC_FERR_CANCELED_BY_USER;
+				return refusedSave( "3D Tiles", s_lastError, parameters );
+			}
+			s_written = Tiles3D::IsArchive( path ) ? path : folder;
+			const QString where = Tiles3D::IsArchive( path ) ? QStringLiteral( "one 3D Tiles archive (.3tz)" )
+			                                                 : QStringLiteral( "the folder %1 (tileset.json and its tiles - keep them together)" ).arg( QDir::toNativeSeparators( folder ) );
+			const QString terra = models.empty()
+			                          ? QStringLiteral( "Cesium shows the points; TerraExplorer imports 3D Tiles as 3D meshes, so for TerraExplorer make a 3D model of the scan "
+			                                            "first (\"make a 3d model\") and save that as 3D Tiles" )
+			                          : Tiles3D::IsArchive( path )
+			                                ? QStringLiteral( "TerraExplorer 7.3 and later load the .3tz directly; to turn it into a 3DML layer, save as 3D Tiles (the "
+			                                                  "folder) and import its tileset.json" )
+			                                : QStringLiteral( "In TerraExplorer: Layers > the arrow beside Load 3D Mesh > Import 3D Tiles Layer, choose tileset.json, output "
+			                                                  "WGS84 (EPSG 4326) with Reproject Elevation ticked - it becomes a 3DML layer" );
+			s_lastNote = QStringLiteral( "3D Tiles for Skyline TerraExplorer and Cesium, in %1: %2; %3. %4." )
+			                 .arg( where, notes.join( "; " ), placed, terra );
+			if ( s_for3dml )
+				s_lastNote += QStringLiteral( " (Leica cannot write 3DML itself - it is Skyline's own closed format, written only by Skyline's tools - "
+				                              "so this is 3D Tiles, which TerraExplorer turns into 3DML.)" );
+			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+			return CC_FERR_NO_ERROR;
+		}
+
+		static QString s_lastNote, s_lastError;
+		static QString s_written;  //!< where the last save went: the tileset's folder, or the .3tz
+		static int     s_epsg;     //!< asked for by the assistant ("save as 3d tiles, epsg 32649"), for one save
+		static int     s_heights;  //!< 0: from the coordinate system (above the ellipsoid unless it has a vertical datum), 1: above sea level, 2: above the ellipsoid
+		static bool    s_for3dml;  //!< the user asked for 3DML (the report says how TerraExplorer makes it)
+
+	private:
+		//! A name for the tileset: no " (<folder>)" of a file's group, no file extension
+		static QString plainName( QString name )
+		{
+			name.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) );
+			name.remove( QRegularExpression( "\\.(las|laz|e57|bin|ply|xyz|txt|pts|ptx|glb|gltf|obj|fbx|stl|off|dxf|ifc|kmz|slpk|3tz)$", QRegularExpression::CaseInsensitiveOption ) );
+			return name.trimmed();
+		}
+
+		//! Whether the scan's heights are above sea level: its coordinate system has a vertical datum that is not the
+		//! ellipsoid (a compound system's VERT_CS / VERTCRS; a WKT1 vertical datum of type 2002 is ellipsoidal)
+		static bool seaLevelHeights( const ScanCrs& crs )
+		{
+			const QString w = crs.wkt.toUpper();
+			if ( !w.contains( QLatin1String( "VERT_CS" ) ) && !w.contains( QLatin1String( "VERTCRS" ) ) && !w.contains( QLatin1String( "VERTICALCRS" ) ) ) return false;
+			static const QRegularExpression ellipsoidal( "VERT_DATUM\\s*\\[\\s*\"[^\"]*\"\\s*,\\s*2002\\b" );
+			return !ellipsoidal.match( w ).hasMatch();
+		}
+
+		//! Real-world X Y (the scan's system) and heights in metres to longitude / latitude / height above the WGS 84
+		//! ellipsoid, in place: GDAL's turn of X Y, the EGM96 geoid added to heights above sea level. 'placed' says how,
+		//! for the report; false with s_lastError
+		static bool toGlobe( std::vector<double>& x, std::vector<double>& y, std::vector<double>& z, const ScanCrs& crs, bool seaLevel, QString& placed )
+		{
+			QString systemName, why;
+			const bool already = crs.epsg == 4326;
+			// (X Y all within 2 km of 0: a model in its own local metres - Leica's "3D building 25 x 18 m" - not on the map;
+			// in a map's system it lands far from its place: said in the report)
+			double farthest = 0.0;
+			for ( size_t i = 0; i < x.size(); ++i ) farthest = std::max( { farthest, std::abs( x[i] ), std::abs( y[i] ) } );
+			const bool local = !already && !x.empty() && farthest < 2000.0;
+			if ( !already && !LonLat::Transform( x, y, crs.epsg, crs.wkt, systemName, why ) )
+			{
+				why.remove( QRegularExpression( "\\s*Reinstall Leica Cloud Mapper.*$" ) ); // (GDAL's message ends with what to do for a GDB)
+				s_lastError = QStringLiteral( "The %1 could not be put in longitude / latitude, which 3D Tiles need: %2" )
+				                  .arg( crs.epsg > 0 ? QStringLiteral( "coordinates (EPSG %1)" ).arg( crs.epsg ) : QStringLiteral( "coordinates" ),
+				                        why.isEmpty() ? QStringLiteral( "its coordinate system is not known." ) : why );
+				return false;
+			}
+			double lo = std::numeric_limits<double>::max(), hi = -lo;
+			if ( seaLevel )
+				for ( size_t i = 0; i < z.size(); ++i )
+				{
+					const double N = Tiles3D::GeoidHeight( y[i], x[i] );
+					if ( !std::isfinite( N ) )
+					{
+						s_lastError = QStringLiteral( "The geoid (EGM96) is not in this build, so heights above sea level cannot be turned into the ellipsoid heights "
+						                              "3D Tiles take. Ask again with \"ellipsoid heights\" to save them as they are." );
+						return false;
+					}
+					z[i] += N;
+					lo = std::min( lo, N );
+					hi = std::max( hi, N );
+				}
+			const QString from = systemName.isEmpty() ? ( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "the scan's system" ) ) : systemName;
+			placed = seaLevel ? QStringLiteral( "placed from %1; its heights above sea level raised by the EGM96 geoid there (%2 m) to heights above the WGS 84 "
+			                                    "ellipsoid" )
+			                        .arg( from, std::abs( hi - lo ) < 0.05 ? QString::number( lo, 'f', 2 ) : QStringLiteral( "%1 to %2" ).arg( lo, 0, 'f', 2 ).arg( hi, 0, 'f', 2 ) )
+			                  : QStringLiteral( "placed from %1; its heights taken as GNSS heights above the WGS 84 ellipsoid (if they are above sea level, ask "
+			                                    "\"save as 3d tiles, heights above sea level\")" )
+			                        .arg( from );
+			if ( local && !x.empty() )
+				placed += QStringLiteral( ". CAREFUL: its X Y are all within 2 km of 0 - it looks like a model in its own local metres, not on the map, so it went to "
+				                          "longitude %1, latitude %2 (near the 0 of %3), not to its place. Move it onto the scan first, or give the EPSG it is "
+				                          "really in" )
+				              .arg( x.front(), 0, 'f', 4 )
+				              .arg( y.front(), 0, 'f', 4 )
+				              .arg( from );
+			return true;
+		}
+
+		//! Where the tileset goes: a .3tz as it is; else a folder named as the file chosen ("Kuching.json": the folder
+		//! "Kuching", tileset.json in it; "tileset.json" itself: in that folder) - "<name> (3D Tiles)" when a folder of that
+		//! name is there with other files in it. Empty when the folder cannot be made
+		static QString tilesetPath( const QString& filename, QString& folder )
+		{
+			if ( Tiles3D::IsArchive( filename ) ) return filename;
+			const QFileInfo info( filename );
+			const QString   base = info.suffix().compare( QLatin1String( "json" ), Qt::CaseInsensitive ) == 0 ? info.completeBaseName() : info.fileName();
+			QDir            dir  = info.absoluteDir();
+			if ( base.compare( QLatin1String( "tileset" ), Qt::CaseInsensitive ) == 0 )
+			{
+				folder = dir.absolutePath();
+				return dir.filePath( QStringLiteral( "tileset.json" ) );
+			}
+			auto usable = [&]( const QString& name )
+			{
+				const QDir d( dir.filePath( name ) );
+				return !d.exists() || d.exists( QStringLiteral( "tileset.json" ) ) || d.isEmpty();
+			};
+			QString name = base.isEmpty() ? QStringLiteral( "3D Tiles" ) : base;
+			for ( int k = 1; !usable( name ); ++k ) name = k == 1 ? QStringLiteral( "%1 (3D Tiles)" ).arg( base ) : QStringLiteral( "%1 (3D Tiles %2)" ).arg( base ).arg( k );
+			if ( !dir.mkpath( name ) ) return QString();
+			folder = QDir( dir.filePath( name ) ).absolutePath();
+			return QDir( folder ).filePath( QStringLiteral( "tileset.json" ) );
+		}
+
+		//! A model for 3D Tiles in real-world coordinates: its own textures and its one-colour materials' pictures as for a
+		//! KMZ / GDB (gdbModelOf), else the colours its corners show (its colour scale's, or its own) - painted on pictures
+		//! of each tile's own by the writer
+		static Tiles3D::MeshFeature featureOf( ccGenericMesh* mesh, std::vector<QByteArray>& images )
+		{
+			Tiles3D::MeshFeature f;
+			f.name = plainName( mesh->getName() );
+			if ( f.name.isEmpty() ) f.name = QStringLiteral( "Model" );
+			const ccMaterialSet* set = mesh->hasMaterials() ? mesh->getMaterialSet() : nullptr;
+			bool pictures = false;
+			if ( set )
+				for ( const ccMaterial::CShared& mat : *set )
+					if ( mat && mat->hasTexture() ) pictures = true;
+			if ( set && ( mesh->materialsShown() || ( pictures && mesh->hasTextures() ) ) )
+			{
+				GdbWriter::Model model = gdbModelOf( mesh ); // (its textures; what has none, its colours painted on)
+				if ( !model.images.empty() )
+				{
+					const int first = static_cast<int>( images.size() );
+					for ( QByteArray& image : model.images ) images.push_back( std::move( image ) );
+					f.vertices  = std::move( model.vertices );
+					f.triangles = std::move( model.triangles );
+					f.uv        = std::move( model.uv );
+					f.texture   = std::move( model.texture );
+					for ( int& t : f.texture )
+						if ( t >= 0 ) t += first;
+					return f;
+				}
+			}
+			ccGenericPointCloud* verts = mesh->getAssociatedCloud();
+			const unsigned       nv    = verts ? verts->size() : 0;
+			f.vertices.reserve( nv );
+			for ( unsigned i = 0; i < nv; ++i )
+			{
+				const CCVector3d g = verts->toGlobal3d( *verts->getPoint( i ) );
+				f.vertices.push_back( { g.x, g.y, g.z } );
+			}
+			f.triangles.reserve( mesh->size() );
+			for ( unsigned t = 0; t < mesh->size(); ++t )
+			{
+				const CCCoreLib::VerticesIndexes* tri = mesh->getTriangleVertIndexes( t );
+				f.triangles.push_back( { tri->i1, tri->i2, tri->i3 } );
+			}
+			const bool scale = verts && mesh->sfShown() && verts->hasDisplayedScalarField();
+			if ( verts && ( scale || verts->hasColors() ) )
+			{
+				f.colours.reserve( nv );
+				for ( unsigned i = 0; i < nv; ++i )
+				{
+					if ( scale )
+					{
+						const ccColor::Rgb* c = verts->getPointScalarValueColor( i );
+						f.colours.push_back( c ? std::array<uint8_t, 3>{ { c->r, c->g, c->b } } : std::array<uint8_t, 3>{ { 128, 128, 128 } } );
+					}
+					else
+					{
+						const ccColor::Rgba& c = verts->getPointColor( i );
+						f.colours.push_back( { { c.r, c.g, c.b } } );
+					}
+				}
+			}
+			else if ( set && !set->empty() && set->front() )
+			{
+				// (one colour of its first material)
+				const ccColor::Rgbaf& d = set->front()->getDiffuseFront();
+				f.colour = { { static_cast<uint8_t>( std::clamp( d.r * 255.0f, 0.0f, 255.0f ) ), static_cast<uint8_t>( std::clamp( d.g * 255.0f, 0.0f, 255.0f ) ),
+				               static_cast<uint8_t>( std::clamp( d.b * 255.0f, 0.0f, 255.0f ) ) } };
+			}
+			return f;
+		}
+	};
+	QString TilesFilter::s_lastNote;
+	QString TilesFilter::s_lastError;
+	QString TilesFilter::s_written;
+	int     TilesFilter::s_epsg    = 0;
+	int     TilesFilter::s_heights = 0;
+	bool    TilesFilter::s_for3dml = false;
 }
 
 //! Adds "glTF binary (*.glb)" to the program's save formats (once)
@@ -20411,6 +20846,11 @@ void ccAniqAIDlg::registerGlbFilter()
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.slpk", Qt::CaseInsensitive ) && f->exportSupported() ) haveSlpk = true;
 	if ( !haveSlpk ) FileIOFilter::Register( FileIOFilter::Shared( new SlpkFilter ) );
+	// ... and "3D Tiles" (a folder with tileset.json, or a .3tz): a point cloud or 3D models for Skyline TerraExplorer and Cesium
+	bool haveTiles = false;
+	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
+		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.3tz", Qt::CaseInsensitive ) && f->exportSupported() ) haveTiles = true;
+	if ( !haveTiles ) FileIOFilter::Register( FileIOFilter::Shared( new TilesFilter ) );
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.glb", Qt::CaseInsensitive ) ) return; // the program has one already
 	FileIOFilter::Register( FileIOFilter::Shared( new GlbFilter ) );
@@ -20522,17 +20962,17 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		}
 		entities.push_back( m_app->dbRootObject() );
 	}
-	else if ( format == "bin" || format == "kmz" || format == "kml" || format == "gdb" || format == "slpk" )
+	else if ( format == "bin" || format == "kmz" || format == "kml" || format == "gdb" || format == "slpk" || format == "3dtiles" || format == "3tz" )
 	{
 		entities = m_app->getSelectedEntities(); // BIN keeps groups and their contents as they are; a KMZ / GDB takes the lines in them
-		// (an SLPK: a group as it is - its models, the 3D objects of one layer - or its one scan)
-		// a model's own points selected ("vertices" under it in the tree): the model, for a KMZ / GDB / SLPK
+		// (an SLPK, 3D Tiles: a group as it is - its models, the 3D objects of one layer - or its one scan)
+		// a model's own points selected ("vertices" under it in the tree): the model, for a KMZ / GDB / SLPK / 3D Tiles
 		if ( format != "bin" )
 			for ( ccHObject*& e : entities )
 				if ( ccGenericMesh* m = meshIn( ccHObject::Container{ e } ) )
 				{
 					e = m;
-					if ( format == "slpk" ) continue; // (an SLPK takes any size: it is cut into tiles)
+					if ( format == "slpk" || format == "3dtiles" || format == "3tz" ) continue; // (they take any size: cut into tiles)
 					error = tooHeavyFor( m, format == "gdb" ? "GDB" : "KMZ" ); // (said before the save window, not after it)
 					if ( !error.isEmpty() ) return false;
 				}
@@ -20571,6 +21011,11 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 			}
 		}
 
+	// ---- 3D Tiles (TerraExplorer, Cesium): the folder with tileset.json is its filter's "*.json", "3tz" its archive ----
+	const bool tiles3d = format == "3dtiles" || format == "3tz";
+	const QString shownFormat = tiles3d ? QStringLiteral( "3D Tiles" ) : format.toUpper();
+	if ( format == "3dtiles" ) format = QStringLiteral( "json" );
+
 	// ---- find a filter that can write this format for this kind of entity ----
 	FileIOFilter::Shared chosen;
 	QString chosenFileFilter;
@@ -20600,7 +21045,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 
 		const QStringList extensions = exportExtensions( filter );
 		possible << extensions;
-		if ( !chosen && extensions.contains( format ) )
+		if ( !chosen && extensions.contains( format ) && ( !tiles3d || filter->getFileFilters( false ).join( ";" ).contains( QLatin1String( "3D Tiles" ) ) ) )
 		{
 			chosen = filter;
 			for ( const QString& fileFilter : filter->getFileFilters( false ) )
@@ -20637,7 +21082,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		possible.removeDuplicates();
 		possible.sort();
 		error = QStringLiteral( "The selection cannot be saved as %1. Formats that work for it: %2" )
-		            .arg( format.toUpper(), possible.join( ", " ) );
+		            .arg( shownFormat, possible.join( ", " ) );
 		return false;
 	}
 
@@ -20668,7 +21113,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 
 	QString selectedFilter = chosenFileFilter;
 	QString path = QFileDialog::getSaveFileName( this,
-	                                             QStringLiteral( "Save as %1" ).arg( format.toUpper() ),
+	                                             QStringLiteral( "Save as %1" ).arg( shownFormat ),
 	                                             lastDir + "/" + baseName + "." + format,
 	                                             chosen->getFileFilters( false ).join( ";;" ),
 	                                             &selectedFilter );
@@ -20680,7 +21125,8 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	}
 	if ( QFileInfo( path ).suffix().isEmpty() )
 	{
-		path += "." + format;
+		// (3D Tiles: the kind chosen in the window - the folder, or the archive)
+		path += tiles3d && selectedFilter.contains( QLatin1String( "*.3tz" ) ) ? QStringLiteral( ".3tz" ) : "." + format;
 	}
 	settings.setValue( "saveDir", QFileInfo( path ).absolutePath() );
 	settings.endGroup();
@@ -20721,21 +21167,27 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	const bool gdb = ( format == "gdb" );
 	const bool ifc = ( format == "ifc" );
 	const bool slpk = ( format == "slpk" );
-	if ( kmz || gdb || shpModel || ifc || slpk )
+	if ( kmz || gdb || shpModel || ifc || slpk || tiles3d )
 	{
-		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
+		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = TilesFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
 		SlpkFilter::s_layer = action.value( "layer" ).toString(); // (3D models: "objects" or "mesh")
+		// (3D Tiles: heights above sea level - "sea" - or GNSS heights above the ellipsoid; else from the coordinate system)
+		const QString heights = action.value( "heights" ).toString().toLower();
+		TilesFilter::s_heights = heights.startsWith( QLatin1String( "sea" ) ) || heights == QLatin1String( "msl" ) ? 1 : heights.startsWith( QLatin1String( "ellips" ) ) ? 2 : 0;
+		TilesFilter::s_for3dml = action.value( "for" ).toString().compare( QLatin1String( "3dml" ), Qt::CaseInsensitive ) == 0;
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
 	s_saveFromAssistant = false;
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
-	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = 0;
+	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = TilesFilter::s_epsg = 0;
 	SlpkFilter::s_layer.clear();
+	TilesFilter::s_heights = 0;
+	TilesFilter::s_for3dml = false;
 	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : ifc ? IfcFilter::s_lastError
-	                      : slpk ? SlpkFilter::s_lastError : QString();
-	if ( ( kmz || gdb || shpModel || ifc || slpk ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
+	                      : slpk ? SlpkFilter::s_lastError : tiles3d ? TilesFilter::s_lastError : QString();
+	if ( ( kmz || gdb || shpModel || ifc || slpk || tiles3d ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
 	{
 		if ( entities.size() > 1 ) group.detachAllChildren();
 		error = refusal;
@@ -20766,13 +21218,15 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	if ( shpModel && !ShpModelFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + ShpModelFilter::s_lastNote;
 	if ( ifc && !IfcFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + IfcFilter::s_lastNote;
 	if ( slpk && !SlpkFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + SlpkFilter::s_lastNote;
+	if ( tiles3d && !TilesFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + TilesFilter::s_lastNote;
 	const QString colourNote = meshColourNote( toSave, path );
 	if ( !colourNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + colourNote;
+	if ( tiles3d && !TilesFilter::s_written.isEmpty() ) path = TilesFilter::s_written; // (the tileset's folder, not the name typed)
 	showReport( QStringLiteral( "Saved %1 as %2:\n  %3%4" )
 	                .arg( saveAll ? QStringLiteral( "everything" )
 	                              : ( entities.size() > 1 ? QStringLiteral( "%1 entities" ).arg( entities.size() )
 	                                                      : QStringLiteral( "\"%1\"" ).arg( entities.front()->getName() ) ),
-	                      format.toUpper(),
+	                      shownFormat,
 	                      QDir::toNativeSeparators( path ),
 	                      stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) + stlNote ) );
 	return true;
@@ -37493,6 +37947,24 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			else if ( saveError != "Save cancelled." ) saveNotes << ( IfcFilter::s_lastError.isEmpty() ? saveError : IfcFilter::s_lastError );
 			IfcFilter::s_epsg = 0;
 		}
+		else if ( format == "3dtiles" || format == "3tz" )
+		{
+			// (3D Tiles for TerraExplorer / Cesium: each block a model of its own - TilesFilter; the folder is its "*.json")
+			QString savedPath, saveError;
+			TilesFilter::s_epsg    = epsgIn( action );
+			TilesFilter::s_heights = action.value( "heights" ).toString().startsWith( QLatin1String( "sea" ) ) ? 1
+			                       : action.value( "heights" ).toString().startsWith( QLatin1String( "ellips" ) ) ? 2 : 0;
+			TilesFilter::s_for3dml = action.value( "for" ).toString() == QLatin1String( "3dml" );
+			s_saveFromAssistant    = true; // (a refusal is said in the chat)
+			if ( saveOneEntity( this, lod, format == "3tz" ? QStringLiteral( "3tz" ) : QStringLiteral( "json" ), stemName, savedPath, saveError ) )
+				savedFiles << ( TilesFilter::s_written.isEmpty() ? savedPath : QDir::toNativeSeparators( TilesFilter::s_written ) )
+				                  + ( TilesFilter::s_lastNote.isEmpty() ? QString() : QStringLiteral( " - " ) + TilesFilter::s_lastNote );
+			else if ( saveError != "Save cancelled." ) saveNotes << ( TilesFilter::s_lastError.isEmpty() ? saveError : TilesFilter::s_lastError );
+			s_saveFromAssistant    = false;
+			TilesFilter::s_epsg    = 0;
+			TilesFilter::s_heights = 0;
+			TilesFilter::s_for3dml = false;
+		}
 		else if ( format == "shp" || format == "geojson" )
 		{
 			QJsonObject run = action;
@@ -37502,7 +37974,8 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			if ( !opFootprintPolygons( run, polyError ) ) saveNotes << polyError;
 			else saveNotes << QStringLiteral( "the polygons were saved as %1 (see above); the 3D buildings themselves go to obj, ply, stl or dxf" ).arg( format.toUpper() );
 		}
-		else saveNotes << QStringLiteral( "the 3D buildings can be saved as obj, ply, stl, dxf, ifc (BIM, for architects) (or fbx when that plugin is there), not %1" ).arg( format );
+		else saveNotes << QStringLiteral( "the 3D buildings can be saved as obj, ply, stl, dxf, ifc (BIM, for architects), 3D Tiles (TerraExplorer, Cesium) (or fbx "
+		                                  "when that plugin is there), not %1" ).arg( format );
 	}
 
 	QStringList report;

@@ -1,0 +1,7 @@
+<RCC>
+    <!-- The EGM96 geoid (see EGM96_README.txt): heights above sea level to heights above the WGS 84 ellipsoid, for
+         3D Tiles (ccTilesIO). Compiled into every plugin that has the assistant's sources (LcmAiSources.cmake) -->
+    <qresource prefix="/LCM/geodata">
+        <file>egm96_15.bin</file>
+    </qresource>
+</RCC>

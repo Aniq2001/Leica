@@ -43,6 +43,55 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 10 Nov 2026: 3D Tiles (for Skyline TerraExplorer, "3DML") and Cesium - point clouds and 3D models saved
+
+The user asked for **3DML** for Skyline TerraExplorer. 3DML is Skyline's own closed format (no public description; only
+PhotoMesh, TerraExplorer's "Models to 3DML" and SLMeshConverter write it), so Leica writes **OGC 3D Tiles**, which
+TerraExplorer imports and turns into a 3DML layer itself (Layers > the arrow beside Load 3D Mesh > Import 3D Tiles Layer,
+pick tileset.json, output WGS84 4326 with Reproject Elevation ticked - Skyline's help; Skyline's own 3D Tiles export is
+b3dm). The same files open in Cesium. File > Save as "3D Tiles - Skyline TerraExplorer / Cesium: a folder with
+tileset.json (*.json)" or "3D Tiles archive (*.3tz)" (TerraExplorer 7.3+ loads a .3tz directly); in the chat "save as 3d
+tiles", "for terraexplorer", "3dml", "tileset for cesium", "3tz", "save the 3d buildings as 3d tiles" (footprint_3d's
+save_as). `src/ccTilesIO.cpp` (plain C++ / Qt) + `TilesFilter` in ccAniqAIDlg.cpp.
+- **Format**: 3D Tiles 1.0 written from the spec (github.com/CesiumGS/3d-tiles: tileset, b3dm, pnts, feature / batch
+  tables; 1.1 keeps these) and the 3D Tiles Archive Format 1.3 (zip stored, `@3dtilesIndex1@` last: MD5 of each name +
+  local header offset, sorted as two little-endian uint64; ZIP64 fields only where needed). Tiles in `tiles/N.b3dm|pnts`.
+- **Placement**: the root tile's transform = east-north-up at the middle of the data -> ECEF; every point / corner turned
+  from its longitude / latitude (GDAL, `LonLat::Transform`, as the SLPK) to ECEF to those metres exactly. Boxes in them.
+- **Heights**: 3D Tiles (ECEF) are above the WGS 84 ellipsoid. The user's Kuching scans are GNSS ellipsoid heights
+  already (Plaza Merdeka's ground by the river at 34.9 m, the EGM96 geoid there +32.9 m), so heights go as they are by
+  default. A scan whose system has a vertical datum (compound WKT, VERT_CS not type 2002) or "heights above sea level"
+  gets the **EGM96 geoid** added: `data/egm96_15.bin` (PROJ's us_nga_egm96_15.tif, NGA, public domain; 15' grid, cm,
+  zlib, 0.9 MB) compiled in through `data/lcm_geodata.qrc`; bilinear as PROJ (`Tiles3D::GeoidHeight`, 32.91 m at
+  Kuching = PROJ's). Leica's GDAL has no geoid grids, so GDAL could not do it.
+- **Points** (pnts): octree, additive refinement (every point once): a tile holds the first point of each cell of 1/128
+  of its cube (coarser if over 60,000), the rest go to its 8 children; at most 100,000 points a leaf. Positions float32
+  from RTC_CENTER (the tile's middle), RGB (or the colours of the field shown), Intensity / Classification in the batch
+  table (tileset `properties` min / max). Geometric error 4 x the cell.
+- **Models** (b3dm, glTF 2.0 inside: y up, the tile's middle as the node's translation, `_BATCHID` a model, batch table
+  "name"): up to 100,000 triangles a tile; bigger, an octree whose inner tiles are coarse copies (vertices merged on a grid
+  of 1/128 of the tile per model, colours averaged from the textures) that the children replace. **Every tile textured**
+  (TerraExplorer's 3DML is texture-based): a model's own pictures cut to what the tile uses - one piece, or its patches
+  (triangles joined at corners) packed on a picture of the tile's own (8 x 8 blocks kept for painted squares) - and
+  colours painted per tile (8 x 8 texels a triangle, as gdbModelOf). Textures, photos and scan colours unlit
+  (KHR_materials_unlit); one-colour models (the 3D buildings) lit with flat normals (CesiumJS draws a model without normals
+  unlit). Models from `gdbModelOf` when they have textures / material colours, else their corners' shown colours.
+- A model in its own local metres (X Y within 2 km of 0) is saved where the system puts it, with a CAREFUL note.
+- **Tested** (harness, fresh --save-dir, files in the session scratchpad): McDougallHall.las 413,935 points -> 20 tiles,
+  dun.las 8,487,797 points -> 343 tiles / 5 levels in ~8 s: every LAS point turned independently (Kruger's series in
+  `docs/dev/tools/check_3dtiles.py --las`) has the tiles' extent to < 0.1 mm; "heights above sea level" +32.91 m. The light
+  model of kch_cbd_1 (149,999 triangles, a 4096 texture) -> 5 tiles 28 MB, folder and .3tz: placed as the GLB's own corners
+  (7 decimals). Plaza Merdeka's 3D buildings (6 blocks) -> 1 tile, 6 named features. A Poisson model of McDougallHall
+  (617,483 triangles, scan colours) -> 25 tiles / 3 levels, 76 MB. `check_3dtiles.py` (every spec rule on alignment,
+  headers, feature / batch tables, the GLB's accessors / min-max / indices / batch ids / images, content inside its box
+  and its parents', the 3tz index) passes all of them. CesiumJS 1.123 (local page, tiles from 127.0.0.1) loads and draws
+  every one with 0 failed tiles at their places. Routes: `docs/dev/tests/routes.txt` (3D Tiles block), with and without a key.
+- **Not done**: Cesium's own 3d-tiles-validator (npm) was not run - installing it was not allowed in that session; not yet
+  opened in TerraExplorer (the user checks: import the tileset.json of a 3D model). Points: TerraExplorer imports 3D Tiles
+  as 3D meshes, so for TerraExplorer a scan is meshed first ("make a 3d model") - its point cloud tiles are for Cesium.
+  Painted (vertex-coloured) models are big (each triangle its own corners: 76 MB for 617k triangles); COLOR_0 would be
+  ~5x smaller but TerraExplorer's import of vertex colours is unknown. No reader (File > Open of 3D Tiles).
+
 ## 10 Nov 2026: SLPK (Esri scene layer package) for point clouds and 3D models - saved and opened
 
 The user asked whether Leica can export SLPK (the boss wants a 3D of the Kuching waterfront in ArcGIS). It now can, for

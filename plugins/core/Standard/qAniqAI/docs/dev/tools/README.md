@@ -8,6 +8,8 @@ Python: `py -I` (Python 3.13 with numpy, matplotlib, Pillow, OpenCV 5; no scipy)
 | `compare.ps1 -Names scan1,scan2` | The key report lines of `results\before` and `results\after` side by side. |
 | `plot_outlines.py <dir>...` | Top view (points by height, green outlines, white true edges, orange columns) and, where the file has LAS class 6, IoU / precision / recall of the outlines against it and buildings caught. A dir = harness `--tree <dir>\tree.txt --every n --clouds <dir> <cloud name>`. |
 | `before_after.py out.jpg <before dir> <after dir> ...` / `contact_sheet.py` | Sheets of those pictures. |
+| `check_3dtiles.py <tileset.json or .3tz> [--utm 49N e0 e1 n0 n1] [--las scan.las] [--picture top.png]` | An independent check of a 3D Tiles save (ccTilesIO): every 3D Tiles 1.0 / 3tz rule on bytes and alignment, feature / batch tables, the GLB in each b3dm (accessors, min / max, indices, batch ids, normals, images), each tile's content inside its box and its parents', the 3tz index; where it is (longitude / latitude / ellipsoid height). `--las`: every LAS point turned here (Kruger's series, not GDAL) - the extents must agree. For when Cesium's 3d-tiles-validator (npm) cannot run. |
+| `geoid_pack.py us_nga_egm96_15.tif ..\..\..\data\egm96_15.bin` | Made the EGM96 geoid compiled into the plugin (see `data/EGM96_README.txt`). |
 | `plot3d.py tree.txt out.png [elev azim]` | 3D picture of the outlines, 3D frames, level outlines and columns in a tree file. |
 | `outline_shapes.py tree.txt [name regex]` | Area, length, width, height, elongation of each outline. |
 | `inspect_building.py <dir> tree.txt N` | Heights and classes of the points in and round building N (found the Zurich base bug). |

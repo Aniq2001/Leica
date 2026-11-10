@@ -61,6 +61,7 @@ C:\CloudCompare\CloudCompare\LeicaCloudMapper.exe
 | `src/ccTerrainTools.cpp/.h` | Plain C++: DTM helpers (`HeightAt`, `FillGaps`, `FillSmooth`), the PCI-style DSM filter `FilterDsm` |
 | `src/ccRasterIO.cpp/.h` | Plain C++: GeoTIFF / BigTIFF / Arc ASCII reader (LZW, Deflate, PackBits, predictors) without GDAL |
 | `src/ccSurveyTools.cpp/.h`, `src/ccModelTools.cpp/.h` | Survey helpers (sections, volumes...), 3D model / mesh helpers |
+| `src/ccTilesIO.cpp/.h` | Plain C++ / Qt: OGC 3D Tiles 1.0 written (for Skyline TerraExplorer - it turns them into 3DML - and Cesium): point clouds (pnts, additive octree) and 3D models (b3dm, every tile textured, coarse copies for big ones), a folder with tileset.json or a .3tz; ECEF root transform; the EGM96 geoid (`data/egm96_15.bin`, `data/lcm_geodata.qrc`). The File > Save filter is `TilesFilter` in ccAniqAIDlg.cpp. Checked by `docs/dev/tools/check_3dtiles.py` |
 | `src/ccSlpkIO.cpp/.h` | Plain C++ / Qt: Esri scene layer packages (.slpk) written and read - point clouds (I3S 2.0: octree, LEPCC via Esri's `extern/lepcc`, Apache 2.0) and 3D models (I3S 1.8 3D Object / Integrated Mesh, laid out as Esri's sample packages: node pages, geometry buffers, JPEG textures, the 1.6 documents); ECEF boxes, the ZIP64 store and its MD5 hash table, gzip / inflate. The File > Open / Save filter is `SlpkFilter` in ccAniqAIDlg.cpp (models from `gdbModelOf`) |
 | `../qDsmToDtm/src/qDsmToDtm.cpp` | Menu entry "DSM to DTM" with a settings dialog; it calls the same `dsm_to_dtm` operation via `runFromMenu` |
 

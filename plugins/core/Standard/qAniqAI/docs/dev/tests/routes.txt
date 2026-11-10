@@ -184,6 +184,17 @@ save all	save
 convert to las	save|convert
 convert these files to laz	convert
 convert the folder to e57	convert
+# 3D Tiles for Skyline TerraExplorer / Cesium (10 Nov 2026): "3dml" too - Leica cannot write it, TerraExplorer makes it
+save the scan as 3d tiles	save
+save as 3d tiles for terraexplorer	save
+export it for terraexplorer	save
+save the model to 3dml for skyline	save
+save it as a tileset for cesium	save
+save as 3tz	save
+save as 3d tiles, heights above sea level	save
+simpan 3d tiles	save
+save the 3d buildings as 3d tiles	footprint_3d
+save the 3d buildings as 3tz for terraexplorer	footprint_3d
 # --- sections
 cross sections	sections
 cross section every 10 m	sections
