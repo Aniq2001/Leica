@@ -605,7 +605,9 @@ static const char* SYSTEM_PROMPT =
     "slpk (an Esri scene layer package that ArcGIS Pro and ArcGIS Online open directly; also for \"scene layer package\", "
     "\"i3s\", \"for arcgis online\") takes a point cloud (its colours, intensity and LAS classes) or 3D models with their "
     "textures: one model is an integrated mesh, several (or a group of them, such as the 3D buildings) 3D objects, each "
-    "one clickable with its name - layer \"objects\" or \"mesh\" chooses; epsg says where it is when the scan does not. "
+    "one clickable with its name - layer \"objects\" or \"mesh\" chooses; epsg says where it is when the scan does not; "
+    "heights go to above sea level (EGM96, as ArcGIS's ground) - heights \"keep\" leaves the scan's own (for \"keep the "
+    "heights\", \"ellipsoid heights\"). "
     "3dtiles (OGC 3D Tiles: a folder with tileset.json, for Skyline TerraExplorer - which turns it into its own 3DML layer "
     "when it is imported - and Cesium; also for \"3d tiles\", \"tileset\", \"cesium\", \"terraexplorer\", \"skyline\" and "
     "\"3dml\", which Leica cannot write itself) and 3tz (the same in one archive file, TerraExplorer 7.3 and later) take a "
@@ -3502,6 +3504,10 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		static const QRegularExpression asMesh( "\\b(integrated\\s*mesh|one\\s+surface|as\\s+a\\s+surface)\\b", QRegularExpression::CaseInsensitiveOption );
 		if ( asMesh.match( prompt ).hasMatch() ) action["layer"] = "mesh";
 		else if ( asObjects.match( prompt ).hasMatch() ) action["layer"] = "objects";
+		// heights: to sea level by default; "keep the scan's heights" / "ellipsoid heights" / "heights as they are"
+		static const QRegularExpression keepHeights( "\\b(keep\\s+(?:the\\s+|its\\s+|my\\s+)?(?:scan'?s\\s+|own\\s+)?heights?|ellipsoid(?:al)?\\s+heights?|heights?\\s+as\\s+(?:they\\s+are|in\\s+the\\s+scan|it\\s+is))\\b",
+		                                             QRegularExpression::CaseInsensitiveOption );
+		if ( keepHeights.match( prompt ).hasMatch() ) action["heights"] = "keep";
 	}
 	// 3D Tiles: what the user asked for by name ("3dml": the report says how TerraExplorer makes it), and the heights -
 	// above sea level (the geoid added) or GNSS heights above the ellipsoid
@@ -5653,15 +5659,15 @@ static QJsonObject localFootprint3dAction( const QString& prompt )
 		// (3D Tiles for TerraExplorer / Cesium: "save the 3d buildings as 3d tiles", "for terraexplorer", "3dml", "3tz")
 		const QRegularExpressionMatch tiles = rx( "\\b(?:3d[\\s-]*tiles?|3dtiles|tilesets?|cesium|terra\\s*explorer|skyline|3dml|3tz)\\b" );
 		if ( tiles.hasMatch() ) at.push_back( { tiles.capturedStart( 0 ), prompt.contains( QLatin1String( "3tz" ), Qt::CaseInsensitive ) ? "3tz" : "3dtiles" } );
+		// (an Esri scene layer package for ArcGIS Pro / Online: "save the 3d buildings as slpk" showed them and saved nothing)
+		const QRegularExpressionMatch slpk = rx( "\\b(?:slpk|scene\\s*layer(?:\\s*package)?|i3s|arcgis\\s*online|agol)\\b" );
+		if ( slpk.hasMatch() ) at.push_back( { slpk.capturedStart( 0 ), "slpk" } );
 		std::sort( at.begin(), at.end() );
 		for ( const auto& a : at ) if ( !formats.contains( a.second ) ) formats << a.second;
 	}
 	if ( formats.size() == 1 ) action["save_as"] = formats.first();
 	else if ( formats.size() > 1 ) action["save_as"] = QJsonArray::fromStringList( formats );
 	const QRegularExpressionMatch epsg = rx( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b" );
-		// (an Esri scene layer package for ArcGIS Pro / Online: "save the 3d buildings as slpk" showed them and saved nothing)
-		const QRegularExpressionMatch slpk = rx( "\\b(?:slpk|scene\\s*layer(?:\\s*package)?|i3s|arcgis\\s*online|agol)\\b" );
-		if ( slpk.hasMatch() ) at.push_back( { slpk.capturedStart( 0 ), "slpk" } );
 	if ( epsg.hasMatch() ) action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
 	if ( formats.contains( "3dtiles" ) || formats.contains( "3tz" ) )
 	{
@@ -19986,7 +19992,8 @@ namespace
 			std::vector<double> lon = x, lat = y;
 			const bool alreadyLonLat = crs.epsg == 4326;
 			const bool onGlobe = alreadyLonLat || LonLat::Transform( lon, lat, crs.epsg, crs.wkt, systemName, why );
-			QString system;
+			QString system, heightsNote;
+			bool seaLevelDone = false;
 			if ( onGlobe )
 			{
 				for ( unsigned i = 0; i < n; ++i )
@@ -19999,6 +20006,16 @@ namespace
 				system  = QStringLiteral( "on the globe in longitude / latitude (WGS 84) from %1" )
 				             .arg( systemName.isEmpty() ? ( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "the scan's system" ) )
 				                                        : systemName );
+				// heights above sea level (EGM96), as ArcGIS's ground is: the user's scans are GNSS heights above the
+				// ellipsoid (Kuching: ground 35-41 m, the geoid 32.9 m up) and floated over ArcGIS's ground (10 Nov 2026)
+				const double drop = toSeaLevel( pc.xyz );
+				heightsNote = heightNote( drop );
+				if ( drop == drop )
+				{
+					pc.vcsWkid   = 5773;
+					pc.vertCRS   = QStringLiteral( "EGM96_Geoid" );
+					seaLevelDone = true;
+				}
 			}
 			else
 			{
@@ -20022,8 +20039,10 @@ namespace
 			std::vector<double>().swap( y );
 			std::vector<double>().swap( lon );
 			std::vector<double>().swap( lat );
-			pc.description = QStringLiteral( "Leica Cloud Mapper - %1%2" )
-			                     .arg( pc.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString() );
+			pc.description = QStringLiteral( "Leica Cloud Mapper - %1%2%3" )
+			                     .arg( pc.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString(),
+			                           seaLevelDone ? QString::fromLatin1( kSeaLevelMark ) : QString() );
+			if ( !heightsNote.isEmpty() ) system += QStringLiteral( "; " ) + heightsNote;
 
 			// ---- written ----
 			QStringList notes;
@@ -20045,6 +20064,49 @@ namespace
 			name.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) );
 			name.remove( QRegularExpression( "\\.(las|laz|e57|bin|ply|xyz|txt|pts|ptx|glb|gltf|obj|fbx|stl|off|dxf|ifc|kmz|slpk)$", QRegularExpression::CaseInsensitiveOption ) );
 			return name.trimmed();
+		}
+
+		//! The layer description's mark of heights turned to sea level (the reader turns them back)
+		static constexpr const char* kSeaLevelMark = " - heights above sea level (EGM96) from the scan's ellipsoid heights";
+
+		//! Heights above the WGS 84 ellipsoid (the user's scans: GNSS) turned to above sea level (EGM96 - ArcGIS's
+		//! ground is), in place in a longitude / latitude / height list, unless the assistant was asked to keep them
+		//! ("heights": "keep"); the mean drop in metres, NaN when left as they are
+		static double toSeaLevel( std::vector<double>& lonLatHeight )
+		{
+			const QString asked = s_heights.toLower();
+			if ( asked.contains( QLatin1String( "keep" ) ) || asked.contains( QLatin1String( "scan" ) ) || asked.contains( QLatin1String( "ellipso" ) )
+			     || asked.contains( QLatin1String( "as is" ) ) )
+				return std::numeric_limits<double>::quiet_NaN();
+			const size_t n = lonLatHeight.size() / 3;
+			if ( n == 0 || !std::isfinite( Tiles3D::GeoidHeight( lonLatHeight[1], lonLatHeight[0] ) ) ) return std::numeric_limits<double>::quiet_NaN();
+			double sum = 0.0;
+			for ( size_t i = 0; i < n; ++i )
+			{
+				const double geoid = Tiles3D::GeoidHeight( lonLatHeight[3 * i + 1], lonLatHeight[3 * i] );
+				if ( !std::isfinite( geoid ) ) continue;
+				lonLatHeight[3 * i + 2] -= geoid;
+				sum += geoid;
+			}
+			return sum / static_cast<double>( n );
+		}
+		static QString heightNote( double drop )
+		{
+			if ( drop != drop )
+				return s_heights.isEmpty() ? QStringLiteral( "heights as in the scan (the sea-level geoid is not in this build)" )
+				                           : QStringLiteral( "heights as in the scan, as asked" );
+			return QStringLiteral( "heights turned to above sea level (EGM96: %1 m lower here) so it sits on ArcGIS's ground - \"keep the scan's "
+			                       "heights\" leaves them as they are" )
+			    .arg( drop, 0, 'f', 1 );
+		}
+		//! Heights turned back from sea level to the scan's (opening a package this program wrote with kSeaLevelMark)
+		static void fromSeaLevel( std::vector<double>& lonLatHeight )
+		{
+			for ( size_t i = 0; 3 * i + 2 < lonLatHeight.size(); ++i )
+			{
+				const double geoid = Tiles3D::GeoidHeight( lonLatHeight[3 * i + 1], lonLatHeight[3 * i] );
+				if ( std::isfinite( geoid ) ) lonLatHeight[3 * i + 2] += geoid;
+			}
 		}
 
 		//! The models as a 3D Object layer (each one a feature, clickable with its name) - several models, or "layer":
@@ -20108,7 +20170,8 @@ namespace
 					x.push_back( v[0] );
 					y.push_back( v[1] );
 				}
-			QString systemName, why, system;
+			QString systemName, why, system, heightsNote;
+			bool seaLevelDone = false;
 			const bool alreadyLonLat = crs.epsg == 4326;
 			const bool onGlobe = alreadyLonLat || LonLat::Transform( x, y, crs.epsg, crs.wkt, systemName, why );
 			if ( onGlobe )
@@ -20124,6 +20187,21 @@ namespace
 				out.wkid = 4326;
 				system   = QStringLiteral( "on the globe in longitude / latitude (WGS 84) from %1" )
 				             .arg( systemName.isEmpty() ? ( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "the scan's system" ) ) : systemName );
+				// heights above sea level (EGM96), as for the points
+				std::vector<double> lonLatHeight;
+				for ( const Slpk::MeshFeature& f : out.features )
+					for ( const auto& v : f.vertices ) lonLatHeight.insert( lonLatHeight.end(), { v[0], v[1], v[2] } );
+				const double drop = toSeaLevel( lonLatHeight );
+				size_t j = 0;
+				for ( Slpk::MeshFeature& f : out.features )
+					for ( auto& v : f.vertices ) v[2] = lonLatHeight[3 * j++ + 2];
+				heightsNote = heightNote( drop );
+				if ( drop == drop )
+				{
+					out.vcsWkid   = 5773;
+					out.vertCRS   = QStringLiteral( "EGM96_Geoid" );
+					seaLevelDone = true;
+				}
 			}
 			else
 			{
@@ -20135,7 +20213,10 @@ namespace
 				                         "for ArcGIS Online: %2" )
 				             .arg( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "its WKT" ), why );
 			}
-			out.description = QStringLiteral( "Leica Cloud Mapper - %1%2" ).arg( out.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString() );
+			out.description = QStringLiteral( "Leica Cloud Mapper - %1%2%3" )
+			                      .arg( out.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString(),
+			                            seaLevelDone ? QString::fromLatin1( kSeaLevelMark ) : QString() );
+			if ( !heightsNote.isEmpty() ) system += QStringLiteral( "; " ) + heightsNote;
 			QStringList notes;
 			if ( !Slpk::WriteMesh( filename, out, say, notes, s_lastError ) )
 			{
@@ -20177,6 +20258,18 @@ namespace
 			QString placed;
 			if ( Slpk::IsGlobal( mesh.wkid ) )
 			{
+				// (heights this program turned to sea level: back to the scan's)
+				if ( mesh.description.contains( QString::fromLatin1( kSeaLevelMark ).trimmed() ) )
+				{
+					std::vector<double> lonLatHeight;
+					lonLatHeight.reserve( 3 * nv );
+					for ( const Slpk::MeshFeature& f : mesh.features )
+						for ( const auto& v : f.vertices ) lonLatHeight.insert( lonLatHeight.end(), { v[0], v[1], v[2] } );
+					fromSeaLevel( lonLatHeight );
+					size_t k = 0;
+					for ( Slpk::MeshFeature& f : mesh.features )
+						for ( auto& v : f.vertices ) v[2] = lonLatHeight[3 * k++ + 2];
+				}
 				std::vector<double> x, y;
 				x.reserve( nv );
 				y.reserve( nv );
@@ -20332,6 +20425,8 @@ namespace
 			QString placed;
 			if ( Slpk::IsGlobal( pc.wkid ) )
 			{
+				// (heights this program turned to sea level: back to the scan's)
+				if ( pc.description.contains( QString::fromLatin1( kSeaLevelMark ).trimmed() ) ) fromSeaLevel( pc.xyz );
 				std::vector<double> x( n ), y( n );
 				double lonSum = 0.0, latSum = 0.0;
 				for ( size_t i = 0; i < n; ++i )
@@ -20423,10 +20518,12 @@ namespace
 		static int     s_epsg;           //!< asked for by the assistant ("save as slpk, epsg 32649"), for one save
 		static double  s_maxErrorMetres; //!< how far a point may move (LEPCC)
 		static QString s_layer;          //!< 3D models: "objects" or "mesh" asked for by the assistant (empty: by how many)
+		static QString s_heights;        //!< "keep" asked for by the assistant: the scan's own heights (empty: to sea level)
 	};
 	QString SlpkFilter::s_lastNote;
 	QString SlpkFilter::s_lastError;
 	QString SlpkFilter::s_layer;
+	QString SlpkFilter::s_heights;
 	int     SlpkFilter::s_epsg           = 0;
 	double  SlpkFilter::s_maxErrorMetres = 0.005;
 
@@ -21174,7 +21271,8 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	if ( kmz || gdb || shpModel || ifc || slpk || tiles3d )
 	{
 		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = TilesFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
-		SlpkFilter::s_layer = action.value( "layer" ).toString(); // (3D models: "objects" or "mesh")
+		SlpkFilter::s_layer   = action.value( "layer" ).toString();   // (3D models: "objects" or "mesh")
+		SlpkFilter::s_heights = action.value( "heights" ).toString(); // ("keep": the scan's heights, not to sea level)
 		// (3D Tiles: heights above sea level - "sea" - or GNSS heights above the ellipsoid; else from the coordinate system)
 		const QString heights = action.value( "heights" ).toString().toLower();
 		TilesFilter::s_heights = heights.startsWith( QLatin1String( "sea" ) ) || heights == QLatin1String( "msl" ) ? 1 : heights.startsWith( QLatin1String( "ellips" ) ) ? 2 : 0;
@@ -21187,6 +21285,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
 	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = TilesFilter::s_epsg = 0;
 	SlpkFilter::s_layer.clear();
+	SlpkFilter::s_heights.clear();
 	TilesFilter::s_heights = 0;
 	TilesFilter::s_for3dml = false;
 	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : ifc ? IfcFilter::s_lastError

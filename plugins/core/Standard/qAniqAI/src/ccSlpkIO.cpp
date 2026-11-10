@@ -1282,9 +1282,15 @@ bool Slpk::WritePointCloud( const QString& path, const PointCloud& cloud, double
 		sr["latestWkid"] = cloud.wkid;
 	}
 	else sr["wkt"] = cloud.wkt;
+	if ( cloud.vcsWkid > 0 ) // (the heights' system, as ArcGIS's own packages say it: 5773, EGM96 above sea level)
+	{
+		sr["vcsWkid"]       = cloud.vcsWkid;
+		sr["latestVcsWkid"] = cloud.vcsWkid;
+	}
 	layer["spatialReference"] = sr;
 	QJsonObject heightModel;
 	heightModel["heightModel"] = QStringLiteral( "gravity_related_height" );
+	if ( !cloud.vertCRS.isEmpty() ) heightModel["vertCRS"] = cloud.vertCRS;
 	heightModel["heightUnit"]  = cloud.heightUnit;
 	layer["heightModelInfo"]   = heightModel;
 	QJsonObject index;
@@ -2314,6 +2320,11 @@ bool Slpk::WriteMesh( const QString& path, const Mesh& mesh, const Progress& pro
 		sr["latestWkid"] = mesh.wkid;
 	}
 	else sr["wkt"] = mesh.wkt;
+	if ( mesh.vcsWkid > 0 ) // (as Esri's Montreal and New York packages: 5773, EGM96)
+	{
+		sr["vcsWkid"]       = mesh.vcsWkid;
+		sr["latestVcsWkid"] = mesh.vcsWkid;
+	}
 	QJsonObject full;
 	full["spatialReference"] = sr;
 	full["xmin"] = extent.lo[0];
@@ -2440,6 +2451,7 @@ bool Slpk::WriteMesh( const QString& path, const Mesh& mesh, const Progress& pro
 	}
 	QJsonObject heightModel;
 	heightModel["heightModel"] = QStringLiteral( "gravity_related_height" );
+	if ( !mesh.vertCRS.isEmpty() ) heightModel["vertCRS"] = mesh.vertCRS;
 	heightModel["heightUnit"]  = mesh.heightUnit;
 	layer["heightModelInfo"]   = heightModel;
 	QJsonObject nodePages;

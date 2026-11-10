@@ -33,6 +33,8 @@ namespace Slpk
 		QString               wkt;
 		double                unitsPerMetre = 1.0; //!< a local layer: its X Y Z units per metre (US feet: 3.2808)
 		QString               heightUnit    = QStringLiteral( "meter" );
+		int                   vcsWkid       = 0;    //!< the heights' system (5773: EGM96, above sea level; 0: not said)
+		QString               vertCRS;              //!< its name in heightModelInfo ("EGM96_Geoid")
 	};
 
 	//! True for a global layer: longitude / latitude on WGS 84 (ArcGIS's global scenes, ArcGIS Online)
@@ -85,6 +87,8 @@ namespace Slpk
 		QString                  wkt;
 		double                   unitsPerMetre = 1.0;
 		QString                  heightUnit    = QStringLiteral( "meter" );
+		int                      vcsWkid       = 0; //!< as PointCloud::vcsWkid
+		QString                  vertCRS;
 	};
 
 	//! Writes 'mesh' as an I3S 3D Object or Integrated Mesh scene layer package at 'path'
