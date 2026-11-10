@@ -20014,12 +20014,10 @@ namespace
 				// ellipsoid (Kuching: ground 35-41 m, the geoid 32.9 m up) and floated over ArcGIS's ground (10 Nov 2026)
 				const double drop = toSeaLevel( pc.xyz );
 				heightsNote = heightNote( drop );
-				if ( drop == drop )
-				{
-					pc.vcsWkid   = 5773;
-					pc.vertCRS   = QStringLiteral( "EGM96_Geoid" );
-					seaLevelDone = true;
-				}
+				// (no height system said: in a global scene ArcGIS Pro drew a layer labelled EGM96 - vcsWkid 5773, as its
+				// own tool writes - some 30 m above its ground; the same heights unlabelled sit on it - the user's check,
+				// 10 Nov 2026)
+				if ( drop == drop ) seaLevelDone = true;
 			}
 			else
 			{
@@ -20200,12 +20198,7 @@ namespace
 				for ( Slpk::MeshFeature& f : out.features )
 					for ( auto& v : f.vertices ) v[2] = lonLatHeight[3 * j++ + 2];
 				heightsNote = heightNote( drop );
-				if ( drop == drop )
-				{
-					out.vcsWkid   = 5773;
-					out.vertCRS   = QStringLiteral( "EGM96_Geoid" );
-					seaLevelDone = true;
-				}
+				if ( drop == drop ) seaLevelDone = true; // (no height system said, as for the points)
 			}
 			else
 			{
