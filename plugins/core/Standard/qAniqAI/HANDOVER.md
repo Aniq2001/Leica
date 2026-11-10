@@ -156,8 +156,8 @@ ccAniqAIDlg.cpp.
   World Elevation, read from its LERC tiles with Pro's Python `lerc` (its REST identify / exportImage give wrong values
   round Borneo). Pro's Validate Scene Layer Package passes every package; arcpy cannot draw a 3D scene (2D camera only).
 - **Not yet**: coarser copies (LOD) of big models; Draco and DDS copies (Esri adds them for speed, optional); 1.6-only
-  packages (no node pages) and Draco-only tiles are refused when opening; the 3D models not yet looked at in Pro by the
-  user (the points were).
+  packages (no node pages) and Draco-only tiles are refused when opening. (Both the points and the DUN Kuching 3D model
+  were looked at by the user in ArcGIS Pro on 10 Nov: both sit on the ground.)
 
 ## 5 Nov 2026 (afternoon): each floor cut on its own, elevations with the heights
 
