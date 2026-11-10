@@ -198,6 +198,7 @@ save the 3d buildings as 3tz for terraexplorer	footprint_3d
 # the 3D buildings as an SLPK (10 Nov 2026: it showed them and saved nothing)
 save the 3d buildings as slpk	footprint_3d
 save the 3d buildings as a scene layer package for arcgis online	footprint_3d
+save the 3d buildings as slpk, keep the scan's heights	footprint_3d
 # --- sections
 cross sections	sections
 cross section every 10 m	sections

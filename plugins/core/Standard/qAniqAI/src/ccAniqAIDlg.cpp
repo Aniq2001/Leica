@@ -5675,6 +5675,10 @@ static QJsonObject localFootprint3dAction( const QString& prompt )
 		if ( rx( "\\b(?:above\\s+(?:mean\\s+)?sea\\s*level|(?:mean\\s+)?sea\\s*level\\s+heights?|msl|orthometric|aras\\s+laut|lsd)\\b" ).hasMatch() ) action["heights"] = "sea";
 		else if ( rx( "\\b(?:ellipsoid(?:al)?|gnss\\s+heights?|gps\\s+heights?)\\b" ).hasMatch() ) action["heights"] = "ellipsoid";
 	}
+	// an SLPK: to sea level by default; "keep the scan's heights" / "ellipsoid heights" / "heights as they are" (the save's words)
+	if ( formats.contains( "slpk" ) && !action.contains( "heights" )
+	     && rx( "\\b(keep\\s+(?:the\\s+|its\\s+|my\\s+)?(?:scan'?s\\s+|own\\s+)?heights?|ellipsoid(?:al)?\\s+heights?|heights?\\s+as\\s+(?:they\\s+are|in\\s+the\\s+scan|it\\s+is))\\b" ).hasMatch() )
+		action["heights"] = "keep";
 	return action;
 }
 
@@ -38075,6 +38079,7 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			QString savedPath, saveError;
 			SlpkFilter::s_epsg    = epsgIn( action );
 			SlpkFilter::s_layer   = action.value( "layer" ).toString().isEmpty() ? QStringLiteral( "objects" ) : action.value( "layer" ).toString();
+			SlpkFilter::s_heights = action.value( "heights" ).toString(); // (as the save's: "keep" the scan's heights, else to sea level)
 			s_saveFromAssistant   = true; // (a refusal is said in the chat)
 			if ( saveOneEntity( this, lod, format, stemName, savedPath, saveError ) )
 				savedFiles << savedPath + ( SlpkFilter::s_lastNote.isEmpty() ? QString() : QStringLiteral( " - " ) + SlpkFilter::s_lastNote );
@@ -38082,6 +38087,7 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			s_saveFromAssistant = false;
 			SlpkFilter::s_epsg  = 0;
 			SlpkFilter::s_layer.clear();
+			SlpkFilter::s_heights.clear();
 		}
 		else if ( format == "shp" || format == "geojson" )
 		{
