@@ -43,6 +43,34 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 10 Nov 2026: SLPK (Esri scene layer package) for point clouds - saved and opened
+
+The user asked whether Leica can export SLPK (the boss wants a 3D of the Kuching waterfront in ArcGIS). It now can, for
+point clouds: File > Save as "Esri scene layer package (*.slpk)", or "save as slpk" / "scene layer package" / "for
+arcgis online" in the chat; File > Open reads one back. `src/ccSlpkIO.cpp` (plain C++ / Qt) + `SlpkFilter` in
+ccAniqAIDlg.cpp.
+- **Format**: I3S 2.0 Point Cloud Scene Layer, written from the spec (github.com/Esri/i3s-spec docs/2.0-2.1) and the
+  package Esri's LEPCC repository ships (testData/SMALL_AUTZEN_LAS_All.slpk, made by ArcGIS): same file names, ZIP64
+  store, the `@specialIndexFileHASH128@` hash table last (MD5 of each name as written, "3dSceneLayer.json.gz" with its
+  capitals). Points / colours / intensity are Esri's LEPCC (`extern/lepcc`, Apache 2.0, copied unchanged - see its
+  LEICA_README.txt; its LICENSE and NOTICE are installed in `licences\lepcc`); LAS classes raw UInt8, gzipped.
+- **Placement**: longitude / latitude (wkid 4326, ECEF oriented boxes - the quaternion's columns are east, north, up,
+  checked on Esri's package) from the scan's system through GDAL (`LonLat::Transform`); heights in metres
+  (gravity-related, as surveyed). Without GDAL: the scan's own system (a local scene in Pro). The source EPSG is written
+  in the layer's description ("(from EPSG:32649)"), so opening it back returns to that system (else UTM of its longitude).
+- **Tree**: octree, at most 20,000 points a leaf; node switching (children replace the parent - every point once in the
+  leaves, each inner node one point per 1/64 of its size, ~30 % more points in all); lodThreshold = the effective area
+  (cells of 1/16 the node's size its points are in, inner nodes the sum of their children's). Max error 5 mm
+  (`SlpkFilter::s_maxErrorMetres`; Esri's tools use 1 cm).
+- **Reader**: the leaves only (every point once), RGB / Intensity / Classification back as colours and scalar fields,
+  `LCM.epsg` set. Other layer types (3D object, integrated mesh, building) are refused with what they are.
+- **Tested** (harness, fresh --save-dir, `--stats` added to the harness for this): DUN Kuching.las 14,534,590 points ->
+  70 MB SLPK in ~18 s (2,978 tiles), opened back: same count, box within 2 mm, same mean colour and intensity, EPSG 32649
+  again; at 110.347 E 1.561 N. An independent check (Python + Esri's own LEPCC decoder as a DLL: every tile decodes, every
+  point inside its own box and all its parents', hash table and node pages right) passes on our files and on Esri's.
+- **Not yet**: 3D models (meshes / textured buildings) as I3S 3D Object or Integrated Mesh layers; not yet opened in
+  ArcGIS Pro (D: was unplugged on 9-10 Nov) - the user's check in Pro is the last step.
+
 ## 5 Nov 2026 (afternoon): each floor cut on its own, elevations with the heights
 
 The boss (James Bong, Telegram): "u need to cut the las ... all lvl 1 2 and 3 all inside one file ... need zoom on side

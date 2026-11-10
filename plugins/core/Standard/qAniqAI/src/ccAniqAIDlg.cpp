@@ -16,6 +16,7 @@
 #include "ccMediaTools.h"
 #include "ccStepReport.h"
 #include "ccGdbWriter.h"
+#include "ccSlpkIO.h"
 #include "ccIfcWriter.h"
 #include "ccMapCheck.h"
 #include "ccMeasure.h"
@@ -542,7 +543,8 @@ static const char* SYSTEM_PROMPT =
     "side by side, named. Use it for \"make it 4 angle\", \"show all 4 sides\", \"front, back, left and right views\", "
     "\"draw the other sides\". building_from_photo right after it builds the model from the four.\n"
     "{\"operation\": \"open_file\", \"files\": [\"C:/data/city.gdb\"]}\n"
-    "   Opens files in Leica by their full paths, with its own readers: point clouds (LAS, LAZ, E57, PLY, BIN, XYZ...), "
+    "   Opens files in Leica by their full paths, with its own readers: point clouds (LAS, LAZ, E57, PLY, BIN, XYZ, an "
+    "Esri point cloud scene layer package .slpk...), "
     "models (OBJ, GLB / glTF, STL, PLY), GIS files (Esri File Geodatabase .gdb, GeoPackage, GeoJSON, KML / KMZ, GML, "
     "shapefile, DXF, a zip of them; longitude / latitude goes to UTM metres). DSM / DTM rasters (tif, asc) are "
     "open_raster. Use it for open / load / import <a path>.\n"
@@ -599,6 +601,9 @@ static const char* SYSTEM_PROMPT =
     "folder and file name in a save dialog. target \"all\" saves everything that is loaded "
     "as one file: format bin (a project) or glb. glb (binary glTF, also for \"gltf\") takes anything: clouds, "
     "meshes (with colours or textures), polylines, primitives, groups - max_points (20 million) caps the points. "
+    "slpk (an Esri scene layer package: a point cloud that ArcGIS Pro and ArcGIS Online open directly, in its colours, "
+    "intensity and LAS classes; also for \"scene layer package\", \"i3s\", \"for arcgis online\") takes a point cloud; "
+    "epsg says where it is when the scan does not. "
     "ifc (BIM, for architects: Revit, ArchiCAD, Tekla, ArcGIS Pro; also for \"bim\", \"revit\", \"for the architect\") "
     "takes building outlines, a footprint's 3D buildings (each a building with its walls, floor slabs, a roof and its "
     "measures) and any 3D model (as it is); epsg places it on the map. "
@@ -1120,6 +1125,8 @@ save as las => {"operation": "save", "format": "las", "target": "selection"}
 save everything as a bin project => {"operation": "save", "format": "bin", "target": "all"}
 save as glb => {"operation": "save", "format": "glb", "target": "selection"}
 save everything as glb => {"operation": "save", "format": "glb", "target": "all"}
+save the scan as slpk for arcgis => {"operation": "save", "format": "slpk"}
+export it as a scene layer package for arcgis online, epsg 32649 => {"operation": "save", "format": "slpk", "epsg": 32649}
 convert these files to glb => {"operation": "convert", "format": "glb", "source": "files"}
 convert every file in the folder to glb => {"operation": "convert", "format": "glb", "source": "folder"}
 cross sections every 20 m 30 m wide => {"operation": "sections", "interval": 20, "width": 30}
@@ -3343,7 +3350,7 @@ static QString cloudSaveFormatIn( const QString& prompt )
 static const QStringList& knownFileFormats()
 {
 	static const QStringList known = { "e57", "las", "laz", "ply", "pts", "ptx", "xyz", "txt", "asc", "bin", "obj", "stl", "dxf", "shp",
-	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs", "kmz", "kml", "ifc" };
+	                                   "csv", "glb", "pcd", "fbx", "off", "vtk", "sbf", "drc", "rcp", "rcs", "kmz", "kml", "ifc", "slpk" };
 	return known;
 }
 
@@ -3430,6 +3437,12 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		{
 			format = word;
 		}
+	}
+	if ( format.isEmpty() )
+	{
+		// "save it as a scene layer package", "export the scan for arcgis online", "save as i3s": an SLPK (10 Nov 2026)
+		static const QRegularExpression sceneLayer( "\\b(?:scene\\s*layer(?:\\s*package)?|i3s|arcgis\\s*online|agol)\\b", QRegularExpression::CaseInsensitiveOption );
+		if ( sceneLayer.match( prompt ).hasMatch() ) format = QStringLiteral( "slpk" );
 	}
 	if ( format.isEmpty() )
 	{
@@ -9784,7 +9797,7 @@ static QJsonObject localCasualAction( const QString& prompt )
 	// opening a file: by its name (looked for in Downloads, Documents and the Desktop), or the open window
 	if ( has( "^\\s*(open|load|import|bring in)\\b" ) )
 	{
-		const QString file = cap( "\\b([\\w.-]+\\.(?:las|laz|e57|ply|obj|bin|xyz|txt|glb|gltf|stl|gdb|gpkg|shp|dxf|kml|kmz|tif|tiff|asc))\\b", 1 );
+		const QString file = cap( "\\b([\\w.-]+\\.(?:las|laz|e57|ply|obj|bin|xyz|txt|glb|gltf|stl|gdb|gpkg|shp|dxf|kml|kmz|tif|tiff|asc|slpk))\\b", 1 );
 		const QString format = cap( "\\b(las|laz|e57|ply|obj|bin|glb|stl|dxf|shp)\\b", 1 ).toLower();
 		QJsonObject o{ { "operation", "open_file" } };
 		if ( !file.isEmpty() ) o["name"] = file;
@@ -19739,6 +19752,325 @@ namespace
 	QString IfcFilter::s_lastNote;
 	QString IfcFilter::s_lastError;
 	int     IfcFilter::s_epsg = 0;
+
+	//! A progress window for a long save / open (none without a window to put it on: the console has the steps)
+	class SlpkProgress
+	{
+	public:
+		SlpkProgress( QWidget* parent, const QString& title )
+		{
+			if ( !parent ) return;
+			m_dialog.reset( new QProgressDialog( QStringLiteral( "Starting..." ), QStringLiteral( "Cancel" ), 0, 100, parent ) );
+			m_dialog->setWindowTitle( title );
+			m_dialog->setWindowModality( Qt::WindowModal );
+			m_dialog->setMinimumDuration( 500 );
+			m_dialog->setAutoClose( false );
+			m_dialog->setAutoReset( false );
+		}
+		Slpk::Progress callback()
+		{
+			return [this]( int percent, const QString& step )
+			{
+				if ( step != m_last )
+				{
+					m_last = step;
+					if ( !m_dialog && ( step.startsWith( QLatin1String( "Writing tile" ) ) || step.startsWith( QLatin1String( "Reading tile" ) ) ) )
+					{
+						// (the console: every tenth of the way)
+						if ( percent / 10 == m_lastTenth ) return true;
+						m_lastTenth = percent / 10;
+					}
+					if ( m_dialog ) m_dialog->setLabelText( step );
+					else ccLog::Print( QStringLiteral( "[SLPK] %1" ).arg( step ) );
+				}
+				if ( !m_dialog ) return true;
+				m_dialog->setValue( std::clamp( percent, 0, 100 ) );
+				QCoreApplication::processEvents();
+				return !m_dialog->wasCanceled();
+			};
+		}
+
+	private:
+		std::unique_ptr<QProgressDialog> m_dialog;
+		QString                          m_last;
+		int                              m_lastTenth = -1;
+	};
+
+	//! "Save as" and "Open" SLPK - an Esri scene layer package (I3S) - for the whole program (File > Open / Save, and the
+	//! assistant's "save as slpk"): a point cloud as a Point Cloud Scene Layer that ArcGIS Pro and ArcGIS Online open
+	//! directly (no "Create Point Cloud Scene Layer Package" in ArcGIS first). Placed on the globe in longitude / latitude
+	//! (WGS 84, what ArcGIS Online's scenes and Pro's global scenes take) from the scan's coordinate system - the one
+	//! asked for, else the scan's own, else the user is asked (whereOnEarth); without GDAL, in the scan's own system
+	//! (Pro's local scenes). Opened back as a cloud in the system it came from (its EPSG code is in the layer's
+	//! description), else UTM. Writer and reader: ccSlpkIO
+	class SlpkFilter : public FileIOFilter
+	{
+	public:
+		SlpkFilter()
+			: FileIOFilter( { "_Leica SLPK Filter", DEFAULT_PRIORITY, QStringList{ "slpk" }, "slpk", QStringList{ "Esri scene layer package (*.slpk)" },
+			                  QStringList{ "Esri scene layer package - ArcGIS Pro / ArcGIS Online (*.slpk)" }, Import | Export } )
+		{
+		}
+		bool canSave( CC_CLASS_ENUM type, bool& multiple, bool& exclusive ) const override
+		{
+			multiple  = false;
+			exclusive = true;
+			return type == CC_TYPES::POINT_CLOUD;
+		}
+
+		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
+		{
+			s_lastNote.clear();
+			s_lastError.clear();
+			ccPointCloud* cloud = ccHObjectCaster::ToPointCloud( entity );
+			if ( !cloud || cloud->size() == 0 )
+				return refusedSave( "SLPK", s_lastError = QStringLiteral( "A scene layer package (SLPK) is made from a point cloud: select a scan (or a part of one)." ),
+				                    parameters );
+			ScanCrs crs;
+			if ( !whereOnEarth( entity, s_epsg, QStringLiteral( "ArcGIS" ), parameters, crs ) )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			if ( !crs.known() )
+				return refusedSave( "SLPK", s_lastError = QStringLiteral( "The scan does not say where on Earth it is, so ArcGIS could not place it. Ask again with its "
+				                                                          "coordinate system, for example \"save as slpk, epsg 32649\" (WGS 84 / UTM 49N, "
+				                                                          "Sarawak), \"epsg 3376\" (GDM2000 / East Malaysia BRSO) or \"epsg 3375\" (GDM2000 / "
+				                                                          "Peninsula RSO)." ),
+				                    parameters );
+			SlpkProgress progress( parameters.parentWidget, QStringLiteral( "Saving as SLPK" ) );
+			Slpk::Progress say = progress.callback();
+			say( 0, QStringLiteral( "Reading the points" ) );
+
+			// ---- the points in real-world coordinates, their colours, intensity and classes ----
+			const unsigned n = cloud->size();
+			Slpk::PointCloud pc;
+			QString name = cloud->getName();
+			name.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) );
+			name.remove( QRegularExpression( "\\.(las|laz|e57|bin|ply|xyz|txt|pts|ptx)$", QRegularExpression::CaseInsensitiveOption ) );
+			pc.name = name.trimmed().isEmpty() ? QStringLiteral( "Point cloud" ) : name.trimmed();
+			std::vector<double> x( n ), y( n );
+			pc.xyz.resize( 3 * static_cast<size_t>( n ) );
+			const double perMetre = unitsPerMetre( cloud );
+			for ( unsigned i = 0; i < n; ++i )
+			{
+				const CCVector3d g = cloud->toGlobal3d( *cloud->getPoint( i ) );
+				x[i] = g.x;
+				y[i] = g.y;
+				pc.xyz[3 * static_cast<size_t>( i ) + 2] = g.z;
+			}
+			if ( cloud->hasColors() )
+			{
+				pc.rgb.resize( 3 * static_cast<size_t>( n ) );
+				for ( unsigned i = 0; i < n; ++i )
+				{
+					const ccColor::Rgba& c = cloud->getPointColor( i );
+					pc.rgb[3 * static_cast<size_t>( i )]     = c.r;
+					pc.rgb[3 * static_cast<size_t>( i ) + 1] = c.g;
+					pc.rgb[3 * static_cast<size_t>( i ) + 2] = c.b;
+				}
+			}
+			for ( unsigned s = 0; s < cloud->getNumberOfScalarFields(); ++s )
+			{
+				const CCCoreLib::ScalarField* sf = cloud->getScalarField( static_cast<int>( s ) );
+				const QString sfName = QString::fromStdString( sf->getName() );
+				const bool isIntensity = sfName.compare( QLatin1String( "Intensity" ), Qt::CaseInsensitive ) == 0 && pc.intensity.empty();
+				const bool isClass     = sfName.compare( QLatin1String( "Classification" ), Qt::CaseInsensitive ) == 0 && pc.classes.empty();
+				if ( isIntensity )
+				{
+					pc.intensity.resize( n );
+					for ( unsigned i = 0; i < n; ++i )
+					{
+						const ScalarType v = sf->getValue( i );
+						pc.intensity[i] = std::isfinite( v ) ? static_cast<uint16_t>( std::clamp( v, ScalarType( 0 ), ScalarType( 65535 ) ) ) : 0;
+					}
+				}
+				else if ( isClass )
+				{
+					pc.classes.resize( n );
+					for ( unsigned i = 0; i < n; ++i )
+					{
+						const ScalarType v = sf->getValue( i );
+						pc.classes[i] = std::isfinite( v ) ? static_cast<uint8_t>( std::clamp( v, ScalarType( 0 ), ScalarType( 255 ) ) ) : 0;
+					}
+				}
+			}
+
+			// ---- on the globe (longitude / latitude, heights in metres), else in the scan's own system ----
+			say( 1, QStringLiteral( "Placing the points on the globe" ) );
+			QString systemName, why;
+			std::vector<double> lon = x, lat = y;
+			const bool alreadyLonLat = crs.epsg == 4326;
+			const bool onGlobe = alreadyLonLat || LonLat::Transform( lon, lat, crs.epsg, crs.wkt, systemName, why );
+			QString system;
+			if ( onGlobe )
+			{
+				for ( unsigned i = 0; i < n; ++i )
+				{
+					pc.xyz[3 * static_cast<size_t>( i )]     = lon[i];
+					pc.xyz[3 * static_cast<size_t>( i ) + 1] = lat[i];
+					if ( !alreadyLonLat ) pc.xyz[3 * static_cast<size_t>( i ) + 2] /= perMetre; // (heights in metres)
+				}
+				pc.wkid = 4326;
+				system  = QStringLiteral( "on the globe in longitude / latitude (WGS 84) from %1" )
+				             .arg( systemName.isEmpty() ? ( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "the scan's system" ) )
+				                                        : systemName );
+			}
+			else
+			{
+				// (no GDAL: the scan's own system - ArcGIS Pro shows it in a local scene of that system)
+				for ( unsigned i = 0; i < n; ++i )
+				{
+					pc.xyz[3 * static_cast<size_t>( i )]     = x[i];
+					pc.xyz[3 * static_cast<size_t>( i ) + 1] = y[i];
+				}
+				pc.wkid          = crs.epsg > 0 ? crs.epsg : 0;
+				pc.wkt           = crs.epsg > 0 ? QString() : crs.wkt;
+				pc.unitsPerMetre = perMetre;
+				why.remove( QRegularExpression( "\\s*Reinstall Leica Cloud Mapper.*$" ) ); // (GDAL's message ends with what to do for a GDB)
+				if ( std::abs( perMetre - 3.28084 ) < 0.01 )
+					pc.heightUnit = std::abs( perMetre - 3.2808333 ) < 1e-5 ? QStringLiteral( "us-foot" ) : QStringLiteral( "foot" );
+				system = QStringLiteral( "in the scan's own coordinate system (%1) - for a local scene in ArcGIS Pro; it could not be put in longitude / "
+				                         "latitude for ArcGIS Online: %2" )
+				             .arg( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "its WKT" ), why );
+			}
+			std::vector<double>().swap( x );
+			std::vector<double>().swap( y );
+			std::vector<double>().swap( lon );
+			std::vector<double>().swap( lat );
+			pc.description = QStringLiteral( "Leica Cloud Mapper - %1%2" )
+			                     .arg( pc.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString() );
+
+			// ---- written ----
+			QStringList notes;
+			if ( !Slpk::WritePointCloud( filename, pc, s_maxErrorMetres, say, notes, s_lastError ) )
+			{
+				if ( s_lastError == QLatin1String( "Save cancelled." ) ) return CC_FERR_CANCELED_BY_USER;
+				return refusedSave( "SLPK", s_lastError, parameters );
+			}
+			s_lastNote = QStringLiteral( "Scene layer package for ArcGIS Pro and ArcGIS Online (add it straight to a scene; upload it to ArcGIS Online to "
+			                             "share it): %1; %2" )
+			                 .arg( notes.join( "; " ), system );
+			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+			return CC_FERR_NO_ERROR;
+		}
+
+		CC_FILE_ERROR loadFile( const QString& filename, ccHObject& container, LoadParameters& parameters ) override
+		{
+			SlpkProgress progress( parameters.parentWidget, QStringLiteral( "Opening an SLPK" ) );
+			Slpk::PointCloud pc;
+			Slpk::ReadInfo   info;
+			QString          error;
+			if ( !Slpk::ReadPointCloud( filename, pc, progress.callback(), info, error ) )
+			{
+				ccLog::Warning( QStringLiteral( "[SLPK] %1" ).arg( error ) );
+				if ( error == QLatin1String( "Opening cancelled." ) ) return CC_FERR_CANCELED_BY_USER;
+				if ( parameters.parentWidget ) QMessageBox::warning( parameters.parentWidget, QStringLiteral( "Open SLPK" ), error );
+				return CC_FERR_CANCELED_BY_USER; // (said above, in plain words)
+			}
+			const size_t n = pc.xyz.size() / 3;
+			if ( n > std::numeric_limits<unsigned>::max() - 1 ) return CC_FERR_NOT_ENOUGH_MEMORY;
+
+			// ---- from longitude / latitude back to the system it came from (its EPSG code in the description), else UTM ----
+			int epsg = pc.wkid > 0 && !Slpk::IsGlobal( pc.wkid ) ? pc.wkid : 0;
+			QString placed;
+			if ( Slpk::IsGlobal( pc.wkid ) )
+			{
+				std::vector<double> x( n ), y( n );
+				double lonSum = 0.0, latSum = 0.0;
+				for ( size_t i = 0; i < n; ++i )
+				{
+					x[i] = pc.xyz[3 * i];
+					y[i] = pc.xyz[3 * i + 1];
+					lonSum += x[i];
+					latSum += y[i];
+				}
+				const QRegularExpressionMatch from = QRegularExpression( "EPSG:(\\d{4,6})" ).match( pc.description );
+				const int zone  = Slpk::UtmZoneOf( lonSum / n );
+				const bool south = latSum / n < 0;
+				const int utm   = ( south ? 32700 : 32600 ) + zone;
+				epsg = from.hasMatch() ? from.captured( 1 ).toInt() : utm;
+				QString why;
+				std::vector<double> px = x, py = y;
+				if ( !LonLat::FromLonLat( px, py, epsg, QString(), why ) )
+				{
+					// (GDAL not there, or the system not known: UTM, worked out here)
+					epsg = utm;
+					px = x;
+					py = y;
+					Slpk::LonLatToUtm( px, py, zone, south );
+				}
+				for ( size_t i = 0; i < n; ++i )
+				{
+					pc.xyz[3 * i]     = px[i];
+					pc.xyz[3 * i + 1] = py[i];
+				}
+				placed = QStringLiteral( "turned from longitude / latitude into EPSG %1" ).arg( epsg );
+			}
+
+			// ---- the cloud ----
+			ccPointCloud* cloud = new ccPointCloud( pc.name.isEmpty() ? QFileInfo( filename ).completeBaseName() : pc.name );
+			if ( !cloud->reserve( static_cast<unsigned>( n ) ) || ( !pc.rgb.empty() && !cloud->reserveTheRGBTable() ) )
+			{
+				delete cloud;
+				return CC_FERR_NOT_ENOUGH_MEMORY;
+			}
+			CCVector3d shift( 0, 0, 0 );
+			bool preserve = true;
+			const CCVector3d first( pc.xyz[0], pc.xyz[1], pc.xyz[2] );
+			if ( FileIOFilter::HandleGlobalShift( first, shift, preserve, parameters ) )
+			{
+				cloud->setGlobalShift( shift );
+				ccLog::Warning( QStringLiteral( "[SLPK] Cloud has been recentered! Translation: (%1 ; %2 ; %3)" ).arg( shift.x, 0, 'f', 2 ).arg( shift.y, 0, 'f', 2 ).arg( shift.z, 0, 'f', 2 ) );
+			}
+			for ( size_t i = 0; i < n; ++i )
+			{
+				const CCVector3d p( pc.xyz[3 * i] + shift.x, pc.xyz[3 * i + 1] + shift.y, pc.xyz[3 * i + 2] + shift.z );
+				cloud->addPoint( p.toPC() );
+				if ( !pc.rgb.empty() ) cloud->addColor( ccColor::Rgb( pc.rgb[3 * i], pc.rgb[3 * i + 1], pc.rgb[3 * i + 2] ) );
+			}
+			std::vector<double>().swap( pc.xyz );
+			auto addField = [&]( const char* sfName, const std::function<ScalarType( size_t )>& value )
+			{
+				ccScalarField* sf = new ccScalarField( sfName );
+				if ( !sf->reserveSafe( static_cast<unsigned>( n ) ) )
+				{
+					sf->release();
+					return;
+				}
+				for ( size_t i = 0; i < n; ++i ) sf->addElement( value( i ) );
+				sf->computeMinAndMax();
+				cloud->addScalarField( sf );
+			};
+			if ( pc.intensity.size() == n ) addField( "Intensity", [&]( size_t i ) { return static_cast<ScalarType>( pc.intensity[i] ); } );
+			if ( pc.classes.size() == n ) addField( "Classification", [&]( size_t i ) { return static_cast<ScalarType>( pc.classes[i] ); } );
+			if ( cloud->getNumberOfScalarFields() > 0 )
+			{
+				cloud->setCurrentDisplayedScalarField( 0 );
+				cloud->showSF( pc.rgb.empty() );
+			}
+			cloud->showColors( !pc.rgb.empty() );
+			if ( epsg > 0 ) cloud->setMetaData( "LCM.epsg", QVariant( epsg ) );
+			else if ( !pc.wkt.isEmpty() ) cloud->setMetaData( "LAS.projection", QVariant( QStringLiteral( "Coordinate System WKT: " ) + pc.wkt ) ); // (as crsOf reads it)
+			container.addChild( cloud );
+			ccLog::Print( QStringLiteral( "[SLPK] %1: %L2 points from %L3 of its %L4 tiles (I3S %5 point cloud%6)%7" )
+			                  .arg( QFileInfo( filename ).fileName() )
+			                  .arg( n )
+			                  .arg( info.leaves )
+			                  .arg( info.nodes )
+			                  .arg( info.version, info.attributes.isEmpty() ? QString() : QStringLiteral( ": " ) + info.attributes.join( ", " ),
+			                        placed.isEmpty() ? QString() : QStringLiteral( "; " ) + placed ) );
+			return CC_FERR_NO_ERROR;
+		}
+
+		static QString s_lastNote, s_lastError;
+		static int     s_epsg;           //!< asked for by the assistant ("save as slpk, epsg 32649"), for one save
+		static double  s_maxErrorMetres; //!< how far a point may move (LEPCC)
+	};
+	QString SlpkFilter::s_lastNote;
+	QString SlpkFilter::s_lastError;
+	int     SlpkFilter::s_epsg           = 0;
+	double  SlpkFilter::s_maxErrorMetres = 0.005;
 }
 
 //! Adds "glTF binary (*.glb)" to the program's save formats (once)
@@ -19762,6 +20094,11 @@ void ccAniqAIDlg::registerGlbFilter()
 	FileIOFilter::Register( FileIOFilter::Shared( new ShpModelFilter ) );
 	// ... and "IFC - BIM for architects (*.ifc)": buildings with walls, floors and roofs, 3D models
 	FileIOFilter::Register( FileIOFilter::Shared( new IfcFilter ) );
+	// ... and "Esri scene layer package (*.slpk)": a point cloud for ArcGIS Pro / ArcGIS Online, saved and opened
+	bool haveSlpk = false;
+	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
+		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.slpk", Qt::CaseInsensitive ) && f->exportSupported() ) haveSlpk = true;
+	if ( !haveSlpk ) FileIOFilter::Register( FileIOFilter::Shared( new SlpkFilter ) );
 	for ( const FileIOFilter::Shared& f : FileIOFilter::GetFilters() )
 		if ( f && f->getFileFilters( false ).join( ";" ).contains( "*.glb", Qt::CaseInsensitive ) ) return; // the program has one already
 	FileIOFilter::Register( FileIOFilter::Shared( new GlbFilter ) );
@@ -20069,18 +20406,20 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	const bool kmz = ( format == "kmz" || format == "kml" );
 	const bool gdb = ( format == "gdb" );
 	const bool ifc = ( format == "ifc" );
-	if ( kmz || gdb || shpModel || ifc )
+	const bool slpk = ( format == "slpk" );
+	if ( kmz || gdb || shpModel || ifc || slpk )
 	{
-		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
+		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
 	s_saveFromAssistant = false;
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
-	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = 0;
-	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : ifc ? IfcFilter::s_lastError : QString();
-	if ( ( kmz || gdb || shpModel || ifc ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
+	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = 0;
+	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : ifc ? IfcFilter::s_lastError
+	                      : slpk ? SlpkFilter::s_lastError : QString();
+	if ( ( kmz || gdb || shpModel || ifc || slpk ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )
 	{
 		if ( entities.size() > 1 ) group.detachAllChildren();
 		error = refusal;
@@ -20110,6 +20449,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	if ( gdb && !GdbFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + GdbFilter::s_lastNote;
 	if ( shpModel && !ShpModelFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + ShpModelFilter::s_lastNote;
 	if ( ifc && !IfcFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + IfcFilter::s_lastNote;
+	if ( slpk && !SlpkFilter::s_lastNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n  " ) ) + SlpkFilter::s_lastNote;
 	const QString colourNote = meshColourNote( toSave, path );
 	if ( !colourNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + colourNote;
 	showReport( QStringLiteral( "Saved %1 as %2:\n  %3%4" )

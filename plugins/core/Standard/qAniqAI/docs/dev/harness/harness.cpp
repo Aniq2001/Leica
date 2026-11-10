@@ -21,6 +21,7 @@
 //                             minus the first point's rounded coordinates) with names.txt; <n>.rgb its colours
 //                             (3 bytes a point) and <n>.cls its LAS classes, when it has them
 //   --every <n>               (before --clouds) write only every n-th point
+//   --stats <text>            each cloud whose name contains <text>: points, real-world box, mean colour, fields, EPSG
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
@@ -772,6 +773,53 @@ int main( int argc, char** argv )
 				QFile f( file );
 				if ( f.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) { f.write( text.toUtf8() ); say( QStringLiteral( "TREE WRITTEN %1" ).arg( file ) ); }
 			}
+			continue;
+		}
+		if ( arg == "--stats" )
+		{
+			// each cloud whose name has <text>: its points, its box in real-world coordinates, its mean colour and its fields
+			// (to compare a file saved and opened back - the SLPK round trip)
+			const QString text = next();
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				{
+					ccPointCloud* c = static_cast<ccPointCloud*>( o );
+					double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }, rgb[3] = { 0, 0, 0 };
+					for ( unsigned k = 0; k < c->size(); ++k )
+					{
+						const CCVector3d g = c->toGlobal3d( *c->getPoint( k ) );
+						const double v[3] = { g.x, g.y, g.z };
+						for ( int a = 0; a < 3; ++a ) { lo[a] = std::min( lo[a], v[a] ); hi[a] = std::max( hi[a], v[a] ); }
+						if ( c->hasColors() )
+						{
+							const ccColor::Rgba& col = c->getPointColor( k );
+							rgb[0] += col.r; rgb[1] += col.g; rgb[2] += col.b;
+						}
+					}
+					QStringList fields;
+					for ( unsigned s = 0; s < c->getNumberOfScalarFields(); ++s )
+					{
+						CCCoreLib::ScalarField* sf = c->getScalarField( static_cast<int>( s ) );
+						sf->computeMinAndMax();
+						double sum = 0;
+						for ( unsigned k = 0; k < sf->size(); ++k ) sum += sf->getValue( k );
+						fields << QStringLiteral( "%1 [%2 .. %3, mean %4]" ).arg( QString::fromStdString( sf->getName() ) ).arg( sf->getMin() ).arg( sf->getMax() )
+						              .arg( sf->size() ? sum / sf->size() : 0.0, 0, 'f', 3 );
+					}
+					const double n = std::max( 1u, c->size() );
+					say( QStringLiteral( "STATS %1: %2 points, box %3 %4 %5 .. %6 %7 %8, colours %9, fields: %10, EPSG %11" )
+					         .arg( c->getName() ).arg( c->size() )
+					         .arg( lo[0], 0, 'f', 3 ).arg( lo[1], 0, 'f', 3 ).arg( lo[2], 0, 'f', 3 )
+					         .arg( hi[0], 0, 'f', 3 ).arg( hi[1], 0, 'f', 3 ).arg( hi[2], 0, 'f', 3 )
+					         .arg( c->hasColors() ? QStringLiteral( "mean %1 %2 %3" ).arg( rgb[0] / n, 0, 'f', 2 ).arg( rgb[1] / n, 0, 'f', 2 ).arg( rgb[2] / n, 0, 'f', 2 )
+					                              : QStringLiteral( "none" ) )
+					         .arg( fields.isEmpty() ? QStringLiteral( "none" ) : fields.join( "; " ) )
+					         .arg( c->hasMetaData( "LCM.epsg" ) ? c->getMetaData( "LCM.epsg" ).toString() : QStringLiteral( "-" ) ) );
+				}
+				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+			};
+			walk( stub.root );
 			continue;
 		}
 		if ( arg == "--clouds" )

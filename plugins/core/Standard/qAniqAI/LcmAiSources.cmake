@@ -74,8 +74,25 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/src/ccMapCheck.cpp
 			${LCM_AI_DIR}/src/ccAiProvider.cpp
 			${LCM_AI_DIR}/src/ccMeasure.cpp
+			${LCM_AI_DIR}/include/ccSlpkIO.h
+			${LCM_AI_DIR}/src/ccSlpkIO.cpp
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
+
+	# Esri scene layer packages (ccSlpkIO): the points are compressed with Esri's own LEPCC (extern/lepcc, Apache 2.0 -
+	# github.com/Esri/lepcc; its LICENSE.TXT and NOTICE.TXT are beside it), the code ArcGIS decodes them with
+	set( LEPCC_DIR ${LCM_AI_DIR}/extern/lepcc/src )
+	set( LEPCC_SOURCES
+		${LEPCC_DIR}/BitMask.cpp ${LEPCC_DIR}/BitStuffer2.cpp ${LEPCC_DIR}/ClusterRGB.cpp ${LEPCC_DIR}/Common.cpp
+		${LEPCC_DIR}/FlagBytes.cpp ${LEPCC_DIR}/Huffman.cpp ${LEPCC_DIR}/Intensity.cpp ${LEPCC_DIR}/LEPCC.cpp
+		${LEPCC_DIR}/lepcc_c_api_impl.cpp
+	)
+	target_sources( ${target} PRIVATE ${LEPCC_SOURCES} )
+	target_include_directories( ${target} PRIVATE ${LEPCC_DIR} )
+	target_compile_definitions( ${target} PRIVATE LEPCC_STATIC )
+	if( MSVC )
+		set_source_files_properties( ${LEPCC_SOURCES} PROPERTIES COMPILE_OPTIONS "/W1" )
+	endif()
 	# ccAniqAIDlg.cpp has outgrown the default object file format (MSVC error C1128: number of sections exceeded)
 	if( MSVC )
 		target_compile_options( ${target} PRIVATE /bigobj )

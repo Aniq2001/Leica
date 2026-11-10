@@ -38,6 +38,9 @@ if( PLUGIN_STANDARD_QANIQAI )
 
 	# A console test harness (docs/dev/harness): runs the assistant's operations on a scan without the
 	# application's window. Off by default: cmake -DQANIQAI_HARNESS=ON build, target QANIQAI_HARNESS.
+	# Esri's LEPCC (the SLPK point compression, extern/lepcc) is Apache 2.0: its licence and notice go with the program
+	install( FILES ${CMAKE_CURRENT_LIST_DIR}/extern/lepcc/LICENSE.TXT ${CMAKE_CURRENT_LIST_DIR}/extern/lepcc/NOTICE.TXT
+	         DESTINATION "${CLOUDCOMPARE_DEST_FOLDER}/licences/lepcc" )
 	option( QANIQAI_HARNESS "Build the qAniqAI test harness (docs/dev/harness)" OFF )
 	if( QANIQAI_HARNESS )
 		include( ${CMAKE_CURRENT_LIST_DIR}/docs/dev/harness/harness.cmake )
