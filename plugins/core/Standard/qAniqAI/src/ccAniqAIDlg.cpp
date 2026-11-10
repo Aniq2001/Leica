@@ -601,9 +601,10 @@ static const char* SYSTEM_PROMPT =
     "folder and file name in a save dialog. target \"all\" saves everything that is loaded "
     "as one file: format bin (a project) or glb. glb (binary glTF, also for \"gltf\") takes anything: clouds, "
     "meshes (with colours or textures), polylines, primitives, groups - max_points (20 million) caps the points. "
-    "slpk (an Esri scene layer package: a point cloud that ArcGIS Pro and ArcGIS Online open directly, in its colours, "
-    "intensity and LAS classes; also for \"scene layer package\", \"i3s\", \"for arcgis online\") takes a point cloud; "
-    "epsg says where it is when the scan does not. "
+    "slpk (an Esri scene layer package that ArcGIS Pro and ArcGIS Online open directly; also for \"scene layer package\", "
+    "\"i3s\", \"for arcgis online\") takes a point cloud (its colours, intensity and LAS classes) or 3D models with their "
+    "textures: one model is an integrated mesh, several (or a group of them, such as the 3D buildings) 3D objects, each "
+    "one clickable with its name - layer \"objects\" or \"mesh\" chooses; epsg says where it is when the scan does not. "
     "ifc (BIM, for architects: Revit, ArchiCAD, Tekla, ArcGIS Pro; also for \"bim\", \"revit\", \"for the architect\") "
     "takes building outlines, a footprint's 3D buildings (each a building with its walls, floor slabs, a roof and its "
     "measures) and any 3D model (as it is); epsg places it on the map. "
@@ -1127,6 +1128,7 @@ save as glb => {"operation": "save", "format": "glb", "target": "selection"}
 save everything as glb => {"operation": "save", "format": "glb", "target": "all"}
 save the scan as slpk for arcgis => {"operation": "save", "format": "slpk"}
 export it as a scene layer package for arcgis online, epsg 32649 => {"operation": "save", "format": "slpk", "epsg": 32649}
+save the 3d buildings as slpk, each building its own object => {"operation": "save", "format": "slpk", "layer": "objects"}
 convert these files to glb => {"operation": "convert", "format": "glb", "source": "files"}
 convert every file in the folder to glb => {"operation": "convert", "format": "glb", "source": "folder"}
 cross sections every 20 m 30 m wide => {"operation": "sections", "interval": 20, "width": 30}
@@ -3471,6 +3473,14 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 	if ( ( format == "bin" || format == "glb" ) && everything.match( prompt ).hasMatch() )
 	{
 		action["target"] = "all";
+	}
+	// an SLPK of 3D models: "as 3d objects" / "each building" (clickable features), "as an integrated mesh" (one surface)
+	if ( format == "slpk" )
+	{
+		static const QRegularExpression asObjects( "\\b(3d\\s*objects?|objects|each\\s+building|buildings?\\s+(?:one\\s+)?by\\s+(?:one|itself))\\b", QRegularExpression::CaseInsensitiveOption );
+		static const QRegularExpression asMesh( "\\b(integrated\\s*mesh|one\\s+surface|as\\s+a\\s+surface)\\b", QRegularExpression::CaseInsensitiveOption );
+		if ( asMesh.match( prompt ).hasMatch() ) action["layer"] = "mesh";
+		else if ( asObjects.match( prompt ).hasMatch() ) action["layer"] = "objects";
 	}
 	// where on Earth, for a KMZ or a GDB: "save as kmz, epsg 2154", "utm 49n"
 	static const QRegularExpression epsgAt( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b", QRegularExpression::CaseInsensitiveOption );
@@ -19813,19 +19823,47 @@ namespace
 		}
 		bool canSave( CC_CLASS_ENUM type, bool& multiple, bool& exclusive ) const override
 		{
-			multiple  = false;
+			// a point cloud; a 3D model, several (a group of them: 3D objects, each one a building)
+			multiple  = true;
 			exclusive = true;
-			return type == CC_TYPES::POINT_CLOUD;
+			return type == CC_TYPES::POINT_CLOUD || ( type & CC_TYPES::MESH ) == CC_TYPES::MESH || type == CC_TYPES::HIERARCHY_OBJECT;
+		}
+
+		//! The 3D models in 'entity' (itself, or those in the group), a mesh's own parts left out
+		static ccHObject::Container modelsIn( ccHObject* entity )
+		{
+			ccHObject::Container found, models;
+			if ( !entity ) return models;
+			if ( entity->isKindOf( CC_TYPES::MESH ) ) found.push_back( entity );
+			else entity->filterChildren( found, true, CC_TYPES::MESH, false );
+			for ( ccHObject* o : found )
+			{
+				if ( o->isA( CC_TYPES::SUB_MESH ) ) continue;
+				ccGenericMesh* m = static_cast<ccGenericMesh*>( o );
+				if ( m->size() > 0 && m->getAssociatedCloud() ) models.push_back( o );
+			}
+			return models;
 		}
 
 		CC_FILE_ERROR saveToFile( ccHObject* entity, const QString& filename, const SaveParameters& parameters ) override
 		{
 			s_lastNote.clear();
 			s_lastError.clear();
+			const ccHObject::Container models = modelsIn( entity );
+			if ( !models.empty() ) return saveModels( entity, models, filename, parameters );
 			ccPointCloud* cloud = ccHObjectCaster::ToPointCloud( entity );
+			if ( !cloud && entity )
+			{
+				// a group with one scan in it (a file opened): that scan
+				ccHObject::Container clouds;
+				entity->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+				if ( clouds.size() == 1 ) cloud = static_cast<ccPointCloud*>( clouds.front() );
+			}
 			if ( !cloud || cloud->size() == 0 )
-				return refusedSave( "SLPK", s_lastError = QStringLiteral( "A scene layer package (SLPK) is made from a point cloud: select a scan (or a part of one)." ),
+				return refusedSave( "SLPK", s_lastError = QStringLiteral( "A scene layer package (SLPK) is made from a point cloud (one scan) or from 3D models: select one "
+				                                                          "of them." ),
 				                    parameters );
+			entity = cloud;
 			ScanCrs crs;
 			if ( !whereOnEarth( entity, s_epsg, QStringLiteral( "ArcGIS" ), parameters, crs ) )
 			{
@@ -19955,8 +19993,280 @@ namespace
 			return CC_FERR_NO_ERROR;
 		}
 
+		//! A name for the layer: no " (<folder>)" of a file's group, no file extension
+		static QString plainName( QString name )
+		{
+			name.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) );
+			name.remove( QRegularExpression( "\\.(las|laz|e57|bin|ply|xyz|txt|pts|ptx|glb|gltf|obj|fbx|stl|off|dxf|ifc|kmz|slpk)$", QRegularExpression::CaseInsensitiveOption ) );
+			return name.trimmed();
+		}
+
+		//! The models as a 3D Object layer (each one a feature, clickable with its name) - several models, or "layer":
+		//! "objects" - or as an Integrated Mesh (one model, a continuous surface; or "layer": "mesh"). Their textures go
+		//! with them (gdbModelOf: a model's colours painted on as a texture when it has none); placed as the points are
+		CC_FILE_ERROR saveModels( ccHObject* entity, const ccHObject::Container& models, const QString& filename, const SaveParameters& parameters )
+		{
+			ScanCrs crs;
+			if ( !whereOnEarth( models.front(), s_epsg, QStringLiteral( "ArcGIS" ), parameters, crs ) )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			if ( !crs.known() )
+				return refusedSave( "SLPK", s_lastError = QStringLiteral( "The model does not say where on Earth it is, so ArcGIS could not place it. Ask again with its "
+				                                                          "coordinate system, for example \"save as slpk, epsg 32649\" (WGS 84 / UTM 49N, "
+				                                                          "Sarawak) or \"epsg 3376\" (GDM2000 / East Malaysia BRSO)." ),
+				                    parameters );
+			SlpkProgress progress( parameters.parentWidget, QStringLiteral( "Saving as SLPK" ) );
+			Slpk::Progress say = progress.callback();
+			say( 0, QStringLiteral( "Reading the models" ) );
+			Slpk::Mesh out;
+			const bool several = models.size() > 1;
+			const QString asked = s_layer.toLower();
+			out.integrated = asked.contains( QLatin1String( "mesh" ) ) || asked.contains( QLatin1String( "surface" ) ) || asked.contains( QLatin1String( "integrated" ) )
+			                     ? true
+			                     : ( asked.contains( QLatin1String( "object" ) ) || asked.contains( QLatin1String( "building" ) ) ? false : !several );
+			QString name = plainName( several ? entity->getName() : models.front()->getName() );
+			if ( name.isEmpty() || name == QLatin1String( "Selection" ) ) name = several ? QStringLiteral( "3D models" ) : QStringLiteral( "3D model" );
+			out.name = name;
+			const double perMetre = unitsPerMetre( static_cast<ccGenericMesh*>( models.front() )->getAssociatedCloud() );
+			for ( ccHObject* o : models )
+			{
+				ccGenericMesh* m = static_cast<ccGenericMesh*>( o );
+				GdbWriter::Model model = gdbModelOf( m ); // (its colours painted on as a texture when it has none)
+				Slpk::MeshFeature f;
+				f.name = plainName( m->getName() );
+				if ( f.name.isEmpty() ) f.name = QStringLiteral( "Model %1" ).arg( out.features.size() + 1 );
+				const int first = static_cast<int>( out.images.size() );
+				for ( QByteArray& image : model.images ) out.images.push_back( std::move( image ) );
+				f.vertices  = std::move( model.vertices );
+				f.triangles = std::move( model.triangles );
+				f.uv        = std::move( model.uv );
+				f.texture   = std::move( model.texture );
+				for ( int& t : f.texture )
+					if ( t >= 0 ) t += first;
+				// (two models of the same name - two GLBs of "building_part_2" - told apart: "<name> (2)")
+				int same = 1;
+				for ( const Slpk::MeshFeature& g : out.features )
+					if ( g.name == f.name || g.name.startsWith( f.name + QStringLiteral( " (" ) ) ) ++same;
+				if ( same > 1 ) f.name += QStringLiteral( " (%1)" ).arg( same );
+				out.features.push_back( std::move( f ) );
+			}
+
+			// ---- on the globe (longitude / latitude, heights in metres), else in the scan's own system ----
+			say( 1, QStringLiteral( "Placing the models on the globe" ) );
+			std::vector<double> x, y;
+			for ( const Slpk::MeshFeature& f : out.features )
+				for ( const auto& v : f.vertices )
+				{
+					x.push_back( v[0] );
+					y.push_back( v[1] );
+				}
+			QString systemName, why, system;
+			const bool alreadyLonLat = crs.epsg == 4326;
+			const bool onGlobe = alreadyLonLat || LonLat::Transform( x, y, crs.epsg, crs.wkt, systemName, why );
+			if ( onGlobe )
+			{
+				size_t k = 0;
+				for ( Slpk::MeshFeature& f : out.features )
+					for ( auto& v : f.vertices )
+					{
+						v[0] = x[k];
+						v[1] = y[k++];
+						if ( !alreadyLonLat ) v[2] /= perMetre;
+					}
+				out.wkid = 4326;
+				system   = QStringLiteral( "on the globe in longitude / latitude (WGS 84) from %1" )
+				             .arg( systemName.isEmpty() ? ( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "the scan's system" ) ) : systemName );
+			}
+			else
+			{
+				out.wkid          = crs.epsg > 0 ? crs.epsg : 0;
+				out.wkt           = crs.epsg > 0 ? QString() : crs.wkt;
+				out.unitsPerMetre = perMetre;
+				why.remove( QRegularExpression( "\\s*Reinstall Leica Cloud Mapper.*$" ) );
+				system = QStringLiteral( "in the scan's own coordinate system (%1) - for a local scene in ArcGIS Pro; it could not be put in longitude / latitude "
+				                         "for ArcGIS Online: %2" )
+				             .arg( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "its WKT" ), why );
+			}
+			out.description = QStringLiteral( "Leica Cloud Mapper - %1%2" ).arg( out.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString() );
+			QStringList notes;
+			if ( !Slpk::WriteMesh( filename, out, say, notes, s_lastError ) )
+			{
+				if ( s_lastError == QLatin1String( "Save cancelled." ) ) return CC_FERR_CANCELED_BY_USER;
+				return refusedSave( "SLPK", s_lastError, parameters );
+			}
+			s_lastNote = QStringLiteral( "Scene layer package for ArcGIS Pro and ArcGIS Online (add it straight to a scene; upload it to ArcGIS Online to "
+			                             "share it): %1; %2" )
+			                 .arg( notes.join( "; " ), system );
+			ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] %1" ).arg( s_lastNote ) );
+			return CC_FERR_NO_ERROR;
+		}
+
+		//! The models of a 3D Object / Integrated Mesh package: each one a mesh with its textures (3D objects in a group
+		//! named after the layer), back in the system they came from (else UTM), as the points
+		CC_FILE_ERROR loadModels( const QString& filename, ccHObject& container, LoadParameters& parameters )
+		{
+			SlpkProgress progress( parameters.parentWidget, QStringLiteral( "Opening an SLPK" ) );
+			Slpk::Mesh     mesh;
+			Slpk::ReadInfo info;
+			QString        error;
+			if ( !Slpk::ReadMesh( filename, mesh, progress.callback(), info, error ) )
+			{
+				ccLog::Warning( QStringLiteral( "[SLPK] %1" ).arg( error ) );
+				if ( error == QLatin1String( "Opening cancelled." ) ) return CC_FERR_CANCELED_BY_USER;
+				if ( parameters.parentWidget ) QMessageBox::warning( parameters.parentWidget, QStringLiteral( "Open SLPK" ), error );
+				return CC_FERR_CANCELED_BY_USER;
+			}
+			size_t nv = 0, nt = 0;
+			for ( const Slpk::MeshFeature& f : mesh.features )
+			{
+				nv += f.vertices.size();
+				nt += f.triangles.size();
+			}
+			if ( nv == 0 ) return CC_FERR_NO_LOAD;
+
+			// ---- from longitude / latitude back to the system it came from, else UTM ----
+			int epsg = mesh.wkid > 0 && !Slpk::IsGlobal( mesh.wkid ) ? mesh.wkid : 0;
+			QString placed;
+			if ( Slpk::IsGlobal( mesh.wkid ) )
+			{
+				std::vector<double> x, y;
+				x.reserve( nv );
+				y.reserve( nv );
+				double lonSum = 0.0, latSum = 0.0;
+				for ( const Slpk::MeshFeature& f : mesh.features )
+					for ( const auto& v : f.vertices )
+					{
+						x.push_back( v[0] );
+						y.push_back( v[1] );
+						lonSum += v[0];
+						latSum += v[1];
+					}
+				const QRegularExpressionMatch from = QRegularExpression( "EPSG:(\\d{4,6})" ).match( mesh.description );
+				const int  zone  = Slpk::UtmZoneOf( lonSum / nv );
+				const bool south = latSum / nv < 0;
+				const int  utm   = ( south ? 32700 : 32600 ) + zone;
+				epsg = from.hasMatch() ? from.captured( 1 ).toInt() : utm;
+				QString why;
+				std::vector<double> px = x, py = y;
+				if ( !LonLat::FromLonLat( px, py, epsg, QString(), why ) )
+				{
+					epsg = utm;
+					px   = x;
+					py   = y;
+					Slpk::LonLatToUtm( px, py, zone, south );
+				}
+				size_t k = 0;
+				for ( Slpk::MeshFeature& f : mesh.features )
+					for ( auto& v : f.vertices )
+					{
+						v[0] = px[k];
+						v[1] = py[k++];
+					}
+				placed = QStringLiteral( "turned from longitude / latitude into EPSG %1" ).arg( epsg );
+			}
+
+			// ---- the meshes ----
+			const auto& v0 = mesh.features.front().vertices.front();
+			CCVector3d shift( 0, 0, 0 );
+			bool preserve = true;
+			if ( FileIOFilter::HandleGlobalShift( CCVector3d( v0[0], v0[1], v0[2] ), shift, preserve, parameters ) )
+				ccLog::Warning( QStringLiteral( "[SLPK] Models have been recentered! Translation: (%1 ; %2 ; %3)" ).arg( shift.x, 0, 'f', 2 ).arg( shift.y, 0, 'f', 2 ).arg( shift.z, 0, 'f', 2 ) );
+			const QString layerName = mesh.name.isEmpty() ? QFileInfo( filename ).completeBaseName() : mesh.name;
+			ccHObject* group = mesh.integrated ? nullptr : new ccHObject( layerName );
+			static int s_texture = 0;
+			size_t textured = 0;
+			for ( const Slpk::MeshFeature& f : mesh.features )
+			{
+				ccPointCloud* vertices = new ccPointCloud( QStringLiteral( "vertices" ) );
+				if ( !vertices->reserve( static_cast<unsigned>( f.vertices.size() ) ) )
+				{
+					delete vertices;
+					delete group;
+					return CC_FERR_NOT_ENOUGH_MEMORY;
+				}
+				for ( const auto& v : f.vertices ) vertices->addPoint( CCVector3d( v[0] + shift.x, v[1] + shift.y, v[2] + shift.z ).toPC() );
+				vertices->setGlobalShift( shift );
+				ccMesh* m = new ccMesh( vertices );
+				m->addChild( vertices );
+				vertices->setEnabled( false );
+				m->setName( f.name );
+				if ( !m->reserve( static_cast<unsigned>( f.triangles.size() ) ) )
+				{
+					delete m;
+					delete group;
+					return CC_FERR_NOT_ENOUGH_MEMORY;
+				}
+				for ( const auto& t : f.triangles ) m->addTriangle( t[0], t[1], t[2] );
+				// its textures: a material a picture, each corner's place on it (v from the picture's bottom)
+				if ( !f.texture.empty() && f.uv.size() == 3 * f.triangles.size() )
+				{
+					ccMaterialSet* set = new ccMaterialSet( QStringLiteral( "materials" ) );
+					std::map<int, int> materialOf;
+					for ( int k : f.texture )
+					{
+						if ( k < 0 || materialOf.count( k ) ) continue;
+						const QImage image = QImage::fromData( mesh.images[static_cast<size_t>( k )] );
+						if ( image.isNull() ) { materialOf[k] = -1; continue; }
+						ccMaterial::Shared mat( new ccMaterial( QStringLiteral( "texture %1" ).arg( k ) ) );
+						mat->setDiffuse( ccColor::Rgbaf( 1.0f, 1.0f, 1.0f, 1.0f ) );
+						mat->setAmbient( ccColor::Rgbaf( 0.6f, 0.6f, 0.6f, 1.0f ) );
+						// (a name of its own: CloudCompare keeps textures by name)
+						mat->setTexture( image, QStringLiteral( "slpk_%1_%2_%3" ).arg( QFileInfo( filename ).completeBaseName() ).arg( QDateTime::currentMSecsSinceEpoch() ).arg( ++s_texture ), true );
+						materialOf[k] = set->addMaterial( mat, true );
+					}
+					TextureCoordsContainer* corners = new TextureCoordsContainer();
+					if ( corners->reserveSafe( static_cast<unsigned>( f.uv.size() ) ) && m->reservePerTriangleTexCoordIndexes() && m->reservePerTriangleMtlIndexes() )
+					{
+						for ( const auto& uv : f.uv ) corners->addElement( TexCoords2D( uv[0], uv[1] ) );
+						for ( unsigned t = 0; t < f.triangles.size(); ++t )
+						{
+							m->addTriangleTexCoordIndexes( static_cast<int>( 3 * t ), static_cast<int>( 3 * t + 1 ), static_cast<int>( 3 * t + 2 ) );
+							const auto known = materialOf.find( f.texture[t] );
+							m->addTriangleMtlIndex( known == materialOf.end() ? -1 : known->second );
+						}
+						m->setMaterialSet( set );
+						m->setTexCoordinatesTable( corners );
+						m->showMaterials( true );
+						++textured;
+					}
+					else
+					{
+						corners->release();
+						set->release();
+					}
+				}
+				m->computeNormals( true );
+				m->showNormals( true );
+				if ( epsg > 0 ) m->setMetaData( "LCM.epsg", QVariant( epsg ) );
+				if ( group ) group->addChild( m );
+				else container.addChild( m );
+			}
+			if ( group )
+			{
+				if ( epsg > 0 ) group->setMetaData( "LCM.epsg", QVariant( epsg ) );
+				container.addChild( group );
+			}
+			ccLog::Print( QStringLiteral( "[SLPK] %1: %2 - %L3 model%4, %L5 triangles (%L6 with textures) from %L7 of its %L8 tiles (I3S %9)%10" )
+			                  .arg( QFileInfo( filename ).fileName(), mesh.integrated ? QStringLiteral( "an integrated mesh" ) : QStringLiteral( "3D objects" ) )
+			                  .arg( mesh.features.size() )
+			                  .arg( mesh.features.size() == 1 ? "" : "s" )
+			                  .arg( nt )
+			                  .arg( textured )
+			                  .arg( info.leaves )
+			                  .arg( info.nodes )
+			                  .arg( info.version, placed.isEmpty() ? QString() : QStringLiteral( "; " ) + placed ) );
+			return CC_FERR_NO_ERROR;
+		}
+
 		CC_FILE_ERROR loadFile( const QString& filename, ccHObject& container, LoadParameters& parameters ) override
 		{
+			// 3D models, else a point cloud (whose reader says what anything else is)
+			QString why;
+			const QString type = Slpk::LayerTypeOf( filename, why );
+			if ( type.compare( QLatin1String( "3DObject" ), Qt::CaseInsensitive ) == 0 || type.compare( QLatin1String( "IntegratedMesh" ), Qt::CaseInsensitive ) == 0 )
+				return loadModels( filename, container, parameters );
 			SlpkProgress progress( parameters.parentWidget, QStringLiteral( "Opening an SLPK" ) );
 			Slpk::PointCloud pc;
 			Slpk::ReadInfo   info;
@@ -20066,9 +20376,11 @@ namespace
 		static QString s_lastNote, s_lastError;
 		static int     s_epsg;           //!< asked for by the assistant ("save as slpk, epsg 32649"), for one save
 		static double  s_maxErrorMetres; //!< how far a point may move (LEPCC)
+		static QString s_layer;          //!< 3D models: "objects" or "mesh" asked for by the assistant (empty: by how many)
 	};
 	QString SlpkFilter::s_lastNote;
 	QString SlpkFilter::s_lastError;
+	QString SlpkFilter::s_layer;
 	int     SlpkFilter::s_epsg           = 0;
 	double  SlpkFilter::s_maxErrorMetres = 0.005;
 }
@@ -20210,15 +20522,17 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		}
 		entities.push_back( m_app->dbRootObject() );
 	}
-	else if ( format == "bin" || format == "kmz" || format == "kml" || format == "gdb" )
+	else if ( format == "bin" || format == "kmz" || format == "kml" || format == "gdb" || format == "slpk" )
 	{
 		entities = m_app->getSelectedEntities(); // BIN keeps groups and their contents as they are; a KMZ / GDB takes the lines in them
-		// a model's own points selected ("vertices" under it in the tree): the model, for a KMZ / GDB
+		// (an SLPK: a group as it is - its models, the 3D objects of one layer - or its one scan)
+		// a model's own points selected ("vertices" under it in the tree): the model, for a KMZ / GDB / SLPK
 		if ( format != "bin" )
 			for ( ccHObject*& e : entities )
 				if ( ccGenericMesh* m = meshIn( ccHObject::Container{ e } ) )
 				{
-					e     = m;
+					e = m;
+					if ( format == "slpk" ) continue; // (an SLPK takes any size: it is cut into tiles)
 					error = tooHeavyFor( m, format == "gdb" ? "GDB" : "KMZ" ); // (said before the save window, not after it)
 					if ( !error.isEmpty() ) return false;
 				}
@@ -20410,6 +20724,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	if ( kmz || gdb || shpModel || ifc || slpk )
 	{
 		KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = action.value( "epsg" ).toInt( 0 );
+		SlpkFilter::s_layer = action.value( "layer" ).toString(); // (3D models: "objects" or "mesh")
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
@@ -20417,6 +20732,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	s_saveFromAssistant = false;
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
 	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = 0;
+	SlpkFilter::s_layer.clear();
 	const QString refusal = kmz ? KmzFilter::s_lastError : gdb ? GdbFilter::s_lastError : shpModel ? ShpModelFilter::s_lastError : ifc ? IfcFilter::s_lastError
 	                      : slpk ? SlpkFilter::s_lastError : QString();
 	if ( ( kmz || gdb || shpModel || ifc || slpk ) && result != CC_FERR_NO_ERROR && !refusal.isEmpty() )

@@ -43,7 +43,7 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
-## 10 Nov 2026: SLPK (Esri scene layer package) for point clouds - saved and opened
+## 10 Nov 2026: SLPK (Esri scene layer package) for point clouds and 3D models - saved and opened
 
 The user asked whether Leica can export SLPK (the boss wants a 3D of the Kuching waterfront in ArcGIS). It now can, for
 point clouds: File > Save as "Esri scene layer package (*.slpk)", or "save as slpk" / "scene layer package" / "for
@@ -68,8 +68,38 @@ ccAniqAIDlg.cpp.
   70 MB SLPK in ~18 s (2,978 tiles), opened back: same count, box within 2 mm, same mean colour and intensity, EPSG 32649
   again; at 110.347 E 1.561 N. An independent check (Python + Esri's own LEPCC decoder as a DLL: every tile decodes, every
   point inside its own box and all its parents', hash table and node pages right) passes on our files and on Esri's.
-- **Not yet**: 3D models (meshes / textured buildings) as I3S 3D Object or Integrated Mesh layers; not yet opened in
-  ArcGIS Pro (D: was unplugged on 9-10 Nov) - the user's check in Pro is the last step.
+- **3D models (10 Nov, afternoon; "add slpk export for 3d models too")**: the same filter saves meshes - one model as an
+  I3S 1.8 **Integrated Mesh**, several (a group, the 3D buildings, models selected together) as **3D Objects** (one feature
+  each: OBJECTID + NAME, clickable in ArcGIS); `"layer": "objects"` / `"mesh"` (or "as 3d objects", "each building",
+  "as an integrated mesh") chooses. `Slpk::WriteMesh / ReadMesh`. The layout was copied from Esri's own packages on
+  ArcGIS Online (Rancho_Mesh_v18 integrated mesh, Montreal_Buildings_v18 textured 3D objects, Buildings_NewYork_v18 - read
+  by HTTP ranges, ~6 MB in all, the user's OK): node pages with `mesh {material, geometry, attribute}` and a separate
+  `resource`; `geometries/0.bin.gz` = vertexCount, featureCount, then position offsets from the box centre (degrees,
+  degrees, metres), zero normals, uv0, white RGBA, UInt64 feature ids, UInt32 face ranges - 3 vertices a triangle;
+  `textures/0.jpg`; attributes `f_0` (Oid32) and `f_1` (strings: count, byte total, byte counts with the NUL, text);
+  `statistics/f_1/0`; plus the 1.6 `3dNodeIndexDocument` / `shared/sharedResource` / `features/0` beside each node and
+  `nodes/root`. **uv v runs from the picture's top** (I3S) - measured on Rancho: across texture seams the colours match
+  that way round (difference 16 against 41 for random pairs), not the other. Models come from `gdbModelOf` (the KMZ /
+  GDB's: colours painted on as a texture when there is none, textures power-of-two, 4096 at most) - JPEG in the package.
+  Tiles: a model's triangles on one picture, cut in two along the longest side until 100,000 at most; untextured
+  pieces packed together; all leaves under an empty root (groups of 32 between when there are more than 64) - no
+  coarser copies yet, so every tile is drawn when in view (root lodThreshold 1 px², leaves Esri's 3,141,592.7).
+  Reader: the leaves; a corner in several tiles welded within 4 float steps of the biggest tile (inside one tile only
+  the same bits), textures back as materials, 3D objects in a group named after the layer.
+- **Tested** (harness, fresh --save-dir; `--select-also` added to select several, `--stats` prints models with their
+  exact distinct corner count): Riverbank Suites GLB (283,694 triangles, 1 texture) -> integrated mesh, 4 tiles, 12 MB;
+  opened back: 283,694 triangles, 141,762 corners = the GLB's distinct corners, same box, its texture. Riverbank + Jala
+  Jala Seafood GLBs together -> 3D objects (2 features, 8 tiles, 22 MB): both back exact (139,639 / 279,458 and 141,762 /
+  283,694), names kept ("building_part_2 (2)"). A model made from DUN Kuching.las (make_model detail low: 1,378,133
+  triangles, real UTM 49N coordinates, its colours painted on) -> integrated mesh, 16 tiles, 120 MB, ~58 s with the model;
+  back: 694,380 corners and 1,378,133 triangles as before, the same box in UTM, EPSG 32649, at 110.347 E 1.561 N. Each
+  tile's picture is the piece of the model's picture its triangles use (151 MB with the whole picture in every tile);
+  most of the rest is I3S's uncompressed geometry (Esri adds a Draco copy). Independent check (`check_slpk_mesh.py` in the session scratchpad):
+  layer keys as Esri's (none missing), buffer layout identical to Esri's, every buffer's byte length, face ranges,
+  OBJECTIDs, JPEGs and texelCountHint, every corner inside its own and its parents' boxes - OK.
+- **Not yet**: coarser copies (LOD) of big models; Draco and DDS copies (Esri adds them for speed, optional); 1.6-only
+  packages (no node pages) and Draco-only tiles are refused when opening; not yet opened in ArcGIS Pro (D: was unplugged
+  on 9-10 Nov) - the user's check in Pro is the last step.
 
 ## 5 Nov 2026 (afternoon): each floor cut on its own, elevations with the heights
 

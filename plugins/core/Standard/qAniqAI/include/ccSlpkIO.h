@@ -4,12 +4,16 @@
 // ArcGIS Online open them directly, without "Create Point Cloud Scene Layer Package" first. Written here byte by byte:
 // an I3S 2.0 Point Cloud Scene Layer (an octree of nodes, each with its points LEPCC-compressed - Esri's own LEPCC code
 // in extern/lepcc - and their colours, intensity and LAS classes), in a ZIP64 archive stored without compression, the
-// layout and the hash table Esri's own packages have. Read back the same way (point cloud layers only).
+// layout and the hash table Esri's own packages have. Read back the same way. 3D models: an I3S 1.8 3D Object or
+// Integrated Mesh layer (WriteMesh / ReadMesh below), laid out as Esri's sample packages on ArcGIS Online.
 // Plain C++ and Qt: no CloudCompare types (the file filter in ccAniqAIDlg.cpp turns a cloud into a PointCloud).
 
 #include <QString>
 #include <QStringList>
 
+#include <QByteArray>
+
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -54,6 +58,44 @@ namespace Slpk
 	//! Reads the points of an I3S point cloud package (the leaves of its node tree: every point once, the coarser copies
 	//! of the inner nodes left out) with their colours, intensity and classes when it has them
 	bool ReadPointCloud( const QString& path, PointCloud& cloud, const Progress& progress, ReadInfo& info, QString& error );
+
+	// ---- 3D models: an I3S 1.8 3D Object layer (each model a feature: clickable, with its name) or an Integrated Mesh
+	// (one continuous surface), laid out as Esri's own packages (Montreal_Buildings_v18, Rancho_Mesh_v18 on ArcGIS
+	// Online): node pages, uncompressed geometry buffers, JPEG textures, the 1.6 documents beside them ----
+
+	//! One model (a feature of a 3D Object layer; the whole mesh of an Integrated Mesh)
+	struct MeshFeature
+	{
+		QString                              name;
+		std::vector<std::array<double, 3>>   vertices;  //!< in the layer's system (as PointCloud::xyz)
+		std::vector<std::array<unsigned, 3>> triangles; //!< indexes into vertices
+		std::vector<std::array<float, 2>>    uv;        //!< 3 per triangle, v from the picture's bottom (empty: no texture)
+		std::vector<int>                     texture;   //!< per triangle: its picture in Mesh::images (-1: none)
+	};
+
+	//! 3D models in the layer's system
+	struct Mesh
+	{
+		QString                  name;
+		QString                  description;
+		bool                     integrated = false; //!< an Integrated Mesh (one surface, no features), else 3D objects
+		std::vector<MeshFeature> features;
+		std::vector<QByteArray>  images;             //!< encoded pictures (JPEG / PNG), the right way up
+		int                      wkid = 4326;
+		QString                  wkt;
+		double                   unitsPerMetre = 1.0;
+		QString                  heightUnit    = QStringLiteral( "meter" );
+	};
+
+	//! Writes 'mesh' as an I3S 3D Object or Integrated Mesh scene layer package at 'path'
+	bool WriteMesh( const QString& path, const Mesh& mesh, const Progress& progress, QStringList& notes, QString& error );
+
+	//! The layer type in a package ("PointCloud", "3DObject", "IntegratedMesh"...), empty when it cannot be read
+	QString LayerTypeOf( const QString& path, QString& error );
+
+	//! Reads the models of a 3D Object / Integrated Mesh package (its most detailed nodes): each feature one model (an
+	//! Integrated Mesh one), its vertices merged where they are the same in a node, its textures
+	bool ReadMesh( const QString& path, Mesh& mesh, const Progress& progress, ReadInfo& info, QString& error );
 
 	//! WGS 84 longitude / latitude (degrees) to UTM metres of 'zone' (1-60; south: the southern hemisphere's false
 	//! northing), in place - the reader's fallback when GDAL is not there (accurate to well under a millimetre)

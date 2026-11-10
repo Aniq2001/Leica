@@ -21,7 +21,8 @@
 //                             minus the first point's rounded coordinates) with names.txt; <n>.rgb its colours
 //                             (3 bytes a point) and <n>.cls its LAS classes, when it has them
 //   --every <n>               (before --clouds) write only every n-th point
-//   --stats <text>            each cloud whose name contains <text>: points, real-world box, mean colour, fields, EPSG
+//   --stats <text>            each cloud whose name contains <text>: points, real-world box, mean colour, fields, EPSG;
+//                             each model: vertices, triangles, box, materials with a picture (and the totals)
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
@@ -69,9 +70,11 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <vector>
 
@@ -524,6 +527,26 @@ int main( int argc, char** argv )
 			else { say( QStringLiteral( "NOTHING NAMED \"%1\"" ).arg( text ) ); status = 3; }
 			continue;
 		}
+		if ( arg == "--select-also" )
+		{
+			// one more entity (any kind) whose name contains <text> added to the selection (several models saved together)
+			const QString text = next();
+			ccHObject* obj = nullptr;
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				if ( obj ) return;
+				if ( o != stub.root && o->getName().contains( text, Qt::CaseInsensitive ) && std::find( stub.selected.begin(), stub.selected.end(), o ) == stub.selected.end() )
+				{
+					obj = o;
+					return;
+				}
+				for ( unsigned c = 0; c < o->getChildrenNumber(); ++c ) walk( o->getChild( c ) );
+			};
+			walk( stub.root );
+			if ( obj ) { stub.setSelectedInDB( obj, true ); say( QStringLiteral( "ALSO SELECTED \"%1\"" ).arg( obj->getName() ) ); }
+			else { say( QStringLiteral( "NOTHING MORE NAMED \"%1\"" ).arg( text ) ); status = 3; }
+			continue;
+		}
 		if ( arg == "--run" )
 		{
 			QString text = next();
@@ -780,9 +803,10 @@ int main( int argc, char** argv )
 			// each cloud whose name has <text>: its points, its box in real-world coordinates, its mean colour and its fields
 			// (to compare a file saved and opened back - the SLPK round trip)
 			const QString text = next();
+			qulonglong meshTotals[4] = { 0, 0, 0, 0 };
 			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
 			{
-				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) && o->getName() != QLatin1String( "vertices" ) )
 				{
 					ccPointCloud* c = static_cast<ccPointCloud*>( o );
 					double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }, rgb[3] = { 0, 0, 0 };
@@ -817,9 +841,48 @@ int main( int argc, char** argv )
 					         .arg( fields.isEmpty() ? QStringLiteral( "none" ) : fields.join( "; " ) )
 					         .arg( c->hasMetaData( "LCM.epsg" ) ? c->getMetaData( "LCM.epsg" ).toString() : QStringLiteral( "-" ) ) );
 				}
+				if ( o->isKindOf( CC_TYPES::MESH ) && !o->isA( CC_TYPES::SUB_MESH ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				{
+					// a model: its vertices, triangles, box (real-world), materials with a picture
+					ccGenericMesh* m = static_cast<ccGenericMesh*>( o );
+					ccGenericPointCloud* v = m->getAssociatedCloud();
+					double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 };
+					std::vector<std::array<long long, 3>> places; // (corners in exactly the same place counted once)
+					for ( unsigned k = 0; v && k < v->size(); ++k )
+					{
+						const CCVector3d g = v->toGlobal3d( *v->getPoint( k ) );
+						const double p[3] = { g.x, g.y, g.z };
+						for ( int a = 0; a < 3; ++a ) { lo[a] = std::min( lo[a], p[a] ); hi[a] = std::max( hi[a], p[a] ); }
+						const CCVector3* raw = v->getPoint( k ); // (exactly: the same float coordinates)
+						long long bits[3] = { 0, 0, 0 };
+						std::memcpy( &bits[0], &raw->x, sizeof( raw->x ) );
+						std::memcpy( &bits[1], &raw->y, sizeof( raw->y ) );
+						std::memcpy( &bits[2], &raw->z, sizeof( raw->z ) );
+						places.push_back( { bits[0], bits[1], bits[2] } );
+					}
+					std::sort( places.begin(), places.end() );
+					const size_t distinct = static_cast<size_t>( std::unique( places.begin(), places.end() ) - places.begin() );
+					int textured = 0;
+					const ccMaterialSet* materials = m->getMaterialSet();
+					if ( materials ) for ( const ccMaterial::CShared& mat : *materials ) if ( mat && mat->hasTexture() ) ++textured;
+					meshTotals[0] += 1;
+					meshTotals[1] += v ? v->size() : 0;
+					meshTotals[2] += m->size();
+					meshTotals[3] += distinct;
+					say( QStringLiteral( "STATS MESH %1: %2 vertices (%14 places), %3 triangles, box %4 %5 %6 .. %7 %8 %9, %10 materials (%11 with a picture)%12, EPSG %13" )
+					         .arg( m->getName() ).arg( v ? v->size() : 0 ).arg( m->size() )
+					         .arg( lo[0], 0, 'f', 3 ).arg( lo[1], 0, 'f', 3 ).arg( lo[2], 0, 'f', 3 )
+					         .arg( hi[0], 0, 'f', 3 ).arg( hi[1], 0, 'f', 3 ).arg( hi[2], 0, 'f', 3 )
+					         .arg( materials ? static_cast<int>( materials->size() ) : 0 ).arg( textured )
+					         .arg( m->hasTextures() ? QStringLiteral( ", texture coordinates" ) : QString() )
+					         .arg( o->hasMetaData( "LCM.epsg" ) ? o->getMetaData( "LCM.epsg" ).toString() : QStringLiteral( "-" ) )
+					         .arg( distinct ) );
+				}
 				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
 			};
 			walk( stub.root );
+			if ( meshTotals[0] > 0 )
+				say( QStringLiteral( "STATS MESHES: %1 models, %2 vertices (%4 places), %3 triangles" ).arg( meshTotals[0] ).arg( meshTotals[1] ).arg( meshTotals[2] ).arg( meshTotals[3] ) );
 			continue;
 		}
 		if ( arg == "--clouds" )

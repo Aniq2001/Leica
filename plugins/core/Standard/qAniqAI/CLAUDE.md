@@ -61,7 +61,7 @@ C:\CloudCompare\CloudCompare\LeicaCloudMapper.exe
 | `src/ccTerrainTools.cpp/.h` | Plain C++: DTM helpers (`HeightAt`, `FillGaps`, `FillSmooth`), the PCI-style DSM filter `FilterDsm` |
 | `src/ccRasterIO.cpp/.h` | Plain C++: GeoTIFF / BigTIFF / Arc ASCII reader (LZW, Deflate, PackBits, predictors) without GDAL |
 | `src/ccSurveyTools.cpp/.h`, `src/ccModelTools.cpp/.h` | Survey helpers (sections, volumes...), 3D model / mesh helpers |
-| `src/ccSlpkIO.cpp/.h` | Plain C++ / Qt: Esri scene layer packages (.slpk, I3S 2.0 point cloud) written and read - the octree, node pages, ECEF boxes, the ZIP64 store and its MD5 hash table, gzip / inflate. Points compressed with Esri's LEPCC (`extern/lepcc`, Apache 2.0). The File > Open / Save filter is `SlpkFilter` in ccAniqAIDlg.cpp |
+| `src/ccSlpkIO.cpp/.h` | Plain C++ / Qt: Esri scene layer packages (.slpk) written and read - point clouds (I3S 2.0: octree, LEPCC via Esri's `extern/lepcc`, Apache 2.0) and 3D models (I3S 1.8 3D Object / Integrated Mesh, laid out as Esri's sample packages: node pages, geometry buffers, JPEG textures, the 1.6 documents); ECEF boxes, the ZIP64 store and its MD5 hash table, gzip / inflate. The File > Open / Save filter is `SlpkFilter` in ccAniqAIDlg.cpp (models from `gdbModelOf`) |
 | `../qDsmToDtm/src/qDsmToDtm.cpp` | Menu entry "DSM to DTM" with a settings dialog; it calls the same `dsm_to_dtm` operation via `runFromMenu` |
 
 Landmarks in `ccAniqAIDlg.cpp` (line numbers drift; search for the names):

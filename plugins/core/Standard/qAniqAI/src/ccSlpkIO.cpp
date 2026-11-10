@@ -18,8 +18,11 @@
 
 #include "include/lepcc_c_api.h" // (extern/lepcc: Esri's LEPCC, Apache 2.0)
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QImage>
+#include <QUuid>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -37,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <unordered_map>
 
 namespace
 {
@@ -1585,6 +1589,1218 @@ bool Slpk::ReadPointCloud( const QString& path, PointCloud& cloud, const Progres
 	if ( cloud.xyz.empty() )
 	{
 		error = QStringLiteral( "No points could be read from %1 (its tiles are not LEPCC point tiles)." ).arg( QFileInfo( path ).fileName() );
+		return false;
+	}
+	if ( skipped ) info.attributes << QStringLiteral( "(%1 tiles could not be read)" ).arg( skipped );
+	return true;
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// 3D models: I3S 1.8 3D Object / Integrated Mesh layers, as Esri's packages lay them out (Montreal_Buildings_v18,
+// Rancho_Mesh_v18, Buildings_NewYork_v18 on ArcGIS Online, read 10 Nov 2026):
+//  - nodepages/N.json.gz: index, parentIndex, lodThreshold (maxScreenThresholdSQ), obb, children, mesh {material
+//    {definition, resource, texelCountHint}, geometry {definition, resource, vertexCount, featureCount}, attribute
+//    {resource}}; the root has no mesh;
+//  - nodes/R/geometries/0.bin.gz: vertexCount, featureCount (UInt32), then position (Float32 x 3: the offset from the
+//    node's box centre - degrees, degrees, metres in a global layer), normal (Float32 x 3, Esri writes zeros), uv0
+//    (Float32 x 2, v from the picture's top: checked on Rancho's seams), colour (UInt8 x 4), feature ids (UInt64) and
+//    face ranges (UInt32 x 2, first and last triangle) - 3 vertices a triangle, no index;
+//  - nodes/R/textures/0.jpg; nodes/R/attributes/f_K/0.bin.gz (count, then the values; strings: count, byte total,
+//    each one's bytes with its NUL, the UTF-8 strings); statistics/f_K/0.json.gz;
+//  - for I3S 1.6 readers: nodes/R/3dNodeIndexDocument.json.gz (nodes/root for the root), shared/sharedResource.json.gz,
+//    features/0.json.gz.
+// Each node one picture; the models cut into nodes of at most 100,000 triangles under a root without a mesh (no coarser
+// copies: every node is a leaf, shown whenever it is in view).
+// ----------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+	const unsigned kMaxNodeTriangles = 100000;
+	const double   kLeafThreshold    = 3141592.7; // pi / 4 * 2000^2, Esri's leaves
+	const double   kEmptyThreshold   = 1.0;       // a node without a mesh: its children as soon as it covers a pixel
+
+	//! The layer's frame: east, north, up at its middle in metres (global), else its own units round its middle
+	struct Frame
+	{
+		bool   global = false;
+		Vec3   origin, east, north, up;
+		double mid[3] = { 0, 0, 0 };
+
+		void set( bool g, const double lo[3], const double hi[3] )
+		{
+			global = g;
+			for ( int a = 0; a < 3; ++a ) mid[a] = 0.5 * ( lo[a] + hi[a] );
+			if ( !global ) return;
+			origin = ecefOf( mid[0], mid[1], mid[2] );
+			const double lon = mid[0] * kDeg, lat = mid[1] * kDeg;
+			east  = { -std::sin( lon ), std::cos( lon ), 0.0 };
+			north = { -std::sin( lat ) * std::cos( lon ), -std::sin( lat ) * std::sin( lon ), std::cos( lat ) };
+			up    = { std::cos( lat ) * std::cos( lon ), std::cos( lat ) * std::sin( lon ), std::sin( lat ) };
+		}
+		Vec3 to( const std::array<double, 3>& p ) const
+		{
+			if ( !global ) return { p[0] - mid[0], p[1] - mid[1], p[2] - mid[2] };
+			const Vec3 e = ecefOf( p[0], p[1], p[2] );
+			const double d[3] = { e.x - origin.x, e.y - origin.y, e.z - origin.z };
+			return { d[0] * east.x + d[1] * east.y + d[2] * east.z, d[0] * north.x + d[1] * north.y + d[2] * north.z,
+			         d[0] * up.x + d[1] * up.y + d[2] * up.z };
+		}
+		//! A point of the frame in the layer's coordinates
+		std::array<double, 3> back( const double c[3] ) const
+		{
+			if ( !global ) return { mid[0] + c[0], mid[1] + c[1], mid[2] + c[2] };
+			const Vec3 e{ origin.x + east.x * c[0] + north.x * c[1] + up.x * c[2], origin.y + east.y * c[0] + north.y * c[1] + up.y * c[2],
+			              origin.z + east.z * c[0] + north.z * c[1] + up.z * c[2] };
+			double lon, lat, h;
+			geodeticOf( e, lon, lat, h );
+			return { lon, lat, h };
+		}
+		std::array<double, 4> rotation() const { return global ? quaternionOf( east, north, up ) : std::array<double, 4>{ 0.0, 0.0, 0.0, 1.0 }; }
+	};
+
+	struct Box
+	{
+		double lo[3] = { std::numeric_limits<double>::max(), std::numeric_limits<double>::max(), std::numeric_limits<double>::max() };
+		double hi[3] = { -std::numeric_limits<double>::max(), -std::numeric_limits<double>::max(), -std::numeric_limits<double>::max() };
+		void add( const Vec3& p )
+		{
+			const double v[3] = { p.x, p.y, p.z };
+			for ( int a = 0; a < 3; ++a ) { lo[a] = std::min( lo[a], v[a] ); hi[a] = std::max( hi[a], v[a] ); }
+		}
+		void add( const Box& b )
+		{
+			for ( int a = 0; a < 3; ++a ) { lo[a] = std::min( lo[a], b.lo[a] ); hi[a] = std::max( hi[a], b.hi[a] ); }
+		}
+		bool empty() const { return lo[0] > hi[0]; }
+	};
+
+	//! A node's box (OBB) in the layer: its centre (layer coordinates), half sizes (frame units), the frame's turn
+	QJsonObject obbOf( const Frame& frame, const Box& box, double pad, std::array<double, 3>* centreOut = nullptr )
+	{
+		double c[3], h[3];
+		for ( int a = 0; a < 3; ++a )
+		{
+			c[a] = box.empty() ? 0.0 : 0.5 * ( box.lo[a] + box.hi[a] );
+			h[a] = box.empty() ? pad : 0.5 * ( box.hi[a] - box.lo[a] ) + pad;
+		}
+		const std::array<double, 3> centre = frame.back( c );
+		if ( centreOut ) *centreOut = centre;
+		const std::array<double, 4> q = frame.rotation();
+		QJsonObject obb;
+		obb["center"]     = arrayOf( { centre[0], centre[1], centre[2] } );
+		obb["halfSize"]   = arrayOf( { rounded( h[0], 6 ), rounded( h[1], 6 ), rounded( h[2], 6 ) } );
+		obb["quaternion"] = arrayOf( { q[0], q[1], q[2], q[3] } );
+		return obb;
+	}
+
+	//! 21 bits a side of a point's place in 'box', interleaved: points near each other near each other in the order
+	uint64_t mortonOf( const Vec3& p, const Box& box )
+	{
+		auto spread = []( uint64_t v )
+		{
+			v &= 0x1FFFFF;
+			v = ( v | v << 32 ) & 0x1F00000000FFFFull;
+			v = ( v | v << 16 ) & 0x1F0000FF0000FFull;
+			v = ( v | v << 8 ) & 0x100F00F00F00F00Full;
+			v = ( v | v << 4 ) & 0x10C30C30C30C30C3ull;
+			v = ( v | v << 2 ) & 0x1249249249249249ull;
+			return v;
+		};
+		const double v[3] = { p.x, p.y, p.z };
+		uint64_t k[3];
+		for ( int a = 0; a < 3; ++a )
+		{
+			const double span = box.hi[a] - box.lo[a];
+			const double t = span > 0 ? ( v[a] - box.lo[a] ) / span : 0.0;
+			k[a] = static_cast<uint64_t>( std::clamp( t, 0.0, 1.0 ) * 2097151.0 );
+		}
+		return spread( k[0] ) | ( spread( k[1] ) << 1 ) | ( spread( k[2] ) << 2 );
+	}
+
+	//! A picture as the JPEG of a node (4096 at most a side); empty when it is not a picture
+	QByteArray jpegOf( const QByteArray& encoded, int& width, int& height )
+	{
+		QImage image;
+		if ( !image.loadFromData( encoded ) ) return QByteArray();
+		const bool tooBig = image.width() > 4096 || image.height() > 4096;
+		if ( tooBig ) image = image.scaled( 4096, 4096, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+		width  = image.width();
+		height = image.height();
+		const bool jpeg = encoded.size() > 2 && static_cast<uint8_t>( encoded[0] ) == 0xFF && static_cast<uint8_t>( encoded[1] ) == 0xD8;
+		if ( jpeg && !tooBig ) return encoded; // (a JPEG already: as it is)
+		if ( image.hasAlphaChannel() ) image = image.convertToFormat( QImage::Format_RGB888 );
+		QByteArray out;
+		QBuffer buffer( &out );
+		buffer.open( QIODevice::WriteOnly );
+		if ( !image.save( &buffer, "JPG", 90 ) ) return QByteArray();
+		return out;
+	}
+
+	QJsonObject hrefOf( const QString& href )
+	{
+		QJsonObject o;
+		o["href"] = href;
+		return o;
+	}
+}
+
+bool Slpk::WriteMesh( const QString& path, const Mesh& mesh, const Progress& progress, QStringList& notes, QString& error )
+{
+	auto say = [&]( int percent, const QString& step ) { return !progress || progress( percent, step ); };
+	const bool global = IsGlobal( mesh.wkid );
+	size_t totalTriangles = 0, totalVertices = 0;
+	Box extent; // (layer coordinates)
+	for ( const MeshFeature& f : mesh.features )
+	{
+		totalTriangles += f.triangles.size();
+		totalVertices += f.vertices.size();
+		for ( const auto& v : f.vertices )
+		{
+			if ( !std::isfinite( v[0] ) || !std::isfinite( v[1] ) || !std::isfinite( v[2] ) )
+			{
+				error = QStringLiteral( "\"%1\" has a corner without a valid position: it cannot be saved as a scene layer package." ).arg( f.name );
+				return false;
+			}
+			extent.add( Vec3{ v[0], v[1], v[2] } );
+		}
+		for ( const auto& t : f.triangles )
+			if ( t[0] >= f.vertices.size() || t[1] >= f.vertices.size() || t[2] >= f.vertices.size() )
+			{
+				error = QStringLiteral( "\"%1\" has a triangle with a corner it does not have." ).arg( f.name );
+				return false;
+			}
+	}
+	if ( totalTriangles == 0 )
+	{
+		error = QStringLiteral( "There are no triangles to save: a scene layer package of 3D models needs a model (a mesh)." );
+		return false;
+	}
+	if ( global && ( extent.lo[0] < -180.0 || extent.hi[0] > 180.0 || extent.lo[1] < -90.0 || extent.hi[1] > 90.0 ) )
+	{
+		error = QStringLiteral( "The models are not in longitude / latitude: they could not be placed on the globe." );
+		return false;
+	}
+	Frame frame;
+	frame.set( global, extent.lo, extent.hi );
+	say( 2, QStringLiteral( "Cutting the models into tiles" ) );
+
+	// ---- each model's corners in the frame ----
+	std::vector<std::vector<Vec3>> corners( mesh.features.size() );
+	Box frameBox;
+	for ( size_t f = 0; f < mesh.features.size(); ++f )
+	{
+		corners[f].reserve( mesh.features[f].vertices.size() );
+		for ( const auto& v : mesh.features[f].vertices )
+		{
+			corners[f].push_back( frame.to( v ) );
+			frameBox.add( corners[f].back() );
+		}
+	}
+	auto centroid = [&]( int f, unsigned t )
+	{
+		const auto& tri = mesh.features[static_cast<size_t>( f )].triangles[t];
+		const Vec3& a = corners[static_cast<size_t>( f )][tri[0]];
+		const Vec3& b = corners[static_cast<size_t>( f )][tri[1]];
+		const Vec3& c = corners[static_cast<size_t>( f )][tri[2]];
+		return Vec3{ ( a.x + b.x + c.x ) / 3.0, ( a.y + b.y + c.y ) / 3.0, ( a.z + b.z + c.z ) / 3.0 };
+	};
+	auto textureOf = [&]( int f, unsigned t )
+	{
+		const MeshFeature& m = mesh.features[static_cast<size_t>( f )];
+		const int k = t < m.texture.size() ? m.texture[t] : -1;
+		return ( k >= 0 && static_cast<size_t>( k ) < mesh.images.size() && m.uv.size() == 3 * m.triangles.size() ) ? k : -1;
+	};
+
+	// ---- pieces: a model's triangles on one picture, cut in two along their longest side until small enough ----
+	struct Piece
+	{
+		int texture = -1, feature = 0;
+		std::vector<unsigned> triangles;
+		Vec3 centre;
+	};
+	std::vector<Piece> pieces;
+	for ( size_t f = 0; f < mesh.features.size(); ++f )
+	{
+		std::map<int, std::vector<unsigned>> byTexture;
+		for ( unsigned t = 0; t < mesh.features[f].triangles.size(); ++t ) byTexture[textureOf( static_cast<int>( f ), t )].push_back( t );
+		for ( auto& part : byTexture )
+		{
+			std::vector<std::vector<unsigned>> todo{ std::move( part.second ) };
+			while ( !todo.empty() )
+			{
+				std::vector<unsigned> tris = std::move( todo.back() );
+				todo.pop_back();
+				Box b;
+				for ( unsigned t : tris ) b.add( centroid( static_cast<int>( f ), t ) );
+				if ( tris.size() > kMaxNodeTriangles )
+				{
+					int axis = 0;
+					for ( int a = 1; a < 3; ++a )
+						if ( b.hi[a] - b.lo[a] > b.hi[axis] - b.lo[axis] ) axis = a;
+					const size_t half = tris.size() / 2;
+					std::nth_element( tris.begin(), tris.begin() + static_cast<std::ptrdiff_t>( half ), tris.end(), [&]( unsigned p, unsigned q )
+					                  {
+						                  const Vec3 cp = centroid( static_cast<int>( f ), p ), cq = centroid( static_cast<int>( f ), q );
+						                  return ( axis == 0 ? cp.x : axis == 1 ? cp.y : cp.z ) < ( axis == 0 ? cq.x : axis == 1 ? cq.y : cq.z );
+					                  } );
+					todo.emplace_back( tris.begin(), tris.begin() + static_cast<std::ptrdiff_t>( half ) );
+					todo.emplace_back( tris.begin() + static_cast<std::ptrdiff_t>( half ), tris.end() );
+					continue;
+				}
+				Piece p;
+				p.texture   = part.first;
+				p.feature   = static_cast<int>( f );
+				p.triangles = std::move( tris );
+				p.centre    = Vec3{ 0.5 * ( b.lo[0] + b.hi[0] ), 0.5 * ( b.lo[1] + b.hi[1] ), 0.5 * ( b.lo[2] + b.hi[2] ) };
+				pieces.push_back( std::move( p ) );
+			}
+		}
+	}
+
+	// ---- tiles: pieces on the same picture (or on none) put together, near ones first, 100,000 triangles at most ----
+	struct Tile
+	{
+		int texture = -1;
+		std::vector<std::pair<int, std::vector<unsigned>>> parts; // (model, its triangles here), each model once
+		size_t triangles = 0;
+		Box box;
+		uint64_t key = 0;
+	};
+	std::vector<Tile> tiles;
+	{
+		std::vector<size_t> order( pieces.size() );
+		std::iota( order.begin(), order.end(), size_t( 0 ) );
+		std::vector<uint64_t> keys( pieces.size() );
+		for ( size_t k = 0; k < pieces.size(); ++k ) keys[k] = mortonOf( pieces[k].centre, frameBox );
+		std::stable_sort( order.begin(), order.end(), [&]( size_t a, size_t b )
+		                  { return pieces[a].texture != pieces[b].texture ? pieces[a].texture < pieces[b].texture : keys[a] < keys[b]; } );
+		for ( size_t k : order )
+		{
+			Piece& p = pieces[k];
+			if ( tiles.empty() || tiles.back().texture != p.texture || tiles.back().triangles + p.triangles.size() > kMaxNodeTriangles )
+			{
+				tiles.emplace_back();
+				tiles.back().texture = p.texture;
+				tiles.back().key     = keys[k];
+			}
+			Tile& tile = tiles.back();
+			const size_t count = p.triangles.size();
+			auto same = std::find_if( tile.parts.begin(), tile.parts.end(), [&]( const auto& q ) { return q.first == p.feature; } );
+			if ( same == tile.parts.end() ) tile.parts.emplace_back( p.feature, std::move( p.triangles ) );
+			else same->second.insert( same->second.end(), p.triangles.begin(), p.triangles.end() );
+			tile.triangles += count;
+		}
+		for ( Tile& tile : tiles )
+			for ( const auto& q : tile.parts )
+				for ( unsigned t : q.second )
+					for ( unsigned c : mesh.features[static_cast<size_t>( q.first )].triangles[t] ) tile.box.add( corners[static_cast<size_t>( q.first )][c] );
+		std::vector<Piece>().swap( pieces );
+	}
+
+	// ---- the tree: the tiles under a root without a mesh (with nodes of 32 between when there are many) ----
+	struct TreeNode
+	{
+		int tile = -1;
+		std::vector<int> children;
+		Box box;
+		uint64_t key = 0;
+	};
+	std::vector<TreeNode> tree;
+	std::vector<int> level;
+	{
+		std::vector<size_t> byPlace( tiles.size() );
+		std::iota( byPlace.begin(), byPlace.end(), size_t( 0 ) );
+		for ( Tile& t : tiles )
+			t.key = mortonOf( Vec3{ 0.5 * ( t.box.lo[0] + t.box.hi[0] ), 0.5 * ( t.box.lo[1] + t.box.hi[1] ), 0.5 * ( t.box.lo[2] + t.box.hi[2] ) }, frameBox );
+		std::stable_sort( byPlace.begin(), byPlace.end(), [&]( size_t a, size_t b ) { return tiles[a].key < tiles[b].key; } );
+		for ( size_t k : byPlace )
+		{
+			TreeNode n;
+			n.tile = static_cast<int>( k );
+			n.box  = tiles[k].box;
+			tree.push_back( n );
+			level.push_back( static_cast<int>( tree.size() ) - 1 );
+		}
+		while ( level.size() > static_cast<size_t>( kNodesPerPage ) )
+		{
+			std::vector<int> up;
+			for ( size_t k = 0; k < level.size(); k += 32 )
+			{
+				TreeNode n;
+				for ( size_t j = k; j < std::min( level.size(), k + 32 ); ++j )
+				{
+					n.children.push_back( level[j] );
+					n.box.add( tree[static_cast<size_t>( level[j] )].box );
+				}
+				tree.push_back( n );
+				up.push_back( static_cast<int>( tree.size() ) - 1 );
+			}
+			level = up;
+		}
+		TreeNode root;
+		for ( int c : level )
+		{
+			root.children.push_back( c );
+			root.box.add( tree[static_cast<size_t>( c )].box );
+		}
+		tree.push_back( root );
+	}
+	// numbered breadth first from the root (index 0)
+	std::vector<int> indexOf( tree.size(), -1 ), byIndex, parentOf( tree.size(), -1 ), depthOf( tree.size(), 0 );
+	{
+		std::vector<int> queue{ static_cast<int>( tree.size() ) - 1 };
+		for ( size_t q = 0; q < queue.size(); ++q )
+		{
+			const int t = queue[q];
+			indexOf[static_cast<size_t>( t )] = static_cast<int>( byIndex.size() );
+			byIndex.push_back( t );
+			for ( int c : tree[static_cast<size_t>( t )].children )
+			{
+				parentOf[static_cast<size_t>( c )] = t;
+				depthOf[static_cast<size_t>( c )]  = depthOf[static_cast<size_t>( t )] + 1;
+				queue.push_back( c );
+			}
+		}
+	}
+	const size_t nodeCount = byIndex.size();
+
+	// ---- the package ----
+	ZipStore zip;
+	if ( !zip.open( path, error ) ) return false;
+	auto fail = [&]( const QString& why )
+	{
+		error = why;
+		zip.abort();
+		return false;
+	};
+	const double pad = global ? 0.01 : 0.01 * mesh.unitsPerMetre;
+	const bool objects = !mesh.integrated;
+	std::vector<QJsonObject> obbs( tree.size() );
+	std::vector<std::array<double, 3>> centres( tree.size() );
+	for ( size_t t = 0; t < tree.size(); ++t ) obbs[t] = obbOf( frame, tree[t].box, pad, &centres[t] );
+	auto idOf = [&]( int t ) { return indexOf[static_cast<size_t>( t )] == 0 ? QStringLiteral( "root" ) : QString::number( indexOf[static_cast<size_t>( t )] ); };
+	auto mbsOf = [&]( int t )
+	{
+		const QJsonArray h = obbs[static_cast<size_t>( t )].value( "halfSize" ).toArray();
+		const double r = std::sqrt( h[0].toDouble() * h[0].toDouble() + h[1].toDouble() * h[1].toDouble() + h[2].toDouble() * h[2].toDouble() );
+		const auto& c = centres[static_cast<size_t>( t )];
+		return arrayOf( { c[0], c[1], c[2], rounded( r, 6 ) } );
+	};
+	auto reference = [&]( int t )
+	{
+		QJsonObject o;
+		o["id"]   = idOf( t );
+		o["href"] = QStringLiteral( "../%1" ).arg( idOf( t ) );
+		o["mbs"]  = mbsOf( t );
+		o["obb"]  = obbs[static_cast<size_t>( t )];
+		return o;
+	};
+	std::map<int, QByteArray> jpegs; // (each picture once as JPEG)
+	std::map<int, std::pair<int, int>> jpegSize;
+	QImage decoded; // (the picture of the tiles being written: they come picture by picture)
+	int decodedIndex = -1;
+	QJsonArray page;
+	int pageNumber = 0;
+	size_t texturedTiles = 0;
+	for ( size_t index = 0; index < nodeCount; ++index )
+	{
+		const int t = byIndex[index];
+		const TreeNode& node = tree[static_cast<size_t>( t )];
+		const bool hasMesh = node.tile >= 0;
+		const double threshold = hasMesh ? kLeafThreshold : kEmptyThreshold;
+		const QString dir = QStringLiteral( "nodes/%1/" ).arg( idOf( t ) );
+		QJsonObject entry;
+		entry["index"] = static_cast<int>( index );
+		if ( parentOf[static_cast<size_t>( t )] >= 0 ) entry["parentIndex"] = indexOf[static_cast<size_t>( parentOf[static_cast<size_t>( t )] )];
+		entry["lodThreshold"] = threshold;
+		entry["obb"]          = obbs[static_cast<size_t>( t )];
+		if ( !node.children.empty() )
+		{
+			QJsonArray children;
+			for ( int c : node.children ) children.append( indexOf[static_cast<size_t>( c )] );
+			entry["children"] = children;
+		}
+
+		// ---- the 1.6 document of the node ----
+		QJsonObject doc;
+		doc["id"]    = idOf( t );
+		doc["level"] = depthOf[static_cast<size_t>( t )];
+		doc["mbs"]   = mbsOf( t );
+		doc["obb"]   = obbs[static_cast<size_t>( t )];
+		QJsonObject sq, linear;
+		sq["metricType"]     = QStringLiteral( "maxScreenThresholdSQ" );
+		sq["maxError"]       = threshold;
+		linear["metricType"] = QStringLiteral( "maxScreenThreshold" );
+		linear["maxError"]   = std::sqrt( threshold * 4.0 / 3.14159265358979323846 );
+		doc["lodSelection"]  = QJsonArray{ sq, linear };
+
+		if ( hasMesh )
+		{
+			const Tile& tile = tiles[static_cast<size_t>( node.tile )];
+			const std::array<double, 3>& c = centres[static_cast<size_t>( t )];
+			// ---- the geometry: 3 vertices a triangle, models one after the other ----
+			const uint32_t vc = static_cast<uint32_t>( 3 * tile.triangles );
+			const uint32_t fc = objects ? static_cast<uint32_t>( tile.parts.size() ) : 1u;
+
+			// ---- its picture: the part of the model's picture its triangles use (a tile of a big model needs only a
+			// piece: the DUN Kuching model's one 4096 picture went whole into 14 tiles, 151 MB), else the whole one ----
+			QByteArray picture;
+			int w = 0, h = 0;
+			bool cropped = false;
+			double x0 = 0, y0 = 0, cw = 1, ch = 1, fullW = 1, fullH = 1;
+			if ( tile.texture >= 0 )
+			{
+				if ( decodedIndex != tile.texture )
+				{
+					decoded = QImage::fromData( mesh.images[static_cast<size_t>( tile.texture )] );
+					if ( decoded.width() > 4096 || decoded.height() > 4096 ) decoded = decoded.scaled( 4096, 4096, Qt::KeepAspectRatio, Qt::SmoothTransformation );
+					if ( decoded.hasAlphaChannel() ) decoded = decoded.convertToFormat( QImage::Format_RGB888 );
+					decodedIndex = tile.texture;
+				}
+				if ( decoded.isNull() ) return fail( QStringLiteral( "A texture of the model could not be read as a picture." ) );
+				fullW = decoded.width();
+				fullH = decoded.height();
+				double umin = 1e300, umax = -1e300, vmin = 1e300, vmax = -1e300;
+				bool inside = true;
+				for ( const auto& part : tile.parts )
+				{
+					const MeshFeature& m = mesh.features[static_cast<size_t>( part.first )];
+					for ( unsigned tri : part.second )
+						for ( int k = 0; k < 3; ++k )
+						{
+							const float u = m.uv[3 * tri + k][0], v = m.uv[3 * tri + k][1];
+							inside = inside && u >= -1e-6f && u <= 1.000001f && v >= -1e-6f && v <= 1.000001f;
+							umin = std::min( umin, static_cast<double>( u ) );
+							umax = std::max( umax, static_cast<double>( u ) );
+							vmin = std::min( vmin, static_cast<double>( v ) );
+							vmax = std::max( vmax, static_cast<double>( v ) );
+						}
+				}
+				if ( inside ) // (a repeating texture, corners beyond 0..1: the whole picture)
+				{
+					const int ix0 = std::clamp( static_cast<int>( std::floor( umin * fullW ) ) - 2, 0, static_cast<int>( fullW ) );
+					const int ix1 = std::clamp( static_cast<int>( std::ceil( umax * fullW ) ) + 2, 0, static_cast<int>( fullW ) );
+					const int iy0 = std::clamp( static_cast<int>( std::floor( ( 1.0 - vmax ) * fullH ) ) - 2, 0, static_cast<int>( fullH ) );
+					const int iy1 = std::clamp( static_cast<int>( std::ceil( ( 1.0 - vmin ) * fullH ) ) + 2, 0, static_cast<int>( fullH ) );
+					if ( ix1 > ix0 && iy1 > iy0 && static_cast<double>( ix1 - ix0 ) * ( iy1 - iy0 ) < 0.7 * fullW * fullH )
+					{
+						QBuffer buffer( &picture );
+						buffer.open( QIODevice::WriteOnly );
+						if ( decoded.copy( ix0, iy0, ix1 - ix0, iy1 - iy0 ).save( &buffer, "JPG", 90 ) )
+						{
+							cropped = true;
+							x0 = ix0;
+							y0 = iy0;
+							cw = w = ix1 - ix0;
+							ch = h = iy1 - iy0;
+						}
+						else picture.clear();
+					}
+				}
+				if ( !cropped )
+				{
+					auto known = jpegs.find( tile.texture );
+					if ( known == jpegs.end() )
+					{
+						int jw = 0, jh = 0;
+						known = jpegs.emplace( tile.texture, jpegOf( mesh.images[static_cast<size_t>( tile.texture )], jw, jh ) ).first;
+						jpegSize[tile.texture] = { jw, jh };
+					}
+					if ( known->second.isEmpty() ) return fail( QStringLiteral( "A texture of the model could not be read as a picture." ) );
+					picture = known->second;
+					w = jpegSize[tile.texture].first;
+					h = jpegSize[tile.texture].second;
+				}
+			}
+
+			QByteArray g;
+			g.reserve( static_cast<int>( 8 + vc * 36 + fc * 16 ) );
+			put32( g, vc );
+			put32( g, fc );
+			QByteArray normals( static_cast<int>( 12 * vc ), '\0' ), uvs, colours( static_cast<int>( 4 * vc ), '\xFF' ), ids, ranges;
+			uvs.reserve( static_cast<int>( 8 * vc ) );
+			uint32_t first = 0;
+			for ( const auto& part : tile.parts )
+			{
+				const MeshFeature& m = mesh.features[static_cast<size_t>( part.first )];
+				const bool textured = tile.texture >= 0;
+				for ( unsigned tri : part.second )
+					for ( int k = 0; k < 3; ++k )
+					{
+						const auto& v = m.vertices[m.triangles[tri][k]];
+						const float p[3] = { static_cast<float>( v[0] - c[0] ), static_cast<float>( v[1] - c[1] ), static_cast<float>( v[2] - c[2] ) };
+						g.append( reinterpret_cast<const char*>( p ), 12 );
+						float uv[2] = { 0.0f, 0.0f };
+						if ( textured && cropped )
+						{
+							// (on the piece of the picture: its pixels from the piece's top-left corner)
+							uv[0] = static_cast<float>( ( m.uv[3 * tri + k][0] * fullW - x0 ) / cw );
+							uv[1] = static_cast<float>( ( ( 1.0 - m.uv[3 * tri + k][1] ) * fullH - y0 ) / ch );
+						}
+						else if ( textured )
+						{
+							uv[0] = m.uv[3 * tri + k][0];
+							uv[1] = 1.0f - m.uv[3 * tri + k][1]; // (I3S: v from the picture's top)
+						}
+						uvs.append( reinterpret_cast<const char*>( uv ), 8 );
+					}
+				const uint32_t last = first + static_cast<uint32_t>( part.second.size() ) - 1;
+				if ( objects )
+				{
+					put64( ids, static_cast<uint64_t>( part.first ) + 1 ); // (the model's OBJECTID)
+					put32( ranges, first );
+					put32( ranges, last );
+				}
+				first = last + 1;
+			}
+			if ( !objects )
+			{
+				put64( ids, 0 );
+				put32( ranges, 0 );
+				put32( ranges, first - 1 );
+			}
+			g.append( normals );
+			g.append( uvs );
+			g.append( colours );
+			g.append( ids );
+			g.append( ranges );
+			zip.add( dir + QStringLiteral( "geometries/0.bin.gz" ), gzip( g ) );
+
+			// ---- its picture ----
+			QJsonObject material;
+			if ( tile.texture >= 0 )
+			{
+				zip.add( dir + QStringLiteral( "textures/0.jpg" ), picture );
+				++texturedTiles;
+			}
+			material["definition"] = tile.texture >= 0 ? 0 : 1;
+			material["resource"]   = static_cast<int>( index );
+			if ( tile.texture >= 0 ) material["texelCountHint"] = static_cast<double>( w ) * h;
+			QJsonObject geometry;
+			geometry["definition"]   = 0;
+			geometry["resource"]     = static_cast<int>( index );
+			geometry["vertexCount"]  = static_cast<double>( vc );
+			geometry["featureCount"] = static_cast<double>( fc );
+			QJsonObject meshEntry;
+			meshEntry["material"] = material;
+			meshEntry["geometry"] = geometry;
+
+			// ---- its models' OBJECTID and name ----
+			if ( objects )
+			{
+				QByteArray oid, text, counts, strings;
+				put32( oid, fc );
+				for ( const auto& part : tile.parts ) put32( oid, static_cast<uint32_t>( part.first ) + 1 );
+				for ( const auto& part : tile.parts )
+				{
+					QByteArray utf8 = mesh.features[static_cast<size_t>( part.first )].name.toUtf8();
+					utf8.append( '\0' );
+					put32( counts, static_cast<uint32_t>( utf8.size() ) );
+					strings.append( utf8 );
+				}
+				put32( text, fc );
+				put32( text, static_cast<uint32_t>( strings.size() ) );
+				text.append( counts );
+				text.append( strings );
+				zip.add( dir + QStringLiteral( "attributes/f_0/0.bin.gz" ), gzip( oid ) );
+				zip.add( dir + QStringLiteral( "attributes/f_1/0.bin.gz" ), gzip( text ) );
+				QJsonObject attribute;
+				attribute["resource"] = static_cast<int>( index );
+				meshEntry["attribute"] = attribute;
+				doc["attributeData"]   = QJsonArray{ hrefOf( QStringLiteral( "./attributes/f_0/0" ) ), hrefOf( QStringLiteral( "./attributes/f_1/0" ) ) };
+			}
+			entry["mesh"] = meshEntry;
+
+			// ---- the 1.6 documents ----
+			doc["featureData"]  = QJsonArray{ hrefOf( QStringLiteral( "./features/0" ) ) };
+			doc["geometryData"] = QJsonArray{ hrefOf( QStringLiteral( "./geometries/0" ) ) };
+			if ( tile.texture >= 0 ) doc["textureData"] = QJsonArray{ hrefOf( QStringLiteral( "./textures/0" ) ) };
+			doc["sharedResource"] = hrefOf( QStringLiteral( "./shared" ) );
+			QJsonObject params;
+			params["vertexRegions"]      = false;
+			params["vertexColors"]       = tile.texture < 0;
+			params["useVertexColorAlpha"] = false;
+			params["reflectivity"]       = 0;
+			params["shininess"]          = 1;
+			params["ambient"]            = QJsonArray{ 0, 0, 0 };
+			params["diffuse"]            = QJsonArray{ 1, 1, 1 };
+			params["specular"]           = QJsonArray{ 0, 0, 0 };
+			params["renderMode"]         = tile.texture >= 0 ? QStringLiteral( "textured" ) : QStringLiteral( "solid" );
+			params["castShadows"]        = false;
+			params["receiveShadows"]     = false;
+			params["cullFace"]           = QStringLiteral( "none" );
+			QJsonObject standard;
+			standard["type"]   = QStringLiteral( "standard" );
+			standard["name"]   = QStringLiteral( "standard" );
+			standard["params"] = params;
+			QJsonObject materials;
+			materials[QStringLiteral( "mat_%1" ).arg( index )] = standard;
+			QJsonObject shared;
+			shared["materialDefinitions"] = materials;
+			if ( tile.texture >= 0 )
+			{
+				QJsonObject image;
+				image["id"]         = QString::number( index );
+				image["size"]       = std::max( w, h );
+				image["href"]       = QJsonArray{ QStringLiteral( "../textures/0" ) };
+				image["byteOffset"] = QJsonArray{ 0 };
+				image["length"]     = QJsonArray{ static_cast<double>( picture.size() ) };
+				QJsonObject texture;
+				texture["encoding"] = QJsonArray{ QStringLiteral( "image/jpeg" ) };
+				texture["wrap"]     = QJsonArray{ QStringLiteral( "none" ), QStringLiteral( "none" ) };
+				texture["atlas"]    = false;
+				texture["uvSet"]    = QStringLiteral( "uv0" );
+				texture["channels"] = QStringLiteral( "rgb" );
+				texture["images"]   = QJsonArray{ image };
+				QJsonObject textures;
+				textures[QString::number( index )] = texture;
+				shared["textureDefinitions"]       = textures;
+			}
+			zip.add( dir + QStringLiteral( "shared/sharedResource.json.gz" ), gzip( jsonOf( shared ) ) );
+			QJsonObject features;
+			features["featureData"]  = QJsonArray();
+			features["geometryData"] = QJsonArray();
+			zip.add( dir + QStringLiteral( "features/0.json.gz" ), gzip( jsonOf( features ) ) );
+		}
+		if ( parentOf[static_cast<size_t>( t )] >= 0 ) doc["parentNode"] = reference( parentOf[static_cast<size_t>( t )] );
+		if ( !node.children.empty() )
+		{
+			QJsonArray children;
+			for ( int c2 : node.children ) children.append( reference( c2 ) );
+			doc["children"] = children;
+		}
+		zip.add( dir + QStringLiteral( "3dNodeIndexDocument.json.gz" ), gzip( jsonOf( doc ) ) );
+		page.append( entry );
+		if ( page.size() == kNodesPerPage || index + 1 == nodeCount )
+		{
+			QJsonObject pageDoc;
+			pageDoc["nodes"] = page;
+			zip.add( QStringLiteral( "nodepages/%1.json.gz" ).arg( pageNumber++ ), gzip( jsonOf( pageDoc ) ) );
+			page = QJsonArray();
+		}
+		if ( zip.failed() ) return fail( QStringLiteral( "Writing %1 failed (is the disk full?)." ).arg( QDir::toNativeSeparators( path ) ) );
+		if ( ( index % 8 ) == 0 && !say( 5 + static_cast<int>( 88 * ( index + 1 ) / nodeCount ), QStringLiteral( "Writing tile %1 of %2" ).arg( index + 1 ).arg( nodeCount ) ) )
+			return fail( QStringLiteral( "Save cancelled." ) );
+	}
+
+	// ---- the names' statistics ----
+	if ( objects )
+	{
+		std::map<QString, uint64_t> count;
+		for ( const MeshFeature& f : mesh.features ) count[f.name]++;
+		std::vector<std::pair<QString, uint64_t>> frequent( count.begin(), count.end() );
+		std::sort( frequent.begin(), frequent.end(), []( const auto& a, const auto& b ) { return a.second > b.second; } );
+		QJsonArray values;
+		for ( size_t k = 0; k < frequent.size() && k < 256; ++k )
+		{
+			QJsonObject v;
+			v["value"] = frequent[k].first;
+			v["count"] = static_cast<double>( frequent[k].second );
+			values.append( v );
+		}
+		QJsonObject stats;
+		stats["totalValuesCount"]   = static_cast<double>( mesh.features.size() );
+		stats["mostFrequentValues"] = values;
+		QJsonObject s;
+		s["stats"] = stats;
+		zip.add( QStringLiteral( "statistics/f_1/0.json.gz" ), gzip( jsonOf( s ) ) );
+	}
+
+	// ---- the layer ----
+	QJsonObject sr;
+	if ( mesh.wkid > 0 )
+	{
+		sr["wkid"]       = mesh.wkid;
+		sr["latestWkid"] = mesh.wkid;
+	}
+	else sr["wkt"] = mesh.wkt;
+	QJsonObject full;
+	full["spatialReference"] = sr;
+	full["xmin"] = extent.lo[0];
+	full["xmax"] = extent.hi[0];
+	full["ymin"] = extent.lo[1];
+	full["ymax"] = extent.hi[1];
+	full["zmin"] = extent.lo[2];
+	full["zmax"] = extent.hi[2];
+	QJsonObject layer;
+	layer["id"]          = 0;
+	layer["version"]     = QUuid::createUuid().toString( QUuid::WithoutBraces ).toUpper();
+	layer["name"]        = mesh.name;
+	layer["layerType"]   = objects ? QStringLiteral( "3DObject" ) : QStringLiteral( "IntegratedMesh" );
+	layer["fullExtent"]  = full;
+	layer["spatialReference"] = sr;
+	layer["alias"]       = mesh.name;
+	layer["description"] = mesh.description;
+	QJsonObject updated;
+	updated["lastUpdate"] = static_cast<double>( QDateTime::currentMSecsSinceEpoch() );
+	layer["serviceUpdateTimeStamp"] = updated;
+	layer["capabilities"] = QJsonArray{ QStringLiteral( "View" ), QStringLiteral( "Query" ) };
+	// the store (with the 1.6 description of the geometry, as Esri's)
+	auto attr = []( const char* type, int n )
+	{
+		QJsonObject a;
+		a["valueType"]        = QString::fromLatin1( type );
+		a["valuesPerElement"] = n;
+		return a;
+	};
+	QJsonObject headerCount, headerFeatures;
+	headerCount["property"]    = QStringLiteral( "vertexCount" );
+	headerCount["type"]        = QStringLiteral( "UInt32" );
+	headerFeatures["property"] = QStringLiteral( "featureCount" );
+	headerFeatures["type"]     = QStringLiteral( "UInt32" );
+	QJsonObject vertexAttributes;
+	vertexAttributes["position"] = attr( "Float32", 3 );
+	vertexAttributes["normal"]   = attr( "Float32", 3 );
+	vertexAttributes["uv0"]      = attr( "Float32", 2 );
+	vertexAttributes["color"]    = attr( "UInt8", 4 );
+	QJsonObject featureAttributes;
+	featureAttributes["id"]        = attr( "UInt64", 1 );
+	featureAttributes["faceRange"] = attr( "UInt32", 2 );
+	QJsonObject schema;
+	schema["header"]                = QJsonArray{ headerCount, headerFeatures };
+	schema["topology"]              = QStringLiteral( "PerAttributeArray" );
+	schema["ordering"]              = QJsonArray{ QStringLiteral( "position" ), QStringLiteral( "normal" ), QStringLiteral( "uv0" ), QStringLiteral( "color" ) };
+	schema["vertexAttributes"]      = vertexAttributes;
+	schema["featureAttributeOrder"] = QJsonArray{ QStringLiteral( "id" ), QStringLiteral( "faceRange" ) };
+	schema["featureAttributes"]     = featureAttributes;
+	const QString crsUrl = mesh.wkid > 0 ? QStringLiteral( "http://www.opengis.net/def/crs/EPSG/0/%1" ).arg( mesh.wkid ) : QString();
+	QJsonObject store;
+	store["id"]              = QStringLiteral( "0" );
+	store["profile"]         = QStringLiteral( "meshpyramids" );
+	store["version"]         = QStringLiteral( "1.8" );
+	store["resourcePattern"] = QJsonArray{ QStringLiteral( "3dNodeIndexDocument" ), QStringLiteral( "SharedResource" ), QStringLiteral( "Geometry" ),
+	                                       QStringLiteral( "Attributes" ) };
+	store["rootNode"]        = QStringLiteral( "./nodes/root" );
+	store["extent"]          = arrayOf( { extent.lo[0], extent.lo[1], extent.hi[0], extent.hi[1] } );
+	if ( !crsUrl.isEmpty() )
+	{
+		store["indexCRS"]  = crsUrl;
+		store["vertexCRS"] = crsUrl;
+	}
+	store["normalReferenceFrame"]  = global ? QStringLiteral( "earth-centered" ) : QStringLiteral( "vertex-reference-frame" );
+	store["textureEncoding"]       = QJsonArray{ QStringLiteral( "image/jpeg" ) };
+	store["lodType"]               = QStringLiteral( "MeshPyramid" );
+	store["lodModel"]              = QStringLiteral( "node-switching" );
+	store["defaultGeometrySchema"] = schema;
+	layer["store"]                 = store;
+	if ( objects )
+	{
+		QJsonObject oidField, nameField;
+		oidField["name"]   = QStringLiteral( "OBJECTID" );
+		oidField["type"]   = QStringLiteral( "esriFieldTypeOID" );
+		oidField["alias"]  = QStringLiteral( "OBJECTID" );
+		nameField["name"]  = QStringLiteral( "NAME" );
+		nameField["type"]  = QStringLiteral( "esriFieldTypeString" );
+		nameField["alias"] = QStringLiteral( "Name" );
+		layer["fields"]    = QJsonArray{ oidField, nameField };
+		QJsonObject count;
+		count["property"]  = QStringLiteral( "count" );
+		count["valueType"] = QStringLiteral( "UInt32" );
+		QJsonObject bytes;
+		bytes["property"]  = QStringLiteral( "attributeValuesByteCount" );
+		bytes["valueType"] = QStringLiteral( "UInt32" );
+		QJsonObject oid;
+		oid["key"]             = QStringLiteral( "f_0" );
+		oid["name"]            = QStringLiteral( "OBJECTID" );
+		oid["header"]          = QJsonArray{ count };
+		oid["ordering"]        = QJsonArray{ QStringLiteral( "attributeValues" ) };
+		oid["attributeValues"] = attr( "Oid32", 1 );
+		QJsonObject stringValues = attr( "String", 1 );
+		stringValues["encoding"] = QStringLiteral( "UTF-8" );
+		QJsonObject name;
+		name["key"]                 = QStringLiteral( "f_1" );
+		name["name"]                = QStringLiteral( "NAME" );
+		name["header"]              = QJsonArray{ count, bytes };
+		name["ordering"]            = QJsonArray{ QStringLiteral( "attributeByteCounts" ), QStringLiteral( "attributeValues" ) };
+		name["attributeByteCounts"] = attr( "UInt32", 1 );
+		name["attributeValues"]     = stringValues;
+		layer["attributeStorageInfo"] = QJsonArray{ oid, name };
+		QJsonObject statistics;
+		statistics["key"]  = QStringLiteral( "f_1" );
+		statistics["name"] = QStringLiteral( "NAME" );
+		statistics["href"] = QStringLiteral( "./statistics/f_1/0" );
+		layer["statisticsInfo"] = QJsonArray{ statistics };
+		// (white, multiplied with the textures: each model as it is, as Esri's)
+		QJsonObject fillMaterial;
+		fillMaterial["color"]        = QJsonArray{ 255, 255, 255 };
+		fillMaterial["transparency"] = 0;
+		fillMaterial["colorMixMode"] = QStringLiteral( "multiply" );
+		QJsonObject fill;
+		fill["type"]     = QStringLiteral( "Fill" );
+		fill["material"] = fillMaterial;
+		QJsonObject symbol;
+		symbol["type"]         = QStringLiteral( "MeshSymbol3D" );
+		symbol["symbolLayers"] = QJsonArray{ fill };
+		QJsonObject renderer;
+		renderer["type"]   = QStringLiteral( "simple" );
+		renderer["symbol"] = symbol;
+		QJsonObject drawing;
+		drawing["renderer"]  = renderer;
+		layer["drawingInfo"] = drawing;
+	}
+	QJsonObject heightModel;
+	heightModel["heightModel"] = QStringLiteral( "gravity_related_height" );
+	heightModel["heightUnit"]  = mesh.heightUnit;
+	layer["heightModelInfo"]   = heightModel;
+	QJsonObject nodePages;
+	nodePages["nodesPerPage"]           = kNodesPerPage;
+	nodePages["lodSelectionMetricType"] = QStringLiteral( "maxScreenThresholdSQ" );
+	layer["nodePages"]                  = nodePages;
+	QJsonObject textured, plain;
+	{
+		QJsonObject base;
+		base["textureSetDefinitionId"] = 0;
+		QJsonObject pbr;
+		pbr["baseColorTexture"] = base;
+		pbr["metallicFactor"]   = 0;
+		textured["doubleSided"]          = true;
+		textured["pbrMetallicRoughness"] = pbr;
+		QJsonObject pbrPlain;
+		pbrPlain["metallicFactor"]    = 0;
+		plain["doubleSided"]          = true;
+		plain["pbrMetallicRoughness"] = pbrPlain;
+	}
+	layer["materialDefinitions"] = QJsonArray{ textured, plain };
+	QJsonObject jpg;
+	jpg["name"]   = QStringLiteral( "0" );
+	jpg["format"] = QStringLiteral( "jpg" );
+	QJsonObject textureSet;
+	textureSet["formats"]          = QJsonArray{ jpg };
+	layer["textureSetDefinitions"] = QJsonArray{ textureSet };
+	QJsonObject buffer;
+	buffer["offset"] = 8;
+	auto component = []( const char* type, int n, bool perFeature )
+	{
+		QJsonObject a;
+		a["type"]      = QString::fromLatin1( type );
+		a["component"] = n;
+		if ( perFeature ) a["binding"] = QStringLiteral( "per-feature" );
+		return a;
+	};
+	buffer["position"]  = component( "Float32", 3, false );
+	buffer["normal"]    = component( "Float32", 3, false );
+	buffer["uv0"]       = component( "Float32", 2, false );
+	buffer["color"]     = component( "UInt8", 4, false );
+	buffer["featureId"] = component( "UInt64", 1, true );
+	buffer["faceRange"] = component( "UInt32", 2, true );
+	QJsonObject geometryDefinition;
+	geometryDefinition["geometryBuffers"] = QJsonArray{ buffer };
+	layer["geometryDefinitions"]          = QJsonArray{ geometryDefinition };
+	zip.add( QStringLiteral( "3dSceneLayer.json.gz" ), gzip( jsonOf( layer ) ) );
+	zip.add( QStringLiteral( "metadata.json" ), QStringLiteral( "{\"I3SVersion\":\"1.8\",\"nodeCount\":%1}\n" ).arg( nodeCount ).toUtf8() );
+	say( 98, QStringLiteral( "Closing the package" ) );
+	if ( !zip.close( error ) )
+	{
+		QFile::remove( path );
+		return false;
+	}
+	notes << QStringLiteral( "%1: %L2 triangles%3 in %L4 tiles" )
+	             .arg( objects ? QStringLiteral( "%L1 3D model%2 (3D objects: each one clickable, with its name)" ).arg( mesh.features.size() ).arg( mesh.features.size() == 1 ? "" : "s" )
+	                           : QStringLiteral( "one integrated mesh (a continuous surface)" ) )
+	             .arg( totalTriangles )
+	             .arg( texturedTiles ? QStringLiteral( " with their textures" ) : QString() )
+	             .arg( tiles.size() );
+	( void )totalVertices;
+	return true;
+}
+
+QString Slpk::LayerTypeOf( const QString& path, QString& error )
+{
+	ZipReader zip;
+	if ( !zip.open( path, error ) ) return QString();
+	const QString layerName = zip.findAny( QStringLiteral( "3dSceneLayer.json" ), { QStringLiteral( ".gz" ), QString() } );
+	QByteArray bytes;
+	if ( layerName.isEmpty() || !zip.readPlain( layerName, bytes ) )
+	{
+		error = QStringLiteral( "%1 is not a scene layer package: it has no 3dSceneLayer.json." ).arg( QFileInfo( path ).fileName() );
+		return QString();
+	}
+	return QJsonDocument::fromJson( bytes ).object().value( "layerType" ).toString();
+}
+
+bool Slpk::ReadMesh( const QString& path, Mesh& mesh, const Progress& progress, ReadInfo& info, QString& error )
+{
+	mesh = Mesh();
+	info = ReadInfo();
+	ZipReader zip;
+	if ( !zip.open( path, error ) ) return false;
+	auto say = [&]( int percent, const QString& step ) { return !progress || progress( percent, step ); };
+	QByteArray bytes;
+	const QString layerName = zip.findAny( QStringLiteral( "3dSceneLayer.json" ), { QStringLiteral( ".gz" ), QString() } );
+	if ( layerName.isEmpty() || !zip.readPlain( layerName, bytes ) )
+	{
+		error = QStringLiteral( "%1 is not a scene layer package: it has no 3dSceneLayer.json." ).arg( QFileInfo( path ).fileName() );
+		return false;
+	}
+	const QJsonObject layer = QJsonDocument::fromJson( bytes ).object();
+	info.layerType = layer.value( "layerType" ).toString();
+	const bool objects = info.layerType.compare( QLatin1String( "3DObject" ), Qt::CaseInsensitive ) == 0;
+	if ( !objects && info.layerType.compare( QLatin1String( "IntegratedMesh" ), Qt::CaseInsensitive ) != 0 )
+	{
+		error = QStringLiteral( "%1 holds a %2 layer, not 3D models." ).arg( QFileInfo( path ).fileName(), info.layerType );
+		return false;
+	}
+	mesh.integrated  = !objects;
+	mesh.name        = layer.value( "name" ).toString();
+	mesh.description = layer.value( "description" ).toString();
+	const QJsonObject sr = layer.value( "spatialReference" ).toObject();
+	mesh.wkid = sr.value( "latestWkid" ).toInt( sr.value( "wkid" ).toInt( 0 ) );
+	if ( mesh.wkid == 4979 ) mesh.wkid = 4326;
+	mesh.wkt     = sr.value( "wkt" ).toString();
+	info.version = layer.value( "store" ).toObject().value( "version" ).toString();
+	const bool global = IsGlobal( mesh.wkid );
+	const QJsonArray geometryDefinitions = layer.value( "geometryDefinitions" ).toArray();
+	const QJsonArray materialDefinitions = layer.value( "materialDefinitions" ).toArray();
+	const QJsonArray textureSets         = layer.value( "textureSetDefinitions" ).toArray();
+	if ( geometryDefinitions.isEmpty() )
+	{
+		error = QStringLiteral( "%1 is an I3S %2 package without node pages (before 1.7): it cannot be read here." ).arg( QFileInfo( path ).fileName(), info.version );
+		return false;
+	}
+	// the models' names: the first string field called name (else none)
+	QString nameKey;
+	for ( const QJsonValue& v : layer.value( "attributeStorageInfo" ).toArray() )
+	{
+		const QJsonObject a = v.toObject();
+		if ( a.value( "attributeValues" ).toObject().value( "valueType" ).toString() == QLatin1String( "String" ) && a.value( "name" ).toString().contains( QLatin1String( "name" ), Qt::CaseInsensitive ) )
+		{
+			nameKey = a.value( "key" ).toString();
+			break;
+		}
+	}
+
+	// ---- the node pages: the nodes with a mesh and no children ----
+	std::vector<QJsonObject> leaves;
+	for ( int p = 0;; ++p )
+	{
+		const QString name = zip.findAny( QStringLiteral( "nodepages/%1.json" ).arg( p ), { QStringLiteral( ".gz" ), QString() } );
+		if ( name.isEmpty() || !zip.readPlain( name, bytes ) ) break;
+		for ( const QJsonValue& v : QJsonDocument::fromJson( bytes ).object().value( "nodes" ).toArray() )
+		{
+			const QJsonObject node = v.toObject();
+			++info.nodes;
+			if ( node.contains( "mesh" ) && node.value( "children" ).toArray().isEmpty() ) leaves.push_back( node );
+		}
+	}
+	if ( info.nodes == 0 )
+	{
+		error = QStringLiteral( "%1 has no node pages (an I3S version before 1.7): it cannot be read here." ).arg( QFileInfo( path ).fileName() );
+		return false;
+	}
+
+	std::map<uint64_t, size_t> featureOf; // (feature id -> model)
+	std::map<QByteArray, int> imageOf;    // (a picture's MD5 -> its index)
+	size_t skipped = 0;
+	// the same corner in several nodes (decoded from different box centres, a few float steps apart): welded within 4
+	// float steps of the biggest node's size - 0.1 micrometre in a model a metre wide (a Tripo model has corners a few
+	// micrometres apart: a fixed 0.1 mm merged some), 0.02 mm in a city's 100 m tiles - looking in the grid cells round it
+	double biggest = 0.0, latitude = 0.0;
+	for ( const QJsonObject& node : leaves )
+	{
+		const QJsonObject obb = node.value( "obb" ).toObject();
+		for ( const QJsonValue& h : obb.value( "halfSize" ).toArray() ) biggest = std::max( biggest, h.toDouble() );
+		latitude = obb.value( "center" ).toArray().at( 1 ).toDouble();
+	}
+	const double floatSteps = 4.0 * 1.1920929e-7;
+	const double perDegree  = 111319.49079327357 * std::max( 0.01, std::cos( latitude * kDeg ) );
+	const double tolXY = std::max( global ? 1e-13 : 1e-9, floatSteps * ( global ? biggest / perDegree : biggest ) );
+	const double tolZ  = std::max( 1e-9, floatSteps * biggest );
+	std::vector<std::unordered_map<uint64_t, std::vector<unsigned>>> grids;
+	std::vector<std::vector<size_t>> nodeOfVertex; // (in a node the same corner is the same bits: welded only with other nodes')
+	size_t currentNode = 0;
+	auto cellKey = []( int64_t x, int64_t y, int64_t z )
+	{
+		uint64_t h = static_cast<uint64_t>( x ) * 0x9E3779B97F4A7C15ull;
+		h ^= static_cast<uint64_t>( y ) * 0xC2B2AE3D27D4EB4Full + ( h << 6 ) + ( h >> 2 );
+		h ^= static_cast<uint64_t>( z ) * 0x165667B19E3779F9ull + ( h << 6 ) + ( h >> 2 );
+		return h;
+	};
+	auto weld = [&]( size_t feature, const std::array<double, 3>& p ) -> unsigned
+	{
+		MeshFeature& f = mesh.features[feature];
+		auto& grid = grids[feature];
+		const int64_t cx = static_cast<int64_t>( std::floor( p[0] / tolXY ) ), cy = static_cast<int64_t>( std::floor( p[1] / tolXY ) ),
+		              cz = static_cast<int64_t>( std::floor( p[2] / tolZ ) );
+		for ( int64_t dx = -1; dx <= 1; ++dx )
+			for ( int64_t dy = -1; dy <= 1; ++dy )
+				for ( int64_t dz = -1; dz <= 1; ++dz )
+				{
+					const auto it = grid.find( cellKey( cx + dx, cy + dy, cz + dz ) );
+					if ( it == grid.end() ) continue;
+					for ( unsigned i : it->second )
+					{
+						if ( nodeOfVertex[feature][i] == currentNode ) continue;
+						const auto& q = f.vertices[i];
+						if ( std::abs( q[0] - p[0] ) <= tolXY && std::abs( q[1] - p[1] ) <= tolXY && std::abs( q[2] - p[2] ) <= tolZ ) return i;
+					}
+				}
+		f.vertices.push_back( p );
+		nodeOfVertex[feature].push_back( currentNode );
+		const unsigned i = static_cast<unsigned>( f.vertices.size() - 1 );
+		grid[cellKey( cx, cy, cz )].push_back( i );
+		return i;
+	};
+	for ( size_t k = 0; k < leaves.size(); ++k )
+	{
+		const QJsonObject& node = leaves[k];
+		currentNode = k;
+		const QJsonObject m     = node.value( "mesh" ).toObject();
+		const QJsonObject geo   = m.value( "geometry" ).toObject();
+		const int definition    = geo.value( "definition" ).toInt( 0 );
+		const int resource      = geo.value( "resource" ).toInt( node.value( "index" ).toInt() );
+		const QJsonObject buffer = geometryDefinitions.at( std::clamp( definition, 0, static_cast<int>( geometryDefinitions.size() ) - 1 ) )
+		                               .toObject().value( "geometryBuffers" ).toArray().at( 0 ).toObject();
+		const QString file = zip.findAny( QStringLiteral( "nodes/%1/geometries/0" ).arg( resource ), { QStringLiteral( ".bin.gz" ), QStringLiteral( ".bin" ) } );
+		if ( file.isEmpty() || !zip.readPlain( file, bytes ) || buffer.contains( "compressedAttributes" ) ) { ++skipped; continue; }
+		const int offset = buffer.value( "offset" ).toInt( 0 );
+		uint32_t vc = static_cast<uint32_t>( geo.value( "vertexCount" ).toDouble( 0 ) ), fc = static_cast<uint32_t>( geo.value( "featureCount" ).toDouble( 0 ) );
+		if ( offset >= 8 && bytes.size() >= 8 )
+		{
+			vc = get32( bytes.constData() );
+			fc = get32( bytes.constData() + 4 );
+		}
+		// the attributes present, in I3S's fixed order
+		size_t at = static_cast<size_t>( offset );
+		auto span = [&]( const char* key, size_t bytesEach, size_t count ) -> int64_t
+		{
+			if ( !buffer.contains( key ) ) return -1;
+			const int components = buffer.value( key ).toObject().value( "component" ).toInt( 1 );
+			const int64_t start = static_cast<int64_t>( at );
+			at += bytesEach * static_cast<size_t>( components ) * count;
+			return start;
+		};
+		const int64_t posAt = span( "position", 4, vc );
+		span( "normal", 4, vc );
+		const int64_t uvAt = span( "uv0", 4, vc );
+		span( "uv1", 4, vc );
+		const int colourComponents = buffer.value( "color" ).toObject().value( "component" ).toInt( 4 );
+		span( "color", 1, vc );
+		span( "uvRegion", 2, vc );
+		const int64_t idAt    = span( "featureId", 8, fc );
+		const int64_t rangeAt = span( "faceRange", 4, fc );
+		( void )colourComponents;
+		if ( posAt < 0 || at > static_cast<size_t>( bytes.size() ) || vc % 3 != 0 ) { ++skipped; continue; }
+		const QJsonArray centreJson = node.value( "obb" ).toObject().value( "center" ).toArray();
+		const double c[3] = { centreJson.at( 0 ).toDouble(), centreJson.at( 1 ).toDouble(), centreJson.at( 2 ).toDouble() };
+		const char* data = bytes.constData();
+		auto floatAt = [&]( int64_t base, size_t i ) { float f; std::memcpy( &f, data + base + 4 * i, 4 ); return f; };
+
+		// its picture
+		int image = -1;
+		const QJsonObject material = m.value( "material" ).toObject();
+		const QJsonObject md = materialDefinitions.at( material.value( "definition" ).toInt( 0 ) ).toObject();
+		const QJsonObject base = md.value( "pbrMetallicRoughness" ).toObject().value( "baseColorTexture" ).toObject();
+		if ( uvAt >= 0 && !base.isEmpty() )
+		{
+			const QJsonArray formats = textureSets.at( base.value( "textureSetDefinitionId" ).toInt( 0 ) ).toObject().value( "formats" ).toArray();
+			const int textureResource = material.value( "resource" ).toInt( resource );
+			for ( const QJsonValue& fv : formats )
+			{
+				const QString format = fv.toObject().value( "format" ).toString();
+				if ( format != QLatin1String( "jpg" ) && format != QLatin1String( "png" ) ) continue;
+				const QString name = zip.findAny( QStringLiteral( "nodes/%1/textures/%2" ).arg( textureResource ).arg( fv.toObject().value( "name" ).toString() ),
+				                                  { QStringLiteral( "." ) + format, QStringLiteral( ".jpeg" ), QStringLiteral( ".bin" ), QString() } );
+				QByteArray picture;
+				if ( name.isEmpty() || !zip.readPlain( name, picture ) || picture.isEmpty() ) continue;
+				const QByteArray md5 = QCryptographicHash::hash( picture, QCryptographicHash::Md5 );
+				auto known = imageOf.find( md5 );
+				if ( known == imageOf.end() )
+				{
+					mesh.images.push_back( picture );
+					known = imageOf.emplace( md5, static_cast<int>( mesh.images.size() ) - 1 ).first;
+				}
+				image = known->second;
+				break;
+			}
+		}
+
+		// its models' names
+		std::vector<QString> names;
+		if ( objects && !nameKey.isEmpty() )
+		{
+			const int attributeResource = m.value( "attribute" ).toObject().value( "resource" ).toInt( resource );
+			const QString name = zip.findAny( QStringLiteral( "nodes/%1/attributes/%2/0" ).arg( attributeResource ).arg( nameKey ), { QStringLiteral( ".bin.gz" ), QStringLiteral( ".bin" ) } );
+			QByteArray text;
+			if ( !name.isEmpty() && zip.readPlain( name, text ) && text.size() >= 8 )
+			{
+				const uint32_t n = get32( text.constData() );
+				size_t p = 8 + 4 * static_cast<size_t>( n );
+				for ( uint32_t j = 0; j < n && 8 + 4 * j + 4 <= static_cast<size_t>( text.size() ); ++j )
+				{
+					const uint32_t len = get32( text.constData() + 8 + 4 * j );
+					if ( p + len > static_cast<size_t>( text.size() ) ) break;
+					QByteArray s = text.mid( static_cast<int>( p ), static_cast<int>( len ) );
+					while ( s.endsWith( '\0' ) ) s.chop( 1 );
+					names.push_back( QString::fromUtf8( s ) );
+					p += len;
+				}
+			}
+		}
+
+		// the triangles of each of its models (an integrated mesh: one)
+		const uint32_t nt = vc / 3;
+		std::vector<std::pair<uint64_t, std::pair<uint32_t, uint32_t>>> ranges;
+		if ( objects && idAt >= 0 && rangeAt >= 0 && fc > 0 )
+			for ( uint32_t j = 0; j < fc; ++j )
+				ranges.push_back( { get64( data + idAt + 8 * j ), { get32( data + rangeAt + 8 * j ), get32( data + rangeAt + 8 * j + 4 ) } } );
+		if ( ranges.empty() ) ranges.push_back( { 0, { 0, nt - 1 } } );
+		for ( size_t r = 0; r < ranges.size(); ++r )
+		{
+			const uint64_t fid = objects ? ranges[r].first : 0;
+			auto known = featureOf.find( fid );
+			if ( known == featureOf.end() )
+			{
+				MeshFeature f;
+				f.name = objects ? ( r < names.size() && !names[r].isEmpty() ? names[r] : QStringLiteral( "Feature %1" ).arg( fid ) )
+				                 : ( mesh.name.isEmpty() ? QFileInfo( path ).completeBaseName() : mesh.name );
+				mesh.features.push_back( std::move( f ) );
+				grids.emplace_back();
+				nodeOfVertex.emplace_back();
+				known = featureOf.emplace( fid, mesh.features.size() - 1 ).first;
+			}
+			MeshFeature& f = mesh.features[known->second];
+			std::map<std::array<uint32_t, 3>, unsigned> vertexOf; // (the same corner in this node: one vertex)
+			const uint32_t from = ranges[r].second.first, to = std::min( ranges[r].second.second, nt - 1 );
+			for ( uint32_t t = from; t <= to && t < nt; ++t )
+			{
+				std::array<unsigned, 3> tri{};
+				for ( int k2 = 0; k2 < 3; ++k2 )
+				{
+					const size_t i = 3 * static_cast<size_t>( t ) + k2;
+					std::array<uint32_t, 3> bits;
+					std::memcpy( bits.data(), data + posAt + 12 * i, 12 );
+					auto v = vertexOf.find( bits );
+					if ( v == vertexOf.end() )
+					{
+						const double p[3] = { floatAt( posAt, 3 * i ), floatAt( posAt, 3 * i + 1 ), floatAt( posAt, 3 * i + 2 ) };
+						v = vertexOf.emplace( bits, weld( known->second, { c[0] + p[0], c[1] + p[1], c[2] + p[2] } ) ).first;
+					}
+					tri[k2] = v->second;
+					if ( image >= 0 ) f.uv.push_back( { floatAt( uvAt, 2 * i ), 1.0f - floatAt( uvAt, 2 * i + 1 ) } );
+					else f.uv.push_back( { 0.0f, 0.0f } );
+				}
+				f.triangles.push_back( tri );
+				f.texture.push_back( image );
+			}
+		}
+		++info.leaves;
+		if ( ( k % 8 ) == 0 && !say( static_cast<int>( 95 * ( k + 1 ) / leaves.size() ), QStringLiteral( "Reading tile %1 of %2" ).arg( k + 1 ).arg( leaves.size() ) ) )
+		{
+			error = QStringLiteral( "Opening cancelled." );
+			return false;
+		}
+	}
+	( void )global;
+	// (a model without any picture: no corner places)
+	for ( MeshFeature& f : mesh.features )
+		if ( std::all_of( f.texture.begin(), f.texture.end(), []( int t ) { return t < 0; } ) )
+		{
+			f.uv.clear();
+			f.texture.clear();
+		}
+	if ( mesh.features.empty() )
+	{
+		error = QStringLiteral( "No models could be read from %1 (its tiles are Draco-compressed only, or damaged)." ).arg( QFileInfo( path ).fileName() );
 		return false;
 	}
 	if ( skipped ) info.attributes << QStringLiteral( "(%1 tiles could not be read)" ).arg( skipped );
