@@ -38068,6 +38068,21 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			TilesFilter::s_heights = 0;
 			TilesFilter::s_for3dml = false;
 		}
+		else if ( format == "slpk" )
+		{
+			// (an Esri scene layer package for ArcGIS Pro / Online: each block a 3D object of its own, clickable with its
+			// name - SlpkFilter; "layer": "mesh" one surface instead)
+			QString savedPath, saveError;
+			SlpkFilter::s_epsg    = epsgIn( action );
+			SlpkFilter::s_layer   = action.value( "layer" ).toString().isEmpty() ? QStringLiteral( "objects" ) : action.value( "layer" ).toString();
+			s_saveFromAssistant   = true; // (a refusal is said in the chat)
+			if ( saveOneEntity( this, lod, format, stemName, savedPath, saveError ) )
+				savedFiles << savedPath + ( SlpkFilter::s_lastNote.isEmpty() ? QString() : QStringLiteral( " - " ) + SlpkFilter::s_lastNote );
+			else if ( saveError != "Save cancelled." ) saveNotes << ( SlpkFilter::s_lastError.isEmpty() ? saveError : SlpkFilter::s_lastError );
+			s_saveFromAssistant = false;
+			SlpkFilter::s_epsg  = 0;
+			SlpkFilter::s_layer.clear();
+		}
 		else if ( format == "shp" || format == "geojson" )
 		{
 			QJsonObject run = action;
@@ -38167,21 +38182,6 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 			continue;
 		}
 		ring = BuildingOutlines::CleanRing( ring, true );
-		else if ( format == "slpk" )
-		{
-			// (an Esri scene layer package for ArcGIS Pro / Online: each block a 3D object of its own, clickable with its
-			// name - SlpkFilter; "layer": "mesh" one surface instead)
-			QString savedPath, saveError;
-			SlpkFilter::s_epsg    = epsgIn( action );
-			SlpkFilter::s_layer   = action.value( "layer" ).toString().isEmpty() ? QStringLiteral( "objects" ) : action.value( "layer" ).toString();
-			s_saveFromAssistant   = true; // (a refusal is said in the chat)
-			if ( saveOneEntity( this, lod, format, stemName, savedPath, saveError ) )
-				savedFiles << savedPath + ( SlpkFilter::s_lastNote.isEmpty() ? QString() : QStringLiteral( " - " ) + SlpkFilter::s_lastNote );
-			else if ( saveError != "Save cancelled." ) saveNotes << ( SlpkFilter::s_lastError.isEmpty() ? saveError : SlpkFilter::s_lastError );
-			s_saveFromAssistant = false;
-			SlpkFilter::s_epsg  = 0;
-			SlpkFilter::s_layer.clear();
-		}
 		if ( ring.size() < 3 ) { ++skipped; continue; }
 		const double scale  = unitsPerMetre( ref );
 		const double areaM2 = std::fabs( BuildingOutlines::SignedArea( ring ) ) / ( scale * scale );
