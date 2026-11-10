@@ -669,7 +669,8 @@ static const char* SYSTEM_PROMPT =
     "roof height (a flat roof: the simplest 3D building, LOD1), each shophouse unit to its own roof, the rest of a block to the "
     "block's. Shows them (\"FOOTPRINT 3D buildings\"); save_as \"obj\", \"ply\", \"stl\" or \"dxf\" writes them as one mesh; "
     "\"ifc\" (BIM, for architects: Revit, ArchiCAD) writes each block as a building with its walls, floor, roof and measures; "
-    "\"3dtiles\" (or \"3tz\") writes them as 3D Tiles for Skyline TerraExplorer and Cesium, each block a model of its own. "
+    "\"3dtiles\" (or \"3tz\") writes them as 3D Tiles for Skyline TerraExplorer and Cesium, each block a model of its own; "
+    "\"slpk\" as an Esri scene layer package for ArcGIS Pro / ArcGIS Online, each block a 3D object of its own. "
     "Use it for \"3d buildings\", \"make the polygons into 3d buildings\", \"extrude the footprint\", \"lod1 model of the "
     "footprint\". A 3D model of the scan itself (a mesh of the points) is the model operation, not this.\n"
     "{\"operation\": \"polylines_to_polygons\", \"save_as\": \"shp\", \"3d\": true, \"height\": 12}\n"
@@ -5658,6 +5659,9 @@ static QJsonObject localFootprint3dAction( const QString& prompt )
 	if ( formats.size() == 1 ) action["save_as"] = formats.first();
 	else if ( formats.size() > 1 ) action["save_as"] = QJsonArray::fromStringList( formats );
 	const QRegularExpressionMatch epsg = rx( "\\bepsg\\s*:?\\s*(\\d{4,5})\\b|\\butm\\b[^0-9]{0,12}(\\d{1,2})\\s*([nsNS])?\\b" );
+		// (an Esri scene layer package for ArcGIS Pro / Online: "save the 3d buildings as slpk" showed them and saved nothing)
+		const QRegularExpressionMatch slpk = rx( "\\b(?:slpk|scene\\s*layer(?:\\s*package)?|i3s|arcgis\\s*online|agol)\\b" );
+		if ( slpk.hasMatch() ) at.push_back( { slpk.capturedStart( 0 ), "slpk" } );
 	if ( epsg.hasMatch() ) action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
 	if ( formats.contains( "3dtiles" ) || formats.contains( "3tz" ) )
 	{
@@ -37974,8 +37978,8 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 			if ( !opFootprintPolygons( run, polyError ) ) saveNotes << polyError;
 			else saveNotes << QStringLiteral( "the polygons were saved as %1 (see above); the 3D buildings themselves go to obj, ply, stl or dxf" ).arg( format.toUpper() );
 		}
-		else saveNotes << QStringLiteral( "the 3D buildings can be saved as obj, ply, stl, dxf, ifc (BIM, for architects), 3D Tiles (TerraExplorer, Cesium) (or fbx "
-		                                  "when that plugin is there), not %1" ).arg( format );
+		else saveNotes << QStringLiteral( "the 3D buildings can be saved as obj, ply, stl, dxf, ifc (BIM, for architects), 3D Tiles (TerraExplorer, Cesium), slpk "
+		                                  "(ArcGIS) (or fbx when that plugin is there), not %1" ).arg( format );
 	}
 
 	QStringList report;
@@ -38064,6 +38068,21 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 			continue;
 		}
 		ring = BuildingOutlines::CleanRing( ring, true );
+		else if ( format == "slpk" )
+		{
+			// (an Esri scene layer package for ArcGIS Pro / Online: each block a 3D object of its own, clickable with its
+			// name - SlpkFilter; "layer": "mesh" one surface instead)
+			QString savedPath, saveError;
+			SlpkFilter::s_epsg    = epsgIn( action );
+			SlpkFilter::s_layer   = action.value( "layer" ).toString().isEmpty() ? QStringLiteral( "objects" ) : action.value( "layer" ).toString();
+			s_saveFromAssistant   = true; // (a refusal is said in the chat)
+			if ( saveOneEntity( this, lod, format, stemName, savedPath, saveError ) )
+				savedFiles << savedPath + ( SlpkFilter::s_lastNote.isEmpty() ? QString() : QStringLiteral( " - " ) + SlpkFilter::s_lastNote );
+			else if ( saveError != "Save cancelled." ) saveNotes << ( SlpkFilter::s_lastError.isEmpty() ? saveError : SlpkFilter::s_lastError );
+			s_saveFromAssistant = false;
+			SlpkFilter::s_epsg  = 0;
+			SlpkFilter::s_layer.clear();
+		}
 		if ( ring.size() < 3 ) { ++skipped; continue; }
 		const double scale  = unitsPerMetre( ref );
 		const double areaM2 = std::fabs( BuildingOutlines::SignedArea( ring ) ) / ( scale * scale );
