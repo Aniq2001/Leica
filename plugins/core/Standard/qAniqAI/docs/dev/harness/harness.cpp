@@ -23,6 +23,9 @@
 //   --every <n>               (before --clouds) write only every n-th point
 //   --stats <text>            each cloud whose name contains <text>: points, real-world box, mean colour, fields, EPSG;
 //                             each model: vertices, triangles, box, materials with a picture (and the totals)
+//   --hash <text>             each cloud whose name contains <text>: hashes of its coordinates, colours, normals and each
+//                             field (offset, stored values, values), how it is shown, its shift and transform - the same
+//                             lines from two runs mean the very same clouds
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
@@ -883,6 +886,54 @@ int main( int argc, char** argv )
 			walk( stub.root );
 			if ( meshTotals[0] > 0 )
 				say( QStringLiteral( "STATS MESHES: %1 models, %2 vertices (%4 places), %3 triangles" ).arg( meshTotals[0] ).arg( meshTotals[1] ).arg( meshTotals[2] ).arg( meshTotals[3] ) );
+			continue;
+		}
+		if ( arg == "--hash" )
+		{
+			// each cloud whose name has <text>: a 64-bit FNV-1a hash of its coordinates, colours, normal codes and every field
+			// (its offset, its stored 4-byte values and the values as read), and how it is shown - two runs that print the same
+			// lines have the very same clouds (the speed-up work of 11 Nov 2026: results and Undo checked byte for byte)
+			const QString text = next();
+			auto fnv = []( const void* data, size_t bytes, quint64 h = 1469598103934665603ULL ) -> quint64
+			{
+				const unsigned char* p = static_cast<const unsigned char*>( data );
+				for ( size_t k = 0; k < bytes; ++k ) { h ^= p[k]; h *= 1099511628211ULL; }
+				return h;
+			};
+			auto hex = []( quint64 h ) { return QStringLiteral( "%1" ).arg( h, 16, 16, QLatin1Char( '0' ) ); };
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				{
+					ccPointCloud* c = static_cast<ccPointCloud*>( o );
+					const unsigned n = c->size();
+					quint64 xyz = 1469598103934665603ULL;
+					for ( unsigned k = 0; k < n; ++k ) xyz = fnv( c->getPoint( k ), sizeof( CCVector3 ), xyz );
+					QString colours = QStringLiteral( "none" ), normals = QStringLiteral( "none" );
+					if ( c->hasColors() ) colours = hex( fnv( c->rgbaColors()->data(), c->rgbaColors()->size() * sizeof( ccColor::Rgba ) ) );
+					if ( c->hasNormals() ) normals = hex( fnv( c->normals()->data(), c->normals()->size() * sizeof( CompressedNormType ) ) );
+					QStringList fields;
+					for ( unsigned s = 0; s < c->getNumberOfScalarFields(); ++s )
+					{
+						const CCCoreLib::ScalarField* sf = c->getScalarField( static_cast<int>( s ) );
+						quint64 values = 1469598103934665603ULL;
+						for ( size_t k = 0; k < sf->size(); ++k ) { const double v = sf->getValue( k ); values = fnv( &v, sizeof( v ), values ); }
+						fields << QStringLiteral( "%1 (offset %2, stored %3, values %4)" ).arg( QString::fromStdString( sf->getName() ) )
+						              .arg( sf->getOffset(), 0, 'g', 17 ).arg( hex( fnv( sf->getLocalValues(), sf->size() * sizeof( float ) ) ) ).arg( hex( values ) );
+					}
+					const CCVector3d shift = c->getGlobalShift();
+					ccGLMatrix gl = c->getGLTransformationHistory();
+					say( QStringLiteral( "HASH %1: %2 points, xyz %3, colours %4, normals %5, fields: %6; shown: colours %7, field %8 (%9), normals %10; "
+					                     "shift %11 %12 %13, scale %14, transform %15" )
+					         .arg( c->getName() ).arg( n ).arg( hex( xyz ) ).arg( colours ).arg( normals )
+					         .arg( fields.isEmpty() ? QStringLiteral( "none" ) : fields.join( "; " ) )
+					         .arg( c->colorsShown() ? 1 : 0 ).arg( c->getCurrentDisplayedScalarFieldIndex() ).arg( c->sfShown() ? 1 : 0 ).arg( c->normalsShown() ? 1 : 0 )
+					         .arg( shift.x, 0, 'f', 6 ).arg( shift.y, 0, 'f', 6 ).arg( shift.z, 0, 'f', 6 ).arg( c->getGlobalScale(), 0, 'g', 17 )
+					         .arg( hex( fnv( gl.data(), 16 * sizeof( float ) ) ) ) );
+				}
+				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+			};
+			walk( stub.root );
 			continue;
 		}
 		if ( arg == "--clouds" )
