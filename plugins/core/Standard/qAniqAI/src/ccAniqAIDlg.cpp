@@ -6083,6 +6083,10 @@ namespace
 	//! shown, and any rigid transform baked into its points) to put it back exactly as it was.
 	//! Identifies the cloud by its unique ID rather than a raw pointer, since Undo may run long
 	//! after the snapshot was taken (the user can delete entities from the DB tree meanwhile).
+	//! Kept as the cloud keeps it (11 Nov 2026, the speed-up work: every job made this copy first): colours 4 bytes a
+	//! point, normals their 4-byte code, a field its 4-byte values plus its offset - before, a field was copied as
+	//! 8-byte numbers and normals as 12 bytes, about 0.2 GB more on a 15 million point scan, held all through the job.
+	//! Put back, they are the very same bytes.
 	struct CloudSnapshot
 	{
 		unsigned id         = 0; //!< 0 = "nothing captured" (too big, or not a cloud)
@@ -6090,8 +6094,9 @@ namespace
 		bool     hadColors  = false;
 		std::vector<ccColor::Rgba> colors;
 		bool     hadNormals = false;
-		std::vector<CCVector3> normals;
-		struct SF { QString name; std::vector<ScalarType> values; };
+		std::vector<CompressedNormType> normals; //!< the cloud's own normal codes
+		//! a field as the cloud stores it: each value is offset + local (a float)
+		struct SF { QString name; double offset = 0.0; std::vector<float> values; };
 		std::vector<SF> fields;
 		int        displayedSF  = -1; //!< index into 'fields', or -1
 		bool       colorsShown  = false;
@@ -6218,24 +6223,24 @@ namespace
 		snap.hadColors = cloud->hasColors();
 		if ( snap.hadColors )
 		{
-			snap.colors.resize( n );
-			for ( unsigned i = 0; i < n; ++i ) snap.colors[i] = cloud->getPointColor( i );
+			const RGBAColorsTableType* rgba = cloud->rgbaColors();
+			snap.colors.assign( rgba->begin(), rgba->begin() + std::min<size_t>( n, rgba->size() ) );
 		}
 		snap.hadNormals = cloud->hasNormals();
 		if ( snap.hadNormals )
 		{
-			snap.normals.resize( n );
-			for ( unsigned i = 0; i < n; ++i ) snap.normals[i] = cloud->getPointNormal( i );
+			const NormsIndexesTableType* codes = cloud->normals();
+			snap.normals.assign( codes->begin(), codes->begin() + std::min<size_t>( n, codes->size() ) );
 		}
 		for ( unsigned s = 0; s < cloud->getNumberOfScalarFields(); ++s )
 		{
 			CCCoreLib::ScalarField* sf = cloud->getScalarField( static_cast<int>( s ) );
 			if ( !sf ) continue;
 			CloudSnapshot::SF f;
-			f.name = QString::fromStdString( sf->getName() );
-			f.values.resize( sf->size() );
-			for ( std::size_t i = 0; i < sf->size(); ++i ) f.values[i] = sf->getValue( i );
-			snap.fields.push_back( f );
+			f.name   = QString::fromStdString( sf->getName() );
+			f.offset = sf->getOffset();
+			f.values.assign( sf->getLocalValues(), sf->getLocalValues() + sf->size() );
+			snap.fields.push_back( std::move( f ) );
 		}
 		snap.displayedSF    = cloud->getCurrentDisplayedScalarFieldIndex();
 		snap.colorsShown    = cloud->colorsShown();
@@ -6262,9 +6267,9 @@ namespace
 		if ( snap.hadColors && snap.colors.size() == n )
 		{
 			if ( !cloud->hasColors() ) cloud->resizeTheRGBTable( false );
-			if ( cloud->hasColors() )
+			if ( cloud->hasColors() && cloud->rgbaColors()->size() >= n )
 			{
-				for ( unsigned i = 0; i < n; ++i ) cloud->setPointColor( i, snap.colors[i] );
+				std::copy( snap.colors.begin(), snap.colors.end(), cloud->rgbaColors()->begin() );
 				cloud->colorsHaveChanged();
 			}
 		}
@@ -6276,9 +6281,9 @@ namespace
 		if ( snap.hadNormals && snap.normals.size() == n )
 		{
 			if ( !cloud->hasNormals() ) cloud->resizeTheNormsTable();
-			if ( cloud->hasNormals() )
+			if ( cloud->hasNormals() && cloud->normals()->size() >= n )
 			{
-				for ( unsigned i = 0; i < n; ++i ) cloud->setPointNormal( i, snap.normals[i] );
+				std::copy( snap.normals.begin(), snap.normals.end(), cloud->normals()->begin() ); // (the same codes: no rounding)
 				cloud->normalsHaveChanged();
 			}
 		}
@@ -6306,7 +6311,10 @@ namespace
 				CCCoreLib::ScalarField* sf = ( idx >= 0 ) ? cloud->getScalarField( idx ) : nullptr;
 				if ( !sf ) continue;
 				if ( sf->size() != f.values.size() ) sf->resizeSafe( f.values.size() );
-				for ( std::size_t i = 0; i < f.values.size(); ++i ) sf->setValue( i, f.values[i] );
+				// the very values from before: their offset, then each one's own 4 bytes
+				if ( sf->getOffset() != f.offset ) sf->setOffset( f.offset );
+				const std::size_t count = std::min( f.values.size(), sf->size() );
+				for ( std::size_t i = 0; i < count; ++i ) sf->setLocalValue( i, f.values[i] );
 				sf->computeMinAndMax();
 			}
 			if ( snap.displayedSF >= 0 && snap.displayedSF < static_cast<int>( snap.fields.size() ) )
@@ -6353,19 +6361,25 @@ namespace
 		if ( !( after == before ) ) return false;
 		if ( snap.hadColors )
 		{
+			const RGBAColorsTableType* rgba = cloud->rgbaColors();
+			if ( snap.colors.size() != n || rgba->size() < n ) return false;
 			for ( unsigned i = 0; i < n; ++i )
 			{
-				const ccColor::Rgba& c = cloud->getPointColor( i );
+				const ccColor::Rgba& c = ( *rgba )[i];
 				const ccColor::Rgba& s = snap.colors[i];
 				if ( c.r != s.r || c.g != s.g || c.b != s.b || c.a != s.a ) return false;
 			}
 		}
 		if ( snap.hadNormals )
 		{
+			const NormsIndexesTableType* codes = cloud->normals();
+			if ( snap.normals.size() != n || codes->size() < n ) return false;
 			for ( unsigned i = 0; i < n; ++i )
 			{
-				const CCVector3& N = cloud->getPointNormal( i );
-				const CCVector3& S = snap.normals[i];
+				if ( ( *codes )[i] == snap.normals[i] ) continue;
+				// (two codes could still stand for the same normal: compared as normals, as before)
+				const CCVector3& N = ccNormalVectors::GetNormal( ( *codes )[i] );
+				const CCVector3& S = ccNormalVectors::GetNormal( snap.normals[i] );
 				if ( N.x != S.x || N.y != S.y || N.z != S.z ) return false;
 			}
 		}
@@ -6374,9 +6388,12 @@ namespace
 			const CCCoreLib::ScalarField* sf = cloud->getScalarField( static_cast<int>( s ) );
 			const CloudSnapshot::SF&      f  = snap.fields[s];
 			if ( !sf || QString::fromStdString( sf->getName() ) != f.name || sf->size() != f.values.size() ) return false;
+			// each value as the cloud gives it (offset + local, in double), compared as before
+			const double offsetNow = sf->getOffset(), offsetThen = f.offset;
+			const float* now       = sf->getLocalValues();
 			for ( std::size_t i = 0; i < f.values.size(); ++i )
 			{
-				const ScalarType a = sf->getValue( i ), b = f.values[i];
+				const ScalarType a = offsetNow + now[i], b = offsetThen + f.values[i];
 				if ( !( a == b ) && !( std::isnan( a ) && std::isnan( b ) ) ) return false;
 			}
 		}
