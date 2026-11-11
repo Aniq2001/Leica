@@ -40,14 +40,20 @@ static constexpr bool           c_viewGradient = false;
 //! A view kept from before (the red one) is switched to the white one once ("OpenGL/leicaWhiteView"); a colour chosen after that stays
 static constexpr int c_whiteViewVersion = 1;
 
-// Leica Cloud Mapper: a big scan turns smoothly (10 Nov 2026: "make an optimise when load big las ... make it more smoother").
-// A cloud over c_lodCloudPoints points (a mesh over c_lodMeshTriangles triangles) is drawn simplified while the view moves
-// and filled in again as soon as it stops (CloudCompare's level of detail). Before: 50 million, so the user's 10-20 million
-// point scans were drawn in full on every frame. Pictures of the view (renderToImage) are always drawn in full.
-static constexpr unsigned c_lodCloudPoints   = 5000000;
+// Leica Cloud Mapper: how big clouds are drawn while the view moves ("make an optimise when load big las ... make it more
+// smoother", 10 Nov 2026; "improve the optimisation", 11 Nov). Measured on 11 Nov on the developer's laptop with Leica's own
+// view and drawing code, both graphics chips: drawing every point from the graphics card's buffers (VBOs) beats CloudCompare's
+// level of detail up to about 50 million points on the GeForce GTX 1650 (15 M points: 8.7 ms a frame against 33 ms, and the
+// level of detail shows only half a million points while turning and takes 1-5 s to fill in after every stop) and up to
+// 20-30 million on the built-in Radeon. So the level of detail starts at 50 million points again (CloudCompare's own size);
+// 10 Nov's 5 million (8c4b663e) made turning slower and is undone once. (A mesh's size: Leica's shell raises CloudCompare's
+// 2.5 million triangles to 40 million, ccLeicaShell.cpp.) Pictures of the view (renderToImage) are always drawn in full.
+static constexpr unsigned c_lodCloudPoints   = 50000000;
 static constexpr unsigned c_lodMeshTriangles = 2500000;
-//! Settings kept from before (50 million) are switched to these once ("OpenGL/leicaFastView"); a size chosen after that stays
-static constexpr int c_fastViewVersion = 1;
+//! the size version 1 of the switch below set (10 Nov), put back to c_lodCloudPoints by version 2
+static constexpr unsigned c_lodCloudPointsV1 = 5000000;
+//! Settings are switched once ("OpenGL/leicaFastView"): VBOs and the level of detail on; a size chosen after that stays
+static constexpr int c_fastViewVersion = 2;
 
 const ccGui::ParamStruct& ccGui::Parameters()
 {
@@ -192,19 +198,21 @@ void ccGui::ParamStruct::fromPersistentSettings()
 		settings.setValue("leicaWhiteView", c_whiteViewVersion);
 	}
 
-	// the view kept from before the smooth one (big clouds drawn in full while turning): switched to it once
-	if (settings.value("leicaFastView", 0).toInt() < c_fastViewVersion)
+	// switched once: VBOs and the level of detail on; the 5 million that version 1 (10 Nov) set goes back to 50 million
+	const int fastView = settings.value("leicaFastView", 0).toInt();
+	if (fastView < c_fastViewVersion)
 	{
 		decimateCloudOnMove = true;
 		decimateMeshOnMove  = true;
 		useVBOs             = true;
-		minLoDCloudSize     = std::min(minLoDCloudSize, c_lodCloudPoints);
-		minLoDMeshSize      = std::min(minLoDMeshSize, c_lodMeshTriangles);
+		if (fastView == 1 && minLoDCloudSize == c_lodCloudPointsV1)
+		{
+			minLoDCloudSize = c_lodCloudPoints;
+		}
 		settings.setValue("cloudDecimation", decimateCloudOnMove);
 		settings.setValue("meshDecimation", decimateMeshOnMove);
 		settings.setValue("useVBOs", useVBOs);
 		settings.setValue("minLoDCloudSize", minLoDCloudSize);
-		settings.setValue("minLoDMeshSize", minLoDMeshSize);
 		settings.setValue("leicaFastView", c_fastViewVersion);
 	}
 
