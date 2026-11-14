@@ -226,6 +226,12 @@ namespace PointClasses
 		//! 'above' = height above the ground model (grid units; NaN when unknown),
 		//! 'rgb' = the point's colour or nullptr
 		void add( double x, double y, double z, double above, const unsigned char* rgb );
+		//! The first pass on several threads: addBands( n ) first; the caller puts each point in a band by its cellRow() (all
+		//! the points of a row in the same band) and adds the points of each band in their order with add() and the band -
+		//! different bands at the same time, on threads of their own. The same grids as one point after the other.
+		void     addBands( unsigned n );
+		unsigned cellRow( double y ) const; //!< the row of the grid a point is in
+		void     add( double x, double y, double z, double above, const unsigned char* rgb, unsigned band );
 
 		//! Finds the buildings; returns how many
 		size_t finish();
@@ -243,14 +249,28 @@ namespace PointClasses
 		//! whether the point's metre cube is mostly not-last returns (three points or more); false without returns
 		bool multiReturn( double x, double y, double z ) const;
 		size_t multiReturnCubes() const; //!< how many metre cubes are mostly not-last returns
-		mutable size_t byReturns = 0;    //!< points made vegetation by their returns alone
 
+		//! The second pass on several threads: shapeBands( n ) makes n bands, each with cubes of its own. The caller puts each
+		//! point in a band by its shapeRow() (all the points of a row in the same band) and adds the points of each band in
+		//! their order, with addShape() / addReturn() and the band - different bands at the same time, on threads of their
+		//! own. finishShape() puts the bands together: the same cubes with the same sums as one point after the other.
+		void     shapeBands( unsigned n );
+		unsigned shapeRow( double y ) const; //!< the row of a point's cubes (two rows of cubes, as a metre cube of returns spans)
+		void     addShape( double x, double y, double z, double above, const unsigned char* rgb, unsigned band );
+		void     addReturn( double x, double y, double z, double above, bool notLast, unsigned band );
+
+		//! What classify() counts as it goes. classify() changes nothing in the classifier, so several threads can classify
+		//! points at once, each with a tally of its own (added up afterwards)
+		struct Tally
+		{
+			size_t byReturns = 0; //!< points made vegetation by their returns alone
+			//! why a point in a building cell is not vegetation (counts, for testing): 0 no crown cube, 1 roof clutter under
+			//! a flat roof, 2 not green at the top of a coloured building, 3 well under the top of its column, 4 vegetation
+			size_t whyBuilding[5] = { 0, 0, 0, 0, 0 };
+			int    lastWhy = -1; //!< the reason for the last point (testing): 0-4 as above, 5 scattered cube not leafy, 6 no cube
+		};
 		//! Third pass: the class of each point
-		unsigned char classify( double x, double y, double z, double above, const unsigned char* rgb ) const;
-		//! why a point in a building cell is not vegetation (counts, for testing): 0 no crown cube, 1 roof clutter under
-		//! a flat roof, 2 not green at the top of a coloured building, 3 well under the top of its column, 4 vegetation
-		mutable size_t whyBuilding[5] = { 0, 0, 0, 0, 0 };
-		mutable int    lastWhy = -1; //!< the reason for the last point (testing): 0-4 as above, 5 scattered cube not leafy, 6 no cube
+		unsigned char classify( double x, double y, double z, double above, const unsigned char* rgb, Tally& tally ) const;
 
 		//! After finishShape(): whether the point lies in a crown-shaped (scattered, clustered) cube.
 		//! The building outline tool uses it to tell a tree canopy from a roof.
@@ -320,6 +340,28 @@ namespace PointClasses
 		std::unordered_map<uint64_t, unsigned char> m_flat;  //!< cubes whose points lie on a flat surface
 		std::unordered_map<uint64_t, std::pair<unsigned, unsigned>> m_returns; //!< metre cubes: points, not-last returns
 		uint64_t metreKey( double x, double y, double z ) const;
+		//! the first pass in bands (addBands): whether each band had colours, put together by finish() (each band on a cache
+		//! line of its own: the threads write them)
+		struct alignas( 64 ) AddBand
+		{
+			bool colour = false;
+		};
+		std::vector<AddBand> m_addBands;
+		void addTo( bool& haveColour, double x, double y, double z, double above, const unsigned char* rgb );
+		//! the second pass in bands (shapeBands): each band's cubes, metre cubes and whether it had colours, put together by
+		//! finishShape()
+		struct alignas( 64 ) ShapeBand
+		{
+			std::unordered_map<uint64_t, Moments>                       moments;
+			std::unordered_map<uint64_t, std::pair<unsigned, unsigned>> returns;
+			bool colour = false;
+		};
+		std::vector<ShapeBand> m_bands;
+		//! addShape() / addReturn() into the given cubes (the classifier's own, or a band's)
+		void addShapeTo( std::unordered_map<uint64_t, Moments>& moments, bool& colour, double x, double y, double z, double above,
+		                 const unsigned char* rgb ) const;
+		void addReturnTo( std::unordered_map<uint64_t, std::pair<unsigned, unsigned>>& returns, double x, double y, double z, double above,
+		                  bool notLast ) const;
 
 	};
 }

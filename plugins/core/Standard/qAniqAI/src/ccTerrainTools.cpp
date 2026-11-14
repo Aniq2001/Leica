@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -522,6 +523,28 @@ namespace PointClasses
 
 	void Classifier::add( double x, double y, double z, double above, const unsigned char* rgb )
 	{
+		addTo( m_haveColour, x, y, z, above, rgb );
+	}
+
+	void Classifier::addBands( unsigned n )
+	{
+		m_addBands.clear();
+		m_addBands.resize( std::max( 1u, n ) );
+	}
+
+	unsigned Classifier::cellRow( double y ) const
+	{
+		// (as cellOf finds the cell's row)
+		return static_cast<unsigned>( cellOf( m_originX, y ) / static_cast<size_t>( m_cols ) );
+	}
+
+	void Classifier::add( double x, double y, double z, double above, const unsigned char* rgb, unsigned band )
+	{
+		addTo( m_addBands[band].colour, x, y, z, above, rgb );
+	}
+
+	void Classifier::addTo( bool& haveColour, double x, double y, double z, double above, const unsigned char* rgb )
+	{
 		if ( std::isnan( above ) )
 		{
 			return;
@@ -555,12 +578,15 @@ namespace PointClasses
 			m_rgbSum[3 * c + 1] += rgb[1];
 			m_rgbSum[3 * c + 2] += rgb[2];
 			++m_rgbCount[c];
-			m_haveColour = true;
+			if ( !haveColour ) haveColour = true;
 		}
 	}
 
 	size_t Classifier::finish()
 	{
+		// (a first pass made in bands: whether any band had colours)
+		for ( const AddBand& band : m_addBands ) m_haveColour = m_haveColour || band.colour;
+		std::vector<AddBand>().swap( m_addBands );
 		const size_t n = m_topZ.size();
 		const double cs = m_params.cellSize;
 
@@ -831,10 +857,35 @@ namespace PointClasses
 
 	void Classifier::addReturn( double x, double y, double z, double above, bool notLast )
 	{
+		addReturnTo( m_returns, x, y, z, above, notLast );
+	}
+
+	void Classifier::addReturn( double x, double y, double z, double above, bool notLast, unsigned band )
+	{
+		addReturnTo( m_bands[band].returns, x, y, z, above, notLast );
+	}
+
+	void Classifier::addReturnTo( std::unordered_map<uint64_t, std::pair<unsigned, unsigned>>& returns, double x, double y, double z,
+	                              double above, bool notLast ) const
+	{
 		if ( std::isnan( above ) || above <= m_params.groundThreshold * m_params.unit ) return;
-		std::pair<unsigned, unsigned>& r = m_returns[metreKey( x, y, z )];
+		std::pair<unsigned, unsigned>& r = returns[metreKey( x, y, z )];
 		++r.first;
 		if ( notLast ) ++r.second;
+	}
+
+	void Classifier::shapeBands( unsigned n )
+	{
+		m_bands.clear();
+		m_bands.resize( std::max( 1u, n ) );
+	}
+
+	unsigned Classifier::shapeRow( double y ) const
+	{
+		// (as cubeKey finds the cube's row; two cube rows to a metre row, as metreKey)
+		long long ix, iy, iz;
+		cubeKey( m_originX, y, 0.0, ix, iy, iz );
+		return static_cast<unsigned>( iy >> 1 );
 	}
 
 	bool Classifier::multiReturn( double x, double y, double z ) const
@@ -853,6 +904,18 @@ namespace PointClasses
 
 	void Classifier::addShape( double x, double y, double z, double above, const unsigned char* rgb )
 	{
+		addShapeTo( m_moments, m_colourShapes, x, y, z, above, rgb );
+	}
+
+	void Classifier::addShape( double x, double y, double z, double above, const unsigned char* rgb, unsigned band )
+	{
+		ShapeBand& b = m_bands[band];
+		addShapeTo( b.moments, b.colour, x, y, z, above, rgb );
+	}
+
+	void Classifier::addShapeTo( std::unordered_map<uint64_t, Moments>& moments, bool& colour, double x, double y, double z, double above,
+	                             const unsigned char* rgb ) const
+	{
 		if ( std::isnan( above ) || above <= m_params.groundThreshold * m_params.unit )
 		{
 			return;
@@ -869,7 +932,7 @@ namespace PointClasses
 		const double cx = x - ( m_originX + ( ix - 4 + 0.5 ) * m_cube );
 		const double cy = y - ( m_originY + ( iy - 4 + 0.5 ) * m_cube );
 		const double cz = z - ( ( iz - ( 1LL << 20 ) + 0.5 ) * m_cube );
-		Moments& m = m_moments[k];
+		Moments& m = moments[k];
 		m.n   += 1.0f;
 		m.sx  += static_cast<float>( cx );
 		m.sy  += static_cast<float>( cy );
@@ -884,7 +947,7 @@ namespace PointClasses
 		if ( rgb && m_params.useColour )
 		{
 			// leaves are green; in shade still a little green (G at least R). A scan with colours wants its crowns green
-			m_colourShapes = true;
+			if ( !colour ) colour = true;
 			const double eg = ExcessGreen( rgb );
 			if ( eg > m_params.greenLimit && rgb[1] > rgb[0] ) m.g += 1.0f;
 			if ( eg > kGreyRoof && rgb[1] >= rgb[0] ) m.gi += 1.0f;
@@ -921,21 +984,46 @@ namespace PointClasses
 
 	namespace
 	{
-		//! runs f(begin, end, part) over [0, n) in as many parts as the machine has cores (one when n is small)
+		//! runs f(begin, end, part) over [0, n) in as many parts as the machine has cores (one when n is small); an exception
+		//! in a part (out of memory) is thrown again here once every part has ended (thrown in a thread, it ended the program)
 		template <typename F> void parallelParts( size_t n, unsigned& parts, F f )
 		{
 			parts = std::max( 1u, std::min( 16u, std::thread::hardware_concurrency() ) );
 			if ( n < 20000 ) parts = 1;
 			std::vector<std::thread> threads;
+			std::vector<std::exception_ptr> failed( parts );
 			const size_t chunk = ( n + parts - 1 ) / parts;
 			for ( unsigned t = 0; t < parts; ++t )
 			{
 				const size_t a = t * chunk, b = std::min( n, a + chunk );
 				if ( a >= b ) break;
-				if ( t + 1 == parts || parts == 1 ) f( a, b, t );
-				else threads.emplace_back( [=]() { f( a, b, t ); } );
+				auto run = [&f, &failed, a, b, t]()
+				{
+					try
+					{
+						f( a, b, t );
+					}
+					catch ( ... )
+					{
+						failed[t] = std::current_exception();
+					}
+				};
+				if ( t + 1 < parts && b < n )
+				{
+					try
+					{
+						threads.emplace_back( run );
+						continue;
+					}
+					catch ( ... ) // (no thread to be had: this part here, in turn)
+					{
+					}
+				}
+				run();
 			}
 			for ( std::thread& th : threads ) th.join();
+			for ( const std::exception_ptr& e : failed )
+				if ( e ) std::rethrow_exception( e );
 		}
 	}
 
@@ -944,6 +1032,15 @@ namespace PointClasses
 		m_leafy.clear();
 		m_flat.clear();
 		m_shrub.clear();
+		// a second pass made in bands (on several threads): the bands' cubes put together - each cube is in one band only, its
+		// sums made from its points in their order
+		for ( ShapeBand& band : m_bands )
+		{
+			m_moments.merge( band.moments );
+			m_returns.merge( band.returns );
+			m_colourShapes = m_colourShapes || band.colour;
+		}
+		std::vector<ShapeBand>().swap( m_bands );
 		if ( m_moments.empty() )
 		{
 			return 0;
@@ -1105,7 +1202,6 @@ namespace PointClasses
 		for ( const auto& part : leafyParts )
 			for ( uint64_t k : part ) m_leafy[k] = 1;
 		std::vector<std::vector<uint64_t>>().swap( leafyParts );
-		std::vector<uint64_t>().swap( scatteredKeys );
 		// the rest of each crown: scattered cubes touching a leafy one. In a colour scan the green decides where a crown
 		// starts, not where it ends: a tree's branches, trunk and shaded underside are grey and scattered, and join by
 		// touch, pass after pass, as long as they stand outside the building cells (a rough roof edge or a balcony next
@@ -1164,22 +1260,29 @@ namespace PointClasses
 			}
 		}
 		const int growPasses = m_colourShapes ? kGrowPassesColour : kGrowPasses;
+		// (each pass looks at the scattered cubes in parts, one per core: each part reads the crowns as they stood when the pass
+		// began and notes the cubes touching them, which join after the pass - the owner, 14 Nov 2026: "can you improve
+		// performance on leica")
+		std::vector<std::vector<uint64_t>> grownParts( 16 );
 		for ( int pass = 0; pass < growPasses; ++pass )
 		{
-			std::vector<uint64_t> grown;
-			for ( const auto& entry : scattered )
+			for ( auto& part : grownParts ) part.clear();
+			parallelParts( scatteredKeys.size(), parts, [&]( size_t a, size_t b, unsigned part )
 			{
-				if ( m_leafy.count( entry.first ) )
+			for ( size_t q = a; q < b; ++q )
+			{
+				const uint64_t key = scatteredKeys[q];
+				if ( m_leafy.count( key ) )
 				{
 					continue;
 				}
-				if ( m_colourShapes && !greenEnough( entry.first, 1 ) && ( pass >= kGrowPassesColour || inBuildingCell( entry.first ) ) )
+				if ( m_colourShapes && !greenEnough( key, 1 ) && ( pass >= kGrowPassesColour || inBuildingCell( key ) ) )
 				{
 					continue;
 				}
-				const long long ix = static_cast<long long>( entry.first >> 42 ) & mask;
-				const long long iy = static_cast<long long>( entry.first >> 21 ) & mask;
-				const long long iz = static_cast<long long>( entry.first ) & mask;
+				const long long ix = static_cast<long long>( key >> 42 ) & mask;
+				const long long iy = static_cast<long long>( key >> 21 ) & mask;
+				const long long iz = static_cast<long long>( key ) & mask;
 				bool touches = false;
 				for ( long long dz = -1; dz <= 1 && !touches; ++dz )
 				{
@@ -1193,15 +1296,23 @@ namespace PointClasses
 				}
 				if ( touches )
 				{
-					grown.push_back( entry.first );
+					grownParts[part].push_back( key );
 				}
 			}
-			for ( uint64_t k : grown )
+			} );
+			size_t grown = 0;
+			for ( const auto& part : grownParts )
 			{
-				m_leafy[k] = 1;
+				for ( uint64_t k : part )
+				{
+					m_leafy[k] = 1;
+				}
+				grown += part.size();
 			}
-			if ( grown.empty() ) break;
+			if ( grown == 0 ) break;
 		}
+		std::vector<std::vector<uint64_t>>().swap( grownParts );
+		std::vector<uint64_t>().swap( scatteredKeys );
 		// a "building" that is mostly crown is a tree canopy taken for a roof (a dense photogrammetry
 		// canopy can be as smooth as a roof over a metre): its cells are no building
 		if ( kCanopyShare > 0.0 && !m_labels.empty() && !m_building.empty() )
@@ -1376,7 +1487,7 @@ namespace PointClasses
 		return m_leafy.size();
 	}
 
-	unsigned char Classifier::classify( double x, double y, double z, double above, const unsigned char* rgb ) const
+	unsigned char Classifier::classify( double x, double y, double z, double above, const unsigned char* rgb, Tally& tally ) const
 	{
 		if ( std::isnan( above ) )
 		{
@@ -1472,7 +1583,7 @@ namespace PointClasses
 		}
 		if ( !leafy && inBuilding )
 		{
-			++whyBuilding[why];
+			++tally.whyBuilding[why];
 #ifdef RT_FULL
 			if ( why == 0 )
 			{
@@ -1481,10 +1592,10 @@ namespace PointClasses
 				why = m_scatteredDbg.count( k ) ? 5 : 6;
 			}
 #endif
-			lastWhy = why;
+			tally.lastWhy = why;
 			return Building;
 		}
-		lastWhy = why;
+		tally.lastWhy = why;
 		// inside a crown's column (enough leafy cubes above or below): a branch or the trunk
 		if ( !leafy && kColumnCubes > 0 && !m_leafyColumns.empty() )
 		{
@@ -1498,7 +1609,7 @@ namespace PointClasses
 		if ( !leafy && multiReturn( x, y, z ) )
 		{
 			leafy = true;
-			++byReturns;
+			++tally.byReturns;
 		}
 		if ( m_params.othersUnclassified && !leafy )
 		{

@@ -31393,6 +31393,108 @@ namespace
 // ---------------------------------------------------------------------------
 // Automatic classification: ground, vegetation by height, buildings
 // ---------------------------------------------------------------------------
+//! How many parts a loop over n points (or cubes) is cut into to run on every core: one when there are few
+static unsigned partsFor( size_t n )
+{
+	return n < 20000 ? 1u : std::max( 1u, std::min( 16u, std::thread::hardware_concurrency() ) );
+}
+
+//! Runs f( begin, end, part ) over [0, n) cut into 'parts' parts, each on a thread of its own (the last on this one), and
+//! waits for them all. Each part must write only its own results - a point's result at its index, counts in the part's own
+//! tally, added up afterwards - so the result is the same as one point after the other. An exception in a part (out of
+//! memory) is thrown again here, once every part has ended.
+template <typename F> static void inParts( size_t n, unsigned parts, F f )
+{
+	parts = std::max( 1u, parts );
+	const size_t chunk = ( n + parts - 1 ) / parts;
+	std::vector<std::exception_ptr> failed( parts );
+	std::vector<std::thread> threads;
+	for ( unsigned t = 0; t < parts; ++t )
+	{
+		const size_t a = std::min( n, t * chunk ), b = std::min( n, a + chunk );
+		auto run = [&f, &failed, a, b, t]()
+		{
+			try
+			{
+				f( a, b, t );
+			}
+			catch ( ... )
+			{
+				failed[t] = std::current_exception();
+			}
+		};
+		if ( t + 1 < parts )
+		{
+			try
+			{
+				threads.emplace_back( run );
+				continue;
+			}
+			catch ( ... ) // (no thread to be had: this part here, in turn)
+			{
+			}
+		}
+		run();
+	}
+	for ( std::thread& th : threads ) th.join();
+	for ( const std::exception_ptr& e : failed )
+		if ( e ) std::rethrow_exception( e );
+}
+
+//! Runs the jobs at once, each on a thread of its own (the last on this one), and waits for them all (an exception is
+//! thrown again here, once every job has ended). The jobs must not touch the same data, but to read it.
+static void atOnce( const std::vector<std::function<void()>>& jobs )
+{
+	inParts( jobs.size(), static_cast<unsigned>( jobs.size() ), [&]( size_t a, size_t b, unsigned )
+	{
+		for ( size_t k = a; k < b; ++k ) jobs[k]();
+	} );
+}
+
+//! Puts each of 'count' points in one of 'bands' bands by its row ('rowOf( i )', 0 to rows - 1: from the point's y alone),
+//! every point of a row in the same band and the bands holding about as many points each: band[i], a byte a point.
+//! For a pass over the points that adds them to the cells of a grid in their order: each band on a thread of its own
+//! (inBands) fills its own rows, each cell gets the same points in the same order as one point after the other.
+template <typename RowOf> static void bandsByRow( unsigned count, unsigned bands, size_t rows, RowOf rowOf, std::vector<unsigned char>& band )
+{
+	band.assign( count, 0 );
+	if ( bands <= 1 || rows == 0 || count == 0 ) return;
+	// (rows counted in at most 65,536 runs of rows: a band takes whole runs)
+	const size_t runs  = std::min<size_t>( rows, 65536 );
+	auto         runOf = [&]( unsigned i ) { return std::min( rows - 1, static_cast<size_t>( rowOf( i ) ) ) * runs / rows; };
+	std::vector<std::vector<unsigned>> perRun( bands, std::vector<unsigned>( runs, 0 ) );
+	inParts( count, bands, [&]( size_t from, size_t to, unsigned part )
+	{
+		for ( unsigned i = static_cast<unsigned>( from ); i < to; ++i ) ++perRun[part][runOf( i )];
+	} );
+	std::vector<unsigned char> bandOfRun( runs, 0 );
+	size_t before = 0;
+	for ( size_t run = 0; run < runs; ++run )
+	{
+		bandOfRun[run] = static_cast<unsigned char>( std::min<size_t>( bands - 1, before * bands / count ) );
+		for ( unsigned part = 0; part < bands; ++part ) before += perRun[part][run];
+	}
+	inParts( count, bands, [&]( size_t from, size_t to, unsigned )
+	{
+		for ( unsigned i = static_cast<unsigned>( from ); i < to; ++i ) band[i] = bandOfRun[runOf( i )];
+	} );
+}
+
+//! Runs f( i, b ) for every point i, the points of each band b (from bandsByRow) in their order on a thread of its own
+template <typename F> static void inBands( const std::vector<unsigned char>& band, unsigned bands, F f )
+{
+	inParts( bands, bands, [&]( size_t from, size_t to, unsigned )
+	{
+		for ( unsigned b = static_cast<unsigned>( from ); b < to; ++b )
+		{
+			for ( unsigned i = 0; i < band.size(); ++i )
+			{
+				if ( band[i] == b ) f( i, b );
+			}
+		}
+	} );
+}
+
 //! What one classification run found, for the report
 struct ClassifyRun
 {
@@ -31465,34 +31567,75 @@ static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const Poi
 	{
 		return; // a tidy-up, not worth failing the job for
 	}
-	for ( unsigned i = 0; i < count; ++i )
+	// the cubes, in bands of rows of cubes (one band per core, each band's points in their order on a thread of its own),
+	// then numbered by their first point - as one point after the other numbers them: the very same 'cubes' and 'index'
+	// (the owner, 14 Nov 2026: "can you improve performance on leica")
 	{
-		const unsigned char c = classes[i];
-		const int kind = ( c == PointClasses::Unclassified ) ? 0 : ( c == PointClasses::Building ) ? 1 : -1;
-		if ( kind < 0 && !isTree( c ) ) continue;
-		const CCVector3* P = cloud->getPoint( i );
-		const long ix = static_cast<long>( ( P->x - ox ) / cube ), iy = static_cast<long>( ( P->y - oy ) / cube ), iz = static_cast<long>( ( P->z - oz ) / cube );
-		const auto found = index.try_emplace( keyOf( ix, iy, iz ), static_cast<unsigned>( cubes.size() ) );
-		if ( found.second )
+		struct BandCubes
 		{
-			cubes.emplace_back();
-			cubes.back().ix = static_cast<int>( ix );
-			cubes.back().iy = static_cast<int>( iy );
-			cubes.back().iz = static_cast<int>( iz );
+			std::unordered_map<uint64_t, unsigned> index;
+			std::vector<Cube>     cubes;
+			std::vector<uint64_t> keys;
+			std::vector<unsigned> first; //!< each cube's first point
+		};
+		auto rowOf = [&]( const CCVector3* P ) { return static_cast<long>( ( P->y - oy ) / cube ) & 0x1FFFFF; }; // (as keyOf takes it)
+		const unsigned bands = partsFor( count );
+		std::vector<unsigned char> bandOf;
+		bandsByRow( count, bands, static_cast<size_t>( std::max( 0L, std::min( 0x1FFFFFL, static_cast<long>( ( box.maxCorner().y - oy ) / cube ) ) ) ) + 1,
+		            [&]( unsigned i ) { return static_cast<unsigned>( rowOf( cloud->getPoint( i ) ) ); }, bandOf );
+		std::vector<BandCubes> perBand( bands );
+		for ( BandCubes& band : perBand ) band.index.reserve( count / 20 / bands + 1024 );
+		inBands( bandOf, bands, [&]( unsigned i, unsigned b )
+		{
+			const unsigned char c = classes[i];
+			const int kind = ( c == PointClasses::Unclassified ) ? 0 : ( c == PointClasses::Building ) ? 1 : -1;
+			if ( kind < 0 && !isTree( c ) ) return;
+			BandCubes& band = perBand[b];
+			const CCVector3* P = cloud->getPoint( i );
+			const long ix = static_cast<long>( ( P->x - ox ) / cube ), iy = static_cast<long>( ( P->y - oy ) / cube ), iz = static_cast<long>( ( P->z - oz ) / cube );
+			const uint64_t key   = keyOf( ix, iy, iz );
+			const auto     found = band.index.try_emplace( key, static_cast<unsigned>( band.cubes.size() ) );
+			if ( found.second )
+			{
+				band.cubes.emplace_back();
+				band.cubes.back().ix = static_cast<int>( ix );
+				band.cubes.back().iy = static_cast<int>( iy );
+				band.cubes.back().iz = static_cast<int>( iz );
+				band.keys.push_back( key );
+				band.first.push_back( i );
+			}
+			Cube& q = band.cubes[found.first->second];
+			if ( kind < 0 )
+			{
+				++q.tree;
+				return;
+			}
+			++q.n[kind];
+			const double above = aboveGround( dtm, P ) / scale;
+			if ( std::isfinite( above ) ) q.lowest[kind] = std::min( q.lowest[kind], static_cast<float>( above ) );
+			if ( prm.useColour )
+			{
+				const unsigned char* rgb = cloud->getPointColor( i ).rgba;
+				if ( kind == 0 ? ( PointClasses::ExcessGreen( rgb ) > prm.greenLimit && rgb[1] > rgb[0] ) : ( rgb[1] > rgb[0] && rgb[1] > rgb[2] ) ) ++q.green[kind];
+			}
+		} );
+		std::vector<unsigned char>().swap( bandOf );
+		// (first point, band, the cube in the band), in the order of the first points
+		std::vector<std::array<unsigned, 3>> order;
+		size_t total = 0;
+		for ( const BandCubes& band : perBand ) total += band.cubes.size();
+		order.reserve( total );
+		for ( unsigned b = 0; b < bands; ++b )
+		{
+			std::unordered_map<uint64_t, unsigned>().swap( perBand[b].index );
+			for ( unsigned k = 0; k < perBand[b].cubes.size(); ++k ) order.push_back( { perBand[b].first[k], b, k } );
 		}
-		Cube& q = cubes[found.first->second];
-		if ( kind < 0 )
+		std::sort( order.begin(), order.end() );
+		cubes.reserve( total );
+		for ( const std::array<unsigned, 3>& o : order )
 		{
-			++q.tree;
-			continue;
-		}
-		++q.n[kind];
-		const double above = aboveGround( dtm, P ) / scale;
-		if ( std::isfinite( above ) ) q.lowest[kind] = std::min( q.lowest[kind], static_cast<float>( above ) );
-		if ( prm.useColour )
-		{
-			const unsigned char* rgb = cloud->getPointColor( i ).rgba;
-			if ( kind == 0 ? ( PointClasses::ExcessGreen( rgb ) > prm.greenLimit && rgb[1] > rgb[0] ) : ( rgb[1] > rgb[0] && rgb[1] > rgb[2] ) ) ++q.green[kind];
+			index.emplace( perBand[o[1]].keys[o[2]], static_cast<unsigned>( cubes.size() ) );
+			cubes.push_back( perBand[o[1]].cubes[o[2]] );
 		}
 	}
 
@@ -31641,66 +31784,95 @@ static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const Poi
 		size_t taken = 0;
 		const int below = static_cast<int>( std::ceil( 4.0 / side ) );
 		std::vector<unsigned char> treeUnder( cubes.size(), 0 );
-		for ( unsigned k = 0; k < cubes.size(); ++k )
+		// (the cubes in parts, one per core: each cube's answer from the cubes as they stand, written at its own place, or
+		// noted by its part and taken after the pass - the owner, 14 Nov 2026: "can you improve performance on leica")
+		const unsigned parts = partsFor( cubes.size() );
+		inParts( cubes.size(), parts, [&]( size_t from, size_t to, unsigned )
 		{
-			const Cube& q = cubes[k];
-			if ( q.n[1] == 0 || verdictOf[1][k] ) continue;
-			// the first thing under it: leaves (a crown's inner layer) - not more building (a wall going down to a hedge)
-			for ( int dz = 1; dz <= below; ++dz )
-			{
-				const auto it = index.find( keyOf( q.ix, q.iy, q.iz - dz ) );
-				if ( it == index.end() ) continue;
-				const Cube& n = cubes[it->second];
-				if ( n.tree && n.tree >= n.n[1] ) treeUnder[k] = 1;
-				if ( n.tree || n.n[0] || n.n[1] ) break;
-			}
-		}
-		for ( int pass = 0; pass < 2; ++pass )
-		{
-			std::vector<unsigned> turn;
-			for ( unsigned k = 0; k < cubes.size(); ++k )
+			for ( size_t k = from; k < to; ++k )
 			{
 				const Cube& q = cubes[k];
 				if ( q.n[1] == 0 || verdictOf[1][k] ) continue;
-				int trees = 0, buildings = 0, overTrees = 0;
-				for ( int dx = -2; dx <= 2; ++dx )
-					for ( int dy = -2; dy <= 2; ++dy )
-						for ( int dz = -1; dz <= 1; ++dz )
-						{
-							const auto it = index.find( keyOf( q.ix + dx, q.iy + dy, q.iz + dz ) );
-							if ( it == index.end() ) continue;
-							const Cube& n = cubes[it->second];
-							if ( n.tree || ( n.n[1] && verdictOf[1][it->second] ) ) ++trees;
-							else if ( n.n[1] )
-							{
-								++buildings;
-								overTrees += treeUnder[it->second];
-							}
-						}
-				if ( ( trees >= 8 && trees >= 3 * buildings ) || ( treeUnder[k] && buildings >= 6 && overTrees * 5 >= buildings * 3 ) ) turn.push_back( k );
+				// the first thing under it: leaves (a crown's inner layer) - not more building (a wall going down to a hedge)
+				for ( int dz = 1; dz <= below; ++dz )
+				{
+					const auto it = index.find( keyOf( q.ix, q.iy, q.iz - dz ) );
+					if ( it == index.end() ) continue;
+					const Cube& n = cubes[it->second];
+					if ( n.tree && n.tree >= n.n[1] ) treeUnder[k] = 1;
+					if ( n.tree || n.n[0] || n.n[1] ) break;
+				}
 			}
-			for ( unsigned k : turn ) verdictOf[1][k] = 5;
-			taken += turn.size();
-			if ( turn.empty() ) break;
+		} );
+		std::vector<std::vector<unsigned>> turnParts( parts );
+		for ( int pass = 0; pass < 2; ++pass )
+		{
+			inParts( cubes.size(), parts, [&]( size_t from, size_t to, unsigned part )
+			{
+				std::vector<unsigned>& turn = turnParts[part];
+				turn.clear();
+				for ( size_t k = from; k < to; ++k )
+				{
+					const Cube& q = cubes[k];
+					if ( q.n[1] == 0 || verdictOf[1][k] ) continue;
+					int trees = 0, buildings = 0, overTrees = 0;
+					for ( int dx = -2; dx <= 2; ++dx )
+						for ( int dy = -2; dy <= 2; ++dy )
+							for ( int dz = -1; dz <= 1; ++dz )
+							{
+								const auto it = index.find( keyOf( q.ix + dx, q.iy + dy, q.iz + dz ) );
+								if ( it == index.end() ) continue;
+								const Cube& n = cubes[it->second];
+								if ( n.tree || ( n.n[1] && verdictOf[1][it->second] ) ) ++trees;
+								else if ( n.n[1] )
+								{
+									++buildings;
+									overTrees += treeUnder[it->second];
+								}
+							}
+					if ( ( trees >= 8 && trees >= 3 * buildings ) || ( treeUnder[k] && buildings >= 6 && overTrees * 5 >= buildings * 3 ) )
+						turn.push_back( static_cast<unsigned>( k ) );
+				}
+			} );
+			size_t turned = 0;
+			for ( const std::vector<unsigned>& turn : turnParts )
+			{
+				for ( unsigned k : turn ) verdictOf[1][k] = 5;
+				turned += turn.size();
+			}
+			taken += turned;
+			if ( turned == 0 ) break;
 		}
 		if ( debug ) fprintf( stderr, "TIDY building cubes amid the crowns: %zu\n", taken );
 	}
-	for ( unsigned i = 0; i < count; ++i )
+	// (the points in parts, one per core: each point's class written at its place, the counts kept by each part and added up)
+	const unsigned pointParts = partsFor( count );
+	std::vector<std::vector<size_t>> partTaken( pointParts, std::vector<size_t>( 256, 0 ) ), partGiven( partTaken );
+	std::vector<size_t> partPoints( pointParts, 0 );
+	inParts( count, pointParts, [&]( size_t from, size_t to, unsigned part )
 	{
-		// (each point's cube found again: a list of them would take 4 bytes a point)
-		const int kind = ( classes[i] == PointClasses::Unclassified ) ? 0 : ( classes[i] == PointClasses::Building ) ? 1 : -1;
-		if ( kind < 0 ) continue;
-		const CCVector3* P = cloud->getPoint( i );
-		const auto it = index.find( keyOf( static_cast<long>( ( P->x - ox ) / cube ), static_cast<long>( ( P->y - oy ) / cube ), static_cast<long>( ( P->z - oz ) / cube ) ) );
-		if ( it == index.end() || !verdictOf[kind][it->second] ) continue;
-		const double  above = aboveGround( dtm, P ) / scale;
-		const unsigned char c = ( std::isfinite( above ) && above <= prm.lowVegetationTop ) ? PointClasses::LowVegetation
-		                      : ( std::isfinite( above ) && above <= prm.mediumVegetationTop ) ? PointClasses::MediumVegetation
-		                                                                                       : PointClasses::HighVegetation;
-		--counts[classes[i]];
-		++counts[c];
-		classes[i] = c;
-		++run.remnantPoints;
+		for ( unsigned i = static_cast<unsigned>( from ); i < to; ++i )
+		{
+			// (each point's cube found again: a list of them would take 4 bytes a point)
+			const int kind = ( classes[i] == PointClasses::Unclassified ) ? 0 : ( classes[i] == PointClasses::Building ) ? 1 : -1;
+			if ( kind < 0 ) continue;
+			const CCVector3* P = cloud->getPoint( i );
+			const auto it = index.find( keyOf( static_cast<long>( ( P->x - ox ) / cube ), static_cast<long>( ( P->y - oy ) / cube ), static_cast<long>( ( P->z - oz ) / cube ) ) );
+			if ( it == index.end() || !verdictOf[kind][it->second] ) continue;
+			const double  above = aboveGround( dtm, P ) / scale;
+			const unsigned char c = ( std::isfinite( above ) && above <= prm.lowVegetationTop ) ? PointClasses::LowVegetation
+			                      : ( std::isfinite( above ) && above <= prm.mediumVegetationTop ) ? PointClasses::MediumVegetation
+			                                                                                       : PointClasses::HighVegetation;
+			++partTaken[part][classes[i]];
+			++partGiven[part][c];
+			classes[i] = c;
+			++partPoints[part];
+		}
+	} );
+	for ( unsigned part = 0; part < pointParts; ++part )
+	{
+		for ( size_t c = 0; c < 256; ++c ) counts[c] = counts[c] - partTaken[part][c] + partGiven[part][c];
+		run.remnantPoints += partPoints[part];
 	}
 	if ( debug ) fprintf( stderr, "TIDY %zu pieces, %zu points, %zu trunks (cubes of %.2f m)\n", run.remnantPieces, run.remnantPoints, run.remnantTrunks, side );
 }
@@ -31878,18 +32050,41 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	}
 
 	progress.step( "Finding the buildings..." );
-	for ( unsigned i = 0; i < count; ++i )
+	// the buildings' grid and the low roofs' grid (the same cells) are filled in bands of rows, one band per core, each
+	// band's points in their order on a thread of its own, and the low points' columns at the same time on another: the
+	// same grids as one point after the other (each cell gets the same points in the same order); then the buildings are
+	// found in the two grids at the same time (the owner, 14 Nov 2026: "can you improve performance on leica")
+	PointClasses::Classifier* const low = lowRoofs.get();
 	{
-		const CCVector3* P = cloud->getPoint( i );
-		const double above = aboveGround( dtm, P );
-		classifier.add( P->x, P->y, P->z, above, colourOf( i ) );
-		if ( lowRoofs ) lowRoofs->add( P->x, P->y, P->z, above, colourOf( i ) );
-		lowPoints.add( P->x, P->y, P->z );
+		const unsigned bands = partsFor( count );
+		std::vector<unsigned char> bandOf;
+		bandsByRow( count, bands, static_cast<size_t>( classifier.cellRow( box.maxCorner().y ) ) + 1,
+		            [&]( unsigned i ) { return classifier.cellRow( cloud->getPoint( i )->y ); }, bandOf );
+		classifier.addBands( bands );
+		if ( low ) low->addBands( bands );
+		atOnce( { [&]()
+		          {
+			          inBands( bandOf, bands, [&]( unsigned i, unsigned band )
+			          {
+				          const CCVector3* P = cloud->getPoint( i );
+				          const double above = aboveGround( dtm, P );
+				          classifier.add( P->x, P->y, P->z, above, colourOf( i ), band );
+				          if ( low ) low->add( P->x, P->y, P->z, above, colourOf( i ), band );
+			          } );
+		          },
+		          [&]()
+		          {
+			          for ( unsigned i = 0; i < count; ++i )
+			          {
+				          const CCVector3* P = cloud->getPoint( i );
+				          lowPoints.add( P->x, P->y, P->z );
+			          }
+		          } } );
 	}
-	size_t buildings = classifier.finish();
+	size_t buildings = 0;
+	atOnce( { [&]() { buildings = classifier.finish(); }, [&]() { if ( low ) low->finish(); } } );
 	if ( lowRoofs )
 	{
-		lowRoofs->finish();
 		buildings += classifier.takeLowRoofs( *lowRoofs );
 		lowRoofs.reset();
 	}
@@ -31905,16 +32100,26 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 		for ( unsigned i = 0; i < count; i += std::max( 1u, count / 100000u ) ) most = std::max( most, returnsSf->getValue( i ) );
 		if ( most < 2 ) returnSf = returnsSf = nullptr; // single-return data says nothing
 	}
-	for ( unsigned i = 0; i < count; ++i )
+	// the points in bands of rows of cubes, one band per core, each band's points added in their order on a thread of its
+	// own: the same cubes with the same sums as one point after the other (the owner, 14 Nov 2026: "can you improve
+	// performance on leica")
 	{
-		const CCVector3* P = cloud->getPoint( i );
-		const double above = aboveGround( dtm, P );
-		classifier.addShape( P->x, P->y, P->z, above, colourOf( i ) );
-		if ( returnSf )
+		const unsigned bands = partsFor( count );
+		std::vector<unsigned char> bandOf;
+		bandsByRow( count, bands, static_cast<size_t>( classifier.shapeRow( box.maxCorner().y ) ) + 1,
+		            [&]( unsigned i ) { return classifier.shapeRow( cloud->getPoint( i )->y ); }, bandOf );
+		classifier.shapeBands( bands );
+		inBands( bandOf, bands, [&]( unsigned i, unsigned band )
 		{
-			const ScalarType r = returnSf->getValue( i ), n = returnsSf->getValue( i );
-			if ( std::isfinite( r ) && std::isfinite( n ) && n >= 1 ) classifier.addReturn( P->x, P->y, P->z, above, r < n );
-		}
+			const CCVector3* P = cloud->getPoint( i );
+			const double above = aboveGround( dtm, P );
+			classifier.addShape( P->x, P->y, P->z, above, colourOf( i ), band );
+			if ( returnSf )
+			{
+				const ScalarType r = returnSf->getValue( i ), n = returnsSf->getValue( i );
+				if ( std::isfinite( r ) && std::isfinite( n ) && n >= 1 ) classifier.addReturn( P->x, P->y, P->z, above, r < n, band );
+			}
+		} );
 	}
 #ifdef RT_FULL
 	QElapsedTimer shapeClock; shapeClock.start();
@@ -31936,37 +32141,57 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	#ifdef RT_FULL
 	std::vector<float> whyDbg( count, -1.0f );
 #endif
-	for ( unsigned i = 0; i < count; ++i )
+	// each point by itself, from what the passes above found (read only): on every core, each part of the points with its
+	// own counts, added up afterwards (the owner, 14 Nov 2026: "can you improve performance on leica")
+	const bool     keepOld = oldSf && !keptNames.isEmpty();
+	const unsigned parts   = partsFor( count );
+	std::vector<std::vector<size_t>> partCounts( parts, std::vector<size_t>( 256, 0 ) );
+	std::vector<size_t> partKept( parts, 0 );
+	std::vector<PointClasses::Classifier::Tally> partTally( parts );
+	inParts( count, parts, [&]( size_t from, size_t to, unsigned part )
 	{
-		const CCVector3* P = cloud->getPoint( i );
-		const double above = aboveGround( dtm, P );
-		unsigned char c = classifier.classify( P->x, P->y, P->z, above, colourOf( i ) );
-#ifdef RT_FULL
-		whyDbg[i] = static_cast<float>( classifier.lastWhy );
-#endif
-		// deep below the ground model but with plenty of points at its level (a drain, a pit, a
-		// sunken floor): real ground. Below the surface and alone or in a small group: noise.
-		const bool lowGroup = ( !deep.empty() && deep[i] ) || ( ( above < -lowBelow ) && lowPoints.isLow( P->x, P->y, P->z, 0.5 * scale ) );
-		if ( c == PointClasses::LowPoint && !lowGroup ) c = PointClasses::Ground;
-		else if ( lowGroup )                            c = PointClasses::LowPoint;
-		if ( oldSf && !keptNames.isEmpty() )
+		std::vector<size_t>&             myCounts = partCounts[part];
+		PointClasses::Classifier::Tally& tally    = partTally[part];
+		for ( unsigned i = static_cast<unsigned>( from ); i < to; ++i )
 		{
-			const ScalarType v = oldSf->getValue( i );
-			if ( std::isfinite( v ) )
+			const CCVector3* P = cloud->getPoint( i );
+			const double above = aboveGround( dtm, P );
+			unsigned char c = classifier.classify( P->x, P->y, P->z, above, colourOf( i ), tally );
+#ifdef RT_FULL
+			whyDbg[i] = static_cast<float>( tally.lastWhy );
+#endif
+			// deep below the ground model but with plenty of points at its level (a drain, a pit, a
+			// sunken floor): real ground. Below the surface and alone or in a small group: noise.
+			const bool lowGroup = ( !deep.empty() && deep[i] ) || ( ( above < -lowBelow ) && lowPoints.isLow( P->x, P->y, P->z, 0.5 * scale ) );
+			if ( c == PointClasses::LowPoint && !lowGroup ) c = PointClasses::Ground;
+			else if ( lowGroup )                            c = PointClasses::LowPoint;
+			if ( keepOld )
 			{
-				const long old = std::max( 0L, std::min( 255L, std::lround( v ) ) );
-				if ( keep[static_cast<size_t>( old )] )
+				const ScalarType v = oldSf->getValue( i );
+				if ( std::isfinite( v ) )
 				{
-					c = static_cast<unsigned char>( old );
-					++keptCount;
+					const long old = std::max( 0L, std::min( 255L, std::lround( v ) ) );
+					if ( keep[static_cast<size_t>( old )] )
+					{
+						c = static_cast<unsigned char>( old );
+						++partKept[part];
+					}
 				}
 			}
+			classes[i] = c;
+			++myCounts[c];
 		}
-		classes[i] = c;
-		++counts[c];
+	} );
+	PointClasses::Classifier::Tally tally;
+	for ( unsigned part = 0; part < parts; ++part )
+	{
+		for ( size_t c = 0; c < 256; ++c ) counts[c] += partCounts[part][c];
+		keptCount += partKept[part];
+		tally.byReturns += partTally[part].byReturns;
+		for ( int k = 0; k < 5; ++k ) tally.whyBuilding[k] += partTally[part].whyBuilding[k];
 	}
 #ifdef RT_FULL
-	fprintf( stderr, "WHYBUILDING no-crown-cube %zu, roof-clutter %zu, grey-top %zu, under-top %zu\n", classifier.whyBuilding[0], classifier.whyBuilding[1], classifier.whyBuilding[2], classifier.whyBuilding[3] );
+	fprintf( stderr, "WHYBUILDING no-crown-cube %zu, roof-clutter %zu, grey-top %zu, under-top %zu\n", tally.whyBuilding[0], tally.whyBuilding[1], tally.whyBuilding[2], tally.whyBuilding[3] );
 	{
 		ccScalarField* whySf = new ccScalarField( "Why" );
 		if ( whySf->reserveSafe( count ) )
@@ -31993,7 +32218,7 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	run.keptNames    = keptNames;
 	run.keptCount    = keptCount;
 	run.hadClasses   = ( oldIndex >= 0 );
-	run.byReturns    = classifier.byReturns;
+	run.byReturns    = tally.byReturns;
 	return true;
 }
 
