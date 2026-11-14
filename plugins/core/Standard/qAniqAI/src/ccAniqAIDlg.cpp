@@ -207,6 +207,29 @@ static ccPointCloud* cloneShown( const ccPointCloud* cloud, const CCCoreLib::Ref
 	return result;
 }
 
+//! cloneShown with the points only: the same points in the same order, the same name, shift, scale and metadata (the
+//! file's units), no colours, normals or fields. For the ground model's sample and ground, which only their coordinates
+//! are read from (the owner, 11 and 14 Nov 2026: "can you improve performance on leica" - a full copy of a 5 million point
+//! sample with colours and three fields is 140 MB, this is 60).
+static ccPointCloud* cloneXyz( const ccPointCloud* cloud, const CCCoreLib::ReferenceCloud* selection )
+{
+	if ( !cloud || !selection ) return nullptr;
+	QString name = cloud->getName();
+	if ( !name.endsWith( QLatin1String( ".extract" ) ) ) name += QLatin1String( ".extract" ); // (as partialClone names it)
+	ccPointCloud* result = new ccPointCloud( name );
+	result->importParametersFrom( cloud );
+	const unsigned n = selection->size();
+	if ( n != 0 && !result->reserveThePointsTable( n ) )
+	{
+		delete result;
+		return nullptr;
+	}
+	for ( unsigned i = 0; i < n; ++i ) result->addPoint( *cloud->getPoint( selection->getPointGlobalIndex( i ) ) );
+	result->setEnabled( true );
+	result->setVisible( true );
+	return result;
+}
+
 //! A map seen from the top - DTM, terrain map, raster, change map - lies where the earlier ones do, which
 //! would hide it. The earlier maps still shown over the same area are hidden (Undo shows them again); their
 //! names are returned for the report.
@@ -14821,23 +14844,27 @@ struct DtmGrid
 //! 10th percentile up to 'band' above it. The lowest point alone sits a few centimetres under
 //! the ground (scanner noise, the downhill edge of the cell); the mean is lifted by grass and
 //! kerbs. Tested against classified lidar: half the error of the lowest point, no bias.
-//! 'cellOfPoint' = the cell of each point (std::numeric_limits<size_t>::max() = not used). Empty cells get DTM_NODATA.
-static void robustCellHeights( const std::vector<size_t>& cellOfPoint, const std::vector<double>& z, size_t cells,
-                               double band, std::vector<double>& out )
+//! 'cellOf( i )' = the cell of point i (anything from 'cells' up = not used), 'zOf( i )' its height, for the 'points'
+//! points. Empty cells get DTM_NODATA. (Read through these two, the ground model's steps give their own arrays or the
+//! cloud's points straight: no per-point copies of 8-byte cells and heights - 11 Nov 2026, the speed-up work.)
+template <typename CellOf, typename ZOf>
+static void robustCellHeightsOf( size_t points, CellOf cellOf, ZOf zOf, size_t cells, double band, std::vector<double>& out )
 {
 	out.assign( cells, DTM_NODATA );
 	std::vector<size_t> start( cells + 1, 0 );
-	for ( size_t c : cellOfPoint )
+	for ( size_t i = 0; i < points; ++i )
 	{
+		const size_t c = cellOf( i );
 		if ( c < cells ) ++start[c + 1];
 	}
 	for ( size_t c = 0; c < cells; ++c ) start[c + 1] += start[c];
 	std::vector<double> sorted( start[cells] );
 	{
 		std::vector<size_t> next( start.begin(), start.end() - 1 );
-		for ( size_t i = 0; i < cellOfPoint.size(); ++i )
+		for ( size_t i = 0; i < points; ++i )
 		{
-			if ( cellOfPoint[i] < cells ) sorted[next[cellOfPoint[i]]++] = z[i];
+			const size_t c = cellOf( i );
+			if ( c < cells ) sorted[next[c]++] = zOf( i );
 		}
 	}
 	for ( size_t c = 0; c < cells; ++c )
@@ -14868,6 +14895,13 @@ static void robustCellHeights( const std::vector<size_t>& cellOfPoint, const std
 	}
 }
 
+//! The same, from arrays: 'cellOfPoint' = the cell of each point (std::numeric_limits<size_t>::max() = not used)
+static void robustCellHeights( const std::vector<size_t>& cellOfPoint, const std::vector<double>& z, size_t cells,
+                               double band, std::vector<double>& out )
+{
+	robustCellHeightsOf( cellOfPoint.size(), [&]( size_t i ) { return cellOfPoint[i]; }, [&]( size_t i ) { return z[i]; }, cells, band, out );
+}
+
 //! Parts of the ground that stand clear of the terrain around them: a large flat roof, a deck or
 //! a lorry the cloth settled on. On a grid of the ground's height, cells join while neighbouring
 //! heights differ by at most 'step'; every part but the largest whose edge mostly drops by more
@@ -14892,8 +14926,9 @@ static size_t removeRaisedGround( ccPointCloud* cloud, std::vector<bool>& isGrou
 	const int    cols  = static_cast<int>( ( bbMax.x - bbMin.x ) / cell ) + 1;
 	const int    rows  = static_cast<int>( ( bbMax.y - bbMin.y ) / cell ) + 1;
 	const size_t cells = static_cast<size_t>( cols ) * rows;
-	std::vector<size_t> cellOf( cloud->size(), std::numeric_limits<size_t>::max() );
-	std::vector<double> z( cloud->size(), 0.0 );
+	// the cell of each ground point: 4 bytes, as the loop above keeps the grid to 16 million cells (its height is read
+	// from the cloud)
+	std::vector<uint32_t> cellOf( cloud->size(), std::numeric_limits<uint32_t>::max() );
 	// the lowest point of every cell, ground or not: a wall going down from the edge of a roof
 	std::vector<float> lowest( cells, std::numeric_limits<float>::infinity() );
 	for ( unsigned i = 0; i < cloud->size(); ++i )
@@ -14904,11 +14939,11 @@ static size_t removeRaisedGround( ccPointCloud* cloud, std::vector<bool>& isGrou
 		const size_t c = static_cast<size_t>( cy ) * cols + cx;
 		lowest[c] = std::min( lowest[c], P->z );
 		if ( !isGround[i] ) continue;
-		cellOf[i] = c;
-		z[i]      = P->z;
+		cellOf[i] = static_cast<uint32_t>( c );
 	}
 	std::vector<double> h;
-	robustCellHeights( cellOf, z, cells, 0.2 * step, h );
+	robustCellHeightsOf( cellOf.size(), [&]( size_t i ) { return cellOf[i] == std::numeric_limits<uint32_t>::max() ? cells : static_cast<size_t>( cellOf[i] ); },
+	                     [&]( size_t i ) { return static_cast<double>( cloud->getPoint( static_cast<unsigned>( i ) )->z ); }, cells, 0.2 * step, h );
 
 	std::vector<unsigned char> removed( cells, 0 );
 	const int dxs[8] = { -1, 1, 0, 0, -1, 1, -1, 1 };
@@ -15157,13 +15192,13 @@ static size_t densifyGround( ccPointCloud* cloud, std::vector<bool>& isGround, c
 	const int    cols  = static_cast<int>( ( bbMax.x - bbMin.x ) / cell ) + 1;
 	const int    rows  = static_cast<int>( ( bbMax.y - bbMin.y ) / cell ) + 1;
 	const size_t cells = static_cast<size_t>( cols ) * rows;
-	const size_t none  = std::numeric_limits<size_t>::max();
+	const uint32_t none  = std::numeric_limits<uint32_t>::max(); // (the loop above keeps the grid to 16 million cells: a cell fits in 4 bytes)
 	const unsigned noPoint = static_cast<unsigned>( -1 );
+	// a point's height, as a double (read from the cloud: no copy of every height)
+	auto z = [cloud]( size_t i ) -> double { return cloud->getPoint( static_cast<unsigned>( i ) )->z; };
 
 	// the cell of every point, the lowest (not deep) point of each cell, and the ground height of the cells with ground
-	std::vector<size_t>   cellOf( cloud->size(), none );
-	std::vector<double>   z( cloud->size(), 0.0 );
-	std::vector<size_t>   groundCell( cloud->size(), none );
+	std::vector<uint32_t> cellOf( cloud->size(), none );
 	std::vector<unsigned> lowest( cells, noPoint );
 	std::vector<unsigned char> hadGround( cells, 0 );
 	// cells the raised-parts step emptied (a roof, a deck the cloth settled on) stay empty: 'taken' marks their points
@@ -15176,14 +15211,13 @@ static size_t densifyGround( ccPointCloud* cloud, std::vector<bool>& isGround, c
 		const int cy = std::min( rows - 1, static_cast<int>( ( P->y - bbMin.y ) / cell ) );
 		const size_t c = static_cast<size_t>( cy ) * cols + cx;
 		if ( !banned.empty() && ( *taken )[i] ) banned[c] = 1;
-		cellOf[i] = c;
-		z[i]      = P->z;
-		if ( isGround[i] ) { groundCell[i] = c; hadGround[c] = 1; }
-		if ( lowest[c] == noPoint || P->z < z[lowest[c]] ) lowest[c] = i;
+		cellOf[i] = static_cast<uint32_t>( c );
+		if ( isGround[i] ) hadGround[c] = 1;
+		if ( lowest[c] == noPoint || P->z < z( lowest[c] ) ) lowest[c] = i;
 	}
 	std::vector<double> h;
-	robustCellHeights( groundCell, z, cells, 0.2, h );
-	std::vector<size_t>().swap( groundCell );
+	// the ground cells: the cell of each ground point (deep points have none)
+	robustCellHeightsOf( cellOf.size(), [&]( size_t i ) { return ( isGround[i] && cellOf[i] != none ) ? static_cast<size_t>( cellOf[i] ) : cells; }, z, cells, 0.2, h );
 
 	// a surface, not a few stray points: how many points sit within 0.2 m above the lowest of each cell, against what a
 	// ground cell of this scan typically has. The odd points seen inside a building through its front (a floor 3 m up,
@@ -15192,8 +15226,8 @@ static size_t densifyGround( ccPointCloud* cloud, std::vector<bool>& isGround, c
 	std::vector<unsigned> band( cells, 0 );
 	for ( unsigned i = 0; i < cloud->size(); ++i )
 	{
-		const size_t c = cellOf[i];
-		if ( c != none && z[i] <= z[lowest[c]] + 0.2 ) ++band[c];
+		const uint32_t c = cellOf[i];
+		if ( c != none && z( i ) <= z( lowest[c] ) + 0.2 ) ++band[c];
 	}
 	unsigned needBand = 1;
 	{
@@ -15213,7 +15247,7 @@ static size_t densifyGround( ccPointCloud* cloud, std::vector<bool>& isGround, c
 		{
 			if ( h[c] != DTM_NODATA || lowest[c] == noPoint || band[c] < needBand || ( !banned.empty() && banned[c] ) ) continue;
 			const int    x  = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
-			const double pz = z[lowest[c]];
+			const double pz = z( lowest[c] );
 			// the nearest ground cells within two cells: the slope to them
 			double nearest = 1.0e30;
 			bool   slopeOK = true, any = false;
@@ -15265,7 +15299,7 @@ static size_t densifyGround( ccPointCloud* cloud, std::vector<bool>& isGround, c
 			accept.push_back( c );
 		}
 		if ( accept.empty() ) break;
-		for ( size_t c : accept ) h[c] = z[lowest[c]];
+		for ( size_t c : accept ) h[c] = z( lowest[c] );
 		cellsAdded += accept.size();
 	}
 	if ( cellsAdded == 0 ) return 0;
@@ -15274,9 +15308,9 @@ static size_t densifyGround( ccPointCloud* cloud, std::vector<bool>& isGround, c
 	size_t added = 0;
 	for ( unsigned i = 0; i < cloud->size(); ++i )
 	{
-		const size_t c = cellOf[i];
+		const uint32_t c = cellOf[i];
 		if ( c == none || isGround[i] || hadGround[c] || h[c] == DTM_NODATA ) continue;
-		if ( z[i] <= h[c] + 0.2 )
+		if ( z( i ) <= h[c] + 0.2 )
 		{
 			isGround[i] = true;
 			++added;
@@ -15366,8 +15400,9 @@ static double groundSlopeMedian( ccPointCloud* cloud, const std::vector<bool>& i
 	const int    cols  = static_cast<int>( ( bbMax.x - bbMin.x ) / cell ) + 1;
 	const int    rows  = static_cast<int>( ( bbMax.y - bbMin.y ) / cell ) + 1;
 	const size_t cells = static_cast<size_t>( cols ) * rows;
-	std::vector<size_t> cellOf( cloud->size(), std::numeric_limits<size_t>::max() );
-	std::vector<double> z( cloud->size(), 0.0 );
+	// the cell of each ground point: 4 bytes, as the loop above keeps the grid to 4 million cells (its height is read from
+	// the cloud)
+	std::vector<uint32_t> cellOf( cloud->size(), std::numeric_limits<uint32_t>::max() );
 	size_t n = 0;
 	for ( unsigned i = 0; i < cloud->size(); ++i )
 	{
@@ -15375,13 +15410,14 @@ static double groundSlopeMedian( ccPointCloud* cloud, const std::vector<bool>& i
 		const CCVector3* P = cloud->getPoint( i );
 		const int cx = std::min( cols - 1, static_cast<int>( ( P->x - bbMin.x ) / cell ) );
 		const int cy = std::min( rows - 1, static_cast<int>( ( P->y - bbMin.y ) / cell ) );
-		cellOf[i] = static_cast<size_t>( cy ) * cols + cx;
-		z[i]      = P->z;
+		cellOf[i] = static_cast<uint32_t>( static_cast<size_t>( cy ) * cols + cx );
 		++n;
 	}
 	if ( n < 50 ) return 0.0;
 	std::vector<double> h;
-	robustCellHeights( cellOf, z, cells, 0.2, h );
+	robustCellHeightsOf( cellOf.size(), [&]( size_t i ) { return cellOf[i] == std::numeric_limits<uint32_t>::max() ? cells : static_cast<size_t>( cellOf[i] ); },
+	                     [&]( size_t i ) { return static_cast<double>( cloud->getPoint( static_cast<unsigned>( i ) )->z ); }, cells, 0.2, h );
+	std::vector<uint32_t>().swap( cellOf );
 	std::vector<double> slopes;
 	slopes.reserve( cells );
 	for ( int y = 0; y < rows; ++y )
@@ -15403,9 +15439,15 @@ static double groundSlopeMedian( ccPointCloud* cloud, const std::vector<bool>& i
 //! cuttings the cloth could not bend into filled in from the ground around them, and - unless the
 //! cloth size was asked for ('clothGiven') - a finer cloth on steep ground. The ground model of every
 //! job (DSM to DTM, classify, trees, building outlines...).
+//! 'xyzOnly': the ground's points only (no colours, no fields) and no off-ground cloud - for the callers that only read the
+//! ground's coordinates (cachedCsfGround: the ground model of classify, removing the trees, the building outlines, sections
+//! and the other jobs that measure heights above the ground; the building alone for SketchUp). Not "separate ground and
+//! trees" or DSM to DTM: they put both clouds in the tree.
+//! (The owner, 11 and 14 Nov 2026: "can you improve performance on leica" - on DUN Kuching, 14.5 million points, the ground
+//! model's peak went from about 980 to 840 MB in classify, and the DTM's from 1,318 to 1,158 MB, the same results.)
 static bool csfGround( ccPointCloud* cloud, const CSF::Parameters& params, ccPointCloud*& groundCloud,
                        ccPointCloud*& offGroundCloud, ccMainAppInterface* app, size_t& raisedPoints, size_t& raisedParts,
-                       size_t& deepPoints, bool clothGiven = true )
+                       size_t& deepPoints, bool clothGiven = true, bool xyzOnly = false )
 {
 	groundCloud    = nullptr;
 	offGroundCloud = nullptr;
@@ -15424,28 +15466,42 @@ static bool csfGround( ccPointCloud* cloud, const CSF::Parameters& params, ccPoi
 		// reflections far below the ground are kept out of the cloth (it would fall into them)
 		std::vector<unsigned char> deep;
 		deepPoints = deepNoiseMask( cloud, deep );
+		// the cloth's input: every point but the deep ones (16 bytes a point with their indexes). Made again for the finer
+		// cloth on steep ground rather than kept through the steps between, which need as much again (CSF only reads it)
 		wl::PointCloud pc;
 		std::vector<unsigned> used;
-		used.reserve( cloud->size() - deepPoints );
-		for ( unsigned i = 0; i < cloud->size(); ++i ) if ( deep.empty() || !deep[i] ) used.push_back( i );
-		pc.resize( used.size() );
-		for ( size_t k = 0; k < used.size(); ++k )
+		auto makeInput = [&]()
 		{
-			const CCVector3* P = cloud->getPoint( used[k] );
-			pc[k].x = P->x;
-			pc[k].y = -P->z;
-			pc[k].z = P->y;
-		}
-		std::vector<bool> usedGround;
-		ccMesh*           clothMesh = nullptr;
-		if ( !CSF::Apply( pc, params, usedGround, false, clothMesh, app ) || usedGround.size() != used.size() )
+			used.reserve( cloud->size() - deepPoints );
+			for ( unsigned i = 0; i < cloud->size(); ++i ) if ( deep.empty() || !deep[i] ) used.push_back( i );
+			pc.resize( used.size() );
+			for ( size_t k = 0; k < used.size(); ++k )
+			{
+				const CCVector3* P = cloud->getPoint( used[k] );
+				pc[k].x = P->x;
+				pc[k].y = -P->z;
+				pc[k].z = P->y;
+			}
+		};
+		auto freeInput = [&]()
 		{
-			return false;
-		}
-		delete clothMesh;
-		clothMesh = nullptr;
+			wl::PointCloud().swap( pc );
+			std::vector<unsigned>().swap( used );
+		};
+		makeInput();
 		std::vector<bool> isGround( cloud->size(), false );
-		for ( size_t k = 0; k < used.size(); ++k ) isGround[used[k]] = usedGround[k];
+		ccMesh*           clothMesh = nullptr;
+		{
+			std::vector<bool> usedGround;
+			if ( !CSF::Apply( pc, params, usedGround, false, clothMesh, app ) || usedGround.size() != used.size() )
+			{
+				return false;
+			}
+			delete clothMesh;
+			clothMesh = nullptr;
+			for ( size_t k = 0; k < used.size(); ++k ) isGround[used[k]] = usedGround[k];
+		}
+		freeInput();
 		// the raised parts out, the banks in, and what the banks let in that stands clear of the ground
 		// (a walkway, a dock) out again
 		auto finish = [&]()
@@ -15485,33 +15541,35 @@ static bool csfGround( ccPointCloud* cloud, const CSF::Parameters& params, ccPoi
 				CSF::Parameters fine = params;
 				fine.cloth_resolution = finer;
 				std::vector<bool> fineGround;
+				makeInput();
 				if ( CSF::Apply( pc, fine, fineGround, false, clothMesh, app ) && fineGround.size() == used.size() )
 				{
 					delete clothMesh;
 					clothMesh = nullptr;
 					std::fill( isGround.begin(), isGround.end(), false );
 					for ( size_t k = 0; k < used.size(); ++k ) isGround[used[k]] = fineGround[k];
+					freeInput();
 					finish();
 					s_refinedCloth = finer;
 				}
+				freeInput();
 			}
 		}
-		wl::PointCloud().swap( pc );
 
 		CCCoreLib::ReferenceCloud groundRef( cloud ), offRef( cloud );
 		for ( unsigned i = 0; i < cloud->size(); ++i )
 		{
-			if ( !( isGround[i] ? groundRef.addPointIndex( i ) : offRef.addPointIndex( i ) ) )
+			if ( !( isGround[i] ? groundRef.addPointIndex( i ) : ( xyzOnly || offRef.addPointIndex( i ) ) ) )
 			{
 				return false;
 			}
 		}
 		if ( groundRef.size() != 0 )
 		{
-			groundCloud = cloneShown( cloud, &groundRef );
+			groundCloud = xyzOnly ? cloneXyz( cloud, &groundRef ) : cloneShown( cloud, &groundRef );
 			if ( !groundCloud ) return false;
 		}
-		if ( offRef.size() != 0 )
+		if ( !xyzOnly && offRef.size() != 0 )
 		{
 			offGroundCloud = cloneShown( cloud, &offRef );
 			if ( !offGroundCloud )
@@ -15588,8 +15646,10 @@ static bool cachedCsfGround( const ccPointCloud* original, ccPointCloud* csfInpu
 			return true;
 		}
 	}
-	const bool ok = csfGround( csfInput, params, groundCloud, offGroundCloud, app, raisedPoints, raisedParts, deepPoints, clothGiven );
+	// (the ground kept for another cloud goes first, not after the cloth: it is replaced either way)
 	c.ground.reset();
+	// (its callers read only the ground's coordinates: the points alone, no off-ground cloud)
+	const bool ok = csfGround( csfInput, params, groundCloud, offGroundCloud, app, raisedPoints, raisedParts, deepPoints, clothGiven, true );
 	if ( ok && groundCloud )
 	{
 		c.ground.reset( groundCloud->cloneThis() );
@@ -25853,7 +25913,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 		else
 		{
-			// the ground model only needs a few million points: big clouds are sampled first
+			// the ground model only needs a few million points: big clouds are sampled first (their points only - the
+			// ground model reads nothing else)
 			ccPointCloud* csfInput = cloud;
 			ccPointCloud* sample   = nullptr;
 			const unsigned sampleSize = 5000000;
@@ -25863,7 +25924,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				CCCoreLib::ReferenceCloud* picked = evenSample( cloud, sampleSize );
 				if ( picked )
 				{
-					sample = cloneShown( cloud, picked );
+					sample = cloneXyz( cloud, picked );
 					delete picked;
 				}
 				if ( sample )
@@ -31119,8 +31180,8 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
 	}
 	if ( !groundCloud )
 	{
-		// the ground model only needs a few million points: big clouds are sampled first. Reflections
-		// far below the ground are left out (the cloth would fall into them)
+		// the ground model only needs a few million points: big clouds are sampled first (their points only - the ground
+		// model reads nothing else). Reflections far below the ground are left out (the cloth would fall into them)
 		ccPointCloud*  csfInput   = cloud;
 		ccPointCloud*  sample     = nullptr;
 		const unsigned sampleSize = 5000000;
@@ -31141,8 +31202,9 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
 					acc += keep;
 					if ( acc >= 1.0 ) { acc -= 1.0; if ( !picked.addPointIndex( i ) ) break; }
 				}
-				sample = cloneShown( cloud, &picked );
+				sample = cloneXyz( cloud, &picked );
 			}
+			std::vector<unsigned char>().swap( deep );
 			if ( sample )
 			{
 				csfInput = sample;
@@ -31153,7 +31215,7 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
 			CCCoreLib::ReferenceCloud* picked = evenSample( cloud, sampleSize );
 			if ( picked )
 			{
-				sample = cloneShown( cloud, picked );
+				sample = cloneXyz( cloud, picked );
 				delete picked;
 			}
 			if ( sample )
@@ -35125,7 +35187,7 @@ ccPointCloud* ccAniqAIDlg::buildingPointsOf( ccPointCloud* cloud, QString& how )
 		ccPointCloud *ground = nullptr, *offGround = nullptr;
 		size_t raisedPoints = 0, raisedParts = 0, deepPoints = 0;
 		resetBankSettings();
-		if ( csfGround( cloud, params, ground, offGround, m_app, raisedPoints, raisedParts, deepPoints, false ) && ground && ground->size() >= 100 )
+		if ( csfGround( cloud, params, ground, offGround, m_app, raisedPoints, raisedParts, deepPoints, false, true ) && ground && ground->size() >= 100 )
 		{
 			for ( unsigned i = 0; i < ground->size(); ++i ) addGround( ground->getPoint( i ) );
 			how = QStringLiteral( "the ground round the building found with the cloth filter (CSF) and left out" );
