@@ -14,9 +14,12 @@
 #include <QTextStream>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <limits>
+#include <thread>
 
 #ifdef LCM_WITH_GDAL
 
@@ -990,6 +993,130 @@ bool LonLat::Transform( std::vector<double>& x, std::vector<double>& y, int epsg
 	return ok;
 }
 
+bool LonLat::Transform( double* x, double* y, size_t count, size_t stride, int epsg, const QString& srsWkt, QString& systemName, QString& error,
+                        const std::function<bool( double )>& progress, bool& stopped )
+{
+	stopped = false;
+	if ( !load() )
+	{
+		error = s_why;
+		error.replace( QStringLiteral( "Saving a GDB (Esri File Geodatabase)" ), QStringLiteral( "Placing it in longitude / latitude" ) );
+		return false;
+	}
+	CPLErrorReset();
+	OGRCoordinateTransformationH toLonLat = toLonLatFrom( epsg, srsWkt, systemName, error );
+	if ( !toLonLat ) return false;
+
+	// GDAL turns each point on its own, so parts of the list get the values one call over all of it gets, and one point
+	// that fails anywhere makes it false, as in one call. A transformation is not to be shared between threads: each
+	// helper thread makes its own from the same system, this thread uses the one above (14 Nov 2026, "can you improve
+	// performance on leica": the 14.5 M points of DUN Kuching took about 3 s on one core, the window silent meanwhile)
+	struct Owned
+	{
+		OGRCoordinateTransformationH ct = nullptr;
+		~Owned()
+		{
+			if ( ct ) OCTDestroyCoordinateTransformation( ct );
+		}
+	};
+	Owned               mainOne{ toLonLat };
+	const size_t        part  = 65536;
+	const size_t        parts = ( count + part - 1 ) / part;
+	std::atomic<size_t> next{ 0 }, done{ 0 };
+	std::atomic<bool>   failed{ false }, stop{ false };
+	// part k (OCTTransform takes x and y as two plain lists: copied out and back when they are not)
+	auto turn = [&]( OGRCoordinateTransformationH ct, std::vector<double>& xs, std::vector<double>& ys, size_t k )
+	{
+		const size_t a = k * part, m = std::min( part, count - a );
+		bool ok;
+		if ( stride == 1 ) ok = OCTTransform( ct, static_cast<int>( m ), x + a, y + a, nullptr ) != 0;
+		else
+		{
+			xs.resize( m );
+			ys.resize( m );
+			for ( size_t j = 0; j < m; ++j )
+			{
+				xs[j] = x[( a + j ) * stride];
+				ys[j] = y[( a + j ) * stride];
+			}
+			ok = OCTTransform( ct, static_cast<int>( m ), xs.data(), ys.data(), nullptr ) != 0;
+			for ( size_t j = 0; j < m; ++j )
+			{
+				x[( a + j ) * stride] = xs[j];
+				y[( a + j ) * stride] = ys[j];
+			}
+		}
+		if ( !ok ) failed = true;
+		done += m;
+	};
+	const unsigned cores   = std::max( 1u, std::min( 16u, std::thread::hardware_concurrency() ) );
+	const size_t   helpers = parts > 1 ? std::min<size_t>( cores - 1, parts - 1 ) : 0;
+	std::vector<std::exception_ptr> thrown( helpers );
+	std::vector<std::thread>        threads;
+	auto joinAll = [&]()
+	{
+		for ( std::thread& th : threads ) th.join();
+		threads.clear();
+	};
+	for ( size_t t = 0; t < helpers; ++t )
+	{
+		try
+		{
+			threads.emplace_back( [&, t]()
+			{
+				try
+				{
+					CPLErrorReset();
+					QString name, why;
+					Owned   mine{ toLonLatFrom( epsg, srsWkt, name, why ) };
+					if ( !mine.ct ) return; // (the other threads do its share)
+					std::vector<double> xs, ys;
+					for ( size_t k = 0; !failed && !stop && ( k = next++ ) < parts; ) turn( mine.ct, xs, ys, k );
+				}
+				catch ( ... )
+				{
+					thrown[t] = std::current_exception();
+					stop      = true;
+				}
+			} );
+		}
+		catch ( ... ) // (no thread to be had: the others do the parts)
+		{
+			break;
+		}
+	}
+	bool cancelled = false;
+	try
+	{
+		std::vector<double> xs, ys;
+		for ( size_t k = 0; !failed && !stop && ( k = next++ ) < parts; )
+		{
+			turn( toLonLat, xs, ys, k );
+			if ( progress && !progress( static_cast<double>( done ) / static_cast<double>( count ) ) )
+			{
+				cancelled = true;
+				stop      = true;
+			}
+		}
+	}
+	catch ( ... )
+	{
+		stop = true;
+		joinAll();
+		throw;
+	}
+	joinAll();
+	for ( const std::exception_ptr& e : thrown )
+		if ( e ) std::rethrow_exception( e );
+	if ( cancelled )
+	{
+		stopped = true;
+		return false;
+	}
+	if ( failed ) error = QStringLiteral( "Some points could not be turned into longitude / latitude from %1 - is that the scan's coordinate system?" ).arg( systemName );
+	return !failed;
+}
+
 bool KmzWriter::Write( const QString& path, const QString& title, const std::vector<GdbWriter::Building>& buildings, const std::vector<Line>& lines,
                        int epsg, const QString& srsWkt, QStringList& notes, QString& error )
 {
@@ -1651,6 +1778,13 @@ bool GdbWriter::WriteModel( const QString&, const Model&, const char*, int, cons
 bool LonLat::Transform( std::vector<double>&, std::vector<double>&, int, const QString&, QString&, QString& error )
 {
 	error = QStringLiteral( "This version of Leica Cloud Mapper cannot turn coordinates into longitude / latitude." );
+	return false;
+}
+
+bool LonLat::Transform( double*, double*, size_t, size_t, int, const QString&, QString&, QString& error, const std::function<bool( double )>&, bool& stopped )
+{
+	stopped = false;
+	error   = QStringLiteral( "This version of Leica Cloud Mapper cannot turn coordinates into longitude / latitude." );
 	return false;
 }
 

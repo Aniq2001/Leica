@@ -8,6 +8,7 @@
 #include <QStringList>
 
 #include <array>
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -121,6 +122,13 @@ namespace LonLat
 	//! system is not known or GDAL is not there: 'error' says why, or stays empty when no system was given at all.
 	//! 'systemName': the system's own name, for the report
 	bool Transform( std::vector<double>& x, std::vector<double>& y, int epsg, const QString& srsWkt, QString& systemName, QString& error );
+
+	//! The same for 'count' points 'stride' doubles apart from 'x' and 'y' (a list of x y z: x = &list[0], y = &list[1],
+	//! stride 3), in place - the values one call of Transform gives, worked out in parts on every core, each part with a
+	//! transformation of its own. 'progress' (if given) is told the share done (0 to 1) on this thread between parts; when
+	//! it says false the work stops: false, with 'stopped' set
+	bool Transform( double* x, double* y, size_t count, size_t stride, int epsg, const QString& srsWkt, QString& systemName, QString& error,
+	                const std::function<bool( double share )>& progress, bool& stopped );
 
 	//! Longitude / latitude (x, y) into X Y of 'epsg' (or 'srsWkt'), in place
 	bool FromLonLat( std::vector<double>& x, std::vector<double>& y, int epsg, const QString& srsWkt, QString& error );

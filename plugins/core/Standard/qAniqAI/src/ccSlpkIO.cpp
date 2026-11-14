@@ -35,11 +35,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
+#include <thread>
 #include <unordered_map>
 
 namespace
@@ -916,6 +920,101 @@ namespace
 		return ok;
 	}
 
+	//! The threads a job is shared out to: one a core, at most 16
+	unsigned coresToUse()
+	{
+		return std::max( 1u, std::min( 16u, std::thread::hardware_concurrency() ) );
+	}
+
+	//! f( begin, end ) over [0, n) cut into one part a core, each on a thread of its own (the last on this one), and waits
+	//! for them all. Each part writes only its own points' results, so they are what one loop gives. An exception in a part
+	//! (out of memory) is thrown again here once every part has ended
+	template <typename F> void inParts( size_t n, F f )
+	{
+		const unsigned parts = n < 20000 ? 1u : coresToUse();
+		const size_t   chunk = ( n + parts - 1 ) / parts;
+		std::vector<std::exception_ptr> failed( parts );
+		std::vector<std::thread>        threads;
+		for ( unsigned t = 0; t < parts; ++t )
+		{
+			const size_t a = std::min( n, t * chunk ), b = std::min( n, a + chunk );
+			auto run = [&f, &failed, a, b, t]()
+			{
+				try
+				{
+					f( a, b );
+				}
+				catch ( ... )
+				{
+					failed[t] = std::current_exception();
+				}
+			};
+			if ( t + 1 < parts )
+			{
+				try
+				{
+					threads.emplace_back( run );
+					continue;
+				}
+				catch ( ... ) // (no thread to be had: this part here, in turn)
+				{
+				}
+			}
+			run();
+		}
+		for ( std::thread& th : threads ) th.join();
+		for ( const std::exception_ptr& e : failed )
+			if ( e ) std::rethrow_exception( e );
+	}
+
+	//! One tile's files compressed (by a helper thread), waiting to be written in turn
+	struct PackedTile
+	{
+		QByteArray         xyz, intensity, rgb, classes;
+		int                failed = 0; // what could not be compressed: 1 the points, 2 their intensity, 3 their colours
+		std::exception_ptr thrown;
+		bool               ready = false;
+	};
+
+	//! The tile of 'points' (indexes into the layer's lists) compressed: the points (LEPCC), then their intensity, colours
+	//! and classes in the order LEPCC put the points in. The lists after 'out' are scratch (one set a thread)
+	void packTile( const Slpk::PointCloud& cloud, const uint32_t* points, size_t count, double errXY, double errZ, bool hasIntensity, bool hasRgb,
+	               bool hasClasses, PackedTile& out, std::vector<uint32_t>& lepccOrder, std::vector<uint16_t>& intensity, std::vector<uint8_t>& rgb )
+	{
+		if ( !lepccXyz( cloud.xyz, points, count, errXY, errZ, out.xyz, lepccOrder ) )
+		{
+			out.failed = 1;
+			return;
+		}
+		if ( hasIntensity )
+		{
+			intensity.resize( count );
+			for ( size_t j = 0; j < count; ++j ) intensity[j] = cloud.intensity[points[lepccOrder[j]]];
+			if ( !lepccIntensity( intensity, out.intensity ) )
+			{
+				out.failed = 2;
+				return;
+			}
+		}
+		if ( hasRgb )
+		{
+			rgb.resize( 3 * count );
+			for ( size_t j = 0; j < count; ++j ) std::memcpy( &rgb[3 * j], &cloud.rgb[3 * static_cast<size_t>( points[lepccOrder[j]] )], 3 );
+			if ( !lepccRgb( rgb, out.rgb ) )
+			{
+				out.failed = 3;
+				return;
+			}
+		}
+		if ( hasClasses )
+		{
+			QByteArray classes( static_cast<int>( count ), Qt::Uninitialized );
+			char*      c = classes.data();
+			for ( size_t j = 0; j < count; ++j ) c[j] = static_cast<char>( cloud.classes[points[lepccOrder[j]]] );
+			out.classes = gzip( classes );
+		}
+	}
+
 	const int kNodesPerPage = 64;
 	const uint32_t kMaxLeafPoints = 20000; // (Esri's own nodes hold some 5,000-8,000 points)
 	const int kThinCells = 64;             // an inner node: one point per 1/64 of its size
@@ -979,20 +1078,24 @@ bool Slpk::WritePointCloud( const QString& path, const PointCloud& cloud, double
 		up    = { std::cos( lat ) * std::cos( lon ), std::cos( lat ) * std::sin( lon ), std::sin( lat ) };
 	}
 	std::vector<float> frame( 3 * n );
-	for ( size_t i = 0; i < n; ++i )
+	// (each point on its own, on every core - 14 Nov 2026, "can you improve performance on leica")
+	inParts( n, [&]( size_t begin, size_t end )
 	{
-		const double* p = &cloud.xyz[3 * i];
-		if ( global )
+		for ( size_t i = begin; i < end; ++i )
 		{
-			const Vec3 e = ecefOf( p[0], p[1], p[2] );
-			const double d[3] = { e.x - origin.x, e.y - origin.y, e.z - origin.z };
-			frame[3 * i]     = static_cast<float>( d[0] * east.x + d[1] * east.y + d[2] * east.z );
-			frame[3 * i + 1] = static_cast<float>( d[0] * north.x + d[1] * north.y + d[2] * north.z );
-			frame[3 * i + 2] = static_cast<float>( d[0] * up.x + d[1] * up.y + d[2] * up.z );
+			const double* p = &cloud.xyz[3 * i];
+			if ( global )
+			{
+				const Vec3 e = ecefOf( p[0], p[1], p[2] );
+				const double d[3] = { e.x - origin.x, e.y - origin.y, e.z - origin.z };
+				frame[3 * i]     = static_cast<float>( d[0] * east.x + d[1] * east.y + d[2] * east.z );
+				frame[3 * i + 1] = static_cast<float>( d[0] * north.x + d[1] * north.y + d[2] * north.z );
+				frame[3 * i + 2] = static_cast<float>( d[0] * up.x + d[1] * up.y + d[2] * up.z );
+			}
+			else
+				for ( int a = 0; a < 3; ++a ) frame[3 * i + a] = static_cast<float>( p[a] - mid[a] );
 		}
-		else
-			for ( int a = 0; a < 3; ++a ) frame[3 * i + a] = static_cast<float>( p[a] - mid[a] );
-	}
+	} );
 	if ( !say( 3, QStringLiteral( "Sorting the points into tiles" ) ) ) { error = QStringLiteral( "Save cancelled." ); return false; }
 
 	// ---- the octree, numbered breadth first (each node's children side by side, as node pages need) ----
@@ -1101,6 +1204,7 @@ bool Slpk::WritePointCloud( const QString& path, const PointCloud& cloud, double
 	nodes.front().candidates.clear();
 	std::vector<uint8_t>().swap( seen );
 	std::vector<uint32_t>().swap( gathered );
+	std::vector<float>().swap( frame ); // (the tiles below need only the boxes: 12 bytes a point given back)
 
 	// ---- the package ----
 	ZipStore zip;
@@ -1118,42 +1222,116 @@ bool Slpk::WritePointCloud( const QString& path, const PointCloud& cloud, double
 	QJsonArray page;
 	int pageNumber = 0;
 	size_t written = 0, leaves = 0;
-	std::vector<uint32_t> lepccOrder;
-	std::vector<uint8_t>  rgb;
+
+	// The tiles are compressed on every core and written by this thread one after the other, as before: helper threads
+	// take the tiles in turn (LEPCC keeps all it works with in its own context, so a tile is the same whichever thread
+	// compresses it) up to 'ahead' tiles in front of the one being written, and this thread writes each when its turn
+	// comes - the same files in the same order with the same bytes, and only a few dozen tiles held at a time (14 Nov
+	// 2026, "can you improve performance on leica": 2,978 tiles of a 14.5 M point scan took 7 s on one core)
+	const size_t total = nodes.size();
+	auto pointsOf = [&]( size_t k ) { return nodes[k].leaf() ? order.data() + nodes[k].begin : nodes[k].own.data(); };
+	auto countOf  = [&]( size_t k ) { return nodes[k].leaf() ? static_cast<size_t>( nodes[k].end - nodes[k].begin ) : nodes[k].own.size(); };
+	const size_t            helpers = std::min<size_t>( coresToUse() - 1, total );
+	const size_t            ahead   = std::max<size_t>( 1, 4 * helpers );
+	std::vector<PackedTile> waiting( ahead ); // (tile k in waiting[k % ahead])
+	std::mutex              mutex;
+	std::condition_variable tileDone, roomMade;
+	size_t                  nextToPack = 0, nextToWrite = 0;
+	bool                    stopping = false;
+	std::vector<std::thread> pool;
+	struct Joiner // (every way out of here: the helpers told to stop, and waited for)
+	{
+		std::function<void()> run;
+		~Joiner() { run(); }
+	} joiner{ [&]()
+	{
+		{
+			std::lock_guard<std::mutex> lock( mutex );
+			stopping = true;
+		}
+		roomMade.notify_all();
+		for ( std::thread& th : pool )
+			if ( th.joinable() ) th.join();
+	} };
+	for ( size_t t = 0; t < helpers; ++t )
+	{
+		try
+		{
+			pool.emplace_back( [&]()
+			{
+				std::vector<uint32_t> lepccOrder;
+				std::vector<uint16_t> intensity;
+				std::vector<uint8_t>  rgb;
+				for ( ;; )
+				{
+					size_t k = 0;
+					{
+						std::unique_lock<std::mutex> lock( mutex );
+						roomMade.wait( lock, [&] { return stopping || nextToPack >= total || nextToPack < nextToWrite + ahead; } );
+						if ( stopping || nextToPack >= total ) return;
+						k = nextToPack++;
+					}
+					PackedTile tile;
+					try
+					{
+						packTile( cloud, pointsOf( k ), countOf( k ), errXY, errZ, hasIntensity, hasRgb, hasClasses, tile, lepccOrder, intensity, rgb );
+					}
+					catch ( ... ) // (out of memory: thrown again by the writer, in turn)
+					{
+						tile.thrown = std::current_exception();
+					}
+					{
+						std::lock_guard<std::mutex> lock( mutex );
+						tile.ready         = true;
+						waiting[k % ahead] = std::move( tile );
+					}
+					tileDone.notify_all();
+				}
+			} );
+		}
+		catch ( ... ) // (no thread to be had: fewer helpers - none, and this thread compresses each tile itself)
+		{
+			break;
+		}
+	}
+	std::vector<uint32_t> lepccOrder; // (this thread's, when it has no helpers)
 	std::vector<uint16_t> intensity;
-	std::vector<uint8_t>  classes;
-	for ( size_t k = 0; k < nodes.size(); ++k )
+	std::vector<uint8_t>  rgb;
+	for ( size_t k = 0; k < total; ++k )
 	{
 		Node& node = nodes[k];
-		const uint32_t* points = node.leaf() ? order.data() + node.begin : node.own.data();
-		const size_t    count  = node.leaf() ? node.end - node.begin : node.own.size();
+		const size_t count = countOf( k );
 		if ( node.leaf() ) ++leaves;
 		const QString dir = QStringLiteral( "nodes/%1/" ).arg( k );
-		QByteArray blob;
-		if ( !lepccXyz( cloud.xyz, points, count, errXY, errZ, blob, lepccOrder ) )
-			return fail( QStringLiteral( "The points of tile %1 could not be compressed (LEPCC)." ).arg( k ) );
-		zip.add( dir + QStringLiteral( "geometries/0.bin.pccxyz" ), blob );
+		PackedTile tile;
+		if ( pool.empty() )
+			packTile( cloud, pointsOf( k ), count, errXY, errZ, hasIntensity, hasRgb, hasClasses, tile, lepccOrder, intensity, rgb );
+		else
+		{
+			{
+				std::unique_lock<std::mutex> lock( mutex );
+				tileDone.wait( lock, [&] { return waiting[k % ahead].ready; } );
+				tile               = std::move( waiting[k % ahead] );
+				waiting[k % ahead] = PackedTile();
+				nextToWrite        = k + 1;
+			}
+			roomMade.notify_all();
+			if ( tile.thrown ) std::rethrow_exception( tile.thrown );
+		}
+		if ( tile.failed == 1 ) return fail( QStringLiteral( "The points of tile %1 could not be compressed (LEPCC)." ).arg( k ) );
+		zip.add( dir + QStringLiteral( "geometries/0.bin.pccxyz" ), tile.xyz );
 		// (the attributes in the order LEPCC put the points in)
 		if ( hasIntensity )
 		{
-			intensity.resize( count );
-			for ( size_t j = 0; j < count; ++j ) intensity[j] = cloud.intensity[points[lepccOrder[j]]];
-			if ( !lepccIntensity( intensity, blob ) ) return fail( QStringLiteral( "The intensity of tile %1 could not be compressed." ).arg( k ) );
-			zip.add( dir + QStringLiteral( "attributes/2.bin.pccint" ), blob );
+			if ( tile.failed == 2 ) return fail( QStringLiteral( "The intensity of tile %1 could not be compressed." ).arg( k ) );
+			zip.add( dir + QStringLiteral( "attributes/2.bin.pccint" ), tile.intensity );
 		}
 		if ( hasRgb )
 		{
-			rgb.resize( 3 * count );
-			for ( size_t j = 0; j < count; ++j ) std::memcpy( &rgb[3 * j], &cloud.rgb[3 * static_cast<size_t>( points[lepccOrder[j]] )], 3 );
-			if ( !lepccRgb( rgb, blob ) ) return fail( QStringLiteral( "The colours of tile %1 could not be compressed." ).arg( k ) );
-			zip.add( dir + QStringLiteral( "attributes/4.bin.pccrgb" ), blob );
+			if ( tile.failed == 3 ) return fail( QStringLiteral( "The colours of tile %1 could not be compressed." ).arg( k ) );
+			zip.add( dir + QStringLiteral( "attributes/4.bin.pccrgb" ), tile.rgb );
 		}
-		if ( hasClasses )
-		{
-			classes.resize( count );
-			for ( size_t j = 0; j < count; ++j ) classes[j] = cloud.classes[points[lepccOrder[j]]];
-			zip.add( dir + QStringLiteral( "attributes/8.bin.gz" ), gzip( QByteArray( reinterpret_cast<const char*>( classes.data() ), static_cast<int>( count ) ) ) );
-		}
+		if ( hasClasses ) zip.add( dir + QStringLiteral( "attributes/8.bin.gz" ), tile.classes );
 		if ( zip.failed() ) return fail( QStringLiteral( "Writing %1 failed (is the disk full?)." ).arg( QDir::toNativeSeparators( path ) ) );
 		written += count;
 

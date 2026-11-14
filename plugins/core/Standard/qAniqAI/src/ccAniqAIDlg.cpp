@@ -20028,15 +20028,18 @@ namespace
 			name.remove( QRegularExpression( "\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" ) );
 			name.remove( QRegularExpression( "\\.(las|laz|e57|bin|ply|xyz|txt|pts|ptx)$", QRegularExpression::CaseInsensitiveOption ) );
 			pc.name = name.trimmed().isEmpty() ? QStringLiteral( "Point cloud" ) : name.trimmed();
-			std::vector<double> x( n ), y( n );
+			// (X Y Z straight into the package's list and turned to longitude / latitude there, not first into lists of
+			// their own and copies of those: 32 bytes a point less, 465 MB on a 14.5 M point scan - 14 Nov 2026, "can you
+			// improve performance on leica")
 			pc.xyz.resize( 3 * static_cast<size_t>( n ) );
 			const double perMetre = unitsPerMetre( cloud );
 			for ( unsigned i = 0; i < n; ++i )
 			{
 				const CCVector3d g = cloud->toGlobal3d( *cloud->getPoint( i ) );
-				x[i] = g.x;
-				y[i] = g.y;
-				pc.xyz[3 * static_cast<size_t>( i ) + 2] = g.z;
+				double*          p = &pc.xyz[3 * static_cast<size_t>( i )];
+				p[0] = g.x;
+				p[1] = g.y;
+				p[2] = g.z;
 			}
 			if ( cloud->hasColors() )
 			{
@@ -20076,21 +20079,25 @@ namespace
 			}
 
 			// ---- on the globe (longitude / latitude, heights in metres), else in the scan's own system ----
-			say( 1, QStringLiteral( "Placing the points on the globe" ) );
+			const QString placing = QStringLiteral( "Placing the points on the globe" );
+			say( 1, placing );
 			QString systemName, why;
-			std::vector<double> lon = x, lat = y;
 			const bool alreadyLonLat = crs.epsg == 4326;
-			const bool onGlobe = alreadyLonLat || LonLat::Transform( lon, lat, crs.epsg, crs.wkt, systemName, why );
+			bool       stopped       = false;
+			const bool onGlobe       = alreadyLonLat
+			                     || LonLat::Transform( pc.xyz.data(), pc.xyz.data() + 1, n, 3, crs.epsg, crs.wkt, systemName, why,
+			                                           [&]( double share ) { return say( 1 + static_cast<int>( 2 * share ), placing ); }, stopped );
+			if ( stopped )
+			{
+				s_lastError = QStringLiteral( "Save cancelled." );
+				return CC_FERR_CANCELED_BY_USER;
+			}
 			QString system, heightsNote;
 			bool seaLevelDone = false;
 			if ( onGlobe )
 			{
-				for ( unsigned i = 0; i < n; ++i )
-				{
-					pc.xyz[3 * static_cast<size_t>( i )]     = lon[i];
-					pc.xyz[3 * static_cast<size_t>( i ) + 1] = lat[i];
-					if ( !alreadyLonLat ) pc.xyz[3 * static_cast<size_t>( i ) + 2] /= perMetre; // (heights in metres)
-				}
+				if ( !alreadyLonLat )
+					for ( unsigned i = 0; i < n; ++i ) pc.xyz[3 * static_cast<size_t>( i ) + 2] /= perMetre; // (heights in metres)
 				pc.wkid = 4326;
 				system  = QStringLiteral( "on the globe in longitude / latitude (WGS 84) from %1" )
 				             .arg( systemName.isEmpty() ? ( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "the scan's system" ) )
@@ -20106,11 +20113,13 @@ namespace
 			}
 			else
 			{
-				// (no GDAL: the scan's own system - ArcGIS Pro shows it in a local scene of that system)
+				// (no GDAL: the scan's own system - ArcGIS Pro shows it in a local scene of that system; its X Y read again, as a
+				// transformation that failed part of the way has changed some)
 				for ( unsigned i = 0; i < n; ++i )
 				{
-					pc.xyz[3 * static_cast<size_t>( i )]     = x[i];
-					pc.xyz[3 * static_cast<size_t>( i ) + 1] = y[i];
+					const CCVector3d g = cloud->toGlobal3d( *cloud->getPoint( i ) );
+					pc.xyz[3 * static_cast<size_t>( i )]     = g.x;
+					pc.xyz[3 * static_cast<size_t>( i ) + 1] = g.y;
 				}
 				pc.wkid          = crs.epsg > 0 ? crs.epsg : 0;
 				pc.wkt           = crs.epsg > 0 ? QString() : crs.wkt;
@@ -20122,10 +20131,6 @@ namespace
 				                         "latitude for ArcGIS Online: %2" )
 				             .arg( crs.epsg > 0 ? QStringLiteral( "EPSG %1" ).arg( crs.epsg ) : QStringLiteral( "its WKT" ), why );
 			}
-			std::vector<double>().swap( x );
-			std::vector<double>().swap( y );
-			std::vector<double>().swap( lon );
-			std::vector<double>().swap( lat );
 			pc.description = QStringLiteral( "Leica Cloud Mapper - %1%2%3" )
 			                     .arg( pc.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString(),
 			                           seaLevelDone ? QString::fromLatin1( kSeaLevelMark ) : QString() );
@@ -20706,7 +20711,7 @@ namespace
 					mesh.features.push_back( std::move( f ) );
 				}
 				say( 1, QStringLiteral( "Placing the models on the globe" ) );
-				if ( !toGlobe( x, y, z, crs, seaLevel, placed ) ) return refusedSave( "3D Tiles", s_lastError, parameters );
+				if ( !toGlobe( x.data(), y.data(), z.data(), x.size(), 1, crs, seaLevel, placed ) ) return refusedSave( "3D Tiles", s_lastError, parameters );
 				size_t k = 0;
 				for ( Tiles3D::MeshFeature& f : mesh.features )
 					for ( auto& v : f.vertices )
@@ -20729,13 +20734,17 @@ namespace
 				pc.name = plainName( cloud->getName() );
 				if ( pc.name.isEmpty() ) pc.name = QStringLiteral( "Point cloud" );
 				const double perMetre = unitsPerMetre( cloud );
-				std::vector<double> x( n ), y( n ), z( n );
+				// (X Y Z straight into the tiles' list and turned to longitude / latitude there, not first into lists of
+				// their own: 24 bytes a point less, 350 MB on a 14.5 M point scan - 14 Nov 2026, "can you improve
+				// performance on leica")
+				pc.lonLatHeight.resize( 3 * static_cast<size_t>( n ) );
 				for ( unsigned i = 0; i < n; ++i )
 				{
 					const CCVector3d g = cloud->toGlobal3d( *cloud->getPoint( i ) );
-					x[i] = g.x;
-					y[i] = g.y;
-					z[i] = g.z / perMetre;
+					double*          p = &pc.lonLatHeight[3 * static_cast<size_t>( i )];
+					p[0] = g.x;
+					p[1] = g.y;
+					p[2] = g.z / perMetre;
 				}
 				const bool scale = !cloud->hasColors() && cloud->sfShown() && cloud->getCurrentDisplayedScalarField();
 				if ( cloud->hasColors() || scale )
@@ -20781,18 +20790,14 @@ namespace
 						}
 					}
 				}
-				say( 1, QStringLiteral( "Placing the points on the globe" ) );
-				if ( !toGlobe( x, y, z, crs, seaLevel, placed ) ) return refusedSave( "3D Tiles", s_lastError, parameters );
-				pc.lonLatHeight.resize( 3 * static_cast<size_t>( n ) );
-				for ( unsigned i = 0; i < n; ++i )
+				const QString placing = QStringLiteral( "Placing the points on the globe" );
+				say( 1, placing );
+				double* xyz = pc.lonLatHeight.data();
+				if ( !toGlobe( xyz, xyz + 1, xyz + 2, n, 3, crs, seaLevel, placed, [&]( double share ) { return say( 1 + static_cast<int>( 2 * share ), placing ); } ) )
 				{
-					pc.lonLatHeight[3 * static_cast<size_t>( i )]     = x[i];
-					pc.lonLatHeight[3 * static_cast<size_t>( i ) + 1] = y[i];
-					pc.lonLatHeight[3 * static_cast<size_t>( i ) + 2] = z[i];
+					if ( s_lastError == QLatin1String( "Save cancelled." ) ) return CC_FERR_CANCELED_BY_USER;
+					return refusedSave( "3D Tiles", s_lastError, parameters );
 				}
-				std::vector<double>().swap( x );
-				std::vector<double>().swap( y );
-				std::vector<double>().swap( z );
 				pc.description = QStringLiteral( "Leica Cloud Mapper - %1%2" ).arg( pc.name, crs.epsg > 0 ? QStringLiteral( " (from EPSG:%1)" ).arg( crs.epsg ) : QString() );
 				ok = Tiles3D::WritePointCloud( path, pc, say, notes, s_lastError );
 			}
@@ -20847,19 +20852,27 @@ namespace
 		}
 
 		//! Real-world X Y (the scan's system) and heights in metres to longitude / latitude / height above the WGS 84
-		//! ellipsoid, in place: GDAL's turn of X Y, the EGM96 geoid added to heights above sea level. 'placed' says how,
-		//! for the report; false with s_lastError
-		static bool toGlobe( std::vector<double>& x, std::vector<double>& y, std::vector<double>& z, const ScanCrs& crs, bool seaLevel, QString& placed )
+		//! ellipsoid, in place: GDAL's turn of X Y, the EGM96 geoid added to heights above sea level. 'count' points,
+		//! 'stride' doubles apart (1: three lists of their own, 3: one list of x y z). 'placed' says how, for the report;
+		//! false with s_lastError ("Save cancelled." when 'progress', told the share done, said false)
+		static bool toGlobe( double* x, double* y, double* z, size_t count, size_t stride, const ScanCrs& crs, bool seaLevel, QString& placed,
+		                     const std::function<bool( double )>& progress = {} )
 		{
 			QString systemName, why;
 			const bool already = crs.epsg == 4326;
 			// (X Y all within 2 km of 0: a model in its own local metres - Leica's "3D building 25 x 18 m" - not on the map;
 			// in a map's system it lands far from its place: said in the report)
 			double farthest = 0.0;
-			for ( size_t i = 0; i < x.size(); ++i ) farthest = std::max( { farthest, std::abs( x[i] ), std::abs( y[i] ) } );
-			const bool local = !already && !x.empty() && farthest < 2000.0;
-			if ( !already && !LonLat::Transform( x, y, crs.epsg, crs.wkt, systemName, why ) )
+			for ( size_t i = 0; i < count; ++i ) farthest = std::max( { farthest, std::abs( x[i * stride] ), std::abs( y[i * stride] ) } );
+			const bool local   = !already && count > 0 && farthest < 2000.0;
+			bool       stopped = false;
+			if ( !already && !LonLat::Transform( x, y, count, stride, crs.epsg, crs.wkt, systemName, why, progress, stopped ) )
 			{
+				if ( stopped )
+				{
+					s_lastError = QStringLiteral( "Save cancelled." );
+					return false;
+				}
 				why.remove( QRegularExpression( "\\s*Reinstall Leica Cloud Mapper.*$" ) ); // (GDAL's message ends with what to do for a GDB)
 				s_lastError = QStringLiteral( "The %1 could not be put in longitude / latitude, which 3D Tiles need: %2" )
 				                  .arg( crs.epsg > 0 ? QStringLiteral( "coordinates (EPSG %1)" ).arg( crs.epsg ) : QStringLiteral( "coordinates" ),
@@ -20868,16 +20881,16 @@ namespace
 			}
 			double lo = std::numeric_limits<double>::max(), hi = -lo;
 			if ( seaLevel )
-				for ( size_t i = 0; i < z.size(); ++i )
+				for ( size_t i = 0; i < count; ++i )
 				{
-					const double N = Tiles3D::GeoidHeight( y[i], x[i] );
+					const double N = Tiles3D::GeoidHeight( y[i * stride], x[i * stride] );
 					if ( !std::isfinite( N ) )
 					{
 						s_lastError = QStringLiteral( "The geoid (EGM96) is not in this build, so heights above sea level cannot be turned into the ellipsoid heights "
 						                              "3D Tiles take. Ask again with \"ellipsoid heights\" to save them as they are." );
 						return false;
 					}
-					z[i] += N;
+					z[i * stride] += N;
 					lo = std::min( lo, N );
 					hi = std::max( hi, N );
 				}
@@ -20888,12 +20901,12 @@ namespace
 			                  : QStringLiteral( "placed from %1; its heights taken as GNSS heights above the WGS 84 ellipsoid (if they are above sea level, ask "
 			                                    "\"save as 3d tiles, heights above sea level\")" )
 			                        .arg( from );
-			if ( local && !x.empty() )
+			if ( local && count > 0 )
 				placed += QStringLiteral( ". CAREFUL: its X Y are all within 2 km of 0 - it looks like a model in its own local metres, not on the map, so it went to "
 				                          "longitude %1, latitude %2 (near the 0 of %3), not to its place. Move it onto the scan first, or give the EPSG it is "
 				                          "really in" )
-				              .arg( x.front(), 0, 'f', 4 )
-				              .arg( y.front(), 0, 'f', 4 )
+				              .arg( x[0], 0, 'f', 4 )
+				              .arg( y[0], 0, 'f', 4 )
 				              .arg( from );
 			return true;
 		}

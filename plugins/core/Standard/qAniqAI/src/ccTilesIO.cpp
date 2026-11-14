@@ -37,9 +37,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <map>
 #include <memory>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -61,6 +63,47 @@ namespace
 	//! Texels a side for a painted triangle: JPEG's own 8 x 8 blocks, so no colour runs into the next triangle's square
 	constexpr int kPaintTexels = 8;
 	constexpr int kMaxPicture  = 4096;
+
+	//! f( begin, end ) over [0, n) cut into one part a core (at most 16), each on a thread of its own (the last on this
+	//! one), and waits for them all. Each part writes only its own points' results, so they are what one loop gives. An
+	//! exception in a part (out of memory) is thrown again here once every part has ended
+	template <typename F> void inParts( size_t n, F f )
+	{
+		const unsigned parts = n < 20000 ? 1u : std::max( 1u, std::min( 16u, std::thread::hardware_concurrency() ) );
+		const size_t   chunk = ( n + parts - 1 ) / parts;
+		std::vector<std::exception_ptr> failed( parts );
+		std::vector<std::thread>        threads;
+		for ( unsigned t = 0; t < parts; ++t )
+		{
+			const size_t a = std::min( n, t * chunk ), b = std::min( n, a + chunk );
+			auto run = [&f, &failed, a, b, t]()
+			{
+				try
+				{
+					f( a, b );
+				}
+				catch ( ... )
+				{
+					failed[t] = std::current_exception();
+				}
+			};
+			if ( t + 1 < parts )
+			{
+				try
+				{
+					threads.emplace_back( run );
+					continue;
+				}
+				catch ( ... ) // (no thread to be had: this part here, in turn)
+				{
+				}
+			}
+			run();
+		}
+		for ( std::thread& th : threads ) th.join();
+		for ( const std::exception_ptr& e : failed )
+			if ( e ) std::rethrow_exception( e );
+	}
 
 	// ------------------------------------------------------------------------------------------------------------
 	// Bytes
@@ -1734,12 +1777,17 @@ namespace Tiles3D
 		const double lonMid = 0.5 * ( extent.lon[0] + extent.lon[1] ), latMid = 0.5 * ( extent.lat[0] + extent.lat[1] );
 		const Frame  frame( lonMid, latMid, extent.h[0] );
 		Box          all;
-		for ( size_t i = 0; i < n; ++i )
+		// (each point on its own, on every core; the box round them after, in turn - 14 Nov 2026, "can you improve
+		// performance on leica")
+		inParts( n, [&]( size_t begin, size_t end )
 		{
-			const std::array<double, 3> p = frame.local( pc.lonLatHeight[3 * i], pc.lonLatHeight[3 * i + 1], pc.lonLatHeight[3 * i + 2] );
-			for ( int a = 0; a < 3; ++a ) pc.lonLatHeight[3 * i + a] = p[a];
-			all.grow( p.data() );
-		}
+			for ( size_t i = begin; i < end; ++i )
+			{
+				const std::array<double, 3> p = frame.local( pc.lonLatHeight[3 * i], pc.lonLatHeight[3 * i + 1], pc.lonLatHeight[3 * i + 2] );
+				for ( int a = 0; a < 3; ++a ) pc.lonLatHeight[3 * i + a] = p[a];
+			}
+		} );
+		for ( size_t i = 0; i < n; ++i ) all.grow( &pc.lonLatHeight[3 * i] );
 
 		std::unique_ptr<Output> out = openOutput( path, error );
 		if ( !out ) return false;
