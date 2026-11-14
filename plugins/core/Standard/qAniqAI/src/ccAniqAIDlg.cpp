@@ -15623,6 +15623,15 @@ namespace
 	}
 }
 
+//! Whether cachedCsfGround would hand back the ground it remembers (the same cloud, unchanged, and the same settings)
+static bool groundCacheHolds( const ccPointCloud* original, const CSF::Parameters& params, bool clothGiven )
+{
+	const GroundCache& c = s_groundCache;
+	return c.ground && c.cloud == original && c.count == original->size() && c.sig == cloudSignature( original )
+	       && c.clothRes == params.cloth_resolution && c.threshold == params.class_threshold && c.rigidness == params.rigidness
+	       && c.clothGiven == clothGiven;
+}
+
 static bool cachedCsfGround( const ccPointCloud* original, ccPointCloud* csfInput, const CSF::Parameters& params, ccPointCloud*& groundCloud,
                              ccPointCloud*& offGroundCloud, ccMainAppInterface* app, size_t& raisedPoints, size_t& raisedParts,
                              size_t& deepPoints, bool clothGiven, bool& reused )
@@ -15630,8 +15639,7 @@ static bool cachedCsfGround( const ccPointCloud* original, ccPointCloud* csfInpu
 	reused = false;
 	const double sig = cloudSignature( original );
 	GroundCache& c = s_groundCache;
-	if ( c.ground && c.cloud == original && c.count == original->size() && c.sig == sig && c.clothRes == params.cloth_resolution
-	     && c.threshold == params.class_threshold && c.rigidness == params.rigidness && c.clothGiven == clothGiven )
+	if ( groundCacheHolds( original, params, clothGiven ) )
 	{
 		groundCloud    = c.ground->cloneThis();
 		offGroundCloud = nullptr;
@@ -25501,12 +25509,26 @@ static CCCoreLib::ReferenceCloud* evenSample( ccPointCloud* cloud, unsigned targ
 	return picked;
 }
 
+//! What a job has already worked out on the same cloud, handed to the classification (classifyCloud) so that it is not
+//! worked out again: the building outlines' tree test runs the whole classification after the outlines have measured the
+//! density and made the ground grid (the owner, 11 and 14 Nov 2026: "can you improve performance on leica").
+struct ClassifyGiven
+{
+	double         density = -1.0;          //!< pointDensity( cloud ); below 0 when not known
+	//! the very ground grid the classification's ground step would make with its settings (filled all over), or nullptr
+	const DtmGrid* ground  = nullptr;
+	bool           groundFromClass = false; //!< ... made from the file's ground class (2); otherwise from the cloth (CSF)
+	size_t         groundPoints    = 0;     //!< the ground points it was made from (the share of ground: a cut-out cloud)
+	QString        groundSource;            //!< (for the report)
+};
+
 //! The points that are vegetation by the classifier's own tests (the shape of the points around each one, the crown
 //! columns, and the green of a colour scan - what "remove the trees" uses), for an outline job on a scan whose file
 //! has no building class. Defined with the classification code further down. Returns false (with 'note') when it
-//! could not run; 'vegetation' then stays empty.
+//! could not run; 'vegetation' then stays empty. 'given': what the outlines have worked out already that the
+//! classification would work out again, or nullptr.
 static bool vegetationByClassifier( ccPointCloud* cloud, ccMainAppInterface* app, QWidget* parent, std::vector<unsigned char>& vegetation,
-                                    size_t& vegetationCount, QString& note );
+                                    size_t& vegetationCount, QString& note, const ClassifyGiven* given );
 
 static void fitView( ccMainAppInterface* app, double margin ); // (with the display operation)
 
@@ -25626,7 +25648,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	const double  maxRoughness  = action.value( "max_roughness" ).toDouble( 0.3 );
 	const bool    excludeGreen  = action.value( "exclude_green" ).toBool( true );
 	const QString zMode         = action.value( "z" ).toString( "roof" ).toLower();
-	const double  clothRes      = action.value( "cloth_resolution" ).toDouble( pointDensity( cloud ) >= 100.0 ? 2.0 : 1.0 ); // as classify
+	const double  scanDensity   = pointDensity( cloud ); // points per m² (the tree test's classification is handed it too)
+	const double  clothRes      = action.value( "cloth_resolution" ).toDouble( scanDensity >= 100.0 ? 2.0 : 1.0 ); // as classify
 	const int     rigidness     = action.value( "rigidness" ).toInt( 2 );
 	const double  threshold     = action.value( "class_threshold" ).toDouble( 0.5 );
 
@@ -25888,11 +25911,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	{
 		groundSource = "none removed (this cloud has no ground)";
 	}
+	// what the ground grid was made from, for the tree test (see there)
+	bool   groundFromClass = false;
+	bool   groundByCloth   = false;
+	size_t groundPoints    = 0;
 	if ( needDtm )
 	{
 		ccPointCloud* groundCloud = nullptr;
 		if ( hasGroundClass && source != "csf" )
 		{
+			groundFromClass = true;
 			step( "Gridding the ground points (class 2)..." );
 			groundCloud = new ccPointCloud( "ground" );
 			if ( !groundCloud->reserve( static_cast<unsigned>( classCount[2] ) ) )
@@ -25957,6 +25985,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				return false;
 			}
 			delete offGround;
+			groundByCloth = true;
 			groundSource = QStringLiteral( "CSF (cloth %1 m, rigidness %2%3%4%5)%6" )
 			                   .arg( clothRes ).arg( rigidness )
 			                   .arg( csfInput != cloud ? QStringLiteral( ", on a sample of %1 points" ).arg( QLocale( QLocale::English ).toString( sampleSize ) )
@@ -25973,6 +26002,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			error = "No ground was found, so building heights cannot be measured. Try source \"csf\" with rigidness 1.";
 			return false;
 		}
+		groundPoints = groundCloud->size();
 
 		step( "Building the ground model..." );
 		const double dtmCell = std::max( 1.0, std::ceil( std::sqrt( width * depth / 4.0e6 ) ) );
@@ -26170,7 +26200,28 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		if ( action.contains( "tree_test" ) || !fromStreet )
 		{
 			step( "Telling the trees from the buildings..." );
-			if ( !vegetationByClassifier( cloud, m_app, this, vegetation, vegetationCount, vegetationNote ) ) vegetation.clear();
+			// the classification behind the test measures the density and makes a ground grid, as the outlines have just done:
+			// it is handed the density, and the ground grid when it would make the very same one - classify's ground is the
+			// file's ground class when it has one, else the cloth with classify's settings (the cloth's ground itself was
+			// reused anyway: the ground cache), gridded as above. Not with a ground class and "source": "csf" (the outlines
+			// then run the cloth), nor with the outlines' own cloth settings (cloth_resolution, rigidness, class_threshold,
+			// steep: false): the cloth found another ground
+			ClassifyGiven given;
+			given.density = scanDensity;
+			CSF::Parameters classifyCloth;
+			classifyCloth.cloth_resolution = scanDensity >= 100.0 ? 2.0 : 1.0;
+			classifyCloth.class_threshold  = 0.5;
+			classifyCloth.rigidness        = 2;
+			const bool sameCloth = groundByCloth && !hasGroundClass && clothRes == classifyCloth.cloth_resolution && threshold == 0.5 && rigidness == 2
+			                       && !action.contains( "cloth_resolution" ) && action.value( "steep" ).toBool( true ) && groundCacheHolds( cloud, classifyCloth, false );
+			if ( haveDtm && ( groundFromClass || sameCloth ) )
+			{
+				given.ground          = &dtm;
+				given.groundFromClass = groundFromClass;
+				given.groundPoints    = groundPoints;
+				given.groundSource    = groundSource;
+			}
+			if ( !vegetationByClassifier( cloud, m_app, this, vegetation, vegetationCount, vegetationNote, &given ) ) vegetation.clear();
 		}
 		else
 		{
@@ -31108,13 +31159,13 @@ static double pointDensity( ccPointCloud* cloud )
 	return count / std::max( 1.0, covered * coarse * coarse );
 }
 
-static double densityCellSize( ccPointCloud* cloud )
+//! (with the cloud's pointDensity when it is known already: it is a pass over every point)
+static double densityCellSize( ccPointCloud* cloud, double density )
 {
 	const ccBBox   box   = cloud->getOwnBB();
 	const double   scale = unitsPerMetre( cloud );
 	const double   width = ( box.maxCorner().x - box.minCorner().x ) / scale;
 	const double   depth = ( box.maxCorner().y - box.minCorner().y ) / scale;
-	const double density = pointDensity( cloud );
 	double cellSize = std::sqrt( 2.0 / density );
 	cellSize = std::round( cellSize / 0.05 ) * 0.05;
 	cellSize = std::max( 0.25, std::min( 2.0, cellSize ) );
@@ -31126,12 +31177,45 @@ static double densityCellSize( ccPointCloud* cloud )
 	return cellSize;
 }
 
+//! The points groundGridFor finds the ground on with the cloth: every point but the reflections far below the ground
+//! ('deep', 'deepPoints' of them, from deepNoiseMask), thinned evenly to 5 million when more than 6 million are left.
+//! nullptr: all the points (none left out and few enough, or no memory to pick them)
+static CCCoreLib::ReferenceCloud* groundModelPick( ccPointCloud* cloud, const std::vector<unsigned char>& deep, size_t deepPoints )
+{
+	const unsigned count      = cloud->size();
+	const unsigned sampleSize = 5000000;
+	if ( deepPoints > 0 && deep.size() == count )
+	{
+		// every point but the deep ones, thinned evenly to the sample size when there are more
+		const size_t usable = count - deepPoints;
+		const double keep   = ( usable > 6000000 ) ? static_cast<double>( sampleSize ) / usable : 1.0;
+		CCCoreLib::ReferenceCloud* picked = new CCCoreLib::ReferenceCloud( cloud );
+		if ( !picked->reserve( static_cast<unsigned>( std::min<size_t>( usable, static_cast<size_t>( keep * usable ) + 1 ) ) ) )
+		{
+			delete picked;
+			return nullptr;
+		}
+		double acc = 0.0;
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			if ( deep[i] ) continue;
+			acc += keep;
+			if ( acc >= 1.0 ) { acc -= 1.0; if ( !picked->addPointIndex( i ) ) break; }
+		}
+		return picked;
+	}
+	return ( count > 6000000 ) ? evenSample( cloud, sampleSize ) : nullptr;
+}
+
 //! The ground under a cloud as a grid of 'cellMetres'. 'fillAll' fills every cell with the nearest
 //! ground height, for measuring heights above the ground anywhere (the grid's points and surface are
 //! not made); otherwise the gaps inside the data are interpolated and the points and surface are kept.
+//! 'deepGiven': the cloud's deepNoiseMask when the caller has it already ('deepGivenPoints' of them; it is a pass over
+//! every point) - otherwise it is made here when the cloth is run.
 static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes, int rigidness, double threshold,
                            double cellMetres, double spikeMetres, bool useLowest, bool fillAll, ccMainAppInterface* app,
-                           DtmGrid& dtm, QString& source, double& groundShare, QString& error, bool clothGiven = false )
+                           DtmGrid& dtm, QString& source, double& groundShare, QString& error, bool clothGiven = false,
+                           const std::vector<unsigned char>* deepGiven = nullptr, size_t deepGivenPoints = 0 )
 {
 	const double   scale = unitsPerMetre( cloud );
 	const unsigned count = cloud->size();
@@ -31184,40 +31268,16 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
 		// model reads nothing else). Reflections far below the ground are left out (the cloth would fall into them)
 		ccPointCloud*  csfInput   = cloud;
 		ccPointCloud*  sample     = nullptr;
-		const unsigned sampleSize = 5000000;
-		std::vector<unsigned char> deep;
-		const size_t deepPoints = deepNoiseMask( cloud, deep );
-		if ( deepPoints > 0 )
+		std::vector<unsigned char> ownDeep;
+		const size_t deepPoints = deepGiven ? deepGivenPoints : deepNoiseMask( cloud, ownDeep );
 		{
-			// every point but the deep ones, thinned evenly to the sample size when there are more
-			const size_t usable = count - deepPoints;
-			const double keep   = ( usable > 6000000 ) ? static_cast<double>( sampleSize ) / usable : 1.0;
-			CCCoreLib::ReferenceCloud picked( cloud );
-			if ( picked.reserve( static_cast<unsigned>( std::min<size_t>( usable, static_cast<size_t>( keep * usable ) + 1 ) ) ) )
-			{
-				double acc = 0.0;
-				for ( unsigned i = 0; i < count; ++i )
-				{
-					if ( deep[i] ) continue;
-					acc += keep;
-					if ( acc >= 1.0 ) { acc -= 1.0; if ( !picked.addPointIndex( i ) ) break; }
-				}
-				sample = cloneXyz( cloud, &picked );
-			}
-			std::vector<unsigned char>().swap( deep );
-			if ( sample )
-			{
-				csfInput = sample;
-			}
-		}
-		else if ( count > 6000000 )
-		{
-			CCCoreLib::ReferenceCloud* picked = evenSample( cloud, sampleSize );
+			CCCoreLib::ReferenceCloud* picked = groundModelPick( cloud, deepGiven ? *deepGiven : ownDeep, deepPoints );
 			if ( picked )
 			{
 				sample = cloneXyz( cloud, picked );
 				delete picked;
 			}
+			std::vector<unsigned char>().swap( ownDeep );
 			if ( sample )
 			{
 				csfInput = sample;
@@ -31647,9 +31707,9 @@ static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const Poi
 
 //! Classifies every point of the cloud (ground, vegetation, buildings, other, low points) from the
 //! action's settings. Fills 'classes' (one LAS class per point) and 'run'; nothing is written to the
-//! cloud. 'progress' is told what is happening.
+//! cloud. 'progress' is told what is happening. 'given': what the caller has worked out already (see ClassifyGiven).
 static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMainAppInterface* app, StepProgress& progress,
-                           std::vector<unsigned char>& classes, ClassifyRun& run, QString& error )
+                           std::vector<unsigned char>& classes, ClassifyRun& run, QString& error, const ClassifyGiven* given = nullptr )
 {
 	// ---- parameters ----
 	const QString source    = action.value( "source" ).toString( "auto" ).toLower();
@@ -31658,12 +31718,14 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	if ( scene == "slope" || scene == "steep" || scene == "steep slope" || scene == "forest" || scene == "hill" ) rigidness = 1;
 	else if ( scene == "relief" )                                                                                   rigidness = 2;
 	else if ( scene == "flat" || scene == "urban" )                                                                 rigidness = 3;
+	// points per m² (a pass over every point: measured once here, for the cloth, the grid and the roof roughness below)
+	const double density = ( given && given->density >= 0.0 ) ? given->density : pointDensity( cloud );
 	// the cloth: 1 m on airborne lidar (a 2 m cloth bridges the courtyards and lanes of a town: on city lidar it
 	// lost 12% of the ground), 2 m on a dense scan (photogrammetry, terrestrial: 100 points per m² and more),
 	// where a 1 m cloth settled on a mall's 17 m parking deck and its roofs were classed as ground; and run
 	// again finer on steep ground (csfGround)
 	const bool   clothGiven = action.contains( "cloth_resolution" ) || action.value( "steep" ).toBool( true ) == false;
-	const double clothRes   = action.value( "cloth_resolution" ).toDouble( pointDensity( cloud ) >= 100.0 ? 2.0 : 1.0 );
+	const double clothRes   = action.value( "cloth_resolution" ).toDouble( density >= 100.0 ? 2.0 : 1.0 );
 	const double threshold  = action.value( "class_threshold" ).toDouble( 0.5 );
 
 	PointClasses::Params prm;
@@ -31739,12 +31801,33 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	
 	// ---- 1. the ground ----
 	progress.step( "Modelling the ground..." );
-	DtmGrid      dtm;
+	// reflections far below the ground: kept out of the ground model, and noise (a pass over every point: made once, here)
+	std::vector<unsigned char> deep;
+	const size_t deepPoints = deepNoiseMask( cloud, deep );
+	DtmGrid        ownDtm;
+	const DtmGrid& dtm = ( given && given->ground ) ? *given->ground : ownDtm;
 	QString      groundSource;
 	double       groundShare = 1.0;
 	const double dtmCell     = std::max( 1.0, std::ceil( std::sqrt( width * depth / 4.0e6 ) ) );
-	if ( !groundGridFor( cloud, source == "csf" ? GroundFrom::Csf : GroundFrom::Auto, clothRes, rigidness, threshold,
-	                     dtmCell, std::max( 2.0, 4.0 * dtmCell ), true, true, app, dtm, groundSource, groundShare, error, clothGiven ) )
+	if ( given && given->ground )
+	{
+		// the caller's grid, and the share of ground points as groundGridFor works it out: of all the points for the file's
+		// ground class, of the points the cloth is run on for the cloth's ground (the points it would pick, not copied)
+		groundSource = given->groundSource;
+		if ( given->groundFromClass )
+		{
+			groundShare = static_cast<double>( given->groundPoints ) / count;
+		}
+		else
+		{
+			std::unique_ptr<CCCoreLib::ReferenceCloud> picked( groundModelPick( cloud, deep, deepPoints ) );
+			const unsigned csfCount = picked ? picked->size() : count;
+			groundShare = csfCount ? static_cast<double>( given->groundPoints ) / csfCount : 0.0;
+		}
+	}
+	else if ( !groundGridFor( cloud, source == "csf" ? GroundFrom::Csf : GroundFrom::Auto, clothRes, rigidness, threshold,
+	                          dtmCell, std::max( 2.0, 4.0 * dtmCell ), true, true, app, ownDtm, groundSource, groundShare, error, clothGiven,
+	                          &deep, deepPoints ) )
 	{
 		return false;
 	}
@@ -31758,14 +31841,13 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	}
 
 	// ---- 2. buildings, the shape of what stands on the ground, then every point ----
-	prm.cellSize = densityCellSize( cloud ) * scale;
+	prm.cellSize = densityCellSize( cloud, density ) * scale;
 	if ( !action.contains( "max_roughness" ) )
 	{
 		// roofs vs crowns by the roughness of the top surface: a dense scan (60 points per m² and more) draws a
 		// roof smoothly enough for 0.2 m, which takes the crowns leaning on walls out of the buildings (tested on
 		// 66 points/m² city lidar: a quarter fewer tree points taken for buildings); a sparse one (10 to 20 per
 		// m²) needs 0.3 m, or its roofs go rough
-		const double density = pointDensity( cloud );
 		prm.maxRoughness = density >= 60.0 ? 0.2 : density <= 20.0 ? 0.3 : 0.3 - 0.1 * ( density - 20.0 ) / 40.0;
 	}
 	prm.unit     = scale;
@@ -31781,9 +31863,7 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	// hillside: one ground point in 10 m²) a ground point just under the model has only branches around it and
 	// looked "below everything" (a third of the ground went to noise on a forest and a hill scan, 1-3% now)
 	const double lowBelow = 0.5 * scale;
-	// reflections far below the ground (kept out of the ground model): noise, however many there are together
-	std::vector<unsigned char> deep;
-	deepNoiseMask( cloud, deep );
+	// (the reflections far below the ground, 'deep', made with the ground: noise, however many there are together)
 
 	// low roofs: covered walkways, porches and annexes stand 2-2.5 m high. Found again from 2 m and added where the
 	// buildings from 2.5 m have none (from 2 m alone a house under a tree joined the tree's lowest branches and became a
@@ -31918,7 +31998,7 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 }
 
 static bool vegetationByClassifier( ccPointCloud* cloud, ccMainAppInterface* app, QWidget* parent, std::vector<unsigned char>& vegetation,
-                                    size_t& vegetationCount, QString& note )
+                                    size_t& vegetationCount, QString& note, const ClassifyGiven* given )
 {
 	vegetation.clear();
 	vegetationCount = 0;
@@ -31930,7 +32010,7 @@ static bool vegetationByClassifier( ccPointCloud* cloud, ccMainAppInterface* app
 	std::vector<unsigned char> classes;
 	ClassifyRun run;
 	QString     error;
-	const bool  ok = classifyCloud( cloud, action, app, progress, classes, run, error );
+	const bool  ok = classifyCloud( cloud, action, app, progress, classes, run, error, given );
 	progress.close();
 	if ( !ok || classes.size() != cloud->size() )
 	{
