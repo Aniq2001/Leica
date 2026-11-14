@@ -32886,10 +32886,21 @@ bool ccAniqAIDlg::opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, 
 			const CCVector3* P = cloud->getPoint( i );
 			around.add( P->x, P->y, P->z );
 		}
+		// the answer depends only on the point's cube, and the points of a scan come in runs from the same place: a point
+		// in the same cube as the point before it gets that point's answer, with no look-up (the owner, 14 Nov 2026:
+		// "can you improve performance on leica")
+		TerrainTools::Neighbourhood::Cube lastCube{ 0, 0, 0 };
+		bool lastIsolated = false;
 		for ( unsigned i = 0; i < count; ++i )
 		{
 			const CCVector3* P = cloud->getPoint( i );
-			if ( around.isolated( P->x, P->y, P->z, static_cast<size_t>( minNeighbours ) ) )
+			const TerrainTools::Neighbourhood::Cube c = around.cube( P->x, P->y, P->z );
+			if ( i == 0 || !( c == lastCube ) )
+			{
+				lastIsolated = around.isolated( c, static_cast<size_t>( minNeighbours ) );
+				lastCube = c;
+			}
+			if ( lastIsolated )
 			{
 				noise[i] |= 1;
 				++isolated;

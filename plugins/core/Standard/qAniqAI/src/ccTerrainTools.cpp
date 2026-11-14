@@ -288,20 +288,23 @@ namespace TerrainTools
 		return ( static_cast<uint64_t>( ix ) << 42 ) | ( static_cast<uint64_t>( iy ) << 21 ) | static_cast<uint64_t>( iz );
 	}
 
-	void Neighbourhood::add( double x, double y, double z )
+	Neighbourhood::Cube Neighbourhood::cube( double x, double y, double z ) const
 	{
 		// one cube of margin below the minimum, so the block around a point never goes negative
-		const long long ix = static_cast<long long>( std::floor( ( x - m_minX ) / m_size ) ) + 1;
-		const long long iy = static_cast<long long>( std::floor( ( y - m_minY ) / m_size ) ) + 1;
-		const long long iz = static_cast<long long>( std::floor( ( z - m_minZ ) / m_size ) ) + 1;
-		++m_counts[key( ix, iy, iz )];
+		return { static_cast<long long>( std::floor( ( x - m_minX ) / m_size ) ) + 1,
+		         static_cast<long long>( std::floor( ( y - m_minY ) / m_size ) ) + 1,
+		         static_cast<long long>( std::floor( ( z - m_minZ ) / m_size ) ) + 1 };
+	}
+
+	void Neighbourhood::add( double x, double y, double z )
+	{
+		const Cube c = cube( x, y, z );
+		++m_counts[key( c.x, c.y, c.z )];
 	}
 
 	size_t Neighbourhood::around( double x, double y, double z ) const
 	{
-		const long long ix = static_cast<long long>( std::floor( ( x - m_minX ) / m_size ) ) + 1;
-		const long long iy = static_cast<long long>( std::floor( ( y - m_minY ) / m_size ) ) + 1;
-		const long long iz = static_cast<long long>( std::floor( ( z - m_minZ ) / m_size ) ) + 1;
+		const Cube c = cube( x, y, z );
 		size_t total = 0;
 		for ( long long dz = -1; dz <= 1; ++dz )
 		{
@@ -309,7 +312,7 @@ namespace TerrainTools
 			{
 				for ( long long dx = -1; dx <= 1; ++dx )
 				{
-					const auto it = m_counts.find( key( ix + dx, iy + dy, iz + dz ) );
+					const auto it = m_counts.find( key( c.x + dx, c.y + dy, c.z + dz ) );
 					if ( it != m_counts.end() )
 					{
 						total += it->second;
@@ -318,6 +321,49 @@ namespace TerrainTools
 			}
 		}
 		return total;
+	}
+
+	bool Neighbourhood::isolated( const Cube& c, size_t minNeighbours ) const
+	{
+		// The owner, 11 and 14 Nov 2026: "can you improve performance on leica". around() looked up all 27 cubes for
+		// every point (400 million look-ups on 15 M points). The counts are never negative, so once the sum reaches
+		// minNeighbours + 1 the cubes left cannot bring it under: the point's own cube first (in a scan it nearly always
+		// holds enough on its own), the 26 others only while the sum is short. The same 27 cubes as around() (at the
+		// far edge of the keys a neighbour is the edge cube counted again, as there), so the same answer.
+		const size_t enough = minNeighbours + 1;
+		size_t total = 0;
+		const auto own = m_counts.find( key( c.x, c.y, c.z ) );
+		if ( own != m_counts.end() )
+		{
+			total = own->second;
+		}
+		if ( total >= enough )
+		{
+			return false;
+		}
+		for ( long long dz = -1; dz <= 1; ++dz )
+		{
+			for ( long long dy = -1; dy <= 1; ++dy )
+			{
+				for ( long long dx = -1; dx <= 1; ++dx )
+				{
+					if ( dx == 0 && dy == 0 && dz == 0 )
+					{
+						continue;
+					}
+					const auto it = m_counts.find( key( c.x + dx, c.y + dy, c.z + dz ) );
+					if ( it != m_counts.end() )
+					{
+						total += it->second;
+						if ( total >= enough )
+						{
+							return false;
+						}
+					}
+				}
+			}
+		}
+		return true;
 	}
 }
 

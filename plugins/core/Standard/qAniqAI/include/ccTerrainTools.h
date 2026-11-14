@@ -64,13 +64,24 @@ namespace TerrainTools
 	class Neighbourhood
 	{
 	public:
+		//! the cube a point falls in, as add() counts it
+		struct Cube
+		{
+			long long x, y, z;
+			bool operator==( const Cube& o ) const { return x == o.x && y == o.y && z == o.z; }
+		};
+
 		Neighbourhood( double size, double minX, double minY, double minZ );
+		Cube   cube( double x, double y, double z ) const;
 		void   add( double x, double y, double z );
 		//! points in the 3 x 3 x 3 block around (x, y, z), the point itself included
 		size_t around( double x, double y, double z ) const;
+		//! around() < minNeighbours + 1, the point's own cube looked at first and no further once the block holds enough
+		//! points (the answer only depends on the point's cube: points of the same cube get the same one)
+		bool   isolated( const Cube& c, size_t minNeighbours ) const;
 		bool   isolated( double x, double y, double z, size_t minNeighbours ) const
 		{
-			return around( x, y, z ) < minNeighbours + 1;
+			return isolated( cube( x, y, z ), minNeighbours );
 		}
 		size_t cubes() const { return m_counts.size(); }
 
