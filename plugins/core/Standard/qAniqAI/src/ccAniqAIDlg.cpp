@@ -7005,8 +7005,11 @@ struct ccAniqAIDlg::UndoRecord
 
 	//! Undone: done. NoMemory: not enough memory to put moved points back (nothing changed, try again).
 	//! Stale: something else changed the clouds since, so this step no longer fits (nothing changed).
+	//! 'forRedo' false: a record thrown away once undone (runPending taking back a job that failed): no copy of how things
+	//! are now is made for a Redo that never comes - a full copy of every cloud the job changed, made just after the PC
+	//! ran out of memory (16 Nov 2026, the speed-up work: "can you improve performance on leica", 11 and 14 Nov)
 	enum class UndoResult { Undone, NoMemory, Stale, Blocked };
-	UndoResult undo()
+	UndoResult undo( bool forRedo = true )
 	{
 		if ( kind == Delete )
 		{
@@ -7038,21 +7041,24 @@ struct ccAniqAIDlg::UndoRecord
 		// how things are now (= just after the action), so Redo can come back to it - only for the
 		// entities whose shown/hidden state the action itself changed, and the clouds as they are now
 		afterVis.clear();
-		for ( const VisSnapshot& before : beforeVis )
-		{
-			if ( ccHObject* obj = root->find( before.id ) )
-			{
-				VisSnapshot now;
-				now.id      = before.id;
-				now.enabled = obj->isEnabled();
-				now.visible = obj->isVisible();
-				afterVis.push_back( now );
-			}
-		}
 		afterClouds.clear();
-		for ( const CloudSnapshot& before : beforeClouds )
+		if ( forRedo )
 		{
-			afterClouds.push_back( snapshotCloud( findCloudByID( app, before.id ) ) );
+			for ( const VisSnapshot& before : beforeVis )
+			{
+				if ( ccHObject* obj = root->find( before.id ) )
+				{
+					VisSnapshot now;
+					now.id      = before.id;
+					now.enabled = obj->isEnabled();
+					now.visible = obj->isVisible();
+					afterVis.push_back( now );
+				}
+			}
+			for ( const CloudSnapshot& before : beforeClouds )
+			{
+				afterClouds.push_back( snapshotCloud( findCloudByID( app, before.id ) ) );
+			}
 		}
 
 		// the moved points go back into their cloud, each where it was, last move first (their own cloud
@@ -9447,30 +9453,42 @@ void ccAniqAIDlg::runPending()
 	std::vector<CloudSnapshot> beforeClouds;
 	QSet<QString>              sources;      // the scans the selected clouds come from (the same-scan rule below)
 	std::vector<unsigned>      sourceClouds; // the selected clouds themselves
+	// not even the Undo copy fits in memory (the first big allocation of every job): the job is not started, and the chat
+	// says so as below rather than the whole program closing (16 Nov 2026, the speed-up work: "can you improve performance
+	// on leica", 11 and 14 Nov)
+	bool outOfMemory = false;
 	if ( trackUndo )
 	{
-		ccHObject* root = m_app->dbRootObject();
-		for ( unsigned i = 0; i < root->getChildrenNumber(); ++i ) beforeTop.push_back( root->getChild( i )->getUniqueID() );
-		collectVisibility( root, beforeVis );
-
-		std::vector<ccHObject*> targets;
-		auto addTarget = [&]( ccHObject* e ) { if ( e && std::find( targets.begin(), targets.end(), e ) == targets.end() ) targets.push_back( e ); };
-		addTarget( firstSelected() );
-		addTarget( firstSelectedCloud() );
-		for ( ccHObject* e : resolvedSelection() ) addTarget( e );
-		const bool fromSelection = s_madeFromSelection.contains( opName );
-		for ( ccHObject* e : targets )
+		try
 		{
-			if ( e->isA( CC_TYPES::POINT_CLOUD ) )
+			ccHObject* root = m_app->dbRootObject();
+			for ( unsigned i = 0; i < root->getChildrenNumber(); ++i ) beforeTop.push_back( root->getChild( i )->getUniqueID() );
+			collectVisibility( root, beforeVis );
+
+			std::vector<ccHObject*> targets;
+			auto addTarget = [&]( ccHObject* e ) { if ( e && std::find( targets.begin(), targets.end(), e ) == targets.end() ) targets.push_back( e ); };
+			addTarget( firstSelected() );
+			addTarget( firstSelectedCloud() );
+			for ( ccHObject* e : resolvedSelection() ) addTarget( e );
+			const bool fromSelection = s_madeFromSelection.contains( opName );
+			for ( ccHObject* e : targets )
 			{
-				CloudSnapshot snap = snapshotCloud( static_cast<ccPointCloud*>( e ) ); // (none above kMaxUndoPoints)
-				if ( snap.id ) beforeClouds.push_back( std::move( snap ) );
-				if ( fromSelection )
+				if ( e->isA( CC_TYPES::POINT_CLOUD ) )
 				{
-					sources.insert( lineageToken( e ) );
-					sourceClouds.push_back( e->getUniqueID() );
+					CloudSnapshot snap = snapshotCloud( static_cast<ccPointCloud*>( e ) ); // (none above kMaxUndoPoints)
+					if ( snap.id ) beforeClouds.push_back( std::move( snap ) );
+					if ( fromSelection )
+					{
+						sources.insert( lineageToken( e ) );
+						sourceClouds.push_back( e->getUniqueID() );
+					}
 				}
 			}
+		}
+		catch ( const std::bad_alloc& )
+		{
+			outOfMemory = true;
+			beforeClouds.clear();
 		}
 	}
 
@@ -9479,17 +9497,26 @@ void ccAniqAIDlg::runPending()
 	s_strayNote.clear();
 	s_saveCancelled = false;
 	QString error;
-	bool    ok = false;
-	try
+	bool    ok     = false;
+	bool    jobRan = false; // (the failure path below takes back what a job that ran made or changed)
+	if ( !outOfMemory )
 	{
-		ok = runAction( action, error );
+		jobRan = true;
+		try
+		{
+			ok = runAction( action, error );
+		}
+		catch ( const std::bad_alloc& )
+		{
+			// the PC ran out of memory in a job with no catch of its own (classify, the building outlines, remove the trees, show
+			// the buildings - their passes on every core hand on a helper's out-of-memory to the job): said in the chat, and what
+			// the job made or changed on the way taken back below, as for any job that fails - not the whole program closing
+			// ("CC crashed!"). (16 Nov 2026, the speed-up work: "can you improve performance on leica", 11 and 14 Nov)
+			outOfMemory = true;
+		}
 	}
-	catch ( const std::bad_alloc& )
+	if ( outOfMemory )
 	{
-		// the PC ran out of memory in a job with no catch of its own (classify, the building outlines, remove the trees, show
-		// the buildings - their passes on every core hand on a helper's out-of-memory to the job): said in the chat, and what
-		// the job made or changed on the way taken back below, as for any job that fails - not the whole program closing
-		// ("CC crashed!"). (16 Nov 2026, the speed-up work: "can you improve performance on leica", 11 and 14 Nov)
 		ok    = false;
 		error = QStringLiteral( "Not enough memory to finish this job. Close other programs and ask again, or work on less of the "
 		                        "scan: subsample it first (\"subsample to 10 million points\") or split it into tiles (\"split into "
@@ -9502,53 +9529,116 @@ void ccAniqAIDlg::runPending()
 	// (Undo puts moved points back first, in their places, so the snapshots taken before still fit)
 	std::vector<InPlaceSplit> splits;
 	splits.swap( s_inPlaceSplits );
-	if ( !ok && !splits.empty() && m_app && m_app->dbRootObject() )
+	// a failed job is taken back with records thrown away at once: undo( false ) keeps no copy for a Redo. What could not be
+	// put back is said, and kept: the clouds holding points moved out of a scan that could not go back (16 Nov 2026, the
+	// speed-up work: "can you improve performance on leica", 11 and 14 Nov - since a job that runs out of memory comes here)
+	std::vector<unsigned> keptAside;  // those clouds
+	std::vector<unsigned> notWhole;   // the clouds they came from (fewer points than before the job)
+	try
 	{
-		// the job failed: points set aside for it (stray points) go straight back, nothing is left changed
-		UndoRecord revert;
-		revert.app = m_app;
-		for ( const InPlaceSplit& split : splits ) revert.newTop.push_back( split.movedID );
-		revert.splits.swap( splits );
-		const bool back = revert.undo() == UndoRecord::UndoResult::Undone; // the moved clouds end up in revert.detached, deleted with it
-		if ( !s_strayNote.isEmpty() )
+		if ( !ok && !splits.empty() && m_app && m_app->dbRootObject() )
 		{
-			m_app->dispToConsole( back ? QStringLiteral( "[Leica Cloud Mapper] The job did not run, so the stray points set aside for it were put back." )
-			                           : QStringLiteral( "[Leica Cloud Mapper] The job did not run, and the stray points set aside for it could not be "
-			                                             "put back (not enough memory): they are in the hidden \"Stray points\" cloud." ),
-			                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
+			// the job failed: points set aside for it (stray points) go straight back, nothing is left changed
+			UndoRecord revert;
+			revert.app = m_app;
+			for ( const InPlaceSplit& split : splits ) revert.newTop.push_back( split.movedID );
+			revert.splits.swap( splits );
+			const UndoRecord::UndoResult result = revert.undo( false ); // the moved clouds end up in revert.detached, deleted with it
+			if ( result == UndoRecord::UndoResult::Undone )
+			{
+				if ( !s_strayNote.isEmpty() )
+				{
+					m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] The job did not run, so the stray points set aside for it were put back." ),
+					                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
+				}
+			}
+			else
+			{
+				// none went back (undo changes nothing then): each set of points stays in its own cloud, which is not taken
+				// out of the tree below
+				for ( const InPlaceSplit& split : revert.splits )
+				{
+					notWhole.push_back( split.targetID );
+					const ccPointCloud* moved = findCloudByID( m_app, split.movedID );
+					if ( moved ) keptAside.push_back( split.movedID );
+					m_app->dispToConsole( moved ? QStringLiteral( "[Leica Cloud Mapper] The job did not finish, and the %1 point(s) it had moved out of \"%2\" "
+					                                              "could not be put back%3: they are in the cloud \"%4\"." )
+					                                  .arg( QLocale( QLocale::English ).toString( moved->size() ), split.nameBefore,
+					                                        result == UndoRecord::UndoResult::NoMemory ? QStringLiteral( " (not enough memory)" ) : QString(),
+					                                        moved->getName() )
+					                            : QStringLiteral( "[Leica Cloud Mapper] The job did not finish, and the points it had moved out of \"%1\" "
+					                                              "could not be put back." )
+					                                  .arg( split.nameBefore ),
+					                      ccMainAppInterface::WRN_CONSOLE_MESSAGE );
+				}
+			}
+			s_strayNote.clear();
 		}
-		s_strayNote.clear();
+		if ( !ok && trackUndo && jobRan && error != "Save cancelled." && m_app && m_app->dbRootObject() )
+		{
+			// the job failed: what it made on the way goes too (the building outlines "divide the building by floor" draws
+			// before it finds too few points), and what it hid or changed is as it was - nothing is left changed, and
+			// nothing is left that Undo cannot take back (a failed job has no Undo step)
+			ccHObject* root = m_app->dbRootObject();
+			UndoRecord revert; // what it takes out of the tree is deleted with it
+			revert.app = m_app;
+			for ( unsigned i = 0; i < root->getChildrenNumber(); ++i )
+			{
+				const ccHObject* top = root->getChild( i );
+				const unsigned   id  = top->getUniqueID();
+				if ( std::find( beforeTop.begin(), beforeTop.end(), id ) != beforeTop.end() ) continue;
+				bool holdsKept = false; // (points that could not go back, above: they would be lost with it)
+				for ( unsigned kept : keptAside )
+				{
+					const ccHObject* moved = root->find( kept );
+					holdsKept = holdsKept || ( moved && ( moved == top || top->isAncestorOf( moved ) ) );
+				}
+				if ( !holdsKept ) revert.newTop.push_back( id );
+			}
+			for ( const VisSnapshot& before : beforeVis )
+			{
+				const ccHObject* obj = root->find( before.id );
+				if ( obj && ( obj->isEnabled() != before.enabled || obj->isVisible() != before.visible ) ) revert.beforeVis.push_back( before );
+			}
+			for ( CloudSnapshot& snap : beforeClouds )
+			{
+				// a cloud with fewer points than its copy (its moved-out points could not go back) cannot be put back from it
+				const ccPointCloud* cloud = findCloudByID( m_app, snap.id );
+				if ( cloud && snap.id && cloud->size() != snap.pointCount )
+				{
+					if ( std::find( notWhole.begin(), notWhole.end(), snap.id ) == notWhole.end() )
+					{
+						notWhole.push_back( snap.id );
+						m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] The job did not finish, and \"%1\" could not be put back as it was: it "
+						                                      "has %2 points, %3 before the job." )
+						                          .arg( cloud->getName(), QLocale( QLocale::English ).toString( cloud->size() ),
+						                                QLocale( QLocale::English ).toString( snap.pointCount ) ),
+						                      ccMainAppInterface::WRN_CONSOLE_MESSAGE );
+					}
+					continue;
+				}
+				if ( !snapshotUnchanged( m_app, snap ) ) revert.beforeClouds.push_back( std::move( snap ) );
+			}
+			beforeClouds.clear();
+			if ( ( !revert.newTop.empty() || !revert.beforeVis.empty() || !revert.beforeClouds.empty() )
+			     && revert.undo( false ) == UndoRecord::UndoResult::Undone )
+			{
+				m_app->dispToConsole( notWhole.empty() ? QStringLiteral( "[Leica Cloud Mapper] The job did not finish, so what it had made or changed on the way was "
+				                                                         "taken back." )
+				                                       : QStringLiteral( "[Leica Cloud Mapper] The job did not finish, so what it had made or changed on the way was "
+				                                                         "taken back, all but what is said above." ),
+				                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
+			}
+		}
 	}
-	if ( !ok && trackUndo && error != "Save cancelled." && m_app && m_app->dbRootObject() )
+	catch ( const std::bad_alloc& )
 	{
-		// the job failed: what it made on the way goes too (the building outlines "divide the building by floor" draws
-		// before it finds too few points), and what it hid or changed is as it was - nothing is left changed, and
-		// nothing is left that Undo cannot take back (a failed job has no Undo step)
-		ccHObject* root = m_app->dbRootObject();
-		UndoRecord revert; // what it takes out of the tree is deleted with it
-		revert.app = m_app;
-		for ( unsigned i = 0; i < root->getChildrenNumber(); ++i )
-		{
-			const unsigned id = root->getChild( i )->getUniqueID();
-			if ( std::find( beforeTop.begin(), beforeTop.end(), id ) == beforeTop.end() ) revert.newTop.push_back( id );
-		}
-		for ( const VisSnapshot& before : beforeVis )
-		{
-			const ccHObject* obj = root->find( before.id );
-			if ( obj && ( obj->isEnabled() != before.enabled || obj->isVisible() != before.visible ) ) revert.beforeVis.push_back( before );
-		}
-		for ( CloudSnapshot& snap : beforeClouds )
-		{
-			if ( !snapshotUnchanged( m_app, snap ) ) revert.beforeClouds.push_back( std::move( snap ) );
-		}
-		beforeClouds.clear();
-		if ( ( !revert.newTop.empty() || !revert.beforeVis.empty() || !revert.beforeClouds.empty() )
-		     && revert.undo() == UndoRecord::UndoResult::Undone )
-		{
-			m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] The job did not finish, so what it had made or changed on the way was "
-			                                      "taken back." ),
-			                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
-		}
+		// not even the memory to take all of it back: said, rather than the program closing
+		s_strayNote.clear();
+		if ( m_app )
+			m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] The job did not finish, and there was not enough memory to take back all it had "
+			                                      "made or changed on the way." ),
+			                      ccMainAppInterface::WRN_CONSOLE_MESSAGE );
 	}
 	if ( !s_strayNote.isEmpty() )
 	{
@@ -12617,6 +12707,24 @@ static bool pointsReferencedElsewhere( ccMainAppInterface* app, const ccPointClo
 	return false;
 }
 
+//! The last in-place split filed (s_inPlaceSplits), when the job runs out of memory before the DB tree holds the cloud
+//! the points were moved into: runPending's failure path only finds what is in the tree, and would leave 'target' cut
+//! and 'moved' nowhere. The points go back where they were (no memory needed: the cut left 'target' its room), its name
+//! as it was, and the record and 'moved' go. False (nothing changed) when 'moved' is not the last one filed or the points
+//! could not go back. (16 Nov 2026, the speed-up work: "can you improve performance on leica", 11 and 14 Nov - since a job
+//! that runs out of memory says so in the chat rather than closing the program)
+static bool takeBackSplit( ccPointCloud* target, ccPointCloud* moved )
+{
+	if ( !target || !moved || s_inPlaceSplits.empty() || s_inPlaceSplits.back().movedID != moved->getUniqueID() ) return false;
+	const InPlaceSplit& split = s_inPlaceSplits.back();
+	if ( target->getUniqueID() != split.targetID || !mergeBackInOrder( target, moved, split.wasMoved ) ) return false;
+	target->setName( split.nameBefore );
+	target->prepareDisplayForRefresh();
+	s_inPlaceSplits.pop_back();
+	delete moved;
+	return true;
+}
+
 //! Moves the far stray points of a cloud into a hidden cloud of their own (Undo puts them back).
 //! Returns a line for the report, empty when there were none.
 static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud )
@@ -12641,9 +12749,15 @@ static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud
 		    .arg( english.toString( static_cast<qulonglong>( count ) ), cloud->getName(), distanceText( farthest ) );
 	}
 	ccGenericPointCloud::VisibilityTableType moveOut;
+	const QString name = cloud->getName();
+	QString strayName;
 	try
 	{
 		moveOut.assign( cloud->size(), CCCoreLib::POINT_HIDDEN );
+		// made before the cut, with the room for its record: from the cut until the record is filed nothing may run out of
+		// memory (see takeBackSplit)
+		strayName = QStringLiteral( "Stray points of %1 (%2)" ).arg( name, english.toString( static_cast<qulonglong>( count ) ) );
+		s_inPlaceSplits.reserve( s_inPlaceSplits.size() + 1 );
 	}
 	catch ( const std::bad_alloc& )
 	{
@@ -12652,7 +12766,6 @@ static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud
 	std::vector<bool> wasMoved( cloud->size() );
 	for ( unsigned i = 0; i < cloud->size(); ++i ) if ( stray[i] ) { moveOut[i] = CCCoreLib::POINT_VISIBLE; wasMoved[i] = true; }
 	std::vector<unsigned char>().swap( stray );
-	const QString name = cloud->getName();
 	ccGenericPointCloud* moved = cloud->createNewCloudFromVisibilitySelection( true, &moveOut, nullptr, true );
 	ccPointCloud* strays = ( moved && moved != cloud ) ? ccHObjectCaster::ToPointCloud( moved ) : nullptr;
 	if ( !strays )
@@ -12660,16 +12773,12 @@ static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud
 		if ( moved && moved != cloud ) delete moved;
 		return QString();
 	}
-	strays->setName( QStringLiteral( "Stray points of %1 (%2)" ).arg( name, english.toString( static_cast<qulonglong>( count ) ) ) );
+	strays->setName( strayName );
 	strays->copyGlobalShiftAndScale( *cloud );
 	strays->setPointSize( 5 );
 	strays->setEnabled( false );
 	cloud->deleteOctree();
 	cloud->prepareDisplayForRefresh();
-	if ( app )
-	{
-		app->addToDB( strays, false, false, false, false );
-	}
 	InPlaceSplit split;
 	split.targetID   = cloud->getUniqueID();
 	split.movedID    = strays->getUniqueID();
@@ -12677,7 +12786,19 @@ static QString SetAsideStrayPoints( ccMainAppInterface* app, ccPointCloud* cloud
 	split.nameBefore = name;
 	split.nameAfter  = name;
 	split.wasMoved   = std::move( wasMoved );
-	s_inPlaceSplits.push_back( std::move( split ) );
+	s_inPlaceSplits.push_back( std::move( split ) ); // (its room was made above)
+	if ( app )
+	{
+		try
+		{
+			app->addToDB( strays, false, false, false, false );
+		}
+		catch ( const std::bad_alloc& )
+		{
+			if ( !strays->getParent() ) takeBackSplit( cloud, strays ); // (not in the DB tree: back in the scan here)
+			throw;
+		}
+	}
 	const QString note = QStringLiteral( "Set aside first: %1 stray point(s) of \"%2\" lying far from the rest (up to %3 away) would have "
 	                                     "made the job cover their whole extent. They are in the hidden cloud \"%4\" (Undo puts them back)." )
 	                         .arg( english.toString( static_cast<qulonglong>( count ) ), name, distanceText( farthest ), strays->getName() );
@@ -26276,8 +26397,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		step( "Building the ground model..." );
 		const double dtmCell = std::max( 1.0, std::ceil( std::sqrt( width * depth / 4.0e6 ) ) );
 		QString dtmError;
-		haveDtm = buildDtmGrid( groundCloud, cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
-		                        30.0 * scale, false, false, 0, 0, true, 0.0, dtm, dtmError );
+		try
+		{
+			haveDtm = buildDtmGrid( groundCloud, cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
+			                        30.0 * scale, false, false, 0, 0, true, 0.0, dtm, dtmError );
+		}
+		catch ( const std::bad_alloc& )
+		{
+			delete groundCloud; // (out of memory: the job ends, without keeping the ground points - see groundGridFor)
+			throw;
+		}
 		delete groundCloud;
 		delete dtm.points; // only the grid is needed
 		dtm.points = nullptr;
@@ -26445,14 +26574,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	if ( fromStreet && useClass && !haveDtm && hasGroundClass && !footprints && action.value( "fit_walls" ).toBool( true ) )
 	{
 		step( "Gridding the ground points (class 2)..." );
-		ccPointCloud* groundCloud = new ccPointCloud( "ground" );
+		std::unique_ptr<ccPointCloud> groundCloud( new ccPointCloud( "ground" ) ); // (let go however the block ends: see groundGridFor)
 		if ( groundCloud->reserve( static_cast<unsigned>( classCount[2] ) ) )
 		{
 			for ( unsigned i = 0; i < count; ++i )
 				if ( pointClass[i] == 2 ) groundCloud->addPoint( *cloud->getPoint( i ) );
 			const double dtmCell = std::max( 1.0, std::ceil( std::sqrt( width * depth / 4.0e6 ) ) );
 			QString dtmError;
-			haveDtm = buildDtmGrid( groundCloud, cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
+			haveDtm = buildDtmGrid( groundCloud.get(), cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
 			                        30.0 * scale, false, false, 0, 0, true, 0.0, dtm, dtmError );
 			delete dtm.points; // only the grid is needed
 			dtm.points = nullptr;
@@ -26462,7 +26591,6 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				groundSource = "the ground class (2) in the file";
 			}
 		}
-		delete groundCloud;
 	}
 	if ( !useClass && !footprints && needDtm && haveDtm && action.value( "tree_test" ).toBool( true ) )
 	{
@@ -27984,20 +28112,19 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	     && action.value( "fit_roof_edges" ).toBool( true ) )
 	{
 		step( "Gridding the ground points (class 2)..." );
-		ccPointCloud* groundCloud = new ccPointCloud( "ground" );
+		std::unique_ptr<ccPointCloud> groundCloud( new ccPointCloud( "ground" ) ); // (let go however the block ends: see groundGridFor)
 		if ( groundCloud->reserve( static_cast<unsigned>( classCount[2] ) ) )
 		{
 			for ( unsigned i = 0; i < count; ++i )
 				if ( pointClass[i] == 2 ) groundCloud->addPoint( *cloud->getPoint( i ) );
 			const double dtmCell = std::max( 1.0, std::ceil( std::sqrt( width * depth / 4.0e6 ) ) );
 			QString dtmError;
-			roofEdgeGround = buildDtmGrid( groundCloud, cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
+			roofEdgeGround = buildDtmGrid( groundCloud.get(), cloud, box, dtmCell * scale, 1, true, std::max( 2.0, 4.0 * dtmCell ) * scale,
 			                               30.0 * scale, false, false, 0, 0, true, 0.0, dtm, dtmError );
 			delete dtm.points; // only the grid is needed
 			dtm.points = nullptr;
 			if ( roofEdgeGround ) fillDtmNearest( dtm );
 		}
-		delete groundCloud;
 	}
 	if ( !footprints && ( haveDtm || roofEdgeGround ) && !groundless && params.square && !fromStreet && action.value( "fit_roof_edges" ).toBool( true ) )
 	{
@@ -31594,8 +31721,19 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
 	}
 
 	QString dtmError;
-	const bool ok = buildDtmGrid( groundCloud, cloud, box, cellMetres * scale, useLowest ? 1 : 0, true, spikeMetres * scale,
-	                              30.0 * scale, !fillAll, false, 0, 0, true, 0.0, dtm, dtmError );
+	bool    ok = false;
+	try
+	{
+		ok = buildDtmGrid( groundCloud, cloud, box, cellMetres * scale, useLowest ? 1 : 0, true, spikeMetres * scale,
+		                   30.0 * scale, !fillAll, false, 0, 0, true, 0.0, dtm, dtmError );
+	}
+	catch ( const std::bad_alloc& )
+	{
+		// out of memory in the grids: the job ends there (runPending says so), and the ground points go with it rather than
+		// staying in memory for the next try (16 Nov 2026, the speed-up work: "can you improve performance on leica", 11 and 14 Nov)
+		if ( ownGround ) delete groundCloud;
+		throw;
+	}
 	if ( ownGround ) delete groundCloud;
 	if ( !ok )
 	{
@@ -34026,13 +34164,21 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 	const QString originalName = cloud->getName();
 	ccPointCloud* treeCloud = nullptr;
 	ccPointCloud* restCloud = nullptr;
+	bool          treesFiled = false; // (moved out of the scan in place, with a record for Undo)
 	if ( inPlace )
 	{
 		progress.step( "Moving the trees out of the cloud (to save memory)..." );
 		ccGenericPointCloud::VisibilityTableType moveOut;
+		InPlaceSplit split; // (a batch's clouds are its own and go with it: nothing to undo there)
 		try
 		{
 			moveOut.assign( count, CCCoreLib::POINT_HIDDEN );
+			// what the record needs, made before the cut, with the room for it: from the cut until the record is filed
+			// nothing may run out of memory (see takeBackSplit)
+			split.nameBefore = originalName;
+			split.nameAfter  = originalName + QStringLiteral( " without trees" );
+			split.wasMoved.resize( moveOut.size() );
+			s_inPlaceSplits.reserve( s_inPlaceSplits.size() + 1 );
 		}
 		catch ( const std::bad_alloc& )
 		{
@@ -34040,7 +34186,7 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 			error = "Not enough memory.";
 			return false;
 		}
-		for ( unsigned i = 0; i < count; ++i ) if ( classes[i] ) moveOut[i] = CCCoreLib::POINT_VISIBLE;
+		for ( unsigned i = 0; i < count; ++i ) if ( classes[i] ) { moveOut[i] = CCCoreLib::POINT_VISIBLE; split.wasMoved[i] = true; }
 		std::vector<unsigned char>().swap( classes );
 		ccGenericPointCloud* moved = cloud->createNewCloudFromVisibilitySelection( true, &moveOut, nullptr, true );
 		treeCloud = ( moved && moved != cloud ) ? ccHObjectCaster::ToPointCloud( moved ) : nullptr;
@@ -34051,17 +34197,13 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 			error = "Not enough memory to make the result.";
 			return false;
 		}
-		cloud->setName( originalName + QStringLiteral( " without trees" ) );
+		cloud->setName( split.nameAfter );
 		restCloud = cloud; // stays where it is in the DB tree
-		InPlaceSplit split; // (a batch's clouds are its own and go with it: nothing to undo there)
 		split.targetID   = m_batchOutputFolder.isEmpty() ? cloud->getUniqueID() : 0;
 		split.movedID    = treeCloud->getUniqueID();
 		split.countAfter = cloud->size();
-		split.nameBefore = originalName;
-		split.nameAfter  = cloud->getName();
-		split.wasMoved.resize( moveOut.size() );
-		for ( size_t i = 0; i < moveOut.size(); ++i ) split.wasMoved[i] = ( moveOut[i] == CCCoreLib::POINT_VISIBLE );
-		if ( split.targetID ) s_inPlaceSplits.push_back( std::move( split ) );
+		treesFiled       = split.targetID != 0;
+		if ( treesFiled ) s_inPlaceSplits.push_back( std::move( split ) ); // (its room was made above)
 	}
 	else
 	{
@@ -34087,36 +34229,65 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 			return false;
 		}
 	}
-	treeCloud->setName( QStringLiteral( "Trees (%1)" ).arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( treeCount ) ) ) );
-	treeCloud->copyGlobalShiftAndScale( *cloud );
-	treeCloud->showColors( cloud->colorsShown() );
-	treeCloud->showSF( cloud->sfShown() );
-	treeCloud->setEnabled( mode == "keep" );
-	ccHObject* group = new ccHObject( originalName + QStringLiteral( " - trees filtered" ) );
-	group->addChild( treeCloud );
-	if ( inPlace )
+	// until the DB tree holds the result, running out of memory here would end in runPending, whose failure path takes back
+	// only what is in the tree: the trees moved out of the scan go back into it here, and the copies are let go (16 Nov 2026,
+	// the speed-up work: "can you improve performance on leica", 11 and 14 Nov - since a job that runs out of memory says so
+	// in the chat rather than closing the program)
+	ccHObject* group = nullptr;
+	try
 	{
-		// the original (now without its trees) stays in its place in the DB tree
-		cloud->setEnabled( mode == "remove" );
-		cloud->prepareDisplayForRefresh();
-	}
-	else
-	{
-		if ( restCloud )
+		treeCloud->setName( QStringLiteral( "Trees (%1)" ).arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( treeCount ) ) ) );
+		treeCloud->copyGlobalShiftAndScale( *cloud );
+		treeCloud->showColors( cloud->colorsShown() );
+		treeCloud->showSF( cloud->sfShown() );
+		treeCloud->setEnabled( mode == "keep" );
+		group = new ccHObject( originalName + QStringLiteral( " - trees filtered" ) );
+		group->addChild( treeCloud );
+		if ( inPlace )
 		{
-			restCloud->setName( originalName + QStringLiteral( " without trees" ) );
-			restCloud->copyGlobalShiftAndScale( *cloud );
-			restCloud->showColors( cloud->colorsShown() );
-			restCloud->showSF( cloud->sfShown() );
-			restCloud->setEnabled( mode == "remove" );
-			group->addChild( restCloud );
+			// the original (now without its trees) stays in its place in the DB tree
+			cloud->setEnabled( mode == "remove" );
+			cloud->prepareDisplayForRefresh();
 		}
-		cloud->setEnabled( false );
+		else
+		{
+			if ( restCloud )
+			{
+				restCloud->setName( originalName + QStringLiteral( " without trees" ) );
+				restCloud->copyGlobalShiftAndScale( *cloud );
+				restCloud->showColors( cloud->colorsShown() );
+				restCloud->showSF( cloud->sfShown() );
+				restCloud->setEnabled( mode == "remove" );
+				group->addChild( restCloud );
+			}
+			cloud->setEnabled( false );
+		}
+		progress.close();
+		if ( m_app ) m_app->addToDB( group );
 	}
-	progress.close();
+	catch ( const std::bad_alloc& )
+	{
+		if ( !group || !group->getParent() ) // (not in the DB tree)
+		{
+			if ( group ) group->detachAllChildren();
+			delete group;
+			if ( !inPlace )
+			{
+				delete treeCloud;
+				delete restCloud;
+			}
+			else if ( !takeBackSplit( cloud, treeCloud ) )
+			{
+				// not filed (a batch's cloud: it goes with the batch), or the trees could not go back: in the tree, where the
+				// failure path finds them and says where they are
+				if ( !treesFiled ) delete treeCloud;
+				else if ( m_app ) m_app->addToDB( treeCloud, false, false, false, false );
+			}
+		}
+		throw;
+	}
 	if ( m_app )
 	{
-		m_app->addToDB( group );
 		if ( inPlace )
 		{
 			m_app->refreshAll();
