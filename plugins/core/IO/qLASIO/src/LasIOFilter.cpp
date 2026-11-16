@@ -45,8 +45,64 @@
 #include <laszip/laszip_api.h>
 
 // System
+#include <algorithm>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <utility>
+#include <vector>
+
+// Leica (16 Nov 2026, "can you improve performance on leica"): how many points go by between two looks at the progress
+// bar and its Cancel button, when opening or saving - at most 65,536 (some 20 ms of reading) and at most 1 % of the
+// points, so the bar still moves one percent at a time. Looking at every point cost a lock, a division and two calls
+// into other DLLs a point.
+static unsigned ProgressStride(uint64_t pointCount)
+{
+	return static_cast<unsigned>(std::max<uint64_t>(1, std::min<uint64_t>(65536, pointCount / 100)));
+}
+
+// Leica (16 Nov 2026, "can you improve performance on leica"): the loaded fields' min / max and histograms worked out on
+// all the cores, each field by one thread, instead of one field after the other once the bar is full. Working out a
+// field only reads and writes that field, so each one comes out exactly as before.
+static void ComputeMinAndMaxOnAllCores(const std::vector<ccScalarField*>& fields)
+{
+	const size_t threads = std::min<size_t>(fields.size(), std::max(1u, std::thread::hardware_concurrency()));
+	if (threads < 2 || fields.front()->currentSize() < 65536)
+	{
+		for (ccScalarField* sf : fields)
+		{
+			sf->computeMinAndMax();
+		}
+		return;
+	}
+
+	std::atomic<size_t> next{0};
+	auto                work = [&fields, &next]()
+	{
+		for (size_t k = next++; k < fields.size(); k = next++)
+		{
+			fields[k]->computeMinAndMax();
+		}
+	};
+	std::vector<std::thread> helpers;
+	try
+	{
+		helpers.reserve(threads - 1);
+		for (size_t t = 1; t < threads; ++t)
+		{
+			helpers.emplace_back(work);
+		}
+	}
+	catch (const std::exception&)
+	{
+		// no more threads to be had: the ones started and this one share all the fields
+	}
+	work();
+	for (std::thread& helper : helpers)
+	{
+		helper.join();
+	}
+}
 
 static CCVector3d GetGlobalShift(FileIOFilter::LoadParameters& parameters,
                                  bool&                         preserveCoordinateShift,
@@ -309,10 +365,13 @@ CC_FILE_ERROR LasIOFilter::loadFile(const QString&  fileName,
 	ccProgressDialog progressDialog(true, parameters.parentWidget);
 	progressDialog.setMethodTitle("Loading LAS points");
 	progressDialog.setInfo("Loading points");
-	QScopedPointer<CCCoreLib::NormalizedProgress> normProgress;
-	if (parameters.parentWidget)
+	// Leica (16 Nov 2026): the bar and Cancel looked at every ProgressStride points, not at every point
+	const bool     showProgress   = (parameters.parentWidget != nullptr);
+	const unsigned progressStride = ProgressStride(pointCount);
+	unsigned       sinceProgress  = 0;
+	uint64_t       pointsDone     = 0;
+	if (showProgress)
 	{
-		normProgress.reset(new CCCoreLib::NormalizedProgress(&progressDialog, pointCount));
 		progressDialog.start();
 	}
 
@@ -487,12 +546,46 @@ CC_FILE_ERROR LasIOFilter::loadFile(const QString&  fileName,
 				pointCloud->addNorm(normal);
 			}
 
-			if (normProgress && !normProgress->oneStep())
+			if (showProgress && ++sinceProgress == progressStride)
 			{
-				error = CC_FERR_CANCELED_BY_USER;
-				break;
+				// (the dialog repaints, and a click on Cancel arrives, only when the whole percent changes)
+				sinceProgress = 0;
+				pointsDone += progressStride;
+				progressDialog.update(static_cast<float>(100.0 * pointsDone / pointCount));
+				if (progressDialog.isCancelRequested())
+				{
+					error = CC_FERR_CANCELED_BY_USER;
+					break;
+				}
 			}
 		}
+	}
+	if (showProgress && error == CC_FERR_NO_ERROR)
+	{
+		progressDialog.update(100.0f); // (all read: the bar full and closed, as it was before the min / max)
+	}
+
+	// Leica (16 Nov 2026): every field's min / max and histogram first, on all the cores; then what is set on each, in order
+	{
+		std::vector<ccScalarField*> toCompute;
+		for (const LasScalarField& field : loader.standardFields())
+		{
+			if (field.sf != nullptr)
+			{
+				toCompute.push_back(field.sf);
+			}
+		}
+		for (const LasExtraScalarField& field : loader.extraFields())
+		{
+			for (size_t i = 0; i < field.numElements(); ++i)
+			{
+				if (field.scalarFields[i] != nullptr)
+				{
+					toCompute.push_back(field.scalarFields[i]);
+				}
+			}
+		}
+		ComputeMinAndMaxOnAllCores(toCompute);
 	}
 
 	for (const LasScalarField& field : loader.standardFields())
@@ -502,7 +595,6 @@ CC_FILE_ERROR LasIOFilter::loadFile(const QString&  fileName,
 			// It may be null if all values were the same
 			continue;
 		}
-		field.sf->computeMinAndMax();
 		field.sf->setSaturationStart(field.sf->getMin());
 		field.sf->setSaturationStop(field.sf->getMax());
 		field.sf->setMinDisplayed(field.sf->getMin());
@@ -555,7 +647,6 @@ CC_FILE_ERROR LasIOFilter::loadFile(const QString&  fileName,
 		for (size_t i = 0; i < field.numElements(); ++i)
 		{
 			assert(field.scalarFields[i] != nullptr);
-			field.scalarFields[i]->computeMinAndMax();
 			field.scalarFields[i]->setSaturationStart(field.scalarFields[i]->getMin());
 			field.scalarFields[i]->setSaturationStop(field.scalarFields[i]->getMax());
 			field.scalarFields[i]->setMinDisplayed(field.scalarFields[i]->getMin());
@@ -923,14 +1014,17 @@ CC_FILE_ERROR LasIOFilter::saveToFile(ccHObject* entity, const QString& filename
 	ccProgressDialog progressDialog(true, parameters.parentWidget);
 	progressDialog.setMethodTitle("Saving LAS points");
 	progressDialog.setInfo("Saving points");
-	QScopedPointer<CCCoreLib::NormalizedProgress> normProgress;
-	if (parameters.parentWidget)
+	// Leica (16 Nov 2026): the bar and Cancel looked at every ProgressStride points, not at every point
+	const bool     showProgress   = (parameters.parentWidget != nullptr);
+	const unsigned pointsToSave   = pointCloud->size();
+	const unsigned progressStride = ProgressStride(pointsToSave);
+	unsigned       sinceProgress  = 0;
+	if (showProgress)
 	{
-		normProgress.reset(new CCCoreLib::NormalizedProgress(&progressDialog, pointCloud->size()));
 		progressDialog.start();
 	}
 
-	for (unsigned i = 0; i < pointCloud->size(); ++i)
+	for (unsigned i = 0; i < pointsToSave; ++i)
 	{
 		error = saver.saveNextPoint();
 		if (error != CC_FERR_NO_ERROR)
@@ -938,11 +1032,20 @@ CC_FILE_ERROR LasIOFilter::saveToFile(ccHObject* entity, const QString& filename
 			break;
 		}
 
-		if (normProgress && !normProgress->oneStep())
+		if (showProgress && ++sinceProgress == progressStride)
 		{
-			error = CC_FERR_CANCELED_BY_USER;
-			break;
+			sinceProgress = 0;
+			progressDialog.update(static_cast<float>(100.0 * (i + 1.0) / pointsToSave));
+			if (progressDialog.isCancelRequested())
+			{
+				error = CC_FERR_CANCELED_BY_USER;
+				break;
+			}
 		}
+	}
+	if (showProgress && error == CC_FERR_NO_ERROR)
+	{
+		progressDialog.update(100.0f); // (all written: the bar full and closed, as before)
 	}
 
 	if (error == CC_FERR_THIRD_PARTY_LIB_FAILURE)
