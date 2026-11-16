@@ -28,6 +28,8 @@
 //                             lines from two runs mean the very same clouds; each model whose name contains <text>: hashes
 //                             of its triangles' corners, per-triangle normals, texture corners and materials, its texture
 //                             coordinates and pictures ("HASH MESH"; its vertices are a cloud of their own)
+//   --fields <text>           each cloud whose name contains <text>: how each field is shown, which --hash leaves out - its
+//                             min / max, displayed and saturation ranges, colour scale, steps and flags, and its histogram
 //   --octree <text>           each cloud whose name contains <text>: its octree or none (points, hashes of the cell codes and
 //                             of the points' order, how it is shown, its entry's unique ID and place under the cloud)
 //   --gui                     use the normal window system (default: offscreen)
@@ -1190,6 +1192,44 @@ int main( int argc, char** argv )
 					         .arg( m->hasPerTriangleMtlIndexes() ? hex( triMaterials ) : QStringLiteral( "none" ) )
 					         .arg( uv ? hex( fnv( uv->data(), uv->size() * sizeof( TexCoords2D ) ) ) : QStringLiteral( "none" ) )
 					         .arg( pictures.isEmpty() ? QStringLiteral( "none" ) : pictures.join( "; " ) ) );
+				}
+				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+			};
+			walk( stub.root );
+			continue;
+		}
+		if ( arg == "--fields" )
+		{
+			// each cloud whose name has <text>: one line a field with what --hash leaves out of how it is shown - its min / max,
+			// its ranges (displayed, saturation, log saturation: min start stop max), colour scale, steps, flags and a hash of its
+			// histogram (16 Nov 2026: the LAS reader's min / max on every core, checked field for field against the old reader)
+			const QString text = next();
+			auto num = []( double v ) { return QString::number( v, 'g', 17 ); };
+			auto range = [&num]( const ccScalarField::Range& r )
+			{ return QStringLiteral( "%1 %2 %3 %4" ).arg( num( r.min() ), num( r.start() ), num( r.stop() ), num( r.max() ) ); };
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				{
+					ccPointCloud* c = static_cast<ccPointCloud*>( o );
+					for ( unsigned s = 0; s < c->getNumberOfScalarFields(); ++s )
+					{
+						const ccScalarField* sf = static_cast<const ccScalarField*>( c->getScalarField( static_cast<int>( s ) ) );
+						const ccScalarField::Histogram& h = sf->getHistogram();
+						quint64 bins = 1469598103934665603ULL;
+						const unsigned char* p = reinterpret_cast<const unsigned char*>( h.data() );
+						for ( size_t k = 0; k < h.size() * sizeof( unsigned ); ++k ) { bins ^= p[k]; bins *= 1099511628211ULL; }
+						const ccColorScale::Shared& scale = sf->getColorScale();
+						say( QStringLiteral( "FIELD %1 / %2: min %3, max %4; displayed %5; saturation %6; log saturation %7; scale %8; steps %9; "
+						                     "symmetrical %10, log %11, NaN grey %12, zero shown %13; histogram %14 bins, max %15, hash %16" )
+						         .arg( c->getName(), QString::fromStdString( sf->getName() ), num( sf->getMin() ), num( sf->getMax() ) )
+						         .arg( range( sf->displayRange() ), range( sf->saturationRange() ), range( sf->logSaturationRange() ) )
+						         .arg( scale ? scale->getName() + " " + scale->getUuid() : QStringLiteral( "none" ) )
+						         .arg( sf->getColorRampSteps() )
+						         .arg( sf->symmetricalScale() ? 1 : 0 ).arg( sf->logScale() ? 1 : 0 ).arg( sf->areNaNValuesShownInGrey() ? 1 : 0 )
+						         .arg( sf->isZeroAlwaysShown() ? 1 : 0 )
+						         .arg( h.size() ).arg( h.maxValue ).arg( bins, 16, 16, QLatin1Char( '0' ) ) );
+					}
 				}
 				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
 			};
