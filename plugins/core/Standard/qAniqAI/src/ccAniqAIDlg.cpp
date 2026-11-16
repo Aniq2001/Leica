@@ -9251,7 +9251,22 @@ void ccAniqAIDlg::runPending()
 	s_strayNote.clear();
 	s_saveCancelled = false;
 	QString error;
-	const bool ok = runAction( action, error );
+	bool    ok = false;
+	try
+	{
+		ok = runAction( action, error );
+	}
+	catch ( const std::bad_alloc& )
+	{
+		// the PC ran out of memory in a job with no catch of its own (classify, the building outlines, remove the trees, show
+		// the buildings - their passes on every core hand on a helper's out-of-memory to the job): said in the chat, and what
+		// the job made or changed on the way taken back below, as for any job that fails - not the whole program closing
+		// ("CC crashed!"). (16 Nov 2026, the speed-up work: "can you improve performance on leica", 11 and 14 Nov)
+		ok    = false;
+		error = QStringLiteral( "Not enough memory to finish this job. Close other programs and ask again, or work on less of the "
+		                        "scan: subsample it first (\"subsample to 10 million points\") or split it into tiles (\"split into "
+		                        "200 m tiles\")." );
+	}
 	s_stageListener = nullptr;
 	stagePoll.stop();
 	m_lastError = ok ? QString() : error;
