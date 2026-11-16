@@ -31838,7 +31838,10 @@ static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const Poi
 	}
 	// the cubes, in bands of rows of cubes (one band per core, each band's points in their order on a thread of its own),
 	// then numbered by their first point - as one point after the other numbers them: the very same 'cubes' and 'index'
-	// (the owner, 14 Nov 2026: "can you improve performance on leica")
+	// (the owner, 14 Nov 2026: "can you improve performance on leica"). Short of memory for them (the bands' own cubes and
+	// the numbered ones are kept together for a moment: up to about twice the cubes' memory), the tidy-up is left out, as
+	// when 'index' cannot be reserved above: 'classes' and 'counts' are only changed after this (16 Nov 2026)
+	try
 	{
 		struct BandCubes
 		{
@@ -31906,6 +31909,10 @@ static void tidyTreeRemnants( ccPointCloud* cloud, const DtmGrid& dtm, const Poi
 			index.emplace( perBand[o[1]].keys[o[2]], static_cast<unsigned>( cubes.size() ) );
 			cubes.push_back( perBand[o[1]].cubes[o[2]] );
 		}
+	}
+	catch ( const std::bad_alloc& )
+	{
+		return; // a tidy-up, not worth failing the job for
 	}
 
 	// the columns with trees in them, for the small floating bits near a crown but not touching it
@@ -32351,7 +32358,21 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 		          } } );
 	}
 	size_t buildings = 0;
-	atOnce( { [&]() { buildings = classifier.finish(); }, [&]() { if ( low ) low->finish(); } } );
+	// the buildings of the two grids found at the same time only when the free memory holds that easily: finding them takes
+	// work grids of about 40 bytes a cell, both at once twice that. A wide scan with little memory free (16 million cells -
+	// a 1 km square at 0.25 m - and 3 GB free) finds them one after the other, as before 14 Nov, and does not run out of
+	// memory. The same buildings either way: the two grids share nothing (16 Nov 2026, a reviewer's note on the speed-up
+	// work: "can you improve performance on leica")
+	const double workBytes = 40.0 * classifier.cols() * classifier.rows();
+	if ( low && 2.0 * workBytes < 0.25 * static_cast<double>( TerrainTools::AvailableMemory() ) )
+	{
+		atOnce( { [&]() { buildings = classifier.finish(); }, [&]() { low->finish(); } } );
+	}
+	else
+	{
+		buildings = classifier.finish();
+		if ( low ) low->finish();
+	}
 	if ( lowRoofs )
 	{
 		buildings += classifier.takeLowRoofs( *lowRoofs );
