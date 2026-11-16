@@ -26,6 +26,8 @@
 //   --hash <text>             each cloud whose name contains <text>: hashes of its coordinates, colours, normals and each
 //                             field (offset, stored values, values), how it is shown, its shift and transform - the same
 //                             lines from two runs mean the very same clouds
+//   --octree <text>           each cloud whose name contains <text>: its octree or none (points, hashes of the cell codes and
+//                             of the points' order, how it is shown, its entry's unique ID and place under the cloud)
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
@@ -39,7 +41,8 @@
 //                             tools looks for (the DB tree's model, by its class name: it watches only then), and entries
 //                             made by the same owners as Leica's, with the same words: the DB tree's right-click menu
 //                             ("Toggle", "Toggle color", "Expand", "Edit scalar value"), Shaders & Filters ("EDL", "Remove Filter"),
-//                             File > Open Recent ("C:/scans/an earlier scan.las"), 3D Views ("&1 3D View 1"), Edit > Colors
+//                             File > Open Recent ("C:/scans/an earlier scan.las"), 3D Views ("&1 3D View 1"), Edit > Delete
+//                             (actionDelete: the plugin's Delete, which Undo takes back), Edit > Colors
 //                             > "Set unique" (actionSetUniqueColor) and an unknown plugin's tool ("Harness plugin: paint red");
 //                             those that change something change the selected clouds
 //   --click <name | text>     a menu entry clicked as in Leica (a menu popped up, the mouse pressed and let go on it), found by
@@ -101,6 +104,7 @@
 #include <ccIOPluginInterface.h>
 #include <ccMaterialSet.h>
 #include <ccMainAppInterface.h>
+#include <ccOctreeProxy.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
 #include <ccScalarField.h>
@@ -453,6 +457,9 @@ int main( int argc, char** argv )
 			views->addAction( "&1 3D View 1" );
 			// Edit > Colors > Set unique (named in mainWindow.ui): every point one colour
 			QMenu* edit = w->menuBar()->addMenu( "&Edit" );
+			// Edit > Delete (named in mainWindow.ui): the plugin points it at its own Delete, which Undo can take back, as in Leica
+			// (16 Nov 2026: a deleted scan's memory, measured with --click actionDelete)
+			edit->addAction( "Delete" )->setObjectName( "actionDelete" );
 			QAction* unique = edit->addAction( "Set unique" );
 			unique->setObjectName( "actionSetUniqueColor" );
 			QObject::connect( unique, &QAction::triggered, [clouds]()
@@ -1141,6 +1148,48 @@ int main( int argc, char** argv )
 					         .arg( c->colorsShown() ? 1 : 0 ).arg( c->getCurrentDisplayedScalarFieldIndex() ).arg( c->sfShown() ? 1 : 0 ).arg( c->normalsShown() ? 1 : 0 )
 					         .arg( shift.x, 0, 'f', 6 ).arg( shift.y, 0, 'f', 6 ).arg( shift.z, 0, 'f', 6 ).arg( c->getGlobalScale(), 0, 'g', 17 )
 					         .arg( hex( fnv( gl.data(), 16 * sizeof( float ) ) ) ) );
+				}
+				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+			};
+			walk( stub.root );
+			continue;
+		}
+		if ( arg == "--octree" )
+		{
+			// each cloud whose name has <text>: its octree (or none) - the points in it, hashes of their cell codes in order and of
+			// the points' order, how it is shown and its entry under the cloud (16 Nov 2026: a deleted scan's octree let go while
+			// Undo holds it, and built again by Undo: the same octree, the same entry)
+			const QString text = next();
+			auto fnv = []( const void* data, size_t bytes, quint64 h ) -> quint64
+			{
+				const unsigned char* p = static_cast<const unsigned char*>( data );
+				for ( size_t k = 0; k < bytes; ++k ) { h ^= p[k]; h *= 1099511628211ULL; }
+				return h;
+			};
+			auto hex = []( quint64 h ) { return QStringLiteral( "%1" ).arg( h, 16, 16, QLatin1Char( '0' ) ); };
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				{
+					ccPointCloud*          c     = static_cast<ccPointCloud*>( o );
+					ccOctreeProxy*         proxy = c->getOctreeProxy();
+					const ccOctree::Shared tree  = c->getOctree();
+					if ( !proxy || !tree ) say( QStringLiteral( "OCTREE %1: none%2" ).arg( c->getName(), proxy ? QStringLiteral( " (an entry with no octree)" ) : QString() ) );
+					else
+					{
+						quint64 codes = 1469598103934665603ULL, order = 1469598103934665603ULL;
+						for ( const CCCoreLib::DgmOctree::IndexAndCode& ic : tree->pointsAndTheirCellCodes() )
+						{
+							codes = fnv( &ic.theCode, sizeof( ic.theCode ), codes );
+							order = fnv( &ic.theIndex, sizeof( ic.theIndex ), order );
+						}
+						say( QStringLiteral( "OCTREE %1: %2 points, codes %3, order %4, shown level %5 mode %6; entry \"%7\" id %8, child %9 of %10, %11%12" )
+						         .arg( c->getName() ).arg( tree->getNumberOfProjectedPoints() ).arg( hex( codes ) ).arg( hex( order ) )
+						         .arg( tree->getDisplayedLevel() ).arg( static_cast<int>( tree->getDisplayMode() ) ).arg( proxy->getName() )
+						         .arg( proxy->getUniqueID() ).arg( c->getChildIndex( proxy ) ).arg( c->getChildrenNumber() )
+						         .arg( proxy->isEnabled() ? QStringLiteral( "enabled" ) : QStringLiteral( "disabled" ) )
+						         .arg( proxy->isVisible() ? QStringLiteral( ", visible" ) : QString() ) );
+					}
 				}
 				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
 			};

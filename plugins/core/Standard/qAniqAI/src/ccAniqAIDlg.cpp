@@ -157,6 +157,7 @@
 #include <ccPolyline.h>
 #include <cc2DLabel.h>
 #include <ccOctree.h>
+#include <ccOctreeProxy.h>
 #include <ccProgressDialog.h>
 #include <ccScalarField.h>
 #include <ccColorScalesManager.h>
@@ -6574,6 +6575,39 @@ namespace
 		return 40.0 * m->size() + vertices + ( tex ? 8.0 * tex->size() : 0.0 );
 	}
 
+	//! About what an entity out of the tree takes in memory with everything under it (a file's entry: the clouds inside it):
+	//! each cloud (an octree 16 bytes a point more), each 3D model's triangles (its vertices are a cloud under it). The owner,
+	//! 11 and 14 Nov 2026: "can you improve performance on leica" - a deleted file's entry counted nothing in the Undo list's
+	//! memory budget (only a cloud deleted on its own did), so a scan deleted that way was kept until 30 steps later
+	double entityBytes( ccHObject* top )
+	{
+		double bytes = 0.0;
+		std::vector<ccHObject*> stack( 1, top );
+		while ( !stack.empty() )
+		{
+			ccHObject* o = stack.back();
+			stack.pop_back();
+			if ( !o ) continue;
+			if ( o->isA( CC_TYPES::POINT_CLOUD ) )
+			{
+				ccPointCloud* c = static_cast<ccPointCloud*>( o );
+				bytes += cloudBytes( c ) + ( c->getOctreeProxy() ? 16.0 * c->size() : 0.0 );
+			}
+			else if ( o->isA( CC_TYPES::MESH ) )
+			{
+				ccMesh* m = static_cast<ccMesh*>( o );
+				const TextureCoordsContainer* tex = m->getTexCoordinatesTable();
+				bytes += 40.0 * m->size() + ( tex ? 8.0 * tex->size() : 0.0 );
+			}
+			else if ( o->isA( CC_TYPES::SUB_MESH ) )
+			{
+				bytes += 4.0 * static_cast<ccGenericMesh*>( o )->size(); // (the triangles' numbers in the whole model)
+			}
+			for ( unsigned i = 0; i < o->getChildrenNumber(); ++i ) stack.push_back( o->getChild( i ) );
+		}
+		return bytes;
+	}
+
 	//! A full copy of a cloud (points, colours, normals, scalar fields, how it is shown, name and transform
 	//! history; no children), or null when it is too big for what the step may still use ('budgetBytes',
 	//! reduced by what the copy takes)
@@ -6706,6 +6740,20 @@ struct ccAniqAIDlg::UndoRecord
 	std::vector<ccHObject*>    deleted;
 	std::vector<Place>         places;
 	std::vector<VisSnapshot>   parentVis; //!< Delete: a mesh's vertices, shown when the mesh went (put back on Undo)
+	//! Delete (and Native: what the step removed): the octrees of its clouds, let go while they are out of the tree (16 bytes a
+	//! point: 0.23 GB on a 15 million point scan) and built again when they come back (lighten / unlighten). Each one's entry
+	//! in the DB tree is kept here meanwhile, holding no octree, so it comes back the same: same unique ID, same place under
+	//! its cloud, shown as it was
+	struct Parked
+	{
+		ccGenericPointCloud*  cloud = nullptr;
+		ccOctreeProxy*        proxy = nullptr;
+		int                   index = -1;                  //!< its place among the cloud's children
+		int                   parentFlags = 0, childFlags = 0; //!< the links between the cloud and it
+		int                   level = 1;                   //!< the octree's level and way of being drawn (its properties)
+		ccOctree::DisplayMode mode  = ccOctree::WIRE;
+	};
+	std::vector<Parked>        parked;
 
 	// ---- Native: what the step changed, each kind put back its own way ----
 	std::vector<unsigned>      addedIDs;    //!< entities it added: out of the tree (kept) while undone, back on Redo
@@ -6771,6 +6819,7 @@ struct ccAniqAIDlg::UndoRecord
 		// the application closing): whatever it holds out of the tree is nobody else's, so it goes
 		// with it - for a Delete that is when the delete finally becomes permanent
 		for ( ccHObject* obj : detached ) delete obj;
+		for ( Parked& p : parked ) delete p.proxy; // (out of its cloud: not deleted with it)
 		for ( Content& c : contents ) { delete c.before; delete c.after; }
 		for ( Tail& t : tails ) delete t.tail;
 		for ( MeshSwap& m : meshSwaps ) delete m.other;
@@ -6809,11 +6858,92 @@ struct ccAniqAIDlg::UndoRecord
 		for ( const MeshSwap& m : meshSwaps ) bytes += meshBytes( m.other );
 		for ( const CloudSnapshot& s : beforeClouds ) bytes += 16.0 * s.pointCount * ( 1 + s.fields.size() );
 		for ( const CloudSnapshot& s : afterClouds ) bytes += 16.0 * s.pointCount * ( 1 + s.fields.size() );
-		for ( ccHObject* o : detached )
-		{
-			if ( o && o->isA( CC_TYPES::POINT_CLOUD ) ) bytes += cloudBytes( static_cast<ccPointCloud*>( o ) );
-		}
+		for ( ccHObject* o : detached ) bytes += entityBytes( o ); // (a deleted file's entry: the scan inside it too)
 		return bytes;
+	}
+
+	//! Delete (and Native: what the step removed), once out of the tree: what its clouds hold only to be drawn or searched fast
+	//! goes - their buffers on the graphics card and their level of detail (made again at the next draw), and their octrees
+	//! (built again when they come back: unlighten). The owner, 11 and 14 Nov 2026: "can you improve performance on leica" -
+	//! a scan deleted with the Delete key kept all of it, in the PC's memory and on the graphics card, while Undo held it
+	void lighten()
+	{
+		for ( ccHObject* top : deleted )
+		{
+			if ( !top ) continue;
+			ccHObject::Container clouds;
+			top->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, false );
+			if ( top->isKindOf( CC_TYPES::POINT_CLOUD ) ) clouds.push_back( top );
+			for ( ccHObject* o : clouds )
+			{
+				ccGenericPointCloud* cloud = static_cast<ccGenericPointCloud*>( o );
+				if ( cloud->isA( CC_TYPES::POINT_CLOUD ) )
+				{
+					static_cast<ccPointCloud*>( cloud )->releaseVBOs();
+					static_cast<ccPointCloud*>( cloud )->clearLOD();
+				}
+				ccOctreeProxy* proxy = cloud->getOctreeProxy();
+				if ( !proxy ) continue;
+				Parked p;
+				p.cloud       = cloud;
+				p.proxy       = proxy;
+				p.index       = cloud->getChildIndex( proxy );
+				p.parentFlags = cloud->getDependencyFlagsWith( proxy );
+				p.childFlags  = proxy->getDependencyFlagsWith( cloud );
+				if ( const ccOctree::Shared octree = proxy->getOctree() )
+				{
+					p.level = octree->getDisplayedLevel();
+					p.mode  = octree->getDisplayMode();
+				}
+				cloud->detachChild( proxy );
+				proxy->setOctree( ccOctree::Shared() ); // (the octree's memory goes here)
+				parked.push_back( p );
+			}
+		}
+	}
+
+	//! The octrees lighten() let go: built again from the same points (the same octree; about a second more for the Undo on 15
+	//! million points) and put back in their place, their entries as they were. Without the memory for one, its cloud comes
+	//! back without it: CloudCompare builds it again when a tool or a pick needs it
+	void unlighten()
+	{
+		for ( auto it = parked.rbegin(); it != parked.rend(); ++it )
+		{
+			Parked& p = *it;
+			if ( p.cloud->getOctreeProxy() ) // (it has one again already)
+			{
+				delete p.proxy;
+				p.proxy = nullptr;
+				continue;
+			}
+			ccOctree::Shared octree( new ccOctree( p.cloud ) );
+			bool built = false;
+			try
+			{
+				built = octree->build( nullptr ) > 0;
+			}
+			catch ( const std::bad_alloc& )
+			{
+				built = false;
+			}
+			if ( built )
+			{
+				octree->setDisplayedLevel( p.level );
+				octree->setDisplayMode( p.mode );
+				p.proxy->setOctree( octree );
+				const int index = std::min( std::max( p.index, 0 ), static_cast<int>( p.cloud->getChildrenNumber() ) );
+				p.cloud->addChild( p.proxy, p.parentFlags | ccHObject::DP_PARENT_OF_OTHER, index );
+				if ( p.childFlags ) p.proxy->addDependency( p.cloud, p.childFlags );
+			}
+			else
+			{
+				delete p.proxy;
+				if ( app ) app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] \"%1\" is back without its octree (not enough free memory to build it now: it is built again when needed)" )
+				                                   .arg( p.cloud->getName() ), ccMainAppInterface::WRN_CONSOLE_MESSAGE );
+			}
+			p.proxy = nullptr;
+		}
+		parked.clear();
 	}
 
 	//! Delete / Redo of a delete: every entity out of the tree (kept), remembering where it was.
@@ -6849,6 +6979,7 @@ struct ccAniqAIDlg::UndoRecord
 			places.push_back( place );
 		}
 		detached = deleted;
+		lighten();
 	}
 
 	//! Undo of a delete: every entity back under its parent, in its old place (reverse order, so
@@ -6857,6 +6988,7 @@ struct ccAniqAIDlg::UndoRecord
 	{
 		ccHObject* root = app ? app->dbRootObject() : nullptr;
 		if ( !root ) return;
+		unlighten(); // (their octrees back under them first: the DB tree is told about each entity with all it holds)
 		for ( size_t k = deleted.size(); k-- > 0; )
 		{
 			ccHObject* obj    = deleted[k];
@@ -7852,8 +7984,11 @@ QString ccAniqAIDlg::testMeshCutUndo()
 QString ccAniqAIDlg::testNativeStep()
 {
 	if ( !m_nativeInstalled ) return QStringLiteral( "not watching (no DB tree found)" );
-	const QString undo = QStringLiteral( "%1 step(s) to undo%2" ).arg( m_undoStack.size() )
-	                         .arg( m_undoStack.empty() ? QString() : QStringLiteral( ", the last \"%1\"" ).arg( m_undoStack.back()->label ) );
+	double held = 0.0; // (what the Undo list holds, as its memory budget counts it)
+	for ( const auto& s : m_undoStack ) held += s->keptBytes();
+	const QString undo = QStringLiteral( "%1 step(s) to undo%2, holding %3 MB" ).arg( m_undoStack.size() )
+	                         .arg( m_undoStack.empty() ? QString() : QStringLiteral( ", the last \"%1\"" ).arg( m_undoStack.back()->label ) )
+	                         .arg( held / 1048576.0, 0, 'f', 0 );
 	if ( !m_native ) return QStringLiteral( "no step open; %1" ).arg( undo );
 	int    copies = 0, snapshots = 0;
 	double bytes  = 0.0;
@@ -8403,6 +8538,7 @@ void ccAniqAIDlg::closeNativeStep( bool now )
 	}
 	record->label    = step->label;
 	record->detached = record->deleted; // owned while done
+	record->lighten();                  // (as a Delete: what only draws or searches them fast goes meanwhile)
 	if ( !lost.isEmpty() ) record->label += QStringLiteral( " (partly)" );
 	if ( record->viewOnly() )
 	{
@@ -8561,19 +8697,48 @@ void ccAniqAIDlg::pushUndo( const std::shared_ptr<UndoRecord>& step, bool clearR
 {
 	m_undoStack.push_back( step );
 	if ( m_undoStack.size() > static_cast<size_t>( kMaxUndoSteps ) ) m_undoStack.erase( m_undoStack.begin() );
-	// and within a memory budget (copies of clouds): the oldest steps go first
-	const double free   = static_cast<double>( TerrainTools::AvailableMemory() );
-	const double budget = std::max( 1.0e9, free > 0.0 ? 0.5 * free : 3.0e9 );
-	double kept = 0.0;
-	for ( const auto& s : m_undoStack ) kept += s->keptBytes();
-	while ( m_undoStack.size() > 1 && kept > budget )
-	{
-		kept -= m_undoStack.front()->keptBytes();
-		m_undoStack.erase( m_undoStack.begin() );
-	}
+	trimUndo();
 	// like a word processor: doing something new after an undo drops what could be redone (not just looking around)
 	if ( clearRedo ) m_redoStack.clear();
 	refreshUndoButtons();
+}
+
+void ccAniqAIDlg::trimUndo()
+{
+	// within a memory budget (copies of clouds, deleted scans): the oldest steps go first. Never the newest step, nor the
+	// newest one that keeps something: a scan deleted, then the view turned (a step of its own) - Ctrl+Z still brings the
+	// scan back. Looked at each time a step joins the list (Redo too). The owner, 11 and 14 Nov 2026: "can you improve
+	// performance on leica" - deleted scans now count (a file's entry did not), so they go when the memory is needed
+	if ( m_undoStack.empty() ) return;
+	const double free   = static_cast<double>( TerrainTools::AvailableMemory() );
+	const double budget = std::max( 1.0e9, free > 0.0 ? 0.5 * free : 3.0e9 );
+	std::vector<double> sizes;
+	double kept = 0.0;
+	for ( const auto& s : m_undoStack )
+	{
+		sizes.push_back( s->keptBytes() );
+		kept += sizes.back();
+	}
+	size_t keep = m_undoStack.size() - 1;
+	for ( size_t k = m_undoStack.size(); k-- > 0; )
+	{
+		if ( sizes[k] > 0.0 ) { keep = k; break; }
+	}
+	size_t drop = 0;
+	while ( drop < keep && kept > budget ) kept -= sizes[drop++];
+	if ( drop == 0 ) return;
+	QStringList gone; // (the ones that held memory: a deleted scan among them is now deleted for good)
+	for ( size_t k = 0; k < drop; ++k )
+	{
+		if ( sizes[k] > 0.0 ) gone << m_undoStack[k]->label;
+	}
+	m_undoStack.erase( m_undoStack.begin(), m_undoStack.begin() + static_cast<long>( drop ) );
+	if ( m_app && !gone.isEmpty() )
+	{
+		m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] Undo keeps at most half the free memory: %1 can no longer be undone (its memory is free again)" )
+		                          .arg( gone.join( ", " ) ),
+		                      ccMainAppInterface::STD_CONSOLE_MESSAGE );
+	}
 }
 
 void ccAniqAIDlg::deleteSelectedUndoable()
@@ -9146,6 +9311,7 @@ void ccAniqAIDlg::onRedo()
 	NativeSuspend quiet( m_suspendNative );
 	step->redo();
 	m_undoStack.push_back( step );
+	trimUndo(); // (a delete done again holds its scan again)
 
 	if ( m_app )
 	{

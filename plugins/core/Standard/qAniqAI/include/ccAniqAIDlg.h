@@ -569,6 +569,9 @@ private:
 
 	//! Adds a finished step to the Undo list (and clears Redo, as a new edit does in Word - a move of the 3D view does not)
 	void pushUndo( const std::shared_ptr<UndoRecord>& step, bool clearRedo = true );
+	//! Drops the oldest Undo steps while the list holds more than its memory budget (never the newest step, nor the newest
+	//! one that holds something), and says in the Console which can no longer be undone
+	void trimUndo();
 
 	// ---- Leica Cloud Mapper's own tools and menus (segment, cross section, merge, colours, normals, scalar
 	// fields, moves...) on the same Undo list, like Word: a step is opened just before one of them runs (a menu
