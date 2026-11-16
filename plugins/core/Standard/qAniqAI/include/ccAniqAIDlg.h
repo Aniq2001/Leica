@@ -129,6 +129,9 @@ public:
 	//! vertices are all in the first half of its box, taken out of it into a new mesh), then Undo, Redo and Undo again: the
 	//! triangle and vertex counts at each stage, and whether the model came back whole
 	Q_INVOKABLE QString testMeshCutUndo();
+	//! (test harness, --click) the watching of the application's own tools: the step open (its name, the copies of the
+	//! selected clouds taken before it, in MB) and the Undo list's length and last step
+	Q_INVOKABLE QString testNativeStep();
 	//! (test harness, --preview-dump) the preview tab of the last model saved as KMZ / GDB, as files in 'folder' (its page,
 	//! model and info) and its address
 	Q_INVOKABLE QString testPreviewDump( const QString& folder );

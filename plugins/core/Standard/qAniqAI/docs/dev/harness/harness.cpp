@@ -35,6 +35,19 @@
 //   --window <png>            Leica's window as a stand-in (an empty 3D view): the AI button pressed twice, so the panel
 //                             docks as in the app; prints the docks, the panel's and the view's sizes and whether Escape
 //                             leaves the panel open, and saves a picture of the window
+//   --undo-watch              (with --window) stand-ins in that window for what the plugin's Undo watching of Leica's own
+//                             tools looks for (the DB tree's model, by its class name: it watches only then), and entries
+//                             made by the same owners as Leica's, with the same words: the DB tree's right-click menu
+//                             ("Toggle", "Toggle color", "Expand", "Edit scalar value"), Shaders & Filters ("EDL", "Remove Filter"),
+//                             File > Open Recent ("C:/scans/an earlier scan.las"), 3D Views ("&1 3D View 1"), Edit > Colors
+//                             > "Set unique" (actionSetUniqueColor) and an unknown plugin's tool ("Harness plugin: paint red");
+//                             those that change something change the selected clouds
+//   --click <name | text>     a menu entry clicked as in Leica (a menu popped up, the mouse pressed and let go on it), found by
+//                             its object name or its words (also the panel's: "Measure", "↶ Undo"; "panel:<words>" makes an
+//                             entry of a menu of the panel's own, as its Style button pops up): prints how long the click
+//                             took, the harness's private bytes before and just after it (a copy of the scan taken for Undo
+//                             shows there), the step the Undo watching has open, then the longest pause of the next 0.6 s
+//                             (the watching looks at what the click changed) and the Undo list
 //   --steps-pdf               the step report's PDF of the day ("(test)" in its name, in Documents\Leica Cloud Mapper\Reports)
 //   --preview-dump <folder>   the preview tab of the last model saved as KMZ / GDB as files (page, model, info) and its address
 //   --preview-save <json|@f>  the preview tab's Save: {"formats":["kmz","gdb"],"placement":{"lat","lon","turn","sx","sy","sz"}}
@@ -90,7 +103,22 @@
 #include <ccMainAppInterface.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
+#include <ccScalarField.h>
 #include <ccStdPluginInterface.h>
+
+#include <QAbstractItemModel>
+#include <QMouseEvent>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 static void say( const QString& text )
 {
@@ -98,6 +126,46 @@ static void say( const QString& text )
 	fputc( '\n', stdout );
 	fflush( stdout );
 }
+
+//! The harness's own memory now, in MB: its private bytes (what a copy of a cloud adds shows there)
+static double privateMB()
+{
+#ifdef _WIN32
+	PROCESS_MEMORY_COUNTERS_EX c{};
+	c.cb = sizeof( c );
+	if ( GetProcessMemoryInfo( GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>( &c ), sizeof( c ) ) )
+		return static_cast<double>( c.PrivateUsage ) / 1048576.0;
+#endif
+	return -1.0;
+}
+
+// (--undo-watch) stand-ins with the class names of what the plugin's Undo watching looks for in Leica's window: the DB tree's
+// model (it watches only once it found it), the plugin manager (the owner of Shaders & Filters' entries) and the recent files
+// (File > Open Recent's). Nothing is in the stand-in tree: the harness's tree is its own, as before.
+class ccDBRoot : public QAbstractItemModel
+{
+	Q_OBJECT
+public:
+	using QAbstractItemModel::QAbstractItemModel;
+	using QObject::parent;
+	QModelIndex index( int, int, const QModelIndex& ) const override { return QModelIndex(); }
+	QModelIndex parent( const QModelIndex& ) const override { return QModelIndex(); }
+	int         rowCount( const QModelIndex& ) const override { return 0; }
+	int         columnCount( const QModelIndex& ) const override { return 1; }
+	QVariant    data( const QModelIndex&, int ) const override { return QVariant(); }
+};
+class ccPluginUIManager : public QObject
+{
+	Q_OBJECT
+public:
+	using QObject::QObject;
+};
+class ccRecentFiles : public QObject
+{
+	Q_OBJECT
+public:
+	using QObject::QObject;
+};
 
 //! The stand-in for the main window
 class HarnessApp : public ccMainAppInterface
@@ -342,6 +410,79 @@ int main( int argc, char** argv )
 			viewing->addAction( "Top View" )->setObjectName( "actionSetViewTop" );
 			viewing->addAction( "Front View" )->setObjectName( "actionSetViewFront" );
 		}
+	for ( int i = 1; i < argc; ++i )
+		if ( QString( argv[i] ) == "--undo-watch" && stub.window )
+		{
+			// (--undo-watch) what the Undo watching finds in Leica's window, and entries made by the same owners as Leica's, with
+			// the same words; those that change something change the selected clouds, as the real ones do (16 Nov 2026: copies
+			// of the scan before entries that leave it as it is, measured and taken out)
+			QMainWindow* w = stub.window;
+			auto clouds = [&stub]()
+			{
+				std::vector<ccPointCloud*> out;
+				for ( ccHObject* s : stub.selected ) if ( s->isA( CC_TYPES::POINT_CLOUD ) ) out.push_back( static_cast<ccPointCloud*>( s ) );
+				return out;
+			};
+			// the DB tree's right-click menu (qCC/db_tree/ccDBRoot.cpp): display switches (shown or not, its colours shown or not),
+			// a tree-only entry, and the one that changes a value of a cloud (there, the value typed for the point a label is on;
+			// here the first point's, plus one)
+			ccDBRoot* tree = new ccDBRoot( w );
+			QObject::connect( new QAction( "Toggle", tree ), &QAction::triggered, [clouds]() { for ( ccPointCloud* c : clouds() ) c->setEnabled( !c->isEnabled() ); } );
+			QObject::connect( new QAction( "Toggle color", tree ), &QAction::triggered, [clouds]() { for ( ccPointCloud* c : clouds() ) c->showColors( !c->colorsShown() ); } );
+			new QAction( "Expand", tree );
+			QObject::connect( new QAction( "Edit scalar value", tree ), &QAction::triggered, [clouds]()
+			{
+				for ( ccPointCloud* c : clouds() )
+				{
+					CCCoreLib::ScalarField* sf = c->getCurrentDisplayedScalarField();
+					if ( !sf && c->getNumberOfScalarFields() > 0 ) sf = c->getScalarField( 0 );
+					if ( !sf || sf->size() == 0 ) continue;
+					sf->setValue( 0, sf->getValue( 0 ) + 1 );
+					sf->computeMinAndMax();
+				}
+			} );
+			// Display > Shaders & Filters (qCC/pluginManager/ccPluginUIManager.cpp): a filter switched on, and off again
+			ccPluginUIManager* filters = new ccPluginUIManager( w );
+			new QAction( "EDL", filters );
+			new QAction( "Remove Filter", filters );
+			// File > Open Recent (qCC/ccRecentFiles.cpp): a file's entry (here it opens nothing)
+			new QAction( "C:/scans/an earlier scan.las", new ccRecentFiles( w ) );
+			// 3D Views > a view to bring to the front
+			QMenu* views = w->menuBar()->addMenu( "3D Views" );
+			views->setObjectName( "menu3DViews" );
+			views->addAction( "&1 3D View 1" );
+			// Edit > Colors > Set unique (named in mainWindow.ui): every point one colour
+			QMenu* edit = w->menuBar()->addMenu( "&Edit" );
+			QAction* unique = edit->addAction( "Set unique" );
+			unique->setObjectName( "actionSetUniqueColor" );
+			QObject::connect( unique, &QAction::triggered, [clouds]()
+			{
+				for ( ccPointCloud* c : clouds() )
+				{
+					c->setColor( ccColor::Rgba( 200, 120, 40, 255 ) );
+					c->showColors( true );
+				}
+			} );
+			// an unknown plugin's tool (no name, its plugin the owner): the first 1,000 points red (or their first field 0)
+			QObject* plugin = new QObject( w );
+			plugin->setObjectName( "qHarnessPlugin" );
+			QObject::connect( new QAction( "Harness plugin: paint red", plugin ), &QAction::triggered, [clouds]()
+			{
+				for ( ccPointCloud* c : clouds() )
+				{
+					const unsigned n = std::min( 1000u, c->size() );
+					if ( c->hasColors() )
+						for ( unsigned k = 0; k < n; ++k ) c->setPointColor( k, ccColor::Rgba( 255, 0, 0, 255 ) );
+					else if ( c->getNumberOfScalarFields() > 0 )
+					{
+						CCCoreLib::ScalarField* sf = c->getScalarField( 0 );
+						for ( unsigned k = 0; k < n && k < sf->size(); ++k ) sf->setValue( k, 0 );
+						sf->computeMinAndMax();
+					}
+				}
+			} );
+			break;
+		}
 
 	// message boxes and file dialogs: printed and answered Cancel (an operation that asks waits for nobody); with
 	// --save-dir <folder>, save dialogs and folder pickers are answered with that folder
@@ -483,7 +624,7 @@ int main( int argc, char** argv )
 	{
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
-		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--tripo-from-app" || arg == "--progress" ) continue;
+		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--tripo-from-app" || arg == "--progress" || arg == "--undo-watch" ) continue;
 		if ( arg == "--provider" ) { next(); continue; }
 		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
@@ -675,6 +816,76 @@ int main( int argc, char** argv )
 			QString result;
 			QMetaObject::invokeMethod( dialog, "testMeshCutUndo", Qt::DirectConnection, Q_RETURN_ARG( QString, result ) );
 			say( QStringLiteral( "MESH CUT TEST\n%1" ).arg( result ) );
+			continue;
+		}
+		if ( arg == "--click" )
+		{
+			// a menu entry clicked as in Leica: a menu popped up with it, the mouse pressed and let go on it - the Undo watching
+			// sees the click first, as in the app, then the entry runs. How long that took and the memory it left taken (with
+			// --undo-watch the watching is on: a copy of the selected scan taken for Undo shows in the private bytes)
+			const QString what = next();
+			if ( !ensurePlugin() ) return 5;
+			if ( !stub.window ) { say( "CLICK: needs --window" ); status = 8; continue; }
+			for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents(); // (the watching starts once the window is up)
+			QAction* action = nullptr;
+			QMenu*   own    = nullptr;
+			if ( what.startsWith( "panel:" ) )
+			{
+				// an entry of a menu of the panel's own, as its Style, Effort and Chat buttons pop them up
+				own    = new QMenu( dialog );
+				action = own->addAction( what.mid( 6 ) );
+			}
+			else
+			{
+				QList<QAction*> all = stub.window->findChildren<QAction*>();
+				for ( QAction* a : dialog->findChildren<QAction*>() ) if ( !all.contains( a ) ) all << a;
+				const QString words = QString( what ).remove( '&' );
+				for ( QAction* a : all ) if ( !action && a->objectName() == what ) action = a;
+				for ( QAction* a : all ) if ( !action && QString( a->text() ).remove( '&' ) == words ) action = a;
+				for ( QAction* a : all ) if ( !action && !a->isSeparator() && QString( a->text() ).remove( '&' ).contains( words ) ) action = a;
+			}
+			if ( !action ) { say( QStringLiteral( "CLICK: no entry \"%1\"" ).arg( what ) ); status = 8; continue; }
+			QMenu* menu = own ? own : new QMenu( stub.window );
+			if ( !own ) menu->addAction( action );
+			menu->popup( QPoint( 300, 200 ) );
+			for ( int k = 0; k < 3; ++k ) QCoreApplication::processEvents();
+			const QPoint  at     = menu->actionGeometry( action ).center();
+			const QPointF global = menu->mapToGlobal( QPointF( at ) );
+			auto watching = [&]()
+			{
+				QString s;
+				return QMetaObject::invokeMethod( dialog, "testNativeStep", Qt::DirectConnection, Q_RETURN_ARG( QString, s ) ) ? s : QStringLiteral( "(this plugin does not tell)" );
+			};
+			const QObject* owner = action->parent();
+			say( QStringLiteral( "CLICK \"%1\" (%2, made by %3)" )
+			         .arg( QString( action->text() ).remove( '&' ), action->objectName().isEmpty() ? QStringLiteral( "no name" ) : action->objectName(),
+			               owner ? QString::fromLatin1( owner->metaObject()->className() ) : QStringLiteral( "nothing" ) ) );
+			const double before = privateMB();
+			QElapsedTimer clock;
+			clock.start();
+			QMouseEvent press( QEvent::MouseButtonPress, QPointF( at ), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier );
+			QApplication::sendEvent( menu, &press );
+			QMouseEvent release( QEvent::MouseButtonRelease, QPointF( at ), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier );
+			QApplication::sendEvent( menu, &release );
+			const qint64 ms    = clock.elapsed();
+			const double after = privateMB();
+			say( QStringLiteral( "CLICK COST %1 ms, private bytes %2 -> %3 MB (%4 MB)" ).arg( ms ).arg( before, 0, 'f', 0 ).arg( after, 0, 'f', 0 ).arg( after - before, 0, 'f', 0 ) );
+			say( QStringLiteral( "CLICK WATCHING just after: %1" ).arg( watching() ) );
+			// the next 0.8 s of the event loop: the watching's timer looks at what the click changed (a copy compared, then let go)
+			qint64 longest = 0;
+			QElapsedTimer waited;
+			waited.start();
+			while ( waited.elapsed() < 800 )
+			{
+				QElapsedTimer pass;
+				pass.start();
+				QCoreApplication::processEvents( QEventLoop::AllEvents, 20 );
+				longest = std::max<qint64>( longest, pass.elapsed() );
+				QThread::msleep( 5 );
+			}
+			say( QStringLiteral( "CLICK COST then: the longest pause %1 ms, private bytes %2 MB" ).arg( longest ).arg( privateMB(), 0, 'f', 0 ) );
+			say( QStringLiteral( "CLICK WATCHING then: %1" ).arg( watching() ) );
+			menu->deleteLater();
 			continue;
 		}
 		if ( arg == "--wait" )
@@ -1012,3 +1223,5 @@ int main( int argc, char** argv )
 	// leave without tearing down the plugin and the clouds (fast, and no shutdown order to get right)
 	_exit( status );
 }
+
+#include "harness.moc" // (the stand-ins with the class names of Leica's window, --undo-watch)

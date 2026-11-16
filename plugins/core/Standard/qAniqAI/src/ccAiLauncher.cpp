@@ -480,6 +480,7 @@ void AiLauncher::AddModeEntries( QMenu* menu, std::function<void( int )> chosen 
 	for ( int m = 0; m < ModeCount(); ++m )
 	{
 		QAction* a = menu->addAction( QStringLiteral( "%1.  %2" ).arg( m + 1 ).arg( ModeName( m ) ) );
+		a->setObjectName( "actionLeicaAIOpens" ); // (no copy of the scan for Undo before it: ccAniqAIDlg.cpp actionChangesClouds)
 		a->setCheckable( true );
 		a->setChecked( m == current );
 		QObject::connect( a, &QAction::triggered, menu, [chosen, m]() { chosen( m ); } );
@@ -786,6 +787,7 @@ void AiLauncher::modeMenuAt( const QPoint& global )
 	{
 		menu.addSeparator();
 		QAction* hide = menu.addAction( QStringLiteral( "Hide it  (a thin strip stays on the edge: click it to bring it back)" ) );
+		hide->setObjectName( "actionLeicaAIHide" ); // (no copy of the scan for Undo before it)
 		connect( hide, &QAction::triggered, this, [this]() { hideLauncher(); } );
 	}
 	menu.exec( global );

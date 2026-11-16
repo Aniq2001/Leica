@@ -299,6 +299,7 @@ QToolBar* LeicaShell::buildEssentials()
 	if ( m_ai )
 	{
 		QAction* undo = bar->addAction( QStringLiteral( "↶ Undo" ) );
+		undo->setObjectName( "actionLeicaUndo" ); // (no copy of the scan for Undo before it: ccAniqAIDlg.cpp actionChangesClouds)
 		undo->setToolTip( QStringLiteral( "Undo the last change (Ctrl+Z)" ) );
 		connect( undo, &QAction::triggered, m_ai, &ccAniqAIDlg::onUndo );
 	}
@@ -630,6 +631,16 @@ void LeicaShell::showViewMenu( ccGLWindowInterface* win, QWidget* widget, const 
 	QAction* outline = menu.addAction( QStringLiteral( "Outline the buildings" ) );
 	QAction* askAI   = menu.addAction( QStringLiteral( "Ask the AI about this" ) );
 	if ( m_aiAction ) { askAI->setIcon( m_aiAction->icon() ); outline->setIcon( m_aiAction->icon() ); }
+	// the entries that leave the scan as it is (the cut and the jobs run in the panel, which keeps their Undo), named so
+	// that the Undo watching takes no copy of the scan before them (ccAniqAIDlg.cpp actionChangesClouds; 16 Nov 2026, "can
+	// you improve performance on leica"); "Cut out by hand" starts Leica's own cut tool: copies before it, as before
+	zoom->setObjectName( "actionLeicaZoomHere" );
+	top->setObjectName( "actionLeicaTopView" );
+	cutArea->setObjectName( "actionLeicaCutArea" );
+	if ( newCut ) newCut->setObjectName( "actionLeicaNewCut" );
+	measure->setObjectName( "actionLeicaMeasureHere" );
+	outline->setObjectName( "actionLeicaOutline" );
+	askAI->setObjectName( "actionLeicaAskAI" );
 	outline->setEnabled( m_ai );
 	askAI->setEnabled( m_ai );
 	menu.setToolTipsVisible( true );
@@ -1008,7 +1019,11 @@ void LeicaShell::cutThisArea( ccGLWindowInterface* win, QWidget* widget, const C
 	QMenu* formats = new QMenu( save );
 	const QStringList kinds = model ? QStringList{ "OBJ", "PLY", "GLB" } : QStringList{ "LAS", "LAZ", "E57" };
 	for ( const QString& f : kinds )
-		connect( formats->addAction( QStringLiteral( "Save as %1" ).arg( f ) ), &QAction::triggered, this, [this, f]() { applyCut( "inside", f.toLower() ); } );
+	{
+		QAction* saveAs = formats->addAction( QStringLiteral( "Save as %1" ).arg( f ) );
+		saveAs->setObjectName( "actionLeicaCutSave" ); // (a job of the panel: no copy for Undo before it, see the menu above)
+		connect( saveAs, &QAction::triggered, this, [this, f]() { applyCut( "inside", f.toLower() ); } );
+	}
 	save->setMenu( formats );
 	buttons->addWidget( measure, 0, 0, 1, 2 );
 	buttons->addWidget( keepIn, 1, 0 );

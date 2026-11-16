@@ -50,6 +50,7 @@
 #include <QPointer>
 #include <QSignalBlocker>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QCoreApplication>
 #include <QDate>
@@ -7358,6 +7359,39 @@ namespace
 		return text.trimmed();
 	}
 
+	//! Entries with no name of their own (made by the code, not in mainWindow.ui) known to leave the clouds' points,
+	//! colours, normals and fields as they are: what made them says what they are. The owner, 11 and 14 Nov 2026:
+	//! "can you improve performance on leica" - with a 15 M point scan selected, each of these clicks copied the whole
+	//! scan first for Undo (the window frozen about half a second, half a GB more), and the copy was never needed
+	bool unnamedLeavesClouds( const QAction* action )
+	{
+		const QObject* owner = action ? action->parent() : nullptr;
+		if ( !owner ) return false;
+		const char* made = owner->metaObject()->className();
+		// Display > Shaders & Filters: the filters (EDL, SSAO...) and Remove Filter; Display > Toolbars: Plugins, GL Filters
+		if ( qstrcmp( made, "ccPluginUIManager" ) == 0 ) return true;
+		// File > Open Recent: a file opened only adds entities (the DB tree tells about those); and its Clear Menu
+		if ( qstrcmp( made, "ccRecentFiles" ) == 0 ) return true;
+		// the DB tree's right-click menu (its entries as qCC/db_tree/ccDBRoot.cpp words them; in another language they don't
+		// match: copies, as before). Not "Edit scalar value" (it changes a value of the cloud a label points at), nor "Toggle
+		// color", "Toggle normals", "Toggle SF": with a copy taken, Undo keeps a snapshot of the cloud for those, which the
+		// memory budget of the Undo list counts (an older step can go sooner) - kept as they were
+		if ( qstrcmp( made, "ccDBRoot" ) == 0 )
+		{
+			static const QSet<QString> tree = {
+			    "Expand", "Collapse", "Information (recursive)", "Sort children by type", "Sort children by name (A-Z)",
+			    "Sort children by name (Z-A)", "Select children by type and/or name", "Export images", "Delete", "Toggle",
+			    "Toggle visibility", "Toggle materials/textures", "Toggle 3D name", "Add empty group", "Align camera",
+			    "Align camera (reverse)", "Bubble-view" };
+			return tree.contains( QString( action->text() ).remove( '&' ) );
+		}
+		// a panel or a toolbar shown or hidden (the toolbars' right-click menu)
+		if ( const QDockWidget* dock = qobject_cast<const QDockWidget*>( owner ) ) return dock->toggleViewAction() == action;
+		if ( const QToolBar* bar = qobject_cast<const QToolBar*>( owner ) ) return bar->toggleViewAction() == action;
+		// 3D Views > the view to bring to the front
+		return owner->objectName() == QLatin1String( "menu3DViews" );
+	}
+
 	//! Whether a menu entry may change the selected clouds in place (their colours, normals, fields or points), so
 	//! that copies have to be taken before it runs. Entries that only change the view, only add new entities (the
 	//! DB tree tells about those), or only move entities (cheap to put back) need none. Unknown entries (plugins)
@@ -7403,10 +7437,17 @@ namespace
 		    "actionMatchBBCenters", "actionBBCenterToOrigin", "actionBBMaxCornerToOrigin", "actionBBMinCornerToOrigin", "actionFlipPlane",
 		    "actionEditPlane",
 		    // handled on their own: segment (which points leave is kept when the tool applies), merge (cut back to the size before)
-		    "actionSegment", "actionMerge" };
+		    "actionSegment", "actionMerge",
+		    // Leica's own (ccLeicaShell.cpp, ccAiLauncher.cpp; 16 Nov 2026): the everyday toolbar's Undo (a step of its own); the
+		    // 3D view's right-click menu - look, measure, mark an area to cut, ask the AI (the cut and the jobs run in the panel,
+		    // which keeps their Undo; "Cut out by hand" has no name: copies before Leica's cut tool, as before); the cut card's
+		    // Save as; how the AI opens
+		    "actionLeicaUndo", "actionLeicaZoomHere", "actionLeicaTopView", "actionLeicaCutArea", "actionLeicaNewCut",
+		    "actionLeicaMeasureHere", "actionLeicaOutline", "actionLeicaAskAI", "actionLeicaCutSave", "actionLeicaAIOpens",
+		    "actionLeicaAIHide" };
 		if ( !action ) return true;
 		const QString name = action->objectName();
-		if ( name.isEmpty() ) return true;
+		if ( name.isEmpty() ) return !unnamedLeavesClouds( action );
 		return !light.contains( name );
 	}
 
@@ -7808,6 +7849,23 @@ QString ccAniqAIDlg::testMeshCutUndo()
 	return out.join( '\n' );
 }
 
+QString ccAniqAIDlg::testNativeStep()
+{
+	if ( !m_nativeInstalled ) return QStringLiteral( "not watching (no DB tree found)" );
+	const QString undo = QStringLiteral( "%1 step(s) to undo%2" ).arg( m_undoStack.size() )
+	                         .arg( m_undoStack.empty() ? QString() : QStringLiteral( ", the last \"%1\"" ).arg( m_undoStack.back()->label ) );
+	if ( !m_native ) return QStringLiteral( "no step open; %1" ).arg( undo );
+	int    copies = 0, snapshots = 0;
+	double bytes  = 0.0;
+	for ( const NativeStep::Copy& c : m_native->copies )
+	{
+		if ( c.copy ) { ++copies; bytes += cloudBytes( c.copy ); }
+		else if ( c.snapshot.id ) ++snapshots;
+	}
+	return QStringLiteral( "step \"%1\" open: %2 copy(ies) of the selected clouds (%3 MB), %4 snapshot(s); %5" )
+	    .arg( m_native->label ).arg( copies ).arg( bytes / 1048576.0, 0, 'f', 0 ).arg( snapshots ).arg( undo );
+}
+
 void ccAniqAIDlg::nativeHook( QObject* watched, QEvent* event )
 {
 	const QEvent::Type type = event->type();
@@ -7856,6 +7914,10 @@ void ccAniqAIDlg::nativeHook( QObject* watched, QEvent* event )
 		const QObject* owner = action->parent();
 		if ( ( owner && QString::fromLatin1( owner->metaObject()->className() ).startsWith( "qAniqAI" ) ) || label.contains( "Gemini" ) || label.contains( "DSM to DTM" ) )
 			heavy = false;
+		// ... and the panel's other entries (16 Nov 2026, for speed): its Measure button, and the menus of its buttons - style,
+		// effort, the chat's look, the quick jobs (a menu pops up as a window of its own: isAncestorOf above does not see it)
+		for ( const QObject* p = owner; p && heavy; p = p->parent() )
+			if ( p == this ) heavy = false;
 		closing = action->objectName() == "actionCloseAll";
 		opening = action->objectName() == "actionOpen" || action->objectName() == "actionOpen_project";
 	};
