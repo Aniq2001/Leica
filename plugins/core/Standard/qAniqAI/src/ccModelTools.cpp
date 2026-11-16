@@ -7,10 +7,15 @@
 #include "ccModelTools.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cstdlib>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#if defined( _MSC_VER )
+#include <execution>
+#endif
 #include <functional>
 #include <limits>
 #include <numeric>
@@ -50,31 +55,101 @@ namespace
 		}
 	};
 
-	CellKeys keysFor( const float* xyz, size_t n, double cell )
+	//! The lowest x, y and z of the points (a grid's cells start a few cells below them)
+	struct Lowest
+	{
+		double x = std::numeric_limits<double>::max(), y = std::numeric_limits<double>::max(), z = std::numeric_limits<double>::max();
+	};
+
+	Lowest lowestOf( const float* xyz, size_t n )
+	{
+		Lowest low;
+		for ( size_t i = 0; i < n; ++i )
+		{
+			low.x = std::min( low.x, static_cast<double>( xyz[3 * i] ) );
+			low.y = std::min( low.y, static_cast<double>( xyz[3 * i + 1] ) );
+			low.z = std::min( low.z, static_cast<double>( xyz[3 * i + 2] ) );
+		}
+		return low;
+	}
+
+	CellKeys keysFor( const Lowest& low, double cell )
 	{
 		CellKeys k;
 		k.cell = cell;
-		double mx = std::numeric_limits<double>::max(), my = mx, mz = mx;
-		for ( size_t i = 0; i < n; ++i )
-		{
-			mx = std::min( mx, static_cast<double>( xyz[3 * i] ) );
-			my = std::min( my, static_cast<double>( xyz[3 * i + 1] ) );
-			mz = std::min( mz, static_cast<double>( xyz[3 * i + 2] ) );
-		}
 		// spare cells below, so a neighbour search never has to go under zero
-		k.x0 = mx - 4 * cell;
-		k.y0 = my - 4 * cell;
-		k.z0 = mz - 4 * cell;
+		k.x0 = low.x - 4 * cell;
+		k.y0 = low.y - 4 * cell;
+		k.z0 = low.z - 4 * cell;
 		return k;
 	}
 
-	size_t countCells( const float* xyz, size_t n, double cell )
+	CellKeys keysFor( const float* xyz, size_t n, double cell )
 	{
-		const CellKeys k = keysFor( xyz, n, cell );
-		std::vector<uint64_t> keys( n );
-		for ( size_t i = 0; i < n; ++i ) keys[i] = k.key( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] );
-		std::sort( keys.begin(), keys.end() );
-		return static_cast<size_t>( std::unique( keys.begin(), keys.end() ) - keys.begin() );
+		return keysFor( lowestOf( xyz, n ), cell );
+	}
+
+	//! Runs body( begin, end ) over [0, n) split between threads
+	void parallelFor( size_t n, unsigned threads, const std::function<void( size_t, size_t )>& body )
+	{
+		threads = std::max( 1u, std::min( threads, 64u ) );
+		if ( n < 20000 || threads == 1 )
+		{
+			body( 0, n );
+			return;
+		}
+		std::vector<std::thread> pool;
+		const size_t chunk = ( n + threads - 1 ) / threads;
+		for ( unsigned t = 0; t < threads; ++t )
+		{
+			const size_t begin = t * chunk, end = std::min( n, begin + chunk );
+			if ( begin < end ) pool.emplace_back( [&body, begin, end]() { body( begin, end ); } );
+		}
+		for ( std::thread& th : pool ) th.join();
+	}
+
+	//! Every core of the PC (for the cell keys and the sorts below, which have no threads setting of their own)
+	unsigned allCores()
+	{
+		return std::max( 1u, std::thread::hardware_concurrency() );
+	}
+
+	//! std::sort on every core (16 Nov 2026, "can you improve performance on leica": the 3D model job sorted the whole scan
+	//! up to 25 times on one core). MSVC's parallel sort sorts in place as std::sort does: no extra memory. Only for plain
+	//! numbers and pairs of them, where two values that compare equal are the same value: their sorted array is the only
+	//! one there is, so it comes out the very same whatever the number of cores and however the work is shared out
+	template <class It>
+	void sortOnAllCores( It first, It last )
+	{
+#if defined( _MSC_VER )
+		std::sort( std::execution::par, first, last );
+#else
+		std::sort( first, last );
+#endif
+	}
+
+	//! How many cells of that size hold points. keys: room for the points' keys, kept from one count to the next
+	//! (ThinningCell counts up to 20 times)
+	size_t countCells( const float* xyz, size_t n, const Lowest& low, double cell, std::vector<uint64_t>& keys )
+	{
+		const CellKeys k = keysFor( low, cell );
+		keys.resize( n );
+		const unsigned threads = allCores();
+		parallelFor( n, threads, [&]( size_t begin, size_t end )
+		{
+			for ( size_t i = begin; i < end; ++i ) keys[i] = k.key( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] );
+		} );
+		sortOnAllCores( keys.begin(), keys.end() );
+		// the distinct keys (what std::unique would leave): the first of each run of equal keys, counted on every core
+		std::atomic<size_t> distinct{ 0 };
+		parallelFor( n, threads, [&]( size_t begin, size_t end )
+		{
+			size_t here = 0;
+			for ( size_t i = begin; i < end; ++i )
+				if ( i == 0 || keys[i] != keys[i - 1] ) ++here;
+			distinct += here;
+		} );
+		return distinct;
 	}
 
 	//! Points sorted into grid cells, to answer "which points are near here"
@@ -85,8 +160,11 @@ namespace
 		{
 			m_keys = keysFor( xyz, n, cell );
 			std::vector<std::pair<uint64_t, uint32_t>> order( n );
-			for ( size_t i = 0; i < n; ++i ) order[i] = { m_keys.key( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] ), static_cast<uint32_t>( i ) };
-			std::sort( order.begin(), order.end() );
+			parallelFor( n, allCores(), [&]( size_t begin, size_t end )
+			{
+				for ( size_t i = begin; i < end; ++i ) order[i] = { m_keys.key( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] ), static_cast<uint32_t>( i ) };
+			} );
+			sortOnAllCores( order.begin(), order.end() ); // (each point's own index in its pair: no two the same)
 			m_order.resize( n );
 			for ( size_t i = 0; i < n; ++i )
 			{
@@ -150,25 +228,6 @@ namespace
 		std::vector<uint32_t> m_start;
 		std::vector<uint32_t> m_order;
 	};
-
-	//! Runs body( begin, end ) over [0, n) split between threads
-	void parallelFor( size_t n, unsigned threads, const std::function<void( size_t, size_t )>& body )
-	{
-		threads = std::max( 1u, std::min( threads, 64u ) );
-		if ( n < 20000 || threads == 1 )
-		{
-			body( 0, n );
-			return;
-		}
-		std::vector<std::thread> pool;
-		const size_t chunk = ( n + threads - 1 ) / threads;
-		for ( unsigned t = 0; t < threads; ++t )
-		{
-			const size_t begin = t * chunk, end = std::min( n, begin + chunk );
-			if ( begin < end ) pool.emplace_back( [&body, begin, end]() { body( begin, end ); } );
-		}
-		for ( std::thread& th : pool ) th.join();
-	}
 
 	//! Eigen decomposition of a symmetric 3x3 matrix (Jacobi rotations); columns of v are the vectors
 	void symmetricEigen( double a[3][3], double w[3], double v[3][3] )
@@ -319,13 +378,16 @@ namespace ModelTools
 
 	double ThinningCell( const float* xyz, size_t n, size_t maxPoints, double minCell )
 	{
+		// (the lowest corner found once, and one array for the keys of every count: the counts themselves on every core)
+		const Lowest          low = lowestOf( xyz, n );
+		std::vector<uint64_t> keys;
 		double cell  = std::max( 1e-4, minCell );
-		size_t count = countCells( xyz, n, cell );
+		size_t count = countCells( xyz, n, low, cell, keys );
 		int    steps = 0;
 		for ( ; steps < 16 && count > maxPoints; ++steps )
 		{
 			cell *= 1.25;
-			count = countCells( xyz, n, cell );
+			count = countCells( xyz, n, low, cell, keys );
 		}
 		if ( steps > 0 && count <= maxPoints && count < maxPoints - maxPoints / 5 )
 		{
@@ -336,7 +398,7 @@ namespace ModelTools
 			for ( int k = 0; k < 3; ++k )
 			{
 				const double mid = std::sqrt( tooFine * fits );
-				if ( countCells( xyz, n, mid ) > maxPoints ) tooFine = mid;
+				if ( countCells( xyz, n, low, mid, keys ) > maxPoints ) tooFine = mid;
 				else fits = mid;
 			}
 			cell = fits;
@@ -349,23 +411,34 @@ namespace ModelTools
 		if ( n < 50 || radius <= 0.0 ) return 0.0;
 		const PointGrid grid( xyz, n, radius );
 		const size_t samples = std::min<size_t>( n, 20000 );
+		// the distinct fine cells round each sample, the samples shared out between the cores (16 Nov 2026: 4.5 s of the 3D
+		// model's first step on one core, on a 4.4 M point scan); the spacings then made from those counts in the samples'
+		// order, as before
+		std::vector<size_t> found( samples, 0 );
+		const double fine = radius / 64.0;
+		parallelFor( samples, allCores(), [&]( size_t begin, size_t end )
+		{
+			std::vector<uint64_t> distinct;
+			for ( size_t s = begin; s < end; ++s )
+			{
+				const size_t i = s * n / samples;
+				distinct.clear();
+				grid.forEachWithin( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2], radius, [&]( uint32_t j, double )
+				{
+					const uint64_t a = static_cast<uint64_t>( std::floor( xyz[3 * j] / fine ) ) & 0x1fffff;
+					const uint64_t b = static_cast<uint64_t>( std::floor( xyz[3 * j + 1] / fine ) ) & 0x1fffff;
+					const uint64_t c = static_cast<uint64_t>( std::floor( xyz[3 * j + 2] / fine ) ) & 0x1fffff;
+					distinct.push_back( ( a << 42 ) | ( b << 21 ) | c );
+				} );
+				std::sort( distinct.begin(), distinct.end() );
+				found[s] = static_cast<size_t>( std::unique( distinct.begin(), distinct.end() ) - distinct.begin() );
+			}
+		} );
 		std::vector<double> spacing;
 		spacing.reserve( samples );
-		std::vector<uint64_t> distinct;
-		const double fine = radius / 64.0;
 		for ( size_t s = 0; s < samples; ++s )
 		{
-			const size_t i = s * n / samples;
-			distinct.clear();
-			grid.forEachWithin( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2], radius, [&]( uint32_t j, double )
-			{
-				const uint64_t a = static_cast<uint64_t>( std::floor( xyz[3 * j] / fine ) ) & 0x1fffff;
-				const uint64_t b = static_cast<uint64_t>( std::floor( xyz[3 * j + 1] / fine ) ) & 0x1fffff;
-				const uint64_t c = static_cast<uint64_t>( std::floor( xyz[3 * j + 2] / fine ) ) & 0x1fffff;
-				distinct.push_back( ( a << 42 ) | ( b << 21 ) | c );
-			} );
-			std::sort( distinct.begin(), distinct.end() );
-			const size_t k = static_cast<size_t>( std::unique( distinct.begin(), distinct.end() ) - distinct.begin() );
+			const size_t k = found[s];
 			if ( k >= 4 ) spacing.push_back( std::sqrt( 3.14159265358979 * radius * radius / static_cast<double>( k ) ) );
 		}
 		if ( spacing.empty() ) return 0.0;
@@ -379,8 +452,11 @@ namespace ModelTools
 		if ( n == 0 ) return out;
 		const CellKeys k = keysFor( xyz, n, cell );
 		std::vector<std::pair<uint64_t, uint32_t>> order( n );
-		for ( size_t i = 0; i < n; ++i ) order[i] = { k.key( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] ), static_cast<uint32_t>( i ) };
-		std::sort( order.begin(), order.end() );
+		parallelFor( n, allCores(), [&]( size_t begin, size_t end )
+		{
+			for ( size_t i = begin; i < end; ++i ) order[i] = { k.key( xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] ), static_cast<uint32_t>( i ) };
+		} );
+		sortOnAllCores( order.begin(), order.end() ); // (each point's own index in its pair: no two the same)
 		for ( size_t a = 0; a < n; )
 		{
 			size_t b = a;
@@ -507,7 +583,28 @@ namespace ModelTools
 		std::vector<uint32_t>().swap( link );
 		std::vector<uint32_t> seeds( n );
 		std::iota( seeds.begin(), seeds.end(), 0u );
-		std::stable_sort( seeds.begin(), seeds.end(), [&]( uint32_t a, uint32_t b ) { return std::fabs( points.normal[3 * a + 2] ) > std::fabs( points.normal[3 * b + 2] ); } );
+		// the most upward- or downward-facing first, ties in the points' order. Sorted on every core as plain numbers (16 Nov
+		// 2026): the bits of |nz| turned round (a positive float's bits grow with it), the point's index under them - the very
+		// order of the stable sort by |nz|. Not with a NaN normal (it has no place in that order: then the stable sort as before)
+		bool plain = true;
+		for ( size_t i = 0; i < n && plain; ++i ) plain = !std::isnan( points.normal[3 * i + 2] );
+		if ( plain )
+		{
+			std::vector<uint64_t> byUp( n );
+			parallelFor( n, threads, [&]( size_t begin, size_t end )
+			{
+				for ( size_t i = begin; i < end; ++i )
+				{
+					const float up = std::fabs( points.normal[3 * i + 2] );
+					uint32_t    bits;
+					std::memcpy( &bits, &up, sizeof( bits ) );
+					byUp[i] = ( static_cast<uint64_t>( 0xffffffffu - bits ) << 32 ) | static_cast<uint64_t>( i );
+				}
+			} );
+			sortOnAllCores( byUp.begin(), byUp.end() );
+			for ( size_t i = 0; i < n; ++i ) seeds[i] = static_cast<uint32_t>( byUp[i] & 0xffffffffu );
+		}
+		else std::stable_sort( seeds.begin(), seeds.end(), [&]( uint32_t a, uint32_t b ) { return std::fabs( points.normal[3 * a + 2] ) > std::fabs( points.normal[3 * b + 2] ); } );
 		std::vector<int32_t> piece( n, -1 );
 		int32_t pieces = 0;
 		using Edge = std::pair<float, uint64_t>; // weight, (from << 32) | to
@@ -1017,7 +1114,7 @@ namespace ModelTools
 			std::vector<uint64_t> all( 3 * t );
 			for ( size_t f = 0; f < t; ++f )
 				for ( int j = 0; j < 3; ++j ) all[3 * f + j] = edgeKey( f, j );
-			std::sort( all.begin(), all.end() );
+			sortOnAllCores( all.begin(), all.end() );
 			for ( size_t i = 0; i < all.size(); )
 			{
 				size_t j = i + 1;
@@ -1550,7 +1647,7 @@ namespace ModelTools
 				edges.push_back( { std::min( a, b ) << 32 | std::max( a, b ), static_cast<unsigned>( t ) } );
 			}
 		}
-		std::sort( edges.begin(), edges.end() );
+		sortOnAllCores( edges.begin(), edges.end() ); // (pairs of plain numbers: one sorted order)
 		std::vector<unsigned char> border( nv, 0 );
 		for ( size_t i = 0; i < edges.size(); )
 		{

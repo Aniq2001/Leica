@@ -25,7 +25,9 @@
 //                             each model: vertices, triangles, box, materials with a picture (and the totals)
 //   --hash <text>             each cloud whose name contains <text>: hashes of its coordinates, colours, normals and each
 //                             field (offset, stored values, values), how it is shown, its shift and transform - the same
-//                             lines from two runs mean the very same clouds
+//                             lines from two runs mean the very same clouds; each model whose name contains <text>: hashes
+//                             of its triangles' corners, per-triangle normals, texture corners and materials, its texture
+//                             coordinates and pictures ("HASH MESH"; its vertices are a cloud of their own)
 //   --octree <text>           each cloud whose name contains <text>: its octree or none (points, hashes of the cell codes and
 //                             of the points' order, how it is shown, its entry's unique ID and place under the cloud)
 //   --gui                     use the normal window system (default: offscreen)
@@ -74,6 +76,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QImage>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -104,6 +107,7 @@
 #include <ccIOPluginInterface.h>
 #include <ccMaterialSet.h>
 #include <ccMainAppInterface.h>
+#include <ccMesh.h>
 #include <ccOctreeProxy.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
@@ -1148,6 +1152,44 @@ int main( int argc, char** argv )
 					         .arg( c->colorsShown() ? 1 : 0 ).arg( c->getCurrentDisplayedScalarFieldIndex() ).arg( c->sfShown() ? 1 : 0 ).arg( c->normalsShown() ? 1 : 0 )
 					         .arg( shift.x, 0, 'f', 6 ).arg( shift.y, 0, 'f', 6 ).arg( shift.z, 0, 'f', 6 ).arg( c->getGlobalScale(), 0, 'g', 17 )
 					         .arg( hex( fnv( gl.data(), 16 * sizeof( float ) ) ) ) );
+				}
+				if ( o->isA( CC_TYPES::MESH ) && o->getName().contains( text, Qt::CaseInsensitive ) )
+				{
+					// a model (16 Nov 2026, the 3D model job's sorts on every core): its triangles' corners, its per-triangle normals,
+					// texture corners and materials when it has them, its texture coordinates and pictures (its vertices, their
+					// colours and normals are a cloud of their own: the line above, for its "vertices" child)
+					const ccMesh* m = static_cast<const ccMesh*>( o );
+					quint64 corners = 1469598103934665603ULL, triNormals = corners, texCorners = corners, triMaterials = corners;
+					for ( unsigned t = 0; t < m->size(); ++t )
+					{
+						const CCCoreLib::VerticesIndexes* v = m->getTriangleVertIndexes( t );
+						const unsigned c[3] = { v->i1, v->i2, v->i3 };
+						corners = fnv( c, sizeof( c ), corners );
+						int q[3] = { 0, 0, 0 };
+						if ( m->hasTriNormals() ) { m->getTriangleNormalIndexes( t, q[0], q[1], q[2] ); triNormals = fnv( q, sizeof( q ), triNormals ); }
+						if ( m->hasPerTriangleTexCoordIndexes() ) { m->getTriangleTexCoordinatesIndexes( t, q[0], q[1], q[2] ); texCorners = fnv( q, sizeof( q ), texCorners ); }
+						if ( m->hasPerTriangleMtlIndexes() ) { const int k = m->getTriangleMtlIndex( t ); triMaterials = fnv( &k, sizeof( k ), triMaterials ); }
+					}
+					const TextureCoordsContainer* uv = m->getTexCoordinatesTable();
+					QStringList pictures;
+					if ( const ccMaterialSet* materials = m->getMaterialSet() )
+						for ( const ccMaterial::CShared& mat : *materials )
+						{
+							if ( !mat || !mat->hasTexture() ) { pictures << QStringLiteral( "-" ); continue; }
+							const QImage img = mat->getTexture();
+							quint64 h = 1469598103934665603ULL;
+							const size_t row = ( static_cast<size_t>( img.width() ) * img.depth() + 7 ) / 8; // (the pixels of each row, not its padding)
+							for ( int y = 0; y < img.height(); ++y ) h = fnv( img.constScanLine( y ), row, h );
+							pictures << QStringLiteral( "%1x%2 %3" ).arg( img.width() ).arg( img.height() ).arg( hex( h ) );
+						}
+					say( QStringLiteral( "HASH MESH %1: %2 vertices, %3 triangles, corners %4, triangle normals %5, texture corners %6, materials %7, "
+					                     "texture coordinates %8, pictures: %9" )
+					         .arg( m->getName() ).arg( m->getAssociatedCloud() ? m->getAssociatedCloud()->size() : 0 ).arg( m->size() ).arg( hex( corners ) )
+					         .arg( m->hasTriNormals() ? hex( triNormals ) : QStringLiteral( "none" ) )
+					         .arg( m->hasPerTriangleTexCoordIndexes() ? hex( texCorners ) : QStringLiteral( "none" ) )
+					         .arg( m->hasPerTriangleMtlIndexes() ? hex( triMaterials ) : QStringLiteral( "none" ) )
+					         .arg( uv ? hex( fnv( uv->data(), uv->size() * sizeof( TexCoords2D ) ) ) : QStringLiteral( "none" ) )
+					         .arg( pictures.isEmpty() ? QStringLiteral( "none" ) : pictures.join( "; " ) ) );
 				}
 				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
 			};
