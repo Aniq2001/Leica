@@ -15541,8 +15541,21 @@ static bool csfGround( ccPointCloud* cloud, const CSF::Parameters& params, ccPoi
 				CSF::Parameters fine = params;
 				fine.cloth_resolution = finer;
 				std::vector<bool> fineGround;
-				makeInput();
-				if ( CSF::Apply( pc, fine, fineGround, false, clothMesh, app ) && fineGround.size() == used.size() )
+				// the cloth's input made again (it was let go after the first cloth). With not enough memory for it, the
+				// coarse cloth's ground is kept and the job goes on, as when the finer cloth itself runs out of memory
+				// (CSF::Apply then says no) - as it did when the input was kept (16 Nov 2026, the speed-up work: "can you
+				// improve performance on leica", 11 and 14 Nov)
+				bool fineDone = false;
+				try
+				{
+					makeInput();
+					fineDone = CSF::Apply( pc, fine, fineGround, false, clothMesh, app ) && fineGround.size() == used.size();
+				}
+				catch ( const std::bad_alloc& )
+				{
+					freeInput();
+				}
+				if ( fineDone )
 				{
 					delete clothMesh;
 					clothMesh = nullptr;
