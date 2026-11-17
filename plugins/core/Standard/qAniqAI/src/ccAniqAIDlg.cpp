@@ -15744,6 +15744,11 @@ static double s_steepCloth     = 0.5;   //!< the finer cloth
 static double s_steepMaxNodes  = 4.0e6; //!< ... when the cloth has at most this many nodes (time)
 static double s_groundSlope    = 0.0;   //!< what the last csfGround measured
 static double s_refinedCloth   = 0.0;   //!< the finer cloth the last csfGround used (0 = none)
+//! the finer cloth the last csfGround wanted on steep ground but could not run - not enough memory, or its window was
+//! stopped (0 = none): its ground is the first cloth's, said in the report and not kept for the next job (17 Nov 2026, the
+//! speed-up work: "can you improve performance on leica", 11 and 14 Nov - a reviewer's note: a later classify, tree removal
+//! or outlines on the same scan took that ground over, though with memory enough it would run the finer cloth)
+static double s_refineSkipped  = 0.0;
 static void   resetBankSettings()
 {
 	s_densifyGround = true;
@@ -15821,6 +15826,7 @@ static bool csfGround( ccPointCloud* cloud, const CSF::Parameters& params, ccPoi
 	s_bankPoints = s_bankCells = 0;
 	s_groundSlope  = 0.0;
 	s_refinedCloth = 0.0;
+	s_refineSkipped = 0.0;
 	if ( !cloud || cloud->size() == 0 )
 	{
 		return false;
@@ -15929,6 +15935,10 @@ static bool csfGround( ccPointCloud* cloud, const CSF::Parameters& params, ccPoi
 					finish();
 					s_refinedCloth = finer;
 				}
+				else
+				{
+					s_refineSkipped = finer; // (the first cloth's ground stays: said, and not kept for the next job)
+				}
 				freeInput();
 			}
 		}
@@ -16027,6 +16037,7 @@ static bool cachedCsfGround( const ccPointCloud* original, ccPointCloud* csfInpu
 			deepPoints     = c.deepPoints;
 			s_groundSlope  = c.slope;
 			s_refinedCloth = c.refined;
+			s_refineSkipped = 0.0; // (only a ground made in full is kept)
 			reused         = true;
 			return true;
 		}
@@ -16035,7 +16046,9 @@ static bool cachedCsfGround( const ccPointCloud* original, ccPointCloud* csfInpu
 	c.ground.reset();
 	// (its callers read only the ground's coordinates: the points alone, no off-ground cloud)
 	const bool ok = csfGround( csfInput, params, groundCloud, offGroundCloud, app, raisedPoints, raisedParts, deepPoints, clothGiven, true );
-	if ( ok && groundCloud )
+	// a ground whose finer cloth could not run (s_refineSkipped) is not kept: the next job runs the cloth again, and with memory
+	// enough then gets the same ground as on its own
+	if ( ok && groundCloud && s_refineSkipped == 0.0 )
 	{
 		c.ground.reset( groundCloud->cloneThis() );
 		c.cloud = original; c.count = original->size(); c.sig = sig;
@@ -16064,6 +16077,10 @@ static bool gridEntities( DtmGrid& out, double cellSize, ccPointCloud* ref, bool
 		return false;
 	}
 
+	// (the cells' vertex numbers first, 4 bytes a cell: running out of memory there, after the points were made, left them in
+	// memory - since a job that runs out of memory says so in the chat rather than closing the program. 17 Nov 2026, the
+	// speed-up work: "can you improve performance on leica", 11 and 14 Nov)
+	std::vector<int> vertexIndex( grid.size(), -1 );
 	ccPointCloud* points = new ccPointCloud( name );
 	ccScalarField* elevation = new ccScalarField( "Elevation" );
 	if ( !points->reserve( cellsWithHeight ) || !elevation->reserveSafe( cellsWithHeight ) )
@@ -16074,7 +16091,6 @@ static bool gridEntities( DtmGrid& out, double cellSize, ccPointCloud* ref, bool
 		return false;
 	}
 
-	std::vector<int> vertexIndex( grid.size(), -1 );
 	bool firstZ = true;
 	for ( int y = 0; y < out.rows; ++y )
 	{
@@ -17248,7 +17264,7 @@ static QString tooHeavyFor( const ccGenericMesh* mesh, const char* format );
 
 bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
-	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
+	s_refinedCloth = s_refineSkipped = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 10 )
 	{
 		error = "The selected cloud is empty or too small.";
@@ -18304,6 +18320,12 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		report << QStringLiteral( "  Steep ground:    the ground slopes %1% (median), so the cloth was run again at %2 m (a coarse cloth "
 		                          "is held up on hillsides)" )
 		              .arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refinedCloth );
+	}
+	else if ( s_refineSkipped > 0.0 )
+	{
+		report << QStringLiteral( "  Steep ground:    the ground slopes %1% (median), but the cloth could not be run again at %2 m (not "
+		                          "enough memory, or stopped): the ground is the first cloth's, which hillsides can hold up" )
+		              .arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refineSkipped );
 	}
 	if ( deepPoints > 0 )
 	{
@@ -21391,6 +21413,26 @@ namespace
 	int     TilesFilter::s_epsg    = 0;
 	int     TilesFilter::s_heights = 0;
 	bool    TilesFilter::s_for3dml = false;
+
+	//! Puts what a save from the chat tells the formats above (the coordinate system, the heights, the layer, the most points,
+	//! "a refusal is said in the chat") back as CloudCompare's own File > Save expects it, however the save ends. A save that
+	//! runs out of memory outside the format's own catch now ends in runPending, which says so in the chat and lets the
+	//! session go on: a File > Save after it must not take over an old EPSG or heights, or keep its refusals to itself
+	//! (16 Nov 2026, the speed-up work: "can you improve performance on leica", 11 and 14 Nov - since a job that runs out of
+	//! memory says so in the chat rather than closing the program). When the save ends as it should, they are back already.
+	struct SaveSettingsBack
+	{
+		~SaveSettingsBack()
+		{
+			s_saveFromAssistant    = false;
+			GlbFilter::s_maxPoints = 20000000;
+			KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = TilesFilter::s_epsg = 0;
+			SlpkFilter::s_layer.clear();
+			SlpkFilter::s_heights.clear();
+			TilesFilter::s_heights = 0;
+			TilesFilter::s_for3dml = false;
+		}
+	};
 }
 
 //! Adds "glTF binary (*.glb)" to the program's save formats (once)
@@ -21731,6 +21773,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	parameters.parentWidget            = this;
 
 	markForLas14IfNeeded( toSave, path );
+	SaveSettingsBack settingsBack; // (set below for this save: back however it ends)
 	if ( format == "glb" )
 	{
 		GlbFilter::s_maxPoints = static_cast<size_t>( std::max( 0.0, action.value( "max_points" ).toDouble( 20.0e6 ) ) );
@@ -25924,7 +25967,7 @@ static void fitView( ccMainAppInterface* app, double margin ); // (with the disp
 
 bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
-	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
+	s_refinedCloth = s_refineSkipped = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 100 )
 	{
 		error = "The selected cloud is empty or too small.";
@@ -26380,7 +26423,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			                   .arg( clothRes ).arg( rigidness )
 			                   .arg( csfInput != cloud ? QStringLiteral( ", on a sample of %1 points" ).arg( QLocale( QLocale::English ).toString( sampleSize ) )
 			                                           : QString() )
-			                   .arg( s_refinedCloth > 0.0 ? QStringLiteral( "; steep ground (%1% slope), cloth run again at %2 m" ).arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refinedCloth ) : QString() )
+			                   .arg( s_refinedCloth > 0.0 ? QStringLiteral( "; steep ground (%1% slope), cloth run again at %2 m" ).arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refinedCloth )
+			                         : s_refineSkipped > 0.0 ? QStringLiteral( "; steep ground (%1% slope), but the cloth could not be run again at %2 m (not enough memory, or stopped)" )
+			                                                       .arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refineSkipped )
+			                         : QString() )
 			                   .arg( deepPoints ? QStringLiteral( "; %1 reflections below the ground left out" ).arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( deepPoints ) ) ) : QString() )
 			                   .arg( reusedGround ? QStringLiteral( " - the ground found for this cloud a moment ago, reused" ) : QString() );
 		}
@@ -31068,7 +31114,7 @@ bool ccAniqAIDlg::opFilterByValue( const QJsonObject& action, QString& error )
 // ---------------------------------------------------------------------------
 bool ccAniqAIDlg::opGroundFilter( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
-	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
+	s_refinedCloth = s_refineSkipped = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 10 )
 	{
 		error = "The selected cloud is empty or too small.";
@@ -31709,7 +31755,10 @@ static bool groundGridFor( ccPointCloud* cloud, GroundFrom from, double clothRes
 		             .arg( clothRes ).arg( rigidness )
 		             .arg( ( csfInput != cloud && csfCount < count - deepPoints ) ? QStringLiteral( ", on a sample of %1 points" ).arg( english.toString( csfCount ) ) : QString() )
 		             .arg( deepPoints ? QStringLiteral( "; %1 points far below the ground (reflections) left out" ).arg( english.toString( static_cast<qulonglong>( deepPoints ) ) ) : QString() )
-		             .arg( s_refinedCloth > 0.0 ? QStringLiteral( "; steep ground (%1% slope), cloth run again at %2 m" ).arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refinedCloth ) : QString() )
+		             .arg( s_refinedCloth > 0.0 ? QStringLiteral( "; steep ground (%1% slope), cloth run again at %2 m" ).arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refinedCloth )
+		                   : s_refineSkipped > 0.0 ? QStringLiteral( "; steep ground (%1% slope), but the cloth could not be run again at %2 m (not enough memory, or stopped)" )
+		                                                 .arg( std::lround( s_groundSlope * 100.0 ) ).arg( s_refineSkipped )
+		                   : QString() )
 		             .arg( s_bankCells > 0 ? QStringLiteral( "; %1 m² of banks the cloth missed filled in" ).arg( english.toString( static_cast<qulonglong>( s_bankCells ) ) ) : QString() )
 		             .arg( reusedGround ? QStringLiteral( " - the ground found for this cloud a moment ago, reused" ) : QString() );
 	}
@@ -32718,53 +32767,69 @@ bool ccAniqAIDlg::opClassify( ccPointCloud* cloud, const QJsonObject& action, QS
 	}
 
 	// ---- 3. a cloud per class, when asked ----
-	ccHObject* group = nullptr;
-	if ( split )
+	// (until the DB tree holds them, running out of memory here would end in runPending, whose failure path takes back only
+	// what is in the tree: the clouds made so far - up to a copy of the whole scan - are let go here. 17 Nov 2026, the speed-up
+	// work: "can you improve performance on leica", 11 and 14 Nov - since a job that runs out of memory says so in the chat
+	// rather than closing the program)
+	ccHObject*    group     = nullptr;
+	ccPointCloud* partCloud = nullptr; // (the one being made, not yet in the group)
+	QString       groupName;
+	try
 	{
-		progress.step( "Making a cloud per class..." );
-		group = new ccHObject( cloud->getName() + QStringLiteral( " - classes" ) );
-		for ( int c = 0; c < 256; ++c )
+		if ( split )
 		{
-			if ( counts[static_cast<size_t>( c )] == 0 )
+			progress.step( "Making a cloud per class..." );
+			group = new ccHObject( cloud->getName() + QStringLiteral( " - classes" ) );
+			for ( int c = 0; c < 256; ++c )
 			{
-				continue;
+				if ( counts[static_cast<size_t>( c )] == 0 )
+				{
+					continue;
+				}
+				CCCoreLib::ReferenceCloud part( cloud );
+				if ( !part.reserve( static_cast<unsigned>( counts[static_cast<size_t>( c )] ) ) )
+				{
+					continue;
+				}
+				for ( unsigned i = 0; i < count; ++i )
+				{
+					if ( classes[i] == c ) part.addPointIndex( i );
+				}
+				partCloud = cloneShown( cloud, &part );
+				if ( !partCloud )
+				{
+					continue;
+				}
+				partCloud->setName( QStringLiteral( "%1 (%2)" ).arg( className( c ) ).arg( c ) );
+				partCloud->copyGlobalShiftAndScale( *cloud );
+				showClasses( partCloud, scalarFieldIndex( partCloud, "Classification" ) );
+				group->addChild( partCloud );
+				partCloud = nullptr;
 			}
-			CCCoreLib::ReferenceCloud part( cloud );
-			if ( !part.reserve( static_cast<unsigned>( counts[static_cast<size_t>( c )] ) ) )
+			if ( group->getChildrenNumber() == 0 )
 			{
-				continue;
+				delete group;
+				group = nullptr;
 			}
-			for ( unsigned i = 0; i < count; ++i )
-			{
-				if ( classes[i] == c ) part.addPointIndex( i );
-			}
-			ccPointCloud* partCloud = cloneShown( cloud, &part );
-			if ( !partCloud )
-			{
-				continue;
-			}
-			partCloud->setName( QStringLiteral( "%1 (%2)" ).arg( className( c ) ).arg( c ) );
-			partCloud->copyGlobalShiftAndScale( *cloud );
-			showClasses( partCloud, scalarFieldIndex( partCloud, "Classification" ) );
-			group->addChild( partCloud );
 		}
-		if ( group->getChildrenNumber() == 0 )
+		progress.close();
+		groupName = group ? group->getName() : QString();
+		if ( group )
 		{
-			delete group;
-			group = nullptr;
+			cloud->setEnabled( false );
+			if ( m_app ) m_app->addToDB( group );
+			else         delete group;
+		}
+		else
+		{
+			cloud->setEnabled( true ); // its class colours are the result: shown, even if an earlier step had hidden it
 		}
 	}
-	progress.close();
-	const QString groupName = group ? group->getName() : QString();
-	if ( group )
+	catch ( const std::bad_alloc& )
 	{
-		cloud->setEnabled( false );
-		if ( m_app ) m_app->addToDB( group );
-		else         delete group;
-	}
-	else
-	{
-		cloud->setEnabled( true ); // its class colours are the result: shown, even if an earlier step had hidden it
+		if ( partCloud && !partCloud->getParent() ) delete partCloud;
+		if ( group && !group->getParent() ) delete group; // (with the clouds in it)
+		throw;
 	}
 
 	// ---- 4. saving ----
@@ -34409,33 +34474,54 @@ bool ccAniqAIDlg::opFilterByShapeClasses( ccPointCloud* cloud, const QJsonObject
 		else                                         others.addPointIndex( i );
 	}
 	std::vector<unsigned char>().swap( classes );
-	ccPointCloud* shownCloud = shown.size() ? cloneShown( cloud, &shown ) : nullptr;
-	ccPointCloud* restCloud  = others.size() ? cloneShown( cloud, &others ) : nullptr;
-	progress.close();
-	if ( !shownCloud )
+	// (until the DB tree holds the two clouds - together a copy of the scan - running out of memory here would end in
+	// runPending, whose failure path takes back only what is in the tree: they are let go here. 17 Nov 2026, the speed-up work:
+	// "can you improve performance on leica", 11 and 14 Nov - since a job that runs out of memory says so in the chat rather
+	// than closing the program)
+	ccPointCloud* shownCloud = nullptr;
+	ccPointCloud* restCloud  = nullptr;
+	ccHObject*    group      = nullptr;
+	const QString name       = cloud->getName();
+	try
 	{
-		delete restCloud;
-		error = keep ? "Not enough memory to make the result." : QStringLiteral( "Everything in \"%1\" is %2 - nothing would be left." ).arg( cloud->getName(), what );
-		return false;
+		shownCloud = shown.size() ? cloneShown( cloud, &shown ) : nullptr;
+		restCloud  = others.size() ? cloneShown( cloud, &others ) : nullptr;
+		progress.close();
+		if ( !shownCloud )
+		{
+			delete restCloud;
+			error = keep ? "Not enough memory to make the result." : QStringLiteral( "Everything in \"%1\" is %2 - nothing would be left." ).arg( cloud->getName(), what );
+			return false;
+		}
+		shownCloud->setName( keep ? QStringLiteral( "%1 - %2" ).arg( name, what ) : QStringLiteral( "%1 without %2" ).arg( name, what ) );
+		shownCloud->copyGlobalShiftAndScale( *cloud );
+		shownCloud->showColors( cloud->colorsShown() );
+		shownCloud->setEnabled( true );
+		group = new ccHObject( QStringLiteral( "%1 - %2 %3" ).arg( name, what, keep ? QStringLiteral( "shown" ) : QStringLiteral( "taken out" ) ) );
+		group->addChild( shownCloud );
+		if ( restCloud )
+		{
+			restCloud->setName( keep ? QStringLiteral( "%1 without %2" ).arg( name, what ) : QStringLiteral( "%1 - %2" ).arg( name, what ) );
+			restCloud->copyGlobalShiftAndScale( *cloud );
+			restCloud->showColors( cloud->colorsShown() );
+			restCloud->setEnabled( false );
+			group->addChild( restCloud );
+		}
+		cloud->setEnabled( false );
+		if ( m_app ) m_app->addToDB( group );
+		else         delete group;
 	}
-	const QString name = cloud->getName();
-	shownCloud->setName( keep ? QStringLiteral( "%1 - %2" ).arg( name, what ) : QStringLiteral( "%1 without %2" ).arg( name, what ) );
-	shownCloud->copyGlobalShiftAndScale( *cloud );
-	shownCloud->showColors( cloud->colorsShown() );
-	shownCloud->setEnabled( true );
-	ccHObject* group = new ccHObject( QStringLiteral( "%1 - %2 %3" ).arg( name, what, keep ? QStringLiteral( "shown" ) : QStringLiteral( "taken out" ) ) );
-	group->addChild( shownCloud );
-	if ( restCloud )
+	catch ( const std::bad_alloc& )
 	{
-		restCloud->setName( keep ? QStringLiteral( "%1 without %2" ).arg( name, what ) : QStringLiteral( "%1 - %2" ).arg( name, what ) );
-		restCloud->copyGlobalShiftAndScale( *cloud );
-		restCloud->showColors( cloud->colorsShown() );
-		restCloud->setEnabled( false );
-		group->addChild( restCloud );
+		if ( !group || !group->getParent() ) // (not in the DB tree)
+		{
+			if ( group ) group->detachAllChildren();
+			delete group;
+			delete shownCloud;
+			delete restCloud;
+		}
+		throw;
 	}
-	cloud->setEnabled( false );
-	if ( m_app ) m_app->addToDB( group );
-	else         delete group;
 
 	const QLocale english( QLocale::English );
 	QStringList report;
@@ -38885,6 +38971,7 @@ bool ccAniqAIDlg::opFootprint3d( const QJsonObject& action, QString& error )
 
 	QStringList savedFiles, saveNotes;
 	const QString stemName = safeFileName( group->getName().mid( QString( "Footprint lines - " ).size() ) + "_footprint_3d" );
+	SaveSettingsBack settingsBack; // (the saves below set them: back however they end)
 	for ( const QString& format : formats )
 	{
 		if ( format == "obj" || format == "ply" || format == "stl" || format == "fbx" || format == "glb" || format == "off" || format == "vtk" || format == "3ds" || format == "dxf" )
@@ -42934,6 +43021,22 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 		m_batchFiles.clear();
 		m_rasterClip        = tiles;
 		m_rasterClipX0 = cx0; m_rasterClipY0 = cy0; m_rasterClipX1 = cx1; m_rasterClipY1 = cy1;
+		// ... and back as for any other job however the steps end. Running out of memory in the loop's own code below (outside
+		// a step's catch) ends the batch in runAction's catch ("Not enough memory for the batch ...") and the session goes on:
+		// the jobs after it must not still work as batch steps - no stray points set aside, a tree removal Undo cannot take
+		// back, rasters cut to this tile, files written into this folder without asking (16 Nov 2026, a reviewer's note in the
+		// speed-up work: "can you improve performance on leica", 11 and 14 Nov). When the steps end as they should, they are
+		// back already (below).
+		struct BatchStepsEnd
+		{
+			ccAniqAIDlg* dlg;
+			~BatchStepsEnd()
+			{
+				dlg->m_batchOutputFolder.clear();
+				dlg->m_batchFiles.clear();
+				dlg->m_rasterClip = false;
+			}
+		} batchStepsEnd{ this };
 
 		// ---- the steps, in order: after noise cleaning, tree removal or subsampling the next step works on
 		// the result; a classification rewrites the cloud itself ----
@@ -45015,7 +45118,7 @@ static ccPointCloud* applyGroundVegetationLook( ccHObject* group, QString show, 
 // ---------------------------------------------------------------------------
 bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
-	s_refinedCloth = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
+	s_refinedCloth = s_refineSkipped = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
 	if ( !cloud || cloud->size() < 100 )
 	{
 		error = "Select the point cloud (a LAS / LAZ file) first.";
