@@ -2,8 +2,10 @@
 # built into the plugin as a Qt resource (:/lcm_shared_ai), for a PC with no live folder (a customer's): both editions use
 # it then (ccSharedAI.cpp). Its Jobs.csv keeps only the columns Leica uses - shared_*, type, unit, allowed values, default,
 # meaning, leica_*, notes - read by their names; the postterra_* columns, "sources" and any other are left out. Nothing is
-# built in when a text kept holds "tripo", "credits" or ".cpp:" (nothing developer-only, no code references go out).
-# Made again when one of the three files changes.
+# built in when a text kept holds "tripo", "credits" or ".cpp:" (nothing developer-only, no code references go out), and,
+# in the user edition, unless AI script.txt's first line is "VERSION n, yyyy-mm-dd, CloudMapper shared AI script" (who made
+# the version is not shipped). Made at configure time, and again - a plain build re-runs the configure - when one of the
+# three files, make_customer_copy.py or check.py changes (CMAKE_CONFIGURE_DEPENDS).
 
 set( LCM_SHARED_AI_DIR "$ENV{USERPROFILE}/Documents/Leica Cloud Mapper/Shared AI" CACHE PATH
      "The shared AI folder built into the plugin for PCs without one (empty: none)" )
@@ -110,8 +112,35 @@ function( lcm_embed_shared_ai target )
 	string( REPLACE "<LCM_LB>" "[" kept "${kept}" )
 	string( REPLACE "<LCM_RB>" "]" kept "${kept}" )
 	file( WRITE "${out}/Jobs.csv" "${kept}" )
-	configure_file( "${src}/AI script.txt" "${out}/AI script.txt" COPYONLY )
+	# AI script.txt's first line says who made the version: a customer copy keeps the version and the date only ("VERSION n,
+	# yyyy-mm-dd, CloudMapper shared AI script"), as the folder's make_customer_copy.py does; nothing is built in when a name
+	# from that line is anywhere in the copy
+	file( READ "${src}/AI script.txt" script )
+	string( REGEX MATCH "^[^\n]*" first "${script}" )
+	string( LENGTH "${first}" n )
+	string( SUBSTRING "${script}" ${n} -1 rest )
+	string( REGEX REPLACE "\r$" "" first "${first}" )
+	if( NOT first MATCHES "^(VERSION [0-9]+, [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]), (.*)$" )
+		message( STATUS "Shared AI: NOT built in - the first line of AI script.txt is not \"VERSION n, yyyy-mm-dd, who\"" )
+		file( REMOVE_RECURSE "${out}" )
+		return()
+	endif()
+	set( head "${CMAKE_MATCH_1}" )
+	string( REGEX REPLACE "\\(.*$" "" who "${CMAKE_MATCH_2}" )
+	file( WRITE "${out}/AI script.txt" "${head}, CloudMapper shared AI script${rest}" )
 	configure_file( "${src}/Examples.txt" "${out}/Examples.txt" COPYONLY )
+	string( REGEX MATCHALL "[A-Z][A-Za-z]+[A-Za-z]" names "${who}" )
+	foreach( file "Jobs.csv" "AI script.txt" "Examples.txt" )
+		file( READ "${out}/${file}" text )
+		foreach( name IN LISTS names )
+			string( FIND "${text}" "${name}" at )
+			if( NOT at EQUAL -1 )
+				message( STATUS "Shared AI: NOT built in - its ${file} names who made the version (nothing private goes out)" )
+				file( REMOVE_RECURSE "${out}" )
+				return()
+			endif()
+		endforeach()
+	endforeach()
 	lcm_embed_checked( ${target} "${out}" "Leica's own column filter" )
 endfunction()
 
@@ -131,6 +160,13 @@ function( lcm_embed_checked target out how )
 	endforeach()
 	file( READ "${out}/AI script.txt" script )
 	string( REGEX MATCH "^[^\n]*" version "${script}" )
+	string( REGEX REPLACE "\r$" "" version "${version}" )
+	# the user edition (customers): its first line names no one - "VERSION n, yyyy-mm-dd, CloudMapper shared AI script"
+	if( LCM_EDITION STREQUAL "user" AND NOT version MATCHES "^VERSION [0-9]+, [0-9-]+, CloudMapper shared AI script$" )
+		message( STATUS "Shared AI: NOT built in - the user edition's AI script.txt must start \"VERSION n, yyyy-mm-dd, CloudMapper shared AI script\"" )
+		file( REMOVE_RECURSE "${out}" )
+		return()
+	endif()
 	file( WRITE "${out}/lcm_shared_ai.qrc"
 	      "<RCC>\n  <!-- the shared AI folder built in: ${version} -->\n  <qresource prefix=\"/lcm_shared_ai\">\n"
 	      "    <file alias=\"AI script.txt\">AI script.txt</file>\n    <file alias=\"Jobs.csv\">Jobs.csv</file>\n"

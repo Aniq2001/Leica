@@ -120,6 +120,12 @@ choices: "Yes, build it"; "Shared files win" over his AI teaching.txt; "Yes, bui
 - Harness: `--shared-tests <Tests.tsv>`, `--shared-folder <dir>`, `--no-shared-ai`; the line "AI SCRIPT ..." after the
   plugin loads. The harness refuses to start without QT_PLUGIN_PATH (17 Nov: a direct start put Qt's "no platform plugin"
   box on the owner's screen).
+- Follow-ups (17 Nov): the Settings switch off = Leica's own script (not the copy built in); the copy built in starts
+  "VERSION n, date, CloudMapper shared AI script" (no names; the user edition refuses any other first line); the
+  translator: one terrain call for "dtm, then hillshade / slope map" (and back), slice's min / max heights, add_shape's
+  one part, add_shapes' part keys (shape -> type, size_m -> size, radius_m -> radius, height_m -> height, centre_m ->
+  pos), cloud_attribute's command line (its reference left out); every value Leica can't take listed, defaults too;
+  "-{value:-}" cells (VERSION 5): nothing sent, the mapped values are what Leica does anyway.
 
 ## 10 Nov 2026: 3D Tiles (for Skyline TerraExplorer, "3DML") and Cesium - point clouds and 3D models saved
 

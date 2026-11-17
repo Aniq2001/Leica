@@ -42,8 +42,10 @@
 //   --clean-reply <text|@f>   an AI reply as the user would read it, without the model's leaked reasoning ("CLEAN REPLY")
 //   --clean-user <text|@f>    (before --clean-reply) what the user typed: a Chinese block before an English answer is reasoning
 //   --shared-folder <dir>     the shared AI folder to use (a test copy; default the plugin's: Documents\Leica Cloud Mapper\Shared
-//                             AI when it is there, else the copy built in); the plugin's line "AI SCRIPT ..." says which
-//   --no-shared-ai            Leica's own AI script only (the shared folder switched off, as in Settings)
+//                             AI when it is there, else the copy built in); the plugin's line "AI SCRIPT ..." says which. A
+//                             folder that is not there tests the copy built in ("AI script vN (built in)")
+//   --no-shared-ai            Leica's own AI script only (the shared AI script switched off, as in Settings: not the copy
+//                             built in either)
 //   --shared-tests <tsv>      the shared AI folder's tests (its Tests.tsv): each request routed here, Leica's answer turned back
 //                             into shared json and compared; every example there and back; a planted ASK example; exit code 1
 //                             when one fails

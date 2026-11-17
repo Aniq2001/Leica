@@ -70,8 +70,9 @@ namespace SharedAI
 	//! left out and listed). Jobs.csv's columns are found by their names; columns it does not know are ignored
 	Folder Load( const QString& dir );
 
-	//! The folder to use: the live one ('liveDir', when 'enabled' and it is there and checks), else the copy built in, else
-	//! none (ok false); read again when one of its files changes (time and size). 'reason': why the live one is not used
+	//! The folder to use: the live one ('liveDir', when it is there and checks), else the copy built in, else none (ok false);
+	//! switched off ('enabled' false, Settings' "Use the shared AI script" unticked): none - Leica's own script only. Read
+	//! again when one of its files changes (time and size). 'reason': why the live one is not used
 	const Folder& Current( const QString& liveDir, bool enabled, QString* reason = nullptr );
 
 	//! The default live folder: <Documents>/Leica Cloud Mapper/Shared AI

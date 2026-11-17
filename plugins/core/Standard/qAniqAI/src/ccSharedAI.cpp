@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
@@ -173,17 +174,19 @@ namespace
 		return jsonText( a ).compare( jsonText( b ), Qt::CaseInsensitive ) == 0 && !jsonText( a ).isEmpty();
 	}
 
-	//! A Leica cell: "name", "name{a:b,...}", "name (= note)" or both
+	//! A Leica cell: "name", "name{a:b,...}", "name (= note)" or both; or "-{a:-,...}" (VERSION 5): no Leica setting - the
+	//! values in the map are what Leica does anyway (nothing is sent), any other value Leica can't
 	struct Cell
 	{
 		bool                           ok = false;
 		QString                        name, note;
 		bool                           hasMap = false;
 		QList<QPair<QString, QString>> map;
+		bool                           none() const { return name == QLatin1String( "-" ); }
 	};
 	Cell parseCell( const QString& text )
 	{
-		static const QRegularExpression rx( QStringLiteral( "^([A-Za-z0-9_]+)(\\{([^{}]*)\\})?( \\(= (.*)\\))?$" ) );
+		static const QRegularExpression rx( QStringLiteral( "^([A-Za-z0-9_]+|-)(\\{([^{}]*)\\})?( \\(= (.*)\\))?$" ) );
 		Cell c;
 		const QRegularExpressionMatch m = rx.match( text.trimmed() );
 		if ( !m.hasMatch() ) return c;
@@ -215,7 +218,7 @@ namespace
 
 	// The conversions a "name (= note)" cell may describe that this translator knows (the others: the setting is left out and
 	// listed). Each: how the note starts, and what is done with the shared value
-	enum class Conversion { Unknown, AlwaysTrue, OneOfList, AsList, TwoClouds, AsIs, Zoom };
+	enum class Conversion { Unknown, AlwaysTrue, OneOfList, AsList, TwoClouds, AsIs, Zoom, SliceLow, SliceHigh, Part, Command, CommandRadius };
 	Conversion conversionOf( const QString& note )
 	{
 		static const QList<QPair<QString, Conversion>> known = {
@@ -224,12 +227,53 @@ namespace
 			{ QStringLiteral( "a list: [" ), Conversion::AsList },                            // values (= a list: [class])
 			{ QStringLiteral( "with mode two_clouds" ), Conversion::TwoClouds },             // reference (= with mode two_clouds: ...)
 			{ QStringLiteral( "a file name as the user said it" ), Conversion::AsIs },       // name (= a file name as the user said it ...)
-			{ QStringLiteral( "fit for everything, selection for the selection" ), Conversion::Zoom } // zoom (= fit ..., selection ...)
+			{ QStringLiteral( "fit for everything, selection for the selection" ), Conversion::Zoom }, // zoom (= fit ..., selection ...)
+			// slice's min_z_m (= alone: mode remove_below; with max_z_m: mode keep_slice, height the middle, thickness max - min)
+			// and max_z_m (= alone: mode remove_above): the two heights are one slice
+			{ QStringLiteral( "alone: mode remove_below" ), Conversion::SliceLow },
+			{ QStringLiteral( "alone: mode remove_above" ), Conversion::SliceHigh },
+			// add_shape: each setting one key of build's one part (= the one part's type, the part's size [x, y, z]: x, ...)
+			{ QStringLiteral( "the one part's " ), Conversion::Part },
+			{ QStringLiteral( "the part's " ), Conversion::Part },
+			// cloud_attribute: what (= the command) and radius_m (= the radius after the command) make one command line
+			// ("-ROUGH 0.5"); its reference (which cloud is selected second) is a judgement: left out
+			{ QStringLiteral( "the radius after the command" ), Conversion::CommandRadius },
+			{ QStringLiteral( "the command" ), Conversion::Command }
 		};
 		for ( const auto& k : known )
 			if ( note.startsWith( k.first, Qt::CaseInsensitive ) ) return k.second;
 		return Conversion::Unknown;
 	}
+
+	//! A Part cell's note ("the one part's type", "the part's size [x, y, z]: y", "the part's height (cylinder)"): the key of
+	//! the part and the place in its [x, y, z] (-1: a single value)
+	bool partTarget( const QString& note, QString& key, int& index )
+	{
+		static const QRegularExpression rx( QStringLiteral( "^the (?:one )?part's ([a-z_]+)(?: \\[x, y, z\\]: ([xyz]))?" ), QRegularExpression::CaseInsensitiveOption );
+		const QRegularExpressionMatch m = rx.match( note );
+		if ( !m.hasMatch() ) return false;
+		key   = m.captured( 1 ).toLower();
+		index = m.capturedStart( 2 ) >= 0 ? static_cast<int>( QStringLiteral( "xyz" ).indexOf( m.captured( 2 ).toLower() ) ) : -1;
+		return true;
+	}
+
+	//! The shared parts' item keys (add_shapes: shape, size_m, radius_m, height_m, centre_m) as Leica's build reads them (type,
+	//! size, radius, height, pos - the keys add_shape's cells name). A box's, sphere's and cylinder's pos is its centre, as the
+	//! shared centre_m
+	const QList<QPair<QString, QString>>& sharedPartKeys()
+	{
+		static const QList<QPair<QString, QString>> keys = { { QStringLiteral( "shape" ), QStringLiteral( "type" ) },
+		                                                     { QStringLiteral( "size_m" ), QStringLiteral( "size" ) },
+		                                                     { QStringLiteral( "radius_m" ), QStringLiteral( "radius" ) },
+		                                                     { QStringLiteral( "height_m" ), QStringLiteral( "height" ) },
+		                                                     { QStringLiteral( "centre_m" ), QStringLiteral( "pos" ) } };
+		return keys;
+	}
+
+	//! Leica's operations that make the DTM they draw on themselves: terrain (the hillshade, slope and elevation maps -
+	//! opTerrain grids the ground from the file's class, by the cloth, or takes the selected cloud when it is a DTM). The shared
+	//! answer's "dtm, then hillshade of it" is one such call
+	bool makesItsOwnDtm( const QString& leicaOp ) { return leicaOp == QLatin1String( "terrain" ); }
 
 	QString settingLabel( const Job& j, const Setting& s ) { return j.name + QLatin1Char( '.' ) + s.name; }
 }
@@ -455,6 +499,16 @@ Folder Load( const QString& dir )
 					if ( s.leicaCell.isEmpty() || s.type == QLatin1String( "result" ) ) continue;
 					const Cell c = parseCell( s.leicaCell );
 					if ( !c.ok ) s.problem = QStringLiteral( "the cell '%1' is not one setting" ).arg( s.leicaCell );
+					else if ( c.none() )
+					{
+						// "-{a:-}": no Leica setting; every value of its map must be "-" (what Leica does anyway: nothing to send)
+						bool allDash = c.hasMap && !c.map.isEmpty() && c.note.isEmpty();
+						for ( const auto& pair : c.map ) allDash = allDash && pair.second == QLatin1String( "-" );
+						if ( !allDash ) s.problem = QStringLiteral( "the cell '%1': a '-' cell maps its values to '-' only" ).arg( s.leicaCell );
+						else
+							for ( const auto& pair : c.map )
+								if ( !s.allowed.isEmpty() && !s.allowed.contains( pair.first ) ) s.problem = QStringLiteral( "its map uses '%1', not an allowed value" ).arg( pair.first );
+					}
 					else if ( !target.isEmpty() && leicaKeyType( target, c.name ).isEmpty() ) s.problem = QStringLiteral( "Leica's '%1' has no setting '%2'" ).arg( target, c.name );
 					else if ( c.hasMap )
 					{
@@ -468,6 +522,17 @@ Folder Load( const QString& dir )
 					}
 					if ( s.problem.isEmpty() && !c.note.isEmpty() && conversionOf( c.note ) == Conversion::Unknown )
 						s.problem = QStringLiteral( "a conversion this translator does not know (= %1)" ).arg( c.note.left( 60 ) );
+					// (a part's key must be one of the keys Leica's list items have: build's parts' type, size, pos...)
+					if ( s.problem.isEmpty() && conversionOf( c.note ) == Conversion::Part )
+					{
+						QString key;
+						int     index = -1;
+						if ( !partTarget( c.note, key, index ) || !leicaItemKeys( target, c.name ).contains( key ) )
+							s.problem = QStringLiteral( "the part's '%1' is not a key of Leica's %2" ).arg( key, c.name );
+					}
+					if ( s.problem.isEmpty() && ( conversionOf( c.note ) == Conversion::SliceLow || conversionOf( c.note ) == Conversion::SliceHigh )
+					     && ( leicaKeyType( target, QStringLiteral( "mode" ) ).isEmpty() || leicaKeyType( target, QStringLiteral( "thickness" ) ).isEmpty() ) )
+						s.problem = QStringLiteral( "Leica's '%1' takes no mode and thickness" ).arg( target );
 					if ( !s.problem.isEmpty() ) f.warnings << QStringLiteral( "Jobs.csv row %1 (%2): %3 - the setting is left out" ).arg( s.line ).arg( settingLabel( j, s ), s.problem );
 				}
 			}
@@ -502,12 +567,20 @@ Folder Load( const QString& dir )
 
 const Folder& Current( const QString& liveDir, bool enabled, QString* reason )
 {
-	static Folder  live, builtIn, none;
+	static Folder  live, builtIn, none, off;
 	static QString liveStamp;
 	static bool    builtInRead = false;
 	const QString dir = liveDir.isEmpty() ? DefaultDir() : liveDir;
 	QString why;
-	if ( enabled && QFileInfo( dir ).isDir() )
+	if ( !enabled )
+	{
+		// switched off in Settings ("Use the shared AI script" unticked): Leica's own script only. The copy built in is for a PC
+		// with no good live folder, not for this (before, unticking it gave the copy built in)
+		off.errors = QStringList{ QStringLiteral( "switched off in Settings" ) };
+		if ( reason ) *reason = off.errors.value( 0 );
+		return off;
+	}
+	if ( QFileInfo( dir ).isDir() )
 	{
 		// (read again when one of its files changes: its time and its size)
 		QString stamp = dir;
@@ -528,7 +601,7 @@ const Folder& Current( const QString& liveDir, bool enabled, QString* reason )
 		}
 		why = live.errors.value( 0 );
 	}
-	else why = enabled ? QStringLiteral( "no shared folder at %1" ).arg( QDir::toNativeSeparators( dir ) ) : QStringLiteral( "the shared folder is switched off" );
+	else why = QStringLiteral( "no shared folder at %1" ).arg( QDir::toNativeSeparators( dir ) );
 	if ( !builtInRead )
 	{
 		builtInRead = true;
@@ -554,6 +627,7 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 {
 	Leica out;
 	const QJsonArray steps = shared.isArray() ? shared.toArray() : QJsonArray{ shared };
+	const Job* previous = nullptr; // the job of the step before
 	for ( const QJsonValue& v : steps )
 	{
 		const QJsonObject step = v.toObject();
@@ -561,6 +635,8 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 		if ( !j ) { out.cant = QStringLiteral( "no shared job '%1'" ).arg( step.value( "job" ).toString() ); return out; }
 		if ( !j->problem.isEmpty() ) { out.cant = QStringLiteral( "Jobs.csv: %1 (%2)" ).arg( j->problem, j->name ); return out; }
 		if ( j->leicaCant() ) { out.cant = QStringLiteral( "Leica can't do %1" ).arg( j->name ); return out; }
+		const Job* before = previous;
+		previous          = j;
 		// a save of what the job before made, when that job saves by itself ("save_as"): one Leica call ("remove the trees, then
 		// save as laz" is filter_trees with save_as laz)
 		if ( LeicaOperation( j->leicaName ) == QLatin1String( "save" ) && step.value( "input" ).toString() == QLatin1String( "previous" ) && !out.actions.isEmpty() )
@@ -600,6 +676,34 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 				action = &out.actions.last();
 			}
 		}
+		else if ( makesItsOwnDtm( LeicaOperation( first.value( "operation" ).toString() ) ) && step.value( "input" ).toString() == QLatin1String( "previous" )
+		          && before && before->leicaSteps.isEmpty() && LeicaOperation( before->leicaName ) == QLatin1String( "dsm_to_dtm" ) && !out.actions.isEmpty()
+		          && LeicaOperation( out.actions.last().value( "operation" ).toString() ) == QLatin1String( "dsm_to_dtm" ) )
+		{
+			// a map of the DTM the step before makes ("dtm, then a hillshade of it"): ONE Leica call - terrain makes that DTM itself.
+			// The DTM's settings it reads go with it (the cloth, the stiffness, the file's classes, the grid when the map gives
+			// none); the others are left out and listed
+			target = LeicaOperation( first.value( "operation" ).toString() );
+			const QJsonObject dtm = out.actions.takeLast();
+			QSet<QString>     own; // the Leica keys this step's own settings give
+			for ( auto it = step.begin(); it != step.end(); ++it )
+			{
+				const Setting* s = j->setting( it.key() );
+				if ( s && s->problem.isEmpty() && parseCell( s->leicaCell ).ok ) own.insert( parseCell( s->leicaCell ).name );
+			}
+			QJsonObject call = first;
+			for ( auto it = dtm.begin(); it != dtm.end(); ++it )
+			{
+				if ( it.key() == QLatin1String( "operation" ) ) continue;
+				if ( own.contains( it.key() ) )
+					out.dropped << QStringLiteral( "%1's %2=%3 (the %4's own %2 is used)" ).arg( before->name, it.key(), jsonText( it.value() ), j->name );
+				else if ( leicaKeyType( target, it.key() ).isEmpty() )
+					out.dropped << QStringLiteral( "%1's %2=%3 (Leica's %4 makes the DTM itself and takes no %2)" ).arg( before->name, it.key(), jsonText( it.value() ), target );
+				else call[it.key()] = it.value();
+			}
+			out.actions << call;
+			action = &out.actions.last();
+		}
 		else
 		{
 			for ( int s = 0; s < std::max<int>( 1, static_cast<int>( j->leicaSteps.size() ) ); ++s )
@@ -607,7 +711,13 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 			action = &out.actions[out.actions.size() - std::max<int>( 1, static_cast<int>( j->leicaSteps.size() ) )];
 			target = LeicaOperation( action->value( "operation" ).toString() );
 		}
-		// its settings, cell by cell
+		// its settings, cell by cell (slice's two heights and add_shape's part keys are put together after them)
+		double                               sliceLow = std::nan( "" ), sliceHigh = std::nan( "" );
+		QString                              sliceCell, sliceLabels, partCell;
+		QJsonObject                          part;    // add_shape: build's one part
+		QMap<QString, QMap<int, QJsonValue>> partXyz; // its [x, y, z] keys as given (size, pos)
+		QString                              command, commandCell, commandLabel, radiusLabel; // cloud_attribute: the command line
+		QJsonValue                           commandRadius;
 		for ( auto it = step.begin(); it != step.end(); ++it )
 		{
 			const QString k = it.key();
@@ -618,8 +728,8 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 			if ( !s->problem.isEmpty() ) { out.dropped << label + QStringLiteral( " (Jobs.csv: %1)" ).arg( s->problem ); continue; }
 			if ( s->leicaCell.isEmpty() )
 			{
-				// (Leica can't take it: no harm when it asks for the shared default)
-				if ( !s->defaultValue.isEmpty() && same( it.value(), QJsonValue( s->defaultValue ) ) ) continue;
+				// (listed at the shared default too: building_outline_3d's which "one" - Leica outlines every building - and
+				// buildings_3d's roof "scan" - Leica makes flat blocks - are real differences)
 				out.dropped << label + QStringLiteral( " (Leica can't: no Leica cell)" );
 				continue;
 			}
@@ -659,25 +769,160 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 					else { out.dropped << label + QStringLiteral( " (Leica can't zoom to a named entity)" ); continue; }
 					break;
 				}
+				case Conversion::SliceLow:
+				case Conversion::SliceHigh:
+					( conversionOf( c.note ) == Conversion::SliceLow ? sliceLow : sliceHigh ) = value.toDouble();
+					sliceCell = c.name;
+					sliceLabels += ( sliceLabels.isEmpty() ? QString() : QStringLiteral( ", " ) ) + label;
+					continue;
+				case Conversion::Part:
+				{
+					QString key;
+					int     index = -1;
+					partTarget( c.note, key, index );
+					partCell = c.name;
+					if ( index < 0 ) part[key] = value;
+					else partXyz[key][index] = value;
+					continue;
+				}
+				case Conversion::Command:
+					command      = jsonText( value );
+					commandCell  = c.name;
+					commandLabel = label;
+					continue;
+				case Conversion::CommandRadius:
+					commandRadius = value;
+					commandCell   = c.name;
+					radiusLabel   = label;
+					continue;
 				case Conversion::AsIs:
 				case Conversion::Unknown: break; // (an unknown one has its setting marked at load: not here)
 			}
-			// a list of objects (build's parts): each item only with keys Leica reads - the shared parts' "shape", "size_m",
-			// "centre_m" are not build's "type", "size", "pos" (passed as they are, Leica would build the wrong thing)
+			// a list of objects (build's parts): the shared parts' keys as Leica's (shape -> type, size_m -> size, radius_m ->
+			// radius, height_m -> height, centre_m -> pos), then each item only with keys Leica reads (passed as they are, Leica
+			// would build the wrong thing) and of a type Leica's build makes (add_shape's shape map: box, sphere, cylinder)
 			const QStringList itemKeys = leicaItemKeys( target, c.name );
 			if ( !itemKeys.isEmpty() && value.isArray() )
 			{
-				QStringList foreign;
+				QList<QPair<QString, QString>> types; // shared shape -> Leica's part type
+				for ( const Job& other : f.jobs )
+					for ( const Setting& os : other.settings )
+					{
+						const Cell oc = parseCell( os.leicaCell );
+						QString    ok;
+						int        oi = -1;
+						if ( types.isEmpty() && os.problem.isEmpty() && oc.ok && oc.hasMap && conversionOf( oc.note ) == Conversion::Part && partTarget( oc.note, ok, oi )
+						     && ok == QLatin1String( "type" ) )
+							types = oc.map;
+					}
+				QStringList foreign, unbuilt;
+				QJsonArray  items;
 				for ( const QJsonValue& item : value.toArray() )
-					for ( const QString& ik : item.toObject().keys() )
-						if ( !itemKeys.contains( ik ) && !foreign.contains( ik ) ) foreign << ik;
+				{
+					const QJsonObject o = item.toObject();
+					QJsonObject       renamed;
+					for ( auto ik = o.begin(); ik != o.end(); ++ik )
+					{
+						QString name = ik.key();
+						for ( const auto& pair : sharedPartKeys() )
+							if ( pair.first == name && itemKeys.contains( pair.second ) ) name = pair.second;
+						if ( !itemKeys.contains( name ) ) { if ( !foreign.contains( ik.key() ) ) foreign << ik.key(); continue; }
+						renamed[name] = ik.value();
+					}
+					if ( !types.isEmpty() && renamed.contains( "type" ) )
+					{
+						QString leicaType;
+						for ( const auto& pair : types )
+							if ( pair.first.compare( jsonText( renamed.value( "type" ) ), Qt::CaseInsensitive ) == 0 ) leicaType = pair.second;
+						if ( leicaType.isEmpty() ) { unbuilt << jsonText( renamed.value( "type" ) ); continue; }
+						renamed["type"] = leicaType;
+					}
+					items.append( renamed );
+				}
 				if ( !foreign.isEmpty() )
 				{
 					out.dropped << label.left( 60 ) + QStringLiteral( " (its items' keys %1 are not Leica's %2: the cell needs a conversion)" ).arg( foreign.join( ", " ), itemKeys.join( ", " ) );
 					continue;
 				}
+				if ( !unbuilt.isEmpty() ) out.dropped << QStringLiteral( "%1.%2: the %3 (Leica's %4 makes no such part)" ).arg( j->name, k, unbuilt.join( ", " ), target );
+				if ( items.isEmpty() ) continue;
+				value = items;
 			}
 			( *action )[c.name] = value;
+		}
+		// slice's heights: the bottom alone removes what is below it, the top alone what is above it, both keep the slice between
+		// them (Leica's height its middle, its thickness top - bottom)
+		if ( !sliceCell.isEmpty() )
+		{
+			if ( !std::isnan( sliceLow ) && !std::isnan( sliceHigh ) )
+			{
+				if ( sliceHigh <= sliceLow ) out.dropped << sliceLabels + QStringLiteral( " (the top must be above the bottom)" );
+				else
+				{
+					( *action )["mode"]      = QStringLiteral( "keep_slice" );
+					( *action )[sliceCell]   = ( sliceLow + sliceHigh ) / 2.0;
+					( *action )["thickness"] = sliceHigh - sliceLow;
+				}
+			}
+			else
+			{
+				( *action )["mode"]    = std::isnan( sliceHigh ) ? QStringLiteral( "remove_below" ) : QStringLiteral( "remove_above" );
+				( *action )[sliceCell] = std::isnan( sliceHigh ) ? sliceLow : sliceHigh;
+			}
+		}
+		// add_shape: build's one part. A size or a position needs its three numbers: one not given is its setting's shared
+		// default (the centre's 0), else that key is left out and listed; a part with no type Leica builds is no Leica answer
+		if ( !partCell.isEmpty() )
+		{
+			const Setting* typeSetting = nullptr;
+			for ( const Setting& s : j->settings )
+			{
+				const Cell sc = parseCell( s.leicaCell );
+				QString    key;
+				int        index = -1;
+				if ( s.problem.isEmpty() && sc.ok && conversionOf( sc.note ) == Conversion::Part && partTarget( sc.note, key, index ) && key == QLatin1String( "type" ) )
+					typeSetting = &s;
+			}
+			for ( auto it = partXyz.begin(); it != partXyz.end(); ++it )
+			{
+				QJsonArray xyz;
+				for ( int i = 0; i < 3; ++i )
+				{
+					if ( it.value().contains( i ) ) { xyz.append( it.value().value( i ) ); continue; }
+					for ( const Setting& s : j->settings )
+					{
+						const Cell sc = parseCell( s.leicaCell );
+						QString    key;
+						int        index = -1;
+						if ( xyz.size() == i && s.problem.isEmpty() && sc.ok && conversionOf( sc.note ) == Conversion::Part && partTarget( sc.note, key, index )
+						     && key == it.key() && index == i && !s.defaultValue.isEmpty() )
+							xyz.append( leicaValue( s.defaultValue, QStringLiteral( "number" ) ) );
+					}
+					if ( xyz.size() != i + 1 ) break;
+				}
+				if ( xyz.size() == 3 ) part[it.key()] = xyz;
+				else out.dropped << QStringLiteral( "%1's part %2 (Leica's part takes all three of x, y and z)" ).arg( j->name, it.key() );
+			}
+			// the type not given: its setting's shared default (a box), through its map
+			if ( !part.contains( "type" ) && typeSetting && !step.contains( typeSetting->name ) && !typeSetting->defaultValue.isEmpty() )
+				for ( const auto& pair : parseCell( typeSetting->leicaCell ).map )
+					if ( pair.first.compare( typeSetting->defaultValue, Qt::CaseInsensitive ) == 0 ) part["type"] = pair.second;
+			if ( !part.contains( "type" ) )
+			{
+				out.cant = QStringLiteral( "Leica can't build that part (%1: no part type Leica makes)" ).arg( j->name );
+				return out;
+			}
+			( *action )[partCell] = QJsonArray{ part };
+		}
+		// cloud_attribute: the command, then the radius after it ("-ROUGH 0.5"). Every command but the distances (-C2C_DIST)
+		// needs its radius (CloudCompare's -OCTREE_NORMALS, -DENSITY, -ROUGH and -CURV take it): without one it is left out
+		if ( !commandCell.isEmpty() )
+		{
+			if ( command.isEmpty() ) out.dropped << radiusLabel + QStringLiteral( " (a radius with no command)" );
+			else if ( !commandRadius.isUndefined() && !commandRadius.isNull() )
+				( *action )[commandCell] = QStringLiteral( "%1 %2" ).arg( command, jsonText( commandRadius ) );
+			else if ( command.compare( QLatin1String( "-C2C_DIST" ), Qt::CaseInsensitive ) == 0 ) ( *action )[commandCell] = command;
+			else out.dropped << commandLabel + QStringLiteral( " (Leica's %1 needs the radius after it: radius_m)" ).arg( command );
 		}
 	}
 	return out;
@@ -689,6 +934,13 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 QJsonArray FromLeica( const Folder& f, const QList<QJsonObject>& actions, QStringList* notes )
 {
 	QJsonArray out;
+	// the shared DTM job (its Leica call dsm_to_dtm with no fixed keys): the step before a map whose Leica call makes the DTM
+	// itself (terrain)
+	const Job* dtmJob = nullptr;
+	for ( const Job& j : f.jobs )
+		if ( !dtmJob && j.problem.isEmpty() && j.leicaSteps.isEmpty() && LeicaOperation( j.leicaName ) == QLatin1String( "dsm_to_dtm" ) ) dtmJob = &j;
+	// (a list of one value: that value - "save_as": ["tif"] is the GeoTIFF)
+	auto single = []( const QJsonValue& v ) { return v.isArray() && v.toArray().size() == 1 ? v.toArray().at( 0 ) : v; };
 	for ( const QJsonObject& raw : actions )
 	{
 		QJsonObject a = raw;
@@ -734,6 +986,145 @@ QJsonArray FromLeica( const Folder& f, const QList<QJsonObject>& actions, QStrin
 			const QJsonObject first = best->leicaSteps.isEmpty() ? QJsonObject{ { "operation", best->leicaName } } : best->leicaSteps[0].toObject();
 			for ( auto it = first.begin(); it != first.end(); ++it ) used.insert( it.key() );
 		}
+		// one Leica key through a job's cells into that job's shared setting; false when none of its settings takes the key (a
+		// value with no shared one, or one that is not turned back, is noted and counts as taken)
+		auto takeKey = [&]( const Job& job, const QString& key, const QJsonValue& value, QJsonObject& into ) -> bool
+		{
+			const Setting* match = nullptr;
+			Cell           cell;
+			for ( const Setting& s : job.settings )
+			{
+				const Cell c = parseCell( s.leicaCell );
+				if ( s.problem.isEmpty() && c.ok && c.name == key ) { match = &s; cell = c; break; }
+			}
+			if ( !match ) return false;
+			QJsonValue v = value;
+			if ( cell.hasMap )
+			{
+				bool found = false;
+				for ( const auto& pair : cell.map )
+				{
+					if ( pair.second == QLatin1String( "-" ) || !same( single( v ), leicaValue( pair.second, leicaKeyType( op, cell.name ) ) ) ) continue;
+					v     = match->type == QLatin1String( "boolean" ) ? leicaValue( pair.first, "bool" ) : leicaValue( pair.first, match->type == QLatin1String( "number" ) ? "number" : "text" );
+					found = true;
+					break;
+				}
+				if ( !found ) { if ( notes ) *notes << QStringLiteral( "Leica's %1=%2: no shared value" ).arg( key, jsonText( value ) ); return true; }
+			}
+			switch ( conversionOf( cell.note ) )
+			{
+				case Conversion::AlwaysTrue: if ( notes ) *notes << QStringLiteral( "Leica's %1: not turned back (%2)" ).arg( key, cell.note.left( 40 ) ); return true;
+				case Conversion::OneOfList: v = QJsonArray{ v }; break;
+				case Conversion::AsList: if ( v.isArray() && v.toArray().size() == 1 ) v = v.toArray().at( 0 ); break;
+				case Conversion::Zoom: return true; // (a view's zoom: no shared value to turn back)
+				default: break;
+			}
+			// build's parts: each item's keys as the shared parts' (type -> shape, size -> size_m, radius -> radius_m, height ->
+			// height_m, pos -> centre_m)
+			if ( v.isArray() && !leicaItemKeys( op, key ).isEmpty() )
+			{
+				QJsonArray items;
+				for ( const QJsonValue& item : v.toArray() )
+				{
+					const QJsonObject o = item.toObject();
+					QJsonObject       renamed;
+					for ( auto ik = o.begin(); ik != o.end(); ++ik )
+					{
+						QString name = ik.key();
+						for ( const auto& pair : sharedPartKeys() )
+							if ( pair.second == name ) name = pair.first;
+						renamed[name] = ik.value();
+					}
+					items.append( renamed );
+				}
+				v = items;
+			}
+			if ( match->type == QLatin1String( "boolean" ) && !v.isBool() ) v = leicaValue( jsonText( v ), "bool" );
+			into[match->name] = v;
+			return true;
+		};
+		// (with mode two_clouds: the call's mode is said by the reference)
+		for ( const Setting& s : best->settings )
+			if ( s.problem.isEmpty() && conversionOf( parseCell( s.leicaCell ).note ) == Conversion::TwoClouds && a.contains( parseCell( s.leicaCell ).name ) )
+				used.insert( QStringLiteral( "mode" ) );
+		// a call that makes its DTM itself (terrain: the hillshade, slope and elevation maps): the shared DTM step before the map,
+		// with the DTM's settings the call has that the map's job does not take (the cloth, the stiffness, the file's classes) -
+		// not when the selected cloud is the DTM already (source cloud / dtm)
+		QJsonObject dtmStep;
+		if ( makesItsOwnDtm( op ) && dtmJob && best != dtmJob && a.value( "source" ).toString().toLower() != QLatin1String( "cloud" )
+		     && a.value( "source" ).toString().toLower() != QLatin1String( "dtm" ) )
+		{
+			dtmStep = QJsonObject{ { "job", dtmJob->name } };
+			for ( auto it = a.begin(); it != a.end(); ++it )
+			{
+				if ( used.contains( it.key() ) ) continue;
+				bool mapTakes = false;
+				for ( const Setting& s : best->settings ) mapTakes = mapTakes || ( s.problem.isEmpty() && parseCell( s.leicaCell ).ok && parseCell( s.leicaCell ).name == it.key() );
+				if ( !mapTakes && takeKey( *dtmJob, it.key(), it.value(), dtmStep ) ) used.insert( it.key() );
+			}
+		}
+		// slice: Leica's mode, height and thickness are the shared bottom and top (min_z_m, max_z_m; opSlice's defaults: keep_slice,
+		// 0.1 m thick)
+		{
+			const Setting* low  = nullptr;
+			const Setting* high = nullptr;
+			QString        heightKey;
+			for ( const Setting& s : best->settings )
+			{
+				const Cell c = parseCell( s.leicaCell );
+				if ( !s.problem.isEmpty() || !c.ok ) continue;
+				if ( conversionOf( c.note ) == Conversion::SliceLow ) { low = &s; heightKey = c.name; }
+				if ( conversionOf( c.note ) == Conversion::SliceHigh ) { high = &s; heightKey = c.name; }
+			}
+			if ( low && high && a.contains( heightKey ) )
+			{
+				const QString mode = a.value( "mode" ).toString( QStringLiteral( "keep_slice" ) ).toLower();
+				const double  h = a.value( heightKey ).toDouble(), t = a.value( "thickness" ).toDouble( 0.1 );
+				if ( mode == QLatin1String( "remove_below" ) ) shared[low->name] = h;
+				else if ( mode == QLatin1String( "remove_above" ) ) shared[high->name] = h;
+				else if ( mode == QLatin1String( "keep_slice" ) ) { shared[low->name] = h - t / 2.0; shared[high->name] = h + t / 2.0; }
+				else if ( notes ) *notes << QStringLiteral( "Leica's slice mode %1: no shared value" ).arg( mode );
+				used << QStringLiteral( "mode" ) << heightKey << QStringLiteral( "thickness" );
+			}
+		}
+		// cloud_attribute: the command line back into the command (its map's longest command the line starts with) and the
+		// radius after it
+		{
+			const Setting* what   = nullptr;
+			const Setting* radius = nullptr;
+			Cell           whatCell;
+			for ( const Setting& s : best->settings )
+			{
+				const Cell c = parseCell( s.leicaCell );
+				if ( !s.problem.isEmpty() || !c.ok ) continue;
+				if ( conversionOf( c.note ) == Conversion::Command ) { what = &s; whatCell = c; }
+				if ( conversionOf( c.note ) == Conversion::CommandRadius ) radius = &s;
+			}
+			if ( what && a.contains( whatCell.name ) )
+			{
+				const QString line = jsonText( a.value( whatCell.name ) ).trimmed();
+				QString       shared1, rest;
+				int           longest = 0;
+				for ( const auto& pair : whatCell.map )
+					if ( pair.second.size() > longest && line.startsWith( pair.second, Qt::CaseInsensitive )
+					     && ( line.size() == pair.second.size() || line.at( pair.second.size() ).isSpace() ) )
+					{
+						shared1 = pair.first;
+						rest    = line.mid( pair.second.size() ).trimmed();
+						longest = static_cast<int>( pair.second.size() );
+					}
+				if ( shared1.isEmpty() ) { if ( notes ) *notes << QStringLiteral( "Leica's %1 \"%2\": no shared command" ).arg( whatCell.name, line ); }
+				else
+				{
+					shared[what->name] = shared1;
+					bool number = false;
+					const double r = rest.toDouble( &number );
+					if ( number && radius ) shared[radius->name] = r;
+					else if ( !rest.isEmpty() && notes ) *notes << QStringLiteral( "Leica's %1: \"%2\" after the command has no shared setting" ).arg( whatCell.name, rest );
+				}
+				used.insert( whatCell.name );
+			}
+		}
 		// a job merged into this call (the contours in a DTM: its contour_interval): a step of its own after it
 		QJsonArray merged;
 		for ( const Job& j : f.jobs )
@@ -752,7 +1143,7 @@ QJsonArray FromLeica( const Folder& f, const QList<QJsonObject>& actions, QStrin
 				if ( c.hasMap )
 				{
 					bool found = false;
-					for ( const auto& pair : c.map ) if ( same( v, leicaValue( pair.second, leicaKeyType( op, c.name ) ) ) ) { v = leicaValue( pair.first, s.type == QLatin1String( "number" ) ? "number" : "text" ); found = true; break; }
+					for ( const auto& pair : c.map ) if ( same( single( v ), leicaValue( pair.second, leicaKeyType( op, c.name ) ) ) ) { v = leicaValue( pair.first, s.type == QLatin1String( "number" ) ? "number" : "text" ); found = true; break; }
 					if ( !found ) continue;
 				}
 				step[s.name] = v;
@@ -783,42 +1174,13 @@ QJsonArray FromLeica( const Folder& f, const QList<QJsonObject>& actions, QStrin
 		for ( auto it = a.begin(); it != a.end(); ++it )
 		{
 			if ( used.contains( it.key() ) ) continue;
-			const Setting* match = nullptr;
-			Cell           cell;
-			for ( const Setting& s : best->settings )
-			{
-				const Cell c = parseCell( s.leicaCell );
-				if ( s.problem.isEmpty() && c.ok && c.name == it.key() ) { match = &s; cell = c; break; }
-			}
-			if ( !match )
-			{
-				if ( notes ) *notes << QStringLiteral( "Leica's %1 (%2) has no shared setting" ).arg( it.key(), jsonText( it.value() ) );
-				continue;
-			}
-			QJsonValue v = it.value();
-			if ( cell.hasMap )
-			{
-				bool found = false;
-				for ( const auto& pair : cell.map )
-				{
-					if ( pair.second == QLatin1String( "-" ) || !same( v, leicaValue( pair.second, leicaKeyType( op, cell.name ) ) ) ) continue;
-					v     = match->type == QLatin1String( "boolean" ) ? leicaValue( pair.first, "bool" ) : leicaValue( pair.first, match->type == QLatin1String( "number" ) ? "number" : "text" );
-					found = true;
-					break;
-				}
-				if ( !found ) { if ( notes ) *notes << QStringLiteral( "Leica's %1=%2: no shared value" ).arg( it.key(), jsonText( it.value() ) ); continue; }
-			}
-			switch ( conversionOf( cell.note ) )
-			{
-				case Conversion::AlwaysTrue: if ( notes ) *notes << QStringLiteral( "Leica's %1: not turned back (%2)" ).arg( it.key(), cell.note.left( 40 ) ); continue;
-				case Conversion::OneOfList: v = QJsonArray{ v }; break;
-				case Conversion::AsList: if ( v.isArray() && v.toArray().size() == 1 ) v = v.toArray().at( 0 ); break;
-				case Conversion::TwoClouds: used.insert( QStringLiteral( "mode" ) ); break;
-				case Conversion::Zoom: continue; // (a view's zoom: no shared value to turn back)
-				default: break;
-			}
-			if ( match->type == QLatin1String( "boolean" ) && !v.isBool() ) v = leicaValue( jsonText( v ), "bool" );
-			shared[match->name] = v;
+			if ( !takeKey( *best, it.key(), it.value(), shared ) && notes )
+				*notes << QStringLiteral( "Leica's %1 (%2) has no shared setting" ).arg( it.key(), jsonText( it.value() ) );
+		}
+		if ( !dtmStep.isEmpty() )
+		{
+			if ( !out.isEmpty() ) dtmStep["input"] = QStringLiteral( "previous" );
+			out.append( dtmStep );
 		}
 		if ( !out.isEmpty() ) shared["input"] = QStringLiteral( "previous" );
 		out.append( shared );
@@ -845,9 +1207,17 @@ QString Compare( const Folder& f, const QJsonValue& expected, const QJsonArray& 
 			if ( it.key() == QLatin1String( "job" ) || it.key() == QLatin1String( "input" ) || it.key() == QLatin1String( "target" ) ) continue;
 			if ( !g.contains( it.key() ) )
 			{
-				// (a setting asked for at its default value: the same)
+				// a setting asked for at its default value: the same, when Leica has a cell for it (with none, Leica can't: listed);
+				// a "-{a:-}" cell: the same when the value is one Leica does anyway
 				const Setting* s = j ? j->setting( it.key() ) : nullptr;
-				if ( s && !s->defaultValue.isEmpty() && same( it.value(), QJsonValue( s->defaultValue ) ) ) continue;
+				const Cell     c = s ? parseCell( s->leicaCell ) : Cell();
+				if ( s && s->problem.isEmpty() && c.ok && c.none() )
+				{
+					bool anyway = false;
+					for ( const auto& pair : c.map ) anyway = anyway || pair.first.compare( jsonText( it.value() ), Qt::CaseInsensitive ) == 0;
+					if ( anyway ) continue;
+				}
+				else if ( s && s->problem.isEmpty() && c.ok && !s->defaultValue.isEmpty() && same( it.value(), QJsonValue( s->defaultValue ) ) ) continue;
 				problems << QStringLiteral( "%1 missing (expected %2)" ).arg( it.key(), jsonText( it.value() ) );
 			}
 			else if ( !same( it.value(), g.value( it.key() ) ) )
@@ -929,6 +1299,13 @@ QString TextForAi( const Folder& f, int* stripped )
 			if ( !s.problem.isEmpty() || s.leicaCell.isEmpty() || s.type == QLatin1String( "result" ) ) continue;
 			const Cell c = parseCell( s.leicaCell );
 			if ( !c.ok ) continue;
+			// (slice's two heights, add_shape's part keys and cloud_attribute's command and radius are one Leica key each -
+			// "height", "parts", "commands" - that Leica's own
+			// instructions above describe: not listed here, where they would read as several meanings of one key)
+			const Conversion how = conversionOf( c.note );
+			if ( how == Conversion::SliceLow || how == Conversion::SliceHigh || how == Conversion::Part || how == Conversion::Command
+			     || how == Conversion::CommandRadius || c.none() )
+				continue;
 			meanings += QStringLiteral( "    \"%1\": %2\n" ).arg( c.name, s.meaning );
 		}
 	}
