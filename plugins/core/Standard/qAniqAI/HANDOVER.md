@@ -61,6 +61,13 @@ steps 1-3 are on the branch `leica-ai` (a worktree, `C:\cc-git\CloudCompare-ai`)
   settings of its own (an INI file in the temp folder; `--shared-settings` for the registry as before), so two runs at
   once cannot change each other's AI key. The 4 crashes after saves of the live test did not come back in 10 runs of 4
   saves each (LAS, DXF, CSV, the levels as LAS) and 10 saves of one file in one run.
+- **Step 2 (the measured misreads):** the 17 rows the plan named are right (wrong actions on the 716 rows 52 -> 36,
+  right 458 -> 475, nothing that was right changed; the held-out rows unchanged). The word lists are in a new
+  `src/ccUnderstand.cpp` (one table, `Understand::Has( text, "list" )`, so they can move to the shared Leica /
+  PostTerra AI folder later) with `Understand::LevelFromWords` (the floor a request names, the Malaysian way: first
+  floor = level 2, "2nd floor" = 3, "tingkat atas" = top - floor plan, see inside and the levels' cut now agree) and
+  `CountFromWords` ("100k"). Note: the floor plan read "2nd floor" as level 2 before; it is level 3 now, as see inside
+  and the AI's instructions already had it. The snapshot job takes a `"view"` ("top"...) for one picture.
 - The public test scans (`Downloads\LCM test datasets (public)`, the Zurich laz) are no longer on this PC: the route
   checks ran on a copy of a small scan of the owner's.
 

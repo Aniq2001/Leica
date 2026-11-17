@@ -702,3 +702,37 @@ how many credits left	credits
 how many tokens did i use today	credits
 make a 3d model for sketchup	make_model
 make a clean 3d model for sketch up	make_model
+# --- 16 Nov 2026, AI plan step 2: the misreads measured on the eval set, and their neighbours
+outline the buildings, save dxf and shp	building_outlines
+outline the bangunan and simpan shp	building_outlines
+outline + dxf + shp + kmz + gdb, epsg 32649	building_outlines
+outline the buildings and save as shp	building_outlines
+expor the outlines to shapfile	save
+export the outlines to shapefile	save
+make footprint polygons of the buildings and save as shp	footprint_polygons
+footprint the color index and save as shp	footprint_lines
+check the classification	display
+chweck the classification	display
+semak klasifikasi	display
+classify the scan	classify
+auto classify and save as laz	classify
+buat gambar dari atas	snapshot
+buat gambar atas ortho	rasterize
+generate an image of a longhouse in the jungle	generate_picture
+design a poster for our survey company, landscape	generate_picture
+turn the mesh into points, 100000 points	sample_points
+mesh to points	sample_points
+turn the scan into a mesh	make_model
+make a 3d model of the scan	make_model
+record a video of the scan going round so the boss can see	fly_around
+make a fly-around video	fly_around
+floor plan of the first floor	floor_plan
+buat floor plan utk tingkat atas	floor_plan
+print the floor plan on a3	floor_plan
+pelan lantai dengan perabot	floor_plan
+see inside the first floor	see_inside
+cut the first floor and save it as las	split_levels
+top view with white background and bigger points	display
+make the modle ligther 100k	optimize_model
+colour by height	color_by_height
+remove the trees	filter_trees

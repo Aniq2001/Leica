@@ -27,6 +27,7 @@
 #include "ccAiTheme.h"
 #include "ccSpellCheck.h"
 #include "ccPictureAI.h"
+#include "ccUnderstand.h"
 #if LCM_WITH_TRIPO
 #include "ccTripo.h"
 #endif
@@ -3474,6 +3475,9 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		else if ( word == "text" )                              word = "txt";
 		else if ( word == "project" || word == "cloudcompare" ) word = "bin";
 		else if ( word == "gltf" )                              word = "glb";
+		// ("export the outlines to shapefile": the footprint's polygon job took it before 16 Nov 2026 - eval row 695 - and now
+		// it is a save of the outlines made)
+		else if ( word == "shapefile" || word == "shapefiles" ) word = "shp";
 		else if ( word == "tileset" || word == "cesium" || word == "3dml" || word == "terraexplorer" || word == "skyline" ) word = "3dtiles";
 		// (a format this installation cannot write, such as E57 without its plug-in: the save says which ones work)
 		if ( formats.contains( word ) || knownFileFormats().contains( word ) )
@@ -3720,6 +3724,16 @@ static QJsonObject localDisplayAction( const QString& prompt )
 
 	QJsonObject action;
 	action["operation"] = "display";
+	// a view and a point size asked for with the background are kept too: "top view with white background and bigger points"
+	// kept only the background (16 Nov 2026, eval row 413)
+	{
+		static const std::pair<const char*, const char*> views[] = { { "view_top", "top" },   { "view_front", "front" }, { "view_back", "back" },
+		                                                             { "view_side", "left" }, { "view_right", "right" }, { "view_iso", "iso" } };
+		for ( const auto& v : views )
+			if ( Understand::Has( prompt, v.first ) ) { action["view"] = v.second; action["zoom"] = "fit"; break; }
+		if ( Understand::Has( prompt, "points_bigger" ) ) action["point_size"] = 3;
+		else if ( Understand::Has( prompt, "points_smaller" ) ) action["point_size"] = 1;
+	}
 	const QString first = found.front().second;
 	if ( first == "default" || first == "original" )
 	{
@@ -3742,6 +3756,13 @@ static QJsonObject localDisplayAction( const QString& prompt )
 //! Recognises "get the building outline for me", "extract building footprints as dxf"...
 static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 {
+	// the owner's shorthand, "outline + dxf + shp + kmz + gdb, epsg 32649" (16 Nov 2026, eval row 417: it made the colour-index
+	// footprint and dropped the KMZ and the GDB): the building outlines with every file named
+	if ( Understand::Has( prompt, "outline_shorthand" ) )
+	{
+		static const QRegularExpression lead( "^\\s*(?:the\\s+)?outlines?", QRegularExpression::CaseInsensitiveOption );
+		return localOutlineAction( QString( prompt ).replace( lead, QStringLiteral( "building outlines" ) ), noApiKey );
+	}
 	// (the columns and poles of a building too: "outline every corner including the pillars")
 	static const QRegularExpression building( "\\b(buildings?|buidings?|buldings?|buildngs?|builidngs?|bldgs?|houses?|roofs?|shophouses?|columns|pillars?|piers|bangunan|rumah)\\b",
 	                                          QRegularExpression::CaseInsensitiveOption );
@@ -3969,8 +3990,8 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		action["ground"] = "keep";
 	}
-	// easier to see: thicker lines, another colour
-	if ( wants( "\\b(thick(er)?|bold(er)?|bigger|wider|hard to see|more visible|can'?t see)\\b" ) )
+	// easier to see: thicker lines, another colour ("bigger" only of the lines: "outline the bigger buildings" is no thicker line)
+	if ( wants( "\\b(thick(er)?|bold(er)?|wider|hard to see|more visible|can'?t see)\\b" ) || Understand::Has( prompt, "bigger_lines" ) )
 	{
 		action["line_width"] = 4;
 	}
@@ -4541,6 +4562,13 @@ static QJsonObject localClassifyAction( const QString& prompt )
 	static const QRegularExpression other( "\\b(filter|keep|only|remove|delete|show|display|colou?r|what|which|map|raster|rasteri[sz]e[ds]?|"
 	                                       "rasteri[sz]ation|grid|image|geo ?tiff?|tiff?)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
+	// "check the classification", "chweck the classification", "semak klasifikasi": the classes shown in their colours, never a
+	// new classification (16 Nov 2026 live test: "chweck the classification" classified the scan again)
+	if ( !asksHowRatherThanDo( prompt ) && classify.match( prompt ).hasMatch() && !manual.match( prompt ).hasMatch()
+	     && Understand::Has( prompt, "check_words" ) )
+	{
+		return QJsonObject{ { "operation", "display" }, { "show", "scalar_field" }, { "field", "Classification" } };
+	}
 	if ( looksLikeQuestion( prompt ) || hasNumbers( prompt ) || !classify.match( prompt ).hasMatch()
 	     || manual.match( prompt ).hasMatch() || other.match( prompt ).hasMatch() )
 	{
@@ -4684,8 +4712,21 @@ static QJsonObject localOptimizeModelAction( const QString& prompt )
 	if ( !modelWord || !lighten || newModel ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "optimize_model";
-	const double tris = triangleCountIn( prompt );
-	if ( tris > 0.0 ) action["triangles"] = tris;
+	double tris = triangleCountIn( prompt );
+	// ("make the modle ligther 100k": a count with k / thousand / million and no word after it is the triangles - eval row 683)
+	if ( tris <= 0.0 ) tris = Understand::CountFromWords( prompt );
+	if ( tris >= 1000.0 ) action["triangles"] = tris;
+	return action;
+}
+
+//! Recognises "turn the mesh into points, 100000 points", "mesh to points", "50k points on the model", "sample the model": points
+//! sampled on the selected 3D model's surface (16 Nov 2026, eval row 724: it made a model from the points instead)
+static QJsonObject localSamplePointsAction( const QString& prompt )
+{
+	if ( asksHowRatherThanDo( prompt ) || !Understand::Has( prompt, "mesh_to_points" ) ) return QJsonObject();
+	QJsonObject action{ { "operation", "sample_points" } };
+	const double count = Understand::CountFromWords( prompt, QStringLiteral( "points?|titik" ) );
+	if ( count >= 1.0 && count <= 2.0e9 ) action["count"] = static_cast<qint64>( count );
 	return action;
 }
 
@@ -4956,8 +4997,8 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 	const QRegularExpressionMatch st = rx( "\\b(\\d+(?:\\.\\d+)?) ?m (storeys?|floors?|levels?)\\b|\\b(storey|floor|level) height (of )?(\\d+(?:\\.\\d+)?)" );
 	if ( st.hasMatch() ) action["storey"] = ( st.captured( 1 ).isEmpty() ? st.captured( 5 ) : st.captured( 1 ) ).toDouble();
 	// the floors to cut out (the user, 5 Nov 2026: "the building can divided 1 by 1 which is u can cut each floor u want"):
-	// "cut level 2", "cut floors 1 and 3", "level 2 only", "the ground floor" (1, the lowest), "the top floor" - not "the
-	// first floor", the ground floor to some and the one above it to others
+	// "cut level 2", "cut floors 1 and 3", "level 2 only", "the ground floor" (1, the lowest), "the top floor", "tingkat atas";
+	// "the first floor" the Malaysian way, as the AI is told: level 2 (the ground floor is level 1)
 	{
 		QJsonArray cut;
 		static const QRegularExpression numbered( "\\b(?:levels?|floors?|storeys?|tingkat|aras)\\s*(\\d+(?:\\s*(?:,|and|&|dan)\\s*\\d+)*)\\b(?! ?m\\b)",
@@ -4968,6 +5009,11 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 				if ( number.toInt() >= 1 && number.toInt() <= 200 ) cut.append( number.toInt() );
 		if ( rx( "\\bground floor\\b" ).hasMatch() ) cut.append( 1 );
 		if ( rx( "\\b(top|highest|last|uppermost) (floor|level|storey)\\b" ).hasMatch() ) cut.append( QStringLiteral( "top" ) );
+		if ( cut.isEmpty() )
+		{
+			const QJsonValue named = Understand::LevelFromWords( prompt ); // ("first floor" 2, "tingkat atas" top)
+			if ( !named.isUndefined() ) cut.append( named );
+		}
 		if ( cut.isEmpty() && rx( "\\b(cut|separate|seperate)\\b.*\\b(each|every|all(?: the)?) (floors?|levels?|storeys?)\\b" ).hasMatch() ) cut.append( QStringLiteral( "all" ) );
 		if ( !cut.isEmpty() ) action["cut"] = cut;
 	}
@@ -5030,17 +5076,10 @@ static QJsonObject localSeeInsideAction( const QString& prompt )
 	                     || rx( "^\\s*(?:please\\s+)?(?:cut|take|remove)\\s+(?:off\\s+)?(?:the\\s+|all\\s+the\\s+)?roofs?(?:\\s+off)?\\s*\\.?\\s*$" ).hasMatch();
 	if ( !inside && !cutRoof ) return QJsonObject();
 	// one floor of the building: "level 2", "floor 3", "tingkat 2", "ground floor"; the "first floor" is the one above
-	// the ground floor, as in Malaysia and Britain
-	static const QStringList ordinals{ "first", "second", "third", "fourth", "fifth", "sixth" };
-	auto ordinal = []( const QString& word ) { return word.at( 0 ).isDigit() ? word.left( 1 ).toInt() : ordinals.indexOf( word.toLower() ) + 1; };
-	int level = 0;
-	QRegularExpressionMatch m = rx( "\\b(?:level|floor|storey|story|tingkat|aras)\\s*(?:no\\.?|number)?\\s*(\\d{1,2})\\b" );
-	if ( m.hasMatch() ) level = m.captured( 1 ).toInt();
-	else if ( rx( "\\b(ground|bottom|lowest) (?:floor|level|storey)\\b|\\btingkat bawah\\b" ).hasMatch() ) level = 1;
-	else if ( ( m = rx( "\\b(first|second|third|fourth|fifth|sixth|1st|2nd|3rd|4th|5th|6th) (?:floor|storey|story)\\b" ) ).hasMatch() )
-		level = ordinal( m.captured( 1 ) ) + 1;
-	else if ( ( m = rx( "\\b(first|second|third|fourth|fifth|sixth|1st|2nd|3rd|4th|5th|6th) level\\b" ) ).hasMatch() )
-		level = ordinal( m.captured( 1 ) );
+	// the ground floor, as in Malaysia and Britain (Understand::LevelFromWords, shared with the floor plan and the levels)
+	const QJsonValue named = Understand::LevelFromWords( prompt );
+	const int level = named.isDouble() && named.toInt() >= 1 && named.toInt() <= 99 ? named.toInt() : 0;
+	QRegularExpressionMatch m;
 	// (with a level asked for, "level" is not the levels job's word)
 	if ( rx( level > 0 ? "\\b(outlines?|footprints?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b"
 	                   : "\\b(outlines?|footprints?|levels?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b" ).hasMatch() ) return QJsonObject();
@@ -5065,7 +5104,9 @@ static QJsonObject localFlyAroundAction( const QString& prompt )
 	                     "|\\b(video|movie|clip)\\b.*\\b(around|round|keliling|spin|rotat\\w*)\\b|\\b(around|round|spin|rotat\\w*)\\b.*\\b(video|movie|clip)\\b"
 	                     "|\\bvideo keliling\\b|\\b360\\b.*\\b(?:video|movie|clip|animation)\\b|\\b(?:video|movie|clip)\\b.*\\b360\\b" ).hasMatch();
 	if ( !fly ) return QJsonObject();
-	if ( rx( "\\b(record|screen ?record|tutorial|youtube)\\b" ).hasMatch() ) return QJsonObject();
+	// (a recording of the screen or a tutorial is not this; "record a video of the scan going round so the boss can see" is - it
+	// went to the AI, 16 Nov 2026, eval row 187)
+	if ( Understand::Has( prompt, "screen_recording" ) ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "fly_around";
 	QRegularExpressionMatch m = rx( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:s|sec|secs|second|seconds|saat)\\b" );
@@ -5106,6 +5147,11 @@ static QJsonObject localPictureAction( const QString& prompt, const QString& typ
 		         "|outlines?|footprints?|points?)\\b" ).hasMatch() ) return QJsonObject();
 	}
 	else return QJsonObject();
+	// the orthophoto of the scan ("buat gambar atas ortho") and a picture of the scan from above ("buat gambar dari atas", "a
+	// picture from the top"): pictures of the scan, not pictures to paint (16 Nov 2026, eval rows 164 and 720 asked the AI to
+	// paint one)
+	if ( Understand::Has( prompt, "ortho_words" ) ) return QJsonObject{ { "operation", "rasterize" }, { "statistic", "max" }, { "save_as", "png" } };
+	if ( Understand::Has( prompt, "picture_from_above" ) ) return QJsonObject{ { "operation", "snapshot" }, { "view", "top" } };
 	// a picture of the scan, the view or a result; a picture into a model; a picture there is already
 	if ( rx( "\\b(?:screen ?shots?|snapshots?|screen ?grabs?|print ?screen)\\b"
 	         "|\\b(?:the|this|current|my|3d|top|side|front|plan) view\\b|\\b(?:the|this|my) plan\\b"
@@ -5128,7 +5174,9 @@ static QJsonObject localPictureAction( const QString& prompt, const QString& typ
 	QString aspect;
 	QRegularExpressionMatch m = rx( "\\b(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9)\\b" );
 	if ( m.hasMatch() ) aspect = m.captured( 1 );
-	else if ( rx( "\\b(?:landscape (?:format|orientation|mode)|widescreen|wide (?:format|picture|image|shot)|panorama|panoramic|banner)\\b" ).hasMatch() ) aspect = "16:9";
+	else if ( rx( "\\b(?:landscape (?:format|orientation|mode)|widescreen|wide (?:format|picture|image|shot)|panorama|panoramic|banner)\\b" ).hasMatch()
+	          || Understand::Has( prompt, "landscape_shape" ) ) // ("design a poster for our survey company, landscape": eval row 343)
+		aspect = "16:9";
 	else if ( rx( "\\b(?:portrait (?:format|orientation|mode)|vertical|phone wallpaper)\\b" ).hasMatch() ) aspect = "9:16";
 	else if ( rx( "\\b(?:square|instagram post|profile picture)\\b" ).hasMatch() ) aspect = "1:1";
 	if ( !aspect.isEmpty() ) action["aspect"] = aspect;
@@ -5628,6 +5676,17 @@ static QJsonObject localFootprintPolygonsAction( const QString& prompt )
 	const bool shapefile = rx( "\\bshape\\s*files?\\b|\\bshp\\b|\\bgeo\\s*json\\b" ).hasMatch();
 	if ( !polygon && !shapefile ) return QJsonObject();
 	if ( rx( "\\bwhat(?:'s| is| are)\\b|\\bmeans?\\b|\\bdifference\\b|\\bexplain\\b" ).hasMatch() ) return QJsonObject(); // "what is a polygon?"
+	// a request for the building outlines, or about the outlines made, is not this one (it made a new colour-index footprint
+	// of the scan: "outline the buildings, save dxf and shp", "outline the bangunan and simpan shp", "outline + dxf + shp + kmz",
+	// "expor the outlines to shapfile" - 16 Nov 2026, eval rows 17, 398, 417, 695, 715): the outline job, or a save of the
+	// outlines, unless the colour-index footprint is named. ("the footprint polygons of the buildings" stays here.)
+	{
+		const bool outlines = Understand::Has( prompt, "outline_words" ), outlineJob = Understand::Has( prompt, "outline_job" );
+		if ( !Understand::Has( prompt, "colour_index" )
+		     && ( Understand::Has( prompt, "outline_shorthand" ) || ( outlines && ( outlineJob || !Understand::Has( prompt, "footprint_named" ) ) )
+		          || ( outlineJob && !polygon ) ) )
+			return QJsonObject();
+	}
 	// "save the model as shp", "the 3d model as a shapefile for arcgis": the model itself, a MultiPatch shapefile
 	if ( shapefile && !polygon && rx( "\\b(?:3d\\s*)?(?:models?|mesh(?:es)?|building model)\\b" ).hasMatch() && !rx( "\\bfootprints?\\b|\\boutlines?\\b" ).hasMatch() )
 	{
@@ -5819,16 +5878,13 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	QJsonObject action;
 	action["operation"] = "floor_plan";
 	action["levels"]    = "all";
-	static const QRegularExpression levelNumber( "\\b(?:level|floor|storey|tingkat|aras)\\s*(\\d+)\\b|\\b(\\d+)(?:st|nd|rd|th)\\s+(?:floor|level|storey)\\b",
-	                                             QRegularExpression::CaseInsensitiveOption );
-	const QRegularExpressionMatch lm = levelNumber.match( prompt );
 	// "floor by floor ... e.g. cut floors 1 and 2, only the ground floor left ... do the same for floors 1 and 2": every
-	// floor; "cut floors 1 and 2, only the ground floor left": the ground floor, whatever numbers came before it
+	// floor; "cut floors 1 and 2, only the ground floor left": the ground floor, whatever numbers came before it; else the
+	// floor named, the Malaysian way ("first floor" level 2, "tingkat atas" the top one: 16 Nov 2026, eval rows 193 and 208
+	// drew every floor) - Understand::LevelFromWords, shared with see inside and the levels
 	if ( floorByFloor || wants( "\\b(do the same|same for|and the others?|all (the )?(floors|levels))\\b" ) ) action["levels"] = "all";
 	else if ( wants( "\\b(only|just)\\s+(the\\s+)?ground floor\\b|\\bground floor\\s+(left|only|remains?|remaining)\\b" ) ) action["levels"] = 1;
-	else if ( lm.hasMatch() ) action["levels"] = ( lm.captured( 1 ).isEmpty() ? lm.captured( 2 ) : lm.captured( 1 ) ).toInt();
-	else if ( wants( "\\b(ground floor|lowest floor|bottom floor|tingkat bawah)\\b" ) ) action["levels"] = 1;
-	else if ( wants( "\\b(top floor|highest floor|top level)\\b" ) )                    action["levels"] = "top";
+	else if ( const QJsonValue named = Understand::LevelFromWords( prompt ); !named.isUndefined() ) action["levels"] = named;
 	static const QRegularExpression cutAt( "\\b(?:cut|slice|section)\\s*(?:at|height)?\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b", QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch cm = cutAt.match( prompt );
 	if ( cm.hasMatch() ) action["cut_height"] = cm.captured( 1 ).toDouble();
@@ -5840,7 +5896,7 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	if ( wants( "\\b(walls? only|only (the )?walls|no (doors|windows|openings))\\b" ) ) action["openings"] = false;
 	if ( wants( "\\b(walls? only|only (the )?walls|(without|no|leave out|skip)( the)? (furniture|chairs?))\\b" ) ) action["furniture"] = false;
 	// (the furniture is drawn only when asked for - by default the rooms only, the user's "detect room only NO FURNITURES")
-	else if ( furniture || wants( "\\b(with|including|include|and|plus) (the |all the )?(furniture|chairs?|tables?|desks?|perabot)\\b" ) ) action["furniture"] = true;
+	else if ( furniture || Understand::Has( prompt, "with_furniture" ) ) action["furniture"] = true; // ("pelan lantai dengan perabot": eval row 710)
 	if ( wants( "\\b(keep|with|include|including|show)( the)? (outside|cars|vehicles|fences)\\b" ) ) action["keep_outside"] = true;
 	// the sheet's style: "floor plan, blueprint style", "like an architect", "colour the rooms"; the ten side by side: "all styles"
 	if ( wants( "\\b(all|every|10|ten)( the)? styles?\\b|\\bstyles? side by side\\b|\\b(show|list) (me )?(the )?styles\\b" ) ) action["style"] = "all";
@@ -5849,7 +5905,7 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	if ( wants( "\\b(dxf|autocad|cad|dwg)\\b" ) ) formats.append( "dxf" );
 	// (a "table" is furniture here: a list of the walls is asked for "as a table")
 	if ( wants( "\\b(csv|excel|spreadsheet|list)\\b|\\b(as|in|into) (a )?table\\b" ) ) formats.append( "csv" );
-	if ( wants( "\\bpdf\\b" ) ) formats.append( "pdf" ); // (the A3 sheet)
+	if ( wants( "\\bpdf\\b" ) || Understand::Has( prompt, "print_sheet" ) ) formats.append( "pdf" ); // (the A3 sheet; "print the floor plan on a3": eval row 199)
 	if ( !formats.isEmpty() ) action["save_as"] = formats.size() == 1 ? formats.at( 0 ) : QJsonValue( formats );
 	return action;
 }
@@ -10269,6 +10325,8 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 		local = localPhotoModelAction( request, true );
 		local.remove( "photo" ); // (the newest picture)
 	}
+	// "turn the mesh into points, 100000 points": points sampled on the model (before the model job, which took it)
+	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localSamplePointsAction( request );
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
 	if ( local.isEmpty() )
 	{
@@ -10813,8 +10871,10 @@ void ccAniqAIDlg::onAsk()
 	if ( !followUp && !m_lastLocalRequest.isEmpty() && m_lastLocalOperation != "save" && m_app )
 	{
 		static const QRegularExpression andThen( "^\\s*(?:and|also|then|now|plus)\\b", QRegularExpression::CaseInsensitiveOption );
+		// ("save as shp too" after the outlines made a new colour-index footprint: a "too" at the end broke it - 16 Nov 2026,
+		// eval row 435)
 		static const QRegularExpression saveOnly( "^\\s*(?:(?:and|also|then|now|plus)\\s*,?\\s+)?(?:save|export|write)\\b(?:\\s+(?:it|this|that|them|the\\s+result|the\\s+file))?"
-		                                          "\\s+(?:as|to|in|into)\\s+(?:an?\\s+)?\\.?([a-z0-9]+)(?:\\s+files?)?\\s*[.!]?\\s*$",
+		                                          "\\s+(?:as|to|in|into)\\s+(?:an?\\s+)?\\.?([a-z0-9]+)(?:\\s+files?)?(?:\\s*,?\\s*(?:too|also|as\\s+well|juga))?\\s*[.!]?\\s*$",
 		                                          QRegularExpression::CaseInsensitiveOption );
 		static const QStringList drawingJobs = { "building_outlines", "footprints", "sections", "long_section", "floor_plan", "dsm_to_dtm", "terrain",
 		                                         "rasterize", "compare", "volume" };
@@ -11948,7 +12008,8 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	}
 	if ( op == "snapshot" || op == "screenshot" || op == "view_pictures" )
 		return action.value( "views" ).toInt( 1 ) >= 4 ? QStringLiteral( "About to take 4 pictures of the scan (front, back, left, right), saved as PNG." )
-		                                                : QStringLiteral( "About to save a picture of the 3D view as it is (PNG)." );
+		       : action.contains( "view" ) ? QStringLiteral( "About to save a picture of the scan seen from the %1 (PNG)." ).arg( action.value( "view" ).toString() )
+		                                   : QStringLiteral( "About to save a picture of the 3D view as it is (PNG)." );
 	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
 		return QStringLiteral( "About to make a %1 second fly-around video: the camera goes once round the scan through %2 viewpoints, saved as an MP4." )
 		    .arg( action.value( "seconds" ).toDouble( 12.0 ) ).arg( action.value( "viewpoints" ).toInt( 4 ) );
@@ -46251,12 +46312,21 @@ bool ccAniqAIDlg::opSnapshot( const QJsonObject& action, QString& error )
 	struct Side { CC_VIEW_ORIENTATION view; const char* label; };
 	const std::vector<Side> sides = four ? std::vector<Side>{ { CC_FRONT_VIEW, "front" }, { CC_BACK_VIEW, "back" }, { CC_LEFT_VIEW, "left" }, { CC_RIGHT_VIEW, "right" } }
 	                                     : std::vector<Side>{ { CC_TOP_VIEW, "" } };
+	// one picture from a side when one is asked for ("buat gambar dari atas": "view": "top"), else the view as it is
+	static const QMap<QString, CC_VIEW_ORIENTATION> sideNamed{ { "top", CC_TOP_VIEW },   { "bottom", CC_BOTTOM_VIEW }, { "front", CC_FRONT_VIEW },
+	                                                           { "back", CC_BACK_VIEW }, { "left", CC_LEFT_VIEW },     { "right", CC_RIGHT_VIEW } };
+	const QString askedSide = action.value( "view" ).toString().trimmed().toLower();
 	QStringList saved;
 	for ( const Side& side : sides )
 	{
 		if ( four )
 		{
 			win->setView( side.view, false );
+			win->zoomGlobal();
+		}
+		else if ( sideNamed.contains( askedSide ) )
+		{
+			win->setView( sideNamed.value( askedSide ), false );
 			win->zoomGlobal();
 		}
 		win->redraw();
