@@ -96,6 +96,9 @@ function( lcm_add_ai_sources target )
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
 	lcm_embed_shared_ai( ${target} )
+	# the edition's version (LCM_VERSION, LcmLicence.cmake: the developer edition 2.15, the user edition 2.14), written in
+	# the header of the IFC files
+	set_source_files_properties( ${LCM_AI_DIR}/src/ccIfcWriter.cpp PROPERTIES COMPILE_DEFINITIONS "LCM_VERSION=\"${LCM_VERSION}\"" )
 
 	# Esri scene layer packages (ccSlpkIO): the points are compressed with Esri's own LEPCC (extern/lepcc, Apache 2.0 -
 	# github.com/Esri/lepcc; its LICENSE.TXT and NOTICE.TXT are beside it), the code ArcGIS decodes them with
