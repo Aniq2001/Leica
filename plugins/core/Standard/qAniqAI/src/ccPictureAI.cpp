@@ -65,7 +65,7 @@ bool Call( const AiProvider::Request& request, const QString& who, int timeoutMs
 	status = 0;
 	error.clear();
 	// the test harness: what would be sent is written to a file; the answer is read from one (or there is none)
-	const QString requestFile = qEnvironmentVariable( "LCM_HARNESS_REQUEST_FILE" );
+	const QString requestFile = AiProvider::HarnessRequestFile();
 	const QString replyFile   = qEnvironmentVariable( "LCM_HARNESS_REPLY_FILE" );
 	if ( !requestFile.isEmpty() || !replyFile.isEmpty() )
 	{

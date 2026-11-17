@@ -5,6 +5,7 @@
 
 #include "ccAiProvider.h"
 
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,6 +18,24 @@
 
 namespace AiProvider
 {
+
+QString HarnessRequestFile()
+{
+	const QString file = qEnvironmentVariable( "LCM_HARNESS_REQUEST_FILE" );
+	if ( file.isEmpty() || !file.contains( '*' ) ) return file;
+	// (the first number not taken, so the requests of an earlier run in the same folder are kept too)
+	static int next = 1;
+	for ( ; next < 100000; ++next )
+	{
+		const QString numbered = QString( file ).replace( '*', QStringLiteral( "%1" ).arg( next, 3, 10, QChar( '0' ) ) );
+		if ( !QFileInfo::exists( numbered ) )
+		{
+			++next;
+			return numbered;
+		}
+	}
+	return QString( file ).replace( '*', QStringLiteral( "overflow" ) );
+}
 
 static const char* kGemini    = "https://generativelanguage.googleapis.com/v1beta";
 static const char* kOpenAi    = "https://api.openai.com/v1";

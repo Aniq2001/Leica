@@ -9924,6 +9924,8 @@ void ccAniqAIDlg::runPending()
 //! "test" from the test harness), the cloud selected, the request. UTF-8 with a BOM so Excel reads it as it is.
 static void logPrompt( const QString& prompt, const QString& cloudName )
 {
+	// (LCM_PROMPT_LOG=off: not counted at all - the test harness sets it, so test runs add nothing to the boss's count)
+	if ( qEnvironmentVariable( "LCM_PROMPT_LOG" ).trimmed().compare( QLatin1String( "off" ), Qt::CaseInsensitive ) == 0 ) return;
 	const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper";
 	if ( !QDir().mkpath( folder ) ) return;
 	QFile file( folder + "/AI prompts.csv" );
@@ -10926,8 +10928,9 @@ void ccAniqAIDlg::sendToAi( const QString& text, RequestKind kind )
 //! Sends the request (again); 2 minutes at most for Gemini's answer, 5 for the thinking models of OpenAI and Anthropic
 void ccAniqAIDlg::postRequest()
 {
-	// (the test harness: the request written to this file instead of sent - what the AI would get, pictures included)
-	const QString harnessFile = qEnvironmentVariable( "LCM_HARNESS_REQUEST_FILE" );
+	// (the test harness: the request written to this file instead of sent - what the AI would get, pictures included; each
+	// request a file of its own when the name has a '*')
+	const QString harnessFile = AiProvider::HarnessRequestFile();
 	if ( !harnessFile.isEmpty() )
 	{
 		QFile out( harnessFile );

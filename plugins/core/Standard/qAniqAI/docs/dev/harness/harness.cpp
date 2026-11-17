@@ -33,7 +33,14 @@
 //   --octree <text>           each cloud whose name contains <text>: its octree or none (points, hashes of the cell codes and
 //                             of the points' order, how it is shown, its entry's unique ID and place under the cloud)
 //   --gui                     use the normal window system (default: offscreen)
-//   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
+//   --with-key                recognise requests as the app does with an AI key (a stand-in key: nothing is sent - each request
+//                             the panel would send is written to a file instead and printed as "REQUEST written, not sent")
+//   --requests <dir>          where those request files go (request.001.json, request.002.json...; default a new folder in the
+//                             temp folder); a LCM_HARNESS_REQUEST_FILE set before the run is kept (a '*' in it is the number)
+//   --log-prompts             count the requests typed in Documents\Leica Cloud Mapper\AI prompts.csv (default: not - the harness
+//                             sets LCM_PROMPT_LOG=off, so test runs add nothing to the prompts-a-day count)
+//   --shared-settings         the harness's settings in the registry, shared by every run (default: each run its own INI file
+//                             in a new folder in the temp folder, so two runs at once cannot change each other's key)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
 //   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
@@ -71,6 +78,7 @@
 #include <QMenuBar>
 #include <QToolBar>
 #include <QDialogButtonBox>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -88,6 +96,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QTextBrowser>
 #include <QTextStream>
@@ -265,7 +274,10 @@ public:
 	{
 		if ( message.startsWith( "[Leica AI] " ) || message.startsWith( "[Gemini AI] " ) )
 		{
-			reports << message.mid( 12 ).replace( " | ", "\n" );
+			// (each prefix cut by its own length: "[Leica AI] " is 11 characters, and a cut of 12 took every report's first
+			// letter - "lassification of")
+			const int prefix = message.startsWith( "[Leica AI] " ) ? 11 : 12;
+			reports << message.mid( prefix ).replace( " | ", "\n" );
 			return;
 		}
 		say( QStringLiteral( "%1%2" ).arg( level == ERR_CONSOLE_MESSAGE ? "CONSOLE ERROR: " : level == WRN_CONSOLE_MESSAGE ? "CONSOLE WARNING: " : "CONSOLE: " ).arg( message ) );
@@ -357,6 +369,21 @@ int main( int argc, char** argv )
 	QApplication app( argc, argv );
 	QCoreApplication::setOrganizationName( "LCM harness" ); // its own settings: no Gemini key, nothing of the user's
 	QCoreApplication::setApplicationName( "qAniqAI harness" );
+	// ... and each run its own (an INI file in a folder of its own), unless --shared-settings: all runs shared one registry
+	// key, and with two harness runs at once (this PC's jobs run theirs side by side) one run's "no key" reached the other's
+	// panel between its settings being written and read - 3 of 662 routes with a key went the no-key way once (16 Nov 2026)
+	{
+		bool shared = false;
+		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--shared-settings" ) shared = true;
+		if ( !shared )
+		{
+			const QString dir = QDir( QDir::tempPath() ).filePath( QStringLiteral( "LCM harness settings/%1-%2" )
+			                                                           .arg( QDateTime::currentDateTime().toString( "yyyyMMdd-HHmmss" ) ).arg( QCoreApplication::applicationPid() ) );
+			QDir().mkpath( dir );
+			QSettings::setDefaultFormat( QSettings::IniFormat );
+			QSettings::setPath( QSettings::IniFormat, QSettings::UserScope, dir );
+		}
+	}
 	{
 		// --with-key: a stand-in key, so the requests are recognised as in the app with a key (routes only: nothing
 		// is sent with it); without it, as with no key
@@ -394,6 +421,24 @@ int main( int argc, char** argv )
 				settings.setValue( "tripoOn", false );
 			}
 		settings.endGroup();
+		// nothing is sent with the stand-in key: unless the run is a live test (--key-from-app), every request the panel would
+		// send is written to a file of its own instead - in --requests <dir>, else a new folder in the temp folder - and printed
+		// as "REQUEST written, not sent" (16 Nov 2026: --with-key --prompt "what is a dtm" really posted the system text and
+		// the scene with the stand-in key). A LCM_HARNESS_REQUEST_FILE set before is kept.
+		if ( !keyFromApp && qEnvironmentVariableIsEmpty( "LCM_HARNESS_REQUEST_FILE" ) )
+		{
+			QString dir;
+			for ( int i = 1; i + 1 < argc; ++i ) if ( QString( argv[i] ) == "--requests" ) dir = QString::fromLocal8Bit( argv[i + 1] );
+			if ( dir.isEmpty() )
+				dir = QDir( QDir::tempPath() ).filePath( QStringLiteral( "LCM harness requests/%1-%2" )
+				                                             .arg( QDateTime::currentDateTime().toString( "yyyyMMdd-HHmmss" ) ).arg( QCoreApplication::applicationPid() ) );
+			QDir().mkpath( dir );
+			qputenv( "LCM_HARNESS_REQUEST_FILE", QDir( dir ).filePath( QStringLiteral( "request.*.json" ) ).toLocal8Bit() );
+		}
+		// test runs are not counted in Documents\Leica Cloud Mapper\AI prompts.csv (the boss's prompts a day) unless asked
+		bool logPrompts = false;
+		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--log-prompts" ) logPrompts = true;
+		if ( !logPrompts ) qputenv( "LCM_PROMPT_LOG", "off" );
 	}
 	setvbuf( stdout, nullptr, _IOFBF, 1 << 16 );
 
@@ -549,6 +594,14 @@ int main( int argc, char** argv )
 			{
 				QString name = QFileInfo( files->selectedFiles().value( 0 ) ).fileName();
 				if ( name.isEmpty() ) name = QStringLiteral( "export" );
+				// a file of that name there already is replaced, as asked, without the dialog's "replace it?" question: asked from
+				// inside this watchdog (a timer does not fire again while its slot runs), the question waited for ever - a second
+				// save of the same name in one run hung the harness (16 Nov 2026)
+				if ( QFileInfo::exists( QDir( saveDir ).filePath( name ) ) )
+				{
+					files->setOption( QFileDialog::DontConfirmOverwrite, true );
+					say( QStringLiteral( "DIALOG (replacing %1 in %2)" ).arg( name, saveDir ) );
+				}
 				files->selectFile( QDir( saveDir ).filePath( name ) );
 			}
 			say( QStringLiteral( "DIALOG (accepted into %1): %2" ).arg( saveDir, modal->windowTitle() ) );
@@ -630,6 +683,26 @@ int main( int argc, char** argv )
 		say( QStringLiteral( "TIME %1 s" ).arg( ms / 1000.0, 0, 'f', 1 ) );
 		stub.reports.clear();
 	};
+	// the requests written to files instead of sent (LCM_HARNESS_REQUEST_FILE), each printed once ('quiet': only noted - the
+	// files an earlier run left in the folder)
+	QSet<QString> requestsSeen;
+	auto printRequests = [&]( bool quiet )
+	{
+		const QString pattern = qEnvironmentVariable( "LCM_HARNESS_REQUEST_FILE" );
+		if ( pattern.isEmpty() ) return;
+		const QFileInfo where( pattern );
+		const QStringList names = pattern.contains( '*' ) ? where.dir().entryList( { where.fileName() }, QDir::Files, QDir::Name ) : QStringList{ where.fileName() };
+		for ( const QString& name : names )
+		{
+			const QFileInfo f( where.dir().filePath( name ) );
+			if ( !f.exists() ) continue;
+			const QString seen = name + QLatin1Char( '@' ) + QString::number( f.lastModified().toMSecsSinceEpoch() );
+			if ( requestsSeen.contains( seen ) ) continue;
+			requestsSeen.insert( seen );
+			if ( !quiet ) say( QStringLiteral( "REQUEST written, not sent: %1 (%2 bytes)" ).arg( QDir::toNativeSeparators( f.filePath() ) ).arg( f.size() ) );
+		}
+	};
+	printRequests( true );
 
 	int status = 0;
 	unsigned every = 1; // --clouds writes every n-th point
@@ -637,8 +710,9 @@ int main( int argc, char** argv )
 	{
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
-		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--tripo-from-app" || arg == "--progress" || arg == "--undo-watch" ) continue;
-		if ( arg == "--provider" ) { next(); continue; }
+		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--tripo-from-app" || arg == "--progress" || arg == "--undo-watch"
+		     || arg == "--log-prompts" || arg == "--shared-settings" ) continue;
+		if ( arg == "--provider" || arg == "--requests" ) { next(); continue; }
 		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
 		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }
@@ -724,6 +798,7 @@ int main( int argc, char** argv )
 			QCoreApplication::processEvents();
 			newChat();
 			printReports( clock.elapsed(), error );
+			printRequests( false );
 			continue;
 		}
 		if ( arg == "--prompt" )
@@ -744,6 +819,7 @@ int main( int argc, char** argv )
 				while ( !send->isEnabled() && clock.elapsed() < 300000 ) { QCoreApplication::processEvents( QEventLoop::AllEvents, 50 ); QThread::msleep( 10 ); }
 			say( QStringLiteral( "CHAT:\n%1\nEND CHAT" ).arg( newChat() ) );
 			printReports( clock.elapsed(), QString() );
+			printRequests( false );
 			continue;
 		}
 		if ( arg == "--route" || arg == "--routes" )

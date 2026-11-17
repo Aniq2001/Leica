@@ -43,6 +43,27 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 16 Nov 2026: the AI panel - plan steps 1-3 (branch leica-ai)
+
+The owner: "improve the AI". The plan (16 steps) was written from five studies and three measurements of the panel; its
+steps 1-3 are on the branch `leica-ai` (a worktree, `C:\cc-git\CloudCompare-ai`), one commit each, to be rebased onto
+`leica` after the speed-up work lands.
+- **The eval set** is out of the repository: `C:\cc-git\lcm-eval\` (not in git, not pushed - 138 of its 718 requests are
+  the owner's own prompts). `requests.tsv` (request, expected, kind, split: 203 rows held out, never read while writing
+  patterns), `baseline_16nov.json`, `tools\route_all.py` (routes every row through a private harness copy, emulating
+  the parts of onAsk that --route skips), `score_local.py`, `summary.py` (right / wrong / not understood by split, and
+  the rows that changed). Measure on a private copy of the harness and the plugin, never on the build folder's.
+- **Step 1 (harness and tests):** `--with-key` never sends anything (each request is written to a file and printed as
+  "REQUEST written, not sent"; `--requests <dir>`); test runs are not counted in `AI prompts.csv` (`LCM_PROMPT_LOG=off`,
+  `--log-prompts` to count them); the reports keep their first letter; a second save of the same name in one harness
+  run no longer hangs (the dialog's "replace it?" question); `check_routes.py` / `diff_routes.py` read only the first two
+  columns and know GEMINI, ANSWER[:id], ASK, QUEUE:[...], OFFER; `plain_words.py` (no rules yet); each harness run has
+  settings of its own (an INI file in the temp folder; `--shared-settings` for the registry as before), so two runs at
+  once cannot change each other's AI key. The 4 crashes after saves of the live test did not come back in 10 runs of 4
+  saves each (LAS, DXF, CSV, the levels as LAS) and 10 saves of one file in one run.
+- The public test scans (`Downloads\LCM test datasets (public)`, the Zurich laz) are no longer on this PC: the route
+  checks ran on a copy of a small scan of the owner's.
+
 ## 10 Nov 2026: 3D Tiles (for Skyline TerraExplorer, "3DML") and Cesium - point clouds and 3D models saved
 
 The user asked for **3DML** for Skyline TerraExplorer. 3DML is Skyline's own closed format (no public description; only
