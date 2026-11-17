@@ -30,8 +30,12 @@
 //                             coordinates and pictures ("HASH MESH"; its vertices are a cloud of their own)
 //   --fields <text>           each cloud whose name contains <text>: how each field is shown, which --hash leaves out - its
 //                             min / max, displayed and saturation ranges, colour scale, steps and flags, and its histogram
-//   --octree <text>           each cloud whose name contains <text>: its octree or none (points, hashes of the cell codes and
-//                             of the points' order, how it is shown, its entry's unique ID and place under the cloud)
+//   --octree <text>           each cloud whose name contains <text>: its octrees or none, a line for each entry (points, hashes of
+//                             the cell codes and of the points' order, how many points share a cell, its box and its points'
+//                             box, its smallest cell, how it is shown, the entry's unique ID and place under the cloud)
+//   --octree-compute <text> <default | cell size>  an octree for each cloud whose name contains <text>, as a pick computes
+//                             one or as Edit > Octree > Compute with "Cell size at max level" (not an Undo step)
+//   --scale <text> <factor>   each cloud whose name contains <text> scaled about 0 0 0, as the feet-to-metres step does
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with an AI key (for --route; nothing is sent)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
@@ -1253,27 +1257,85 @@ int main( int argc, char** argv )
 			{
 				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
 				{
-					ccPointCloud*          c     = static_cast<ccPointCloud*>( o );
-					ccOctreeProxy*         proxy = c->getOctreeProxy();
-					const ccOctree::Shared tree  = c->getOctree();
-					if ( !proxy || !tree ) say( QStringLiteral( "OCTREE %1: none%2" ).arg( c->getName(), proxy ? QStringLiteral( " (an entry with no octree)" ) : QString() ) );
-					else
+					// every octree entry under the cloud, one line each (17 Nov 2026: a cloud can hold two), with the octree's box,
+					// the box of its points, its smallest cell and how many points share their smallest cell with the one before
+					ccPointCloud* c = static_cast<ccPointCloud*>( o );
+					auto vec = []( const CCVector3& v ) { return QStringLiteral( "%1 %2 %3" ).arg( v.x, 0, 'g', 9 ).arg( v.y, 0, 'g', 9 ).arg( v.z, 0, 'g', 9 ); };
+					int entries = 0;
+					for ( unsigned k = 0; k < c->getChildrenNumber(); ++k )
 					{
+						if ( !c->getChild( k )->isA( CC_TYPES::POINT_OCTREE ) ) continue;
+						++entries;
+						ccOctreeProxy*         proxy = static_cast<ccOctreeProxy*>( c->getChild( k ) );
+						const ccOctree::Shared tree  = proxy->getOctree();
+						const QString entry = QStringLiteral( "entry \"%1\" id %2, child %3 of %4, %5%6" )
+						                          .arg( proxy->getName() ).arg( proxy->getUniqueID() ).arg( k ).arg( c->getChildrenNumber() )
+						                          .arg( proxy->isEnabled() ? QStringLiteral( "enabled" ) : QStringLiteral( "disabled" ) )
+						                          .arg( proxy->isVisible() ? QStringLiteral( ", visible" ) : QString() );
+						if ( !tree ) { say( QStringLiteral( "OCTREE %1: no octree; %2" ).arg( c->getName(), entry ) ); continue; }
 						quint64 codes = 1469598103934665603ULL, order = 1469598103934665603ULL;
-						for ( const CCCoreLib::DgmOctree::IndexAndCode& ic : tree->pointsAndTheirCellCodes() )
+						size_t  shared = 0;
+						const CCCoreLib::DgmOctree::cellsContainer& cells = tree->pointsAndTheirCellCodes();
+						for ( size_t j = 0; j < cells.size(); ++j )
 						{
-							codes = fnv( &ic.theCode, sizeof( ic.theCode ), codes );
-							order = fnv( &ic.theIndex, sizeof( ic.theIndex ), order );
+							codes = fnv( &cells[j].theCode, sizeof( cells[j].theCode ), codes );
+							order = fnv( &cells[j].theIndex, sizeof( cells[j].theIndex ), order );
+							if ( j > 0 && cells[j].theCode == cells[j - 1].theCode ) ++shared;
 						}
-						say( QStringLiteral( "OCTREE %1: %2 points, codes %3, order %4, shown level %5 mode %6; entry \"%7\" id %8, child %9 of %10, %11%12" )
-						         .arg( c->getName() ).arg( tree->getNumberOfProjectedPoints() ).arg( hex( codes ) ).arg( hex( order ) )
-						         .arg( tree->getDisplayedLevel() ).arg( static_cast<int>( tree->getDisplayMode() ) ).arg( proxy->getName() )
-						         .arg( proxy->getUniqueID() ).arg( c->getChildIndex( proxy ) ).arg( c->getChildrenNumber() )
-						         .arg( proxy->isEnabled() ? QStringLiteral( "enabled" ) : QStringLiteral( "disabled" ) )
-						         .arg( proxy->isVisible() ? QStringLiteral( ", visible" ) : QString() ) );
+						const ccBBox points = tree->getPointsBB();
+						say( QStringLiteral( "OCTREE %1: %2 points, codes %3, order %4, %5 sharing a cell; box %6 / %7, points %8 / %9, cell %10; "
+						                     "shown level %11 mode %12; %13" )
+						         .arg( c->getName() ).arg( tree->getNumberOfProjectedPoints() ).arg( hex( codes ) ).arg( hex( order ) ).arg( shared )
+						         .arg( vec( tree->getOctreeMins() ), vec( tree->getOctreeMaxs() ), vec( points.minCorner() ), vec( points.maxCorner() ) )
+						         .arg( tree->getCellSize( CCCoreLib::DgmOctree::MAX_OCTREE_LEVEL ), 0, 'g', 9 )
+						         .arg( tree->getDisplayedLevel() ).arg( static_cast<int>( tree->getDisplayMode() ) ).arg( entry ) );
 					}
+					if ( entries == 0 ) say( QStringLiteral( "OCTREE %1: none" ).arg( c->getName() ) );
 				}
 				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+			};
+			walk( stub.root );
+			continue;
+		}
+		if ( arg == "--octree-compute" || arg == "--scale" )
+		{
+			// --octree-compute <text> <default | cell size>: an octree for each cloud whose name has <text>, as a pick computes one
+			// ("default": computeOctree - it replaces the cloud's first octree entry, if any, and adds its own) or as Edit > Octree
+			// > Compute's "Cell size at max level" does (ccEntityAction: a box of 2^21 cells of that size round the cloud's centre).
+			// --scale <text> <factor>: the clouds scaled as Leica's feet-to-metres step does (ccPointCloud::scale about 0 0 0: an
+			// octree's box multiplied, its cells kept). Neither is an Undo step. 17 Nov 2026: octrees a Delete must not let go
+			const QString text = next(), how = next();
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+				if ( !o->isA( CC_TYPES::POINT_CLOUD ) || !o->getName().contains( text, Qt::CaseInsensitive ) ) return;
+				ccPointCloud* c = static_cast<ccPointCloud*>( o );
+				if ( arg == "--scale" )
+				{
+					const PointCoordinateType f = static_cast<PointCoordinateType>( how.toDouble() );
+					c->scale( f, f, f, CCVector3( 0, 0, 0 ) );
+					say( QStringLiteral( "SCALED %1 by %2" ).arg( c->getName() ).arg( f, 0, 'g', 9 ) );
+					return;
+				}
+				if ( how == "default" )
+				{
+					const ccOctree::Shared tree = c->computeOctree( nullptr );
+					say( QStringLiteral( "OCTREE COMPUTED %1: default, %2 points" ).arg( c->getName() ).arg( tree ? tree->getNumberOfProjectedPoints() : 0u ) );
+					return;
+				}
+				const double              cellSize = how.toDouble();
+				const PointCoordinateType half     = static_cast<PointCoordinateType>( cellSize * ( 1 << ccOctree::MAX_OCTREE_LEVEL ) / 2.0 );
+				const ccBBox              own      = c->getOwnBB();
+				const CCVector3           centre   = own.getCenter();
+				c->deleteOctree();
+				ccOctree::Shared tree( new ccOctree( c ) );
+				if ( tree->build( centre - CCVector3( half, half, half ), centre + CCVector3( half, half, half ), nullptr, nullptr, nullptr ) > 0 )
+				{
+					ccOctreeProxy* proxy = new ccOctreeProxy( tree );
+					proxy->setDisplay( c->getDisplay() );
+					c->addChild( proxy );
+				}
+				say( QStringLiteral( "OCTREE COMPUTED %1: cell size %2, %3 points" ).arg( c->getName() ).arg( cellSize, 0, 'g', 9 ).arg( tree->getNumberOfProjectedPoints() ) );
 			};
 			walk( stub.root );
 			continue;

@@ -158,6 +158,7 @@
 #include <cc2DLabel.h>
 #include <ccOctree.h>
 #include <ccOctreeProxy.h>
+#include <CCMiscTools.h>
 #include <ccProgressDialog.h>
 #include <ccScalarField.h>
 #include <ccColorScalesManager.h>
@@ -179,6 +180,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#if defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
+#include <xmmintrin.h> // (_mm_prefetch: rebuildsTheSame)
+#endif
 #include <climits>
 #include <limits>
 #include <map>
@@ -6092,6 +6096,10 @@ static bool isRedoRequest( const QString& prompt )
 	return redoIt.match( prompt ).hasMatch();
 }
 
+// (defined with the classification below: a loop over the points cut into parts, each on a core of its own)
+static unsigned partsFor( size_t n );
+template <typename F> static void inParts( size_t n, unsigned parts, F f );
+
 // ---------------------------------------------------------------------------
 // Undo: before each action runs, runPending() keeps enough of what it is about to touch -
 // any cloud the resolved selection points at, and every entity's shown/hidden state - so the
@@ -6608,6 +6616,136 @@ namespace
 		return bytes;
 	}
 
+	//! True when the cloud's octree is exactly the one that building it again gives (DgmOctree::build, as Undo does, and
+	//! CloudCompare when a tool needs one): its box the cloud's own made cubical, every point in it, each in the cell it lies in
+	//! now, and no two points in the same smallest cell - the order of two such points can come out either way round (the sort
+	//! shares the work between the cores as they come free). Not so for an octree computed with a cell size or a box of its own
+	//! (Edit > Octree > Compute), nor for one carried along when its cloud was moved or scaled (its box moved, its cells kept),
+	//! nor when a point is there twice (a scan merged with an overlapping one). Only an octree that passes may be let go while
+	//! Undo holds its cloud. The reviewers of the delete step, 17 Nov 2026 - the owner, 11 and 14 Nov 2026: "can you improve
+	//! performance on leica"
+	bool rebuildsTheSame( ccGenericPointCloud* cloud, const ccOctree& octree )
+	{
+		using CCCoreLib::DgmOctree;
+		const unsigned                   n     = cloud ? cloud->size() : 0;
+		const DgmOctree::cellsContainer& cells = octree.pointsAndTheirCellCodes();
+		if ( n == 0 || octree.associatedCloud() != cloud || octree.getNumberOfProjectedPoints() != n || cells.size() != n ) return false;
+		auto same = []( const void* a, const void* b, size_t bytes ) { return std::memcmp( a, b, bytes ) == 0; }; // (bit for bit)
+
+		// the box a new build takes (DgmOctree::build): the cloud's, made cubical with the same margin; its cell sizes
+		// (DgmOctree::updateCellSizeTable)
+		CCVector3 pointsMin, pointsMax;
+		cloud->getBoundingBox( pointsMin, pointsMax );
+		CCVector3 dimMin = pointsMin, dimMax = pointsMax;
+		CCCoreLib::CCMiscTools::MakeMinAndMaxCubical( dimMin, dimMax, 0.001 );
+		const ccBBox pointsBox = octree.getPointsBB();
+		if ( !same( octree.getOctreeMins().u, dimMin.u, sizeof( dimMin.u ) ) || !same( octree.getOctreeMaxs().u, dimMax.u, sizeof( dimMax.u ) )
+		     || !same( pointsBox.minCorner().u, pointsMin.u, sizeof( pointsMin.u ) ) || !same( pointsBox.maxCorner().u, pointsMax.u, sizeof( pointsMax.u ) ) )
+			return false;
+		const PointCoordinateType size0 = dimMax.x - dimMin.x;
+		if ( !same( &octree.getCellSize( 0 ), &size0, sizeof( size0 ) ) ) return false;
+		unsigned long long d = 1;
+		for ( int k = 1; k <= DgmOctree::MAX_OCTREE_LEVEL; ++k )
+		{
+			d <<= 1;
+			const PointCoordinateType size = size0 / d;
+			if ( !same( &octree.getCellSize( static_cast<unsigned char>( k ) ), &size, sizeof( size ) ) ) return false;
+		}
+
+		// every point, in the octree's order: in the box, its code the one DgmOctree::genericBuild gives it now, each code
+		// higher than the one before (so no point twice, and any sort gives this order). On every core, each part its own tally
+		struct Part
+		{
+			bool      ok = true, any = false;
+			int       lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 }; //!< the cells filled (DgmOctree's fill indexes)
+			CCVector3 pMin, pMax;
+		};
+		const unsigned    parts = partsFor( n );
+		std::vector<Part> tally( parts );
+		auto prefetch = []( const void* p )
+		{
+#if defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
+			_mm_prefetch( static_cast<const char*>( p ), _MM_HINT_T0 );
+#elif defined( __GNUC__ )
+			__builtin_prefetch( p );
+#else
+			(void)p;
+#endif
+		};
+		try
+		{
+			inParts( n, parts, [&]( size_t a, size_t b, unsigned t )
+			{
+				Part&            r     = tally[t];
+				constexpr size_t ahead = 16; // (the points come in the octree's order, all over the memory: asked for early)
+				for ( size_t i = a; i < b; ++i )
+				{
+					if ( i + ahead < b && cells[i + ahead].theIndex < n ) prefetch( cloud->getPoint( cells[i + ahead].theIndex ) );
+					const DgmOctree::IndexAndCode& ic = cells[i];
+					if ( ic.theIndex >= n || ( i > 0 && !( cells[i - 1].theCode < ic.theCode ) ) ) { r.ok = false; return; }
+					const CCVector3* P = cloud->getPoint( ic.theIndex );
+					if ( !( P->x >= pointsMin.x && P->x <= pointsMax.x && P->y >= pointsMin.y && P->y <= pointsMax.y && P->z >= pointsMin.z && P->z <= pointsMax.z ) )
+					{
+						r.ok = false;
+						return;
+					}
+					Tuple3i pos;
+					octree.getTheCellPosWhichIncludesThePoint( P, pos );
+					for ( int k = 0; k < 3; ++k ) pos.u[k] = std::min( std::max( pos.u[k], 0 ), DgmOctree::MAX_OCTREE_LENGTH - 1 );
+					if ( DgmOctree::GenerateTruncatedCellCode( pos, DgmOctree::MAX_OCTREE_LEVEL ) != ic.theCode ) { r.ok = false; return; }
+					if ( !r.any )
+					{
+						r.any  = true;
+						r.pMin = r.pMax = *P;
+						for ( int k = 0; k < 3; ++k ) r.lo[k] = r.hi[k] = pos.u[k];
+						continue;
+					}
+					for ( int k = 0; k < 3; ++k )
+					{
+						r.lo[k]      = std::min( r.lo[k], pos.u[k] );
+						r.hi[k]      = std::max( r.hi[k], pos.u[k] );
+						r.pMin.u[k]  = std::min( r.pMin.u[k], P->u[k] );
+						r.pMax.u[k]  = std::max( r.pMax.u[k], P->u[k] );
+					}
+				}
+			} );
+		}
+		catch ( ... )
+		{
+			return false; // (no memory for the threads: kept, as before)
+		}
+		Part all;
+		for ( const Part& r : tally )
+		{
+			if ( !r.ok ) return false;
+			if ( !r.any ) continue;
+			if ( !all.any ) { all = r; continue; }
+			for ( int k = 0; k < 3; ++k )
+			{
+				all.lo[k]     = std::min( all.lo[k], r.lo[k] );
+				all.hi[k]     = std::max( all.hi[k], r.hi[k] );
+				all.pMin.u[k] = std::min( all.pMin.u[k], r.pMin.u[k] );
+				all.pMax.u[k] = std::max( all.pMax.u[k], r.pMax.u[k] );
+			}
+		}
+		// the cloud's box is its points' (a box kept from before the points changed would be computed again otherwise), and the
+		// cells filled at each level are the ones a new build notes
+		if ( !all.any || !same( all.pMin.u, pointsMin.u, sizeof( pointsMin.u ) ) || !same( all.pMax.u, pointsMax.u, sizeof( pointsMax.u ) ) ) return false;
+		for ( int level = DgmOctree::MAX_OCTREE_LEVEL; level >= 0; --level )
+		{
+			const int* lo = octree.getMinFillIndexes( static_cast<unsigned char>( level ) );
+			const int* hi = octree.getMaxFillIndexes( static_cast<unsigned char>( level ) );
+			for ( int k = 0; k < 3; ++k )
+			{
+				if ( lo[k] != all.lo[k] || hi[k] != all.hi[k] ) return false;
+				all.lo[k] >>= 1;
+				all.hi[k] >>= 1;
+			}
+		}
+		// (the rest - its cells counted per level - is worked out from the codes, and with them the same)
+		return true;
+	}
+
 	//! A full copy of a cloud (points, colours, normals, scalar fields, how it is shown, name and transform
 	//! history; no children), or null when it is too big for what the step may still use ('budgetBytes',
 	//! reduced by what the copy takes)
@@ -6741,9 +6879,10 @@ struct ccAniqAIDlg::UndoRecord
 	std::vector<Place>         places;
 	std::vector<VisSnapshot>   parentVis; //!< Delete: a mesh's vertices, shown when the mesh went (put back on Undo)
 	//! Delete (and Native: what the step removed): the octrees of its clouds, let go while they are out of the tree (16 bytes a
-	//! point: 0.23 GB on a 15 million point scan) and built again when they come back (lighten / unlighten). Each one's entry
-	//! in the DB tree is kept here meanwhile, holding no octree, so it comes back the same: same unique ID, same place under
-	//! its cloud, shown as it was
+	//! point: 0.23 GB on a 15 million point scan) and built again when they come back (lighten / unlighten) - only those that
+	//! come out the very same when built again (rebuildsTheSame); the others stay with their cloud. Each one's entry in the
+	//! DB tree is kept here meanwhile, holding no octree, so it comes back the same: same unique ID, same place under its
+	//! cloud, shown as it was
 	struct Parked
 	{
 		ccGenericPointCloud*  cloud = nullptr;
@@ -6882,37 +7021,47 @@ struct ccAniqAIDlg::UndoRecord
 					static_cast<ccPointCloud*>( cloud )->releaseVBOs();
 					static_cast<ccPointCloud*>( cloud )->clearLOD();
 				}
-				ccOctreeProxy* proxy = cloud->getOctreeProxy();
-				if ( !proxy ) continue;
-				Parked p;
-				p.cloud       = cloud;
-				p.proxy       = proxy;
-				p.index       = cloud->getChildIndex( proxy );
-				p.parentFlags = cloud->getDependencyFlagsWith( proxy );
-				p.childFlags  = proxy->getDependencyFlagsWith( cloud );
-				if ( const ccOctree::Shared octree = proxy->getOctree() )
+				// every octree entry under it (a pick can add a second one next to an entry Undo brought back), each let go only
+				// when building it again gives the very same octree: one computed with a cell size or a box of its own, carried
+				// along when the cloud was moved or scaled, or with a point twice in it stays as it is, as before. The reviewers of
+				// the delete step, 17 Nov 2026
+				std::vector<ccOctreeProxy*> proxies;
+				for ( unsigned k = 0; k < cloud->getChildrenNumber(); ++k )
 				{
-					p.level = octree->getDisplayedLevel();
-					p.mode  = octree->getDisplayMode();
+					ccHObject* child = cloud->getChild( k );
+					if ( child && child->isA( CC_TYPES::POINT_OCTREE ) ) proxies.push_back( static_cast<ccOctreeProxy*>( child ) );
 				}
-				cloud->detachChild( proxy );
-				proxy->setOctree( ccOctree::Shared() ); // (the octree's memory goes here)
-				parked.push_back( p );
+				for ( ccOctreeProxy* proxy : proxies )
+				{
+					const ccOctree::Shared octree = proxy->getOctree();
+					if ( !octree || !rebuildsTheSame( cloud, *octree ) ) continue;
+					Parked p;
+					p.cloud       = cloud;
+					p.proxy       = proxy;
+					p.index       = cloud->getChildIndex( proxy ); // (after the ones let go before it: put back in reverse order)
+					p.parentFlags = cloud->getDependencyFlagsWith( proxy );
+					p.childFlags  = proxy->getDependencyFlagsWith( cloud );
+					p.level       = octree->getDisplayedLevel();
+					p.mode        = octree->getDisplayMode();
+					cloud->detachChild( proxy );
+					proxy->setOctree( ccOctree::Shared() ); // (the octree's memory goes at the end of this turn of the loop)
+					parked.push_back( p );
+				}
 			}
 		}
 	}
 
-	//! The octrees lighten() let go: built again from the same points (the same octree; about a second more for the Undo on 15
-	//! million points) and put back in their place, their entries as they were. Without the memory for one, its cloud comes
-	//! back without it: CloudCompare builds it again when a tool or a pick needs it
+	//! The octrees lighten() let go: built again from the same points (the same octree, as lighten made sure; about a second
+	//! more for the Undo on 15 million points) and put back in their place, their entries as they were - each one, even next
+	//! to another octree entry the cloud kept. Without the memory for one, its cloud comes back without it: CloudCompare builds
+	//! it again (the same) when a tool or a pick needs it
 	void unlighten()
 	{
 		for ( auto it = parked.rbegin(); it != parked.rend(); ++it )
 		{
 			Parked& p = *it;
-			if ( p.cloud->getOctreeProxy() ) // (it has one again already)
+			if ( p.cloud->getChildIndex( p.proxy ) >= 0 ) // (back under it already: never twice)
 			{
-				delete p.proxy;
 				p.proxy = nullptr;
 				continue;
 			}
