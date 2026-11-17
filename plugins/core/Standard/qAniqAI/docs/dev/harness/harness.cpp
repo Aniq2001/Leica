@@ -41,6 +41,12 @@
 //                             (docs/dev/tests/make_replies.py writes it from a short script) - nothing is ever sent
 //   --clean-reply <text|@f>   an AI reply as the user would read it, without the model's leaked reasoning ("CLEAN REPLY")
 //   --clean-user <text|@f>    (before --clean-reply) what the user typed: a Chinese block before an English answer is reasoning
+//   --shared-folder <dir>     the shared AI folder to use (a test copy; default the plugin's: Documents\Leica Cloud Mapper\Shared
+//                             AI when it is there, else the copy built in); the plugin's line "AI SCRIPT ..." says which
+//   --no-shared-ai            Leica's own AI script only (the shared folder switched off, as in Settings)
+//   --shared-tests <tsv>      the shared AI folder's tests (its Tests.tsv): each request routed here, Leica's answer turned back
+//                             into shared json and compared; every example there and back; a planted ASK example; exit code 1
+//                             when one fails
 //   --log-prompts             count the requests typed in Documents\Leica Cloud Mapper\AI prompts.csv (default: not - the harness
 //                             sets LCM_PROMPT_LOG=off, so test runs add nothing to the prompts-a-day count)
 //   --shared-settings         the harness's settings in the registry, shared by every run (default: each run its own INI file
@@ -367,6 +373,13 @@ static ccHObject* findByName( ccHObject* root, const QString& text, bool cloudsO
 
 int main( int argc, char** argv )
 {
+	// started without run_harness.cmd's environment, Qt finds no platform plugin and puts a message box on the screen of whoever
+	// is at the PC (17 Nov 2026: one appeared on the owner's): refused, with a line saying why, before Qt is started
+	if ( qEnvironmentVariableIsEmpty( "QT_PLUGIN_PATH" ) )
+	{
+		fputs( "HARNESS NOT STARTED: QT_PLUGIN_PATH is not set - run it through run_harness.cmd (or a copy of it), which sets Qt's paths\n", stdout );
+		return 7;
+	}
 	bool gui = false;
 	for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--gui" ) gui = true;
 	if ( !gui && qEnvironmentVariableIsEmpty( "QT_QPA_PLATFORM" ) ) qputenv( "QT_QPA_PLATFORM", "offscreen" );
@@ -443,6 +456,17 @@ int main( int argc, char** argv )
 				                                             .arg( QDateTime::currentDateTime().toString( "yyyyMMdd-HHmmss" ) ).arg( QCoreApplication::applicationPid() ) );
 			QDir().mkpath( dir );
 			qputenv( "LCM_HARNESS_REQUEST_FILE", QDir( dir ).filePath( QStringLiteral( "request.*.json" ) ).toLocal8Bit() );
+		}
+		// the shared AI folder: --shared-folder <dir> (a test copy), --no-shared-ai (Leica's own script only; else the plugin's
+		// default: Documents\Leica Cloud Mapper\Shared AI when it is there, or the copy built in)
+		for ( int i = 1; i < argc; ++i )
+		{
+			if ( QString( argv[i] ) == "--shared-folder" && i + 1 < argc )
+			{
+				settings.setValue( "AI/sharedFolder", QDir::fromNativeSeparators( QString::fromLocal8Bit( argv[i + 1] ) ) );
+				settings.setValue( "AI/sharedEnabled", true );
+			}
+			if ( QString( argv[i] ) == "--no-shared-ai" ) settings.setValue( "AI/sharedEnabled", false );
 		}
 		// test runs are not counted in Documents\Leica Cloud Mapper\AI prompts.csv (the boss's prompts a day) unless asked
 		bool logPrompts = false;
@@ -674,7 +698,13 @@ int main( int argc, char** argv )
 		for ( QWidget* w : QApplication::topLevelWidgets() )
 			if ( QString( w->metaObject()->className() ) == "ccAniqAIDlg" ) dialog = w;
 		if ( !dialog ) say( "PLUGIN LOADED BUT NO PANEL" );
-		else say( QStringLiteral( "PLUGIN %1 (%2)" ).arg( QDir::toNativeSeparators( pluginPath ), QFileInfo( pluginPath ).lastModified().toString( "yyyy-MM-dd HH:mm:ss" ) ) );
+		else
+		{
+			say( QStringLiteral( "PLUGIN %1 (%2)" ).arg( QDir::toNativeSeparators( pluginPath ), QFileInfo( pluginPath ).lastModified().toString( "yyyy-MM-dd HH:mm:ss" ) ) );
+			// which AI script it uses (the shared folder's VERSION, the one built in, or Leica's own)
+			QString status;
+			if ( QMetaObject::invokeMethod( dialog, "sharedAiStatus", Qt::DirectConnection, Q_RETURN_ARG( QString, status ) ) ) say( QStringLiteral( "AI SCRIPT %1" ).arg( status ) );
+		}
 		return dialog != nullptr;
 	};
 	QString chatSeen;
@@ -724,7 +754,20 @@ int main( int argc, char** argv )
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
 		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--tripo-from-app" || arg == "--progress" || arg == "--undo-watch"
 		     || arg == "--log-prompts" || arg == "--shared-settings" ) continue;
-		if ( arg == "--provider" || arg == "--requests" || arg == "--replies" ) { next(); continue; }
+		if ( arg == "--provider" || arg == "--requests" || arg == "--replies" || arg == "--shared-folder" ) { next(); continue; }
+		if ( arg == "--no-shared-ai" ) continue;
+		if ( arg == "--shared-tests" )
+		{
+			// the shared AI folder's tests (Tests.tsv): routed here, turned back into shared json and compared; the examples
+			// there and back; a planted ASK. Exit code 1 when one fails
+			const QString tests = next();
+			if ( !ensurePlugin() ) return 5;
+			QString table;
+			QMetaObject::invokeMethod( dialog, "sharedTests", Qt::DirectConnection, Q_RETURN_ARG( QString, table ), Q_ARG( QString, tests ) );
+			say( table );
+			if ( !table.trimmed().endsWith( QLatin1String( "PASSED" ) ) ) status = 1;
+			continue;
+		}
 		if ( arg == "--clean-user" ) { cleanUser = next(); continue; }
 		if ( arg == "--clean-reply" )
 		{

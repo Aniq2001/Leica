@@ -85,6 +85,33 @@ steps 1-3 are on the branch `leica-ai` (a worktree, `C:\cc-git\CloudCompare-ai`)
 - The public test scans (`Downloads\LCM test datasets (public)`, the Zurich laz) are no longer on this PC: the route
   checks ran on a copy of a small scan of the owner's.
 
+## 17 Nov 2026: Leica reads the shared AI folder (one AI script with PostTerra CloudMapper V2)
+
+Leica Cloud Mapper and PostTerra CloudMapper V2 share one AI script folder (`Documents\Leica Cloud Mapper\Shared AI`,
+its README.txt; the master copy is Anthony's): AI script.txt (the rules, "VERSION n, date, who" first), Jobs.csv (the
+shared jobs and settings with each app's columns), Examples.txt ("request => shared answer"), Tests.tsv. The owner's
+choices: "Yes, build it"; "Shared files win" over his AI teaching.txt; "Yes, build them in" for customer editions.
+- `src/ccSharedAI.cpp` (`SharedAI::`): reads the three files (Jobs.csv by its columns' names - postterra_*, sources and
+  any other column are never read), checks them like the folder's check.py (a fault in the shared structure: the folder
+  is not used; a bad example line: skipped and counted; a Leica cell Leica cannot use: that job or setting left out and
+  listed), checks the leica_* columns against Leica's operations and their keys (`data/leica_jobs.tsv`, made by
+  `docs/dev/tests/make_leica_jobs.py` from the verified table of keys), and translates a shared answer to Leica's json
+  and back (value maps, the conversions it knows - the others are left out and listed -, merge_into_previous, a "save"
+  step after a job that saves by itself as that job's save_as, list items' keys checked: build's parts).
+- Hooks: `loadTeaching()` - built-in examples < the user's AI teaching.txt < the shared examples (a user line that differs
+  is dropped and said once in the panel); ASK / WORDS lines never run here (rules for the AI). `teachingText()` - the shared
+  rules after Leica's own instructions, each shared job's meaning in Leica's json, one line for each job Leica can't do
+  (with the closest job from its notes, code references taken out), the ASK / WORDS lines, then the examples, then the
+  user's file (its heading only when it has something). The status line: "AI script v4 (shared)", "(built in)" or "AI
+  script: Leica's own (why)". Settings: "Use the shared AI script" and its folder (AI/sharedEnabled, AI/sharedFolder).
+- Built in: `LcmSharedAi.cmake` (cache LCM_SHARED_AI_DIR, default the folder above; empty: none) runs the folder's own
+  `make_customer_copy.py leica` when Python is there (else its own column filter), checks the copy again (no "tripo",
+  "credits", ".cpp:") and builds it in as `:/lcm_shared_ai`; both editions use it when no live folder is found. Made
+  again when the folder's files change.
+- Harness: `--shared-tests <Tests.tsv>`, `--shared-folder <dir>`, `--no-shared-ai`; the line "AI SCRIPT ..." after the
+  plugin loads. The harness refuses to start without QT_PLUGIN_PATH (17 Nov: a direct start put Qt's "no platform plugin"
+  box on the owner's screen).
+
 ## 10 Nov 2026: 3D Tiles (for Skyline TerraExplorer, "3DML") and Cesium - point clouds and 3D models saved
 
 The user asked for **3DML** for Skyline TerraExplorer. 3DML is Skyline's own closed format (no public description; only

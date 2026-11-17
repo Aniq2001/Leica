@@ -8,6 +8,8 @@ set( LCM_AI_DIR ${CMAKE_CURRENT_LIST_DIR} )
 set( LCM_GDAL_ROOT "" CACHE PATH "GDAL for GDB saving: a conda-forge gdal environment (empty: none)" )
 # the edition (LCM_EDITION dev / user) and the dongle check
 include( ${CMAKE_SOURCE_DIR}/leica/licence/LcmLicence.cmake )
+# the shared AI folder (Leica's and PostTerra's one AI script) built in, for PCs without one
+include( ${CMAKE_CURRENT_LIST_DIR}/LcmSharedAi.cmake )
 
 function( lcm_add_ai_sources target )
 	# Tripo (3D models from photos by Tripo's AI) and Credits and tokens (the window, the token count): the developer
@@ -57,6 +59,10 @@ function( lcm_add_ai_sources target )
 			# (AI plan step 3)
 			${LCM_AI_DIR}/include/ccAiReply.h
 			${LCM_AI_DIR}/src/ccAiReply.cpp
+			# the shared AI folder read, checked and translated (Leica's operations and their keys: data/leica_jobs.tsv)
+			${LCM_AI_DIR}/include/ccSharedAI.h
+			${LCM_AI_DIR}/src/ccSharedAI.cpp
+			${LCM_AI_DIR}/data/lcm_ai_data.qrc
 			${LCM_AI_DIR}/src/ccAniqAIDlg.cpp
 			${LCM_AI_DIR}/src/ccBuildingOutlines.cpp
 			${LCM_AI_DIR}/src/ccTerrainTools.cpp
@@ -89,6 +95,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/data/lcm_geodata.qrc
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
+	lcm_embed_shared_ai( ${target} )
 
 	# Esri scene layer packages (ccSlpkIO): the points are compressed with Esri's own LEPCC (extern/lepcc, Apache 2.0 -
 	# github.com/Esri/lepcc; its LICENSE.TXT and NOTICE.TXT are beside it), the code ArcGIS decodes them with

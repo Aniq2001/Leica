@@ -62,8 +62,15 @@ def matches(got, exp):
 
 
 env = dict(os.environ)
-env["PATH"] = hdir + ";" + r"C:\CloudCompare\CloudCompare;C:\Qt\6.11.2\msvc2022_64\bin;" + env["PATH"]
+env["PATH"] = r"C:\Qt\6.11.2\msvc2022_64\bin;" + hdir + r";C:\CloudCompare\CloudCompare;" + env["PATH"]
 env["QT_PLUGIN_PATH"] = r"C:\Qt\6.11.2\msvc2022_64\plugins"
+env["QT_QPA_PLATFORM"] = "offscreen"
+env["QT_QPA_FONTDIR"] = r"C:\Windows\Fonts"
+env.setdefault("LCM_HARNESS_REQUEST_FILE", os.path.join(os.environ.get("TEMP", "."), "LCM check_routes requests", "request.*.json"))
+# (without Qt's platform plugins the harness put a message box on the screen of whoever is at the PC: refused here)
+if not os.path.isfile(os.path.join(env["QT_PLUGIN_PATH"], "platforms", "qoffscreen.dll")):
+    sys.exit("refused: Qt's platform plugins are not in " + env["QT_PLUGIN_PATH"])
+os.makedirs(os.path.dirname(env["LCM_HARNESS_REQUEST_FILE"]), exist_ok=True)
 cmd = [os.path.join(hdir, "QANIQAI_HARNESS.exe"), "--dll", os.path.join(hdir, "QANIQAI_PLUGIN.dll"),
        "--io", r"C:\CloudCompare\CloudCompare\plugins", "--open", scan, "--routes", routes] + (["--with-key"] if with_key else [])
 out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env).stdout

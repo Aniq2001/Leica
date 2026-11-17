@@ -29,6 +29,7 @@
 #include "ccPictureAI.h"
 #include "ccUnderstand.h"
 #include "ccAiReply.h"
+#include "ccSharedAI.h"
 #if LCM_WITH_TRIPO
 #include "ccTripo.h"
 #endif
@@ -1212,7 +1213,30 @@ namespace
 		QList<QPair<QString, QJsonObject>> examples; // what the user types -> the action
 		int                                badLines = 0;
 		int                                builtinExamples = 0; // the first ones come with the plugin, the rest from the user's file
+		int                                sharedStart = -1;    // from here on: the shared AI folder's (-1: none)
+		QString                            sharedText;          // the shared rules and what the AI is told of Jobs.csv
+		QStringList                        sharedNotes;         // to show once: the user's lines the shared ones replaced, why none is used...
 	};
+
+	//! (the test harness's --shared-tests: a test copy of the shared folder for one request)
+	QString s_sharedFolderOverride;
+
+	//! The shared AI folder in use: the live one (Settings: AI/sharedFolder, AI/sharedEnabled), else the copy built in, else
+	//! none; 'reason': why the live one is not used
+	const SharedAI::Folder& sharedFolder( QString* reason )
+	{
+		if ( !s_sharedFolderOverride.isEmpty() )
+		{
+			static SharedAI::Folder test;
+			static QString          testDir;
+			if ( testDir != s_sharedFolderOverride ) { test = SharedAI::Load( s_sharedFolderOverride ); testDir = s_sharedFolderOverride; }
+			if ( reason ) reason->clear();
+			return test;
+		}
+		QSettings settings;
+		const QString dir = settings.value( "AI/sharedFolder", SharedAI::DefaultDir() ).toString();
+		return SharedAI::Current( dir, settings.value( "AI/sharedEnabled", true ).toBool(), reason );
+	}
 
 	QString teachingPath()
 	{
@@ -1345,31 +1369,73 @@ namespace
 			t.rules << own.rules;
 			t.badLines = own.badLines;
 		}
+		// the shared AI folder (one AI script for Leica and PostTerra CloudMapper): on the same request its answer wins over
+		// a built-in example and over the user's own line (the owner, 16 Nov 2026: "shared files win"). Its ASK / WORDS lines
+		// are for the AI only: they never run here, but a local example of the same request is dropped
+		QString reason;
+		const SharedAI::Folder& shared = sharedFolder( &reason );
+		if ( !shared.ok )
+		{
+			t.sharedNotes << QStringLiteral( "The shared AI script is not used: %1. Leica's own AI script is." ).arg( reason.isEmpty() ? shared.errors.value( 0 ) : reason );
+			return t;
+		}
+		if ( !reason.isEmpty() ) t.sharedNotes << QStringLiteral( "The shared AI folder is not used (%1): the copy built into Leica is (%2)." ).arg( reason, shared.versionLine );
+		QStringList noRun;
+		const QList<SharedAI::LocalExample> local = SharedAI::LocalExamples( shared, &noRun );
+		QHash<QString, QString> sharedAnswer; // normalised request -> what the shared folder answers
+		for ( const SharedAI::LocalExample& l : local ) sharedAnswer.insert( normalisedRequest( l.request ), QString::fromUtf8( QJsonDocument( l.action ).toJson( QJsonDocument::Compact ) ) );
+		for ( const QString& r : noRun ) sharedAnswer.insert( normalisedRequest( r ), QStringLiteral( "(asks or answers in words)" ) );
+		for ( int i = t.examples.size() - 1; i >= 0; --i )
+		{
+			const QString key = normalisedRequest( t.examples[i].first );
+			const auto it = sharedAnswer.constFind( key );
+			if ( it == sharedAnswer.constEnd() ) continue;
+			if ( i >= t.builtinExamples && QString::fromUtf8( QJsonDocument( t.examples[i].second ).toJson( QJsonDocument::Compact ) ) != it.value() )
+				t.sharedNotes << QStringLiteral( "Your teaching file's line '%1' differs from the shared AI script; the shared one is used." ).arg( t.examples[i].first );
+			t.examples.removeAt( i );
+			if ( i < t.builtinExamples ) --t.builtinExamples;
+		}
+		t.sharedStart = t.examples.size();
+		for ( const SharedAI::LocalExample& l : local ) t.examples << qMakePair( l.request, l.action );
+		int stripped = 0;
+		t.sharedText = SharedAI::TextForAi( shared, &stripped );
+		if ( stripped > 0 ) t.sharedNotes << QStringLiteral( "(log) %1 note(s) of the shared Jobs.csv had code references taken out before the AI was told them." ).arg( stripped );
 		return t;
 	}
 
 	//! What Gemini is told about the teaching file, after the built-in instructions
 	QString teachingText( const Teaching& t )
 	{
-		if ( t.rules.isEmpty() && t.examples.isEmpty() )
+		// the shared rules (after Leica's own instructions), then the examples that come with Leica and the shared ones under
+		// their own heading, then the user's own file - its heading only when it has something under it (the built-in examples
+		// were sent under "the user's own teaching file" even when the user's file was empty)
+		const int userEnd = t.sharedStart >= 0 ? t.sharedStart : static_cast<int>( t.examples.size() );
+		auto example = [&]( int i )
 		{
-			return QString();
-		}
-		QString text = "\n\nThe user's own teaching file (their rules and examples; follow them, they come before the defaults above):\n";
+			return "User: " + t.examples[i].first + "\nAnswer: ```json\n"
+			       + QString::fromUtf8( QJsonDocument( t.examples[i].second ).toJson( QJsonDocument::Compact ) ) + "\n```\n";
+		};
+		QString text = t.sharedText;
+		QString given;
+		for ( int i = 0; i < t.builtinExamples; ++i ) given += example( i );
+		for ( int i = userEnd; i < t.examples.size(); ++i ) given += example( i );
+		if ( !given.isEmpty() ) text += "\n\nExamples of requests and exactly how to answer them (the same words mean the same thing in other requests):\n" + given;
+		QString own;
 		if ( !t.rules.isEmpty() )
 		{
-			text += "Rules:\n";
-			for ( const QString& rule : t.rules ) text += "- " + rule + "\n";
+			own += "Rules:\n";
+			for ( const QString& rule : t.rules ) own += "- " + rule + "\n";
 		}
-		if ( !t.examples.isEmpty() )
+		if ( userEnd > t.builtinExamples )
 		{
-			text += "Examples of requests and exactly how to answer them (the same words mean the same thing in other requests):\n";
-			for ( const auto& example : t.examples )
-			{
-				text += "User: " + example.first + "\nAnswer: ```json\n"
-				        + QString::fromUtf8( QJsonDocument( example.second ).toJson( QJsonDocument::Compact ) ) + "\n```\n";
-			}
+			own += "Examples:\n";
+			for ( int i = t.builtinExamples; i < userEnd; ++i ) own += example( i );
 		}
+		if ( !own.isEmpty() )
+			text += ( t.sharedText.isEmpty() ? QStringLiteral( "\n\nThe user's own teaching file (their rules and examples; follow them, they come before the defaults above):\n" )
+			                                 : QStringLiteral( "\n\nThe user's own teaching file (their rules and examples; follow them, they come before Leica's "
+			                                                   "defaults above, but the shared rules come first):\n" ) )
+			        + own;
 		return text;
 	}
 }
@@ -2902,11 +2968,49 @@ void ccAniqAIDlg::updateStatus( const QString& text )
 	const QString dot = QStringLiteral( "  " ) + QChar( 0x00B7 ) + QStringLiteral( "  " );
 	const QString who = AiProvider::Name( m_provider );
 	if ( QLabel* title = findChild<QLabel*>( QStringLiteral( "aiTitle" ) ) ) title->setText( QStringLiteral( "%1 AI Assistant" ).arg( who ) );
-	m_statusLabel->setText( m_apiKey.isEmpty()
-	                            ? QStringLiteral( "Ready%1no %2 API key yet (Settings)" ).arg( dot, who )
-	                            : QStringLiteral( "Ready%1%2 (%3)%1%4%5" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ),
-	                                                                            AiProvider::Effort() == QLatin1String( "auto" ) ? QString()
-	                                                                            : dot + QStringLiteral( "effort %1" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ) ) );
+	m_statusLabel->setText( ( m_apiKey.isEmpty()
+	                              ? QStringLiteral( "Ready%1no %2 API key yet (Settings)" ).arg( dot, who )
+	                              : QStringLiteral( "Ready%1%2 (%3)%1%4%5" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ),
+	                                                                              AiProvider::Effort() == QLatin1String( "auto" ) ? QString()
+	                                                                              : dot + QStringLiteral( "effort %1" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ) ) )
+	                        + dot + sharedAiStatus() );
+}
+
+QString ccAniqAIDlg::sharedAiStatus()
+{
+	// "AI script v3 (shared)", "AI script v3 (built in)", "AI script: Leica's own (<why>)"
+	QString reason;
+	const SharedAI::Folder& shared = sharedFolder( &reason );
+	return SharedAI::Status( shared, reason );
+}
+
+void ccAniqAIDlg::showSharedNotes( const QStringList& notes )
+{
+	// each once a session: in the chat, and in the console (a "(log)" one in the console only)
+	static QSet<QString> shown;
+	for ( const QString& note : notes )
+	{
+		if ( shown.contains( note ) ) continue;
+		shown.insert( note );
+		if ( m_app ) m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] Shared AI: %1" ).arg( note ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+		if ( !note.startsWith( QLatin1String( "(log)" ) ) ) appendBlock( "Note", "#b07000", note );
+	}
+}
+
+QString ccAniqAIDlg::sharedTests( const QString& testsPath )
+{
+	QString reason;
+	const SharedAI::Folder& shared = sharedFolder( &reason );
+	auto route     = [this]( const QString& request ) { return routeRequest( request ); };
+	auto routeWith = [this]( const QString& folder, const QString& request )
+	{
+		const QString keep     = s_sharedFolderOverride;
+		s_sharedFolderOverride = folder;
+		const QString out      = routeRequest( request );
+		s_sharedFolderOverride = keep;
+		return out;
+	};
+	return ( shared.ok ? QString() : QStringLiteral( "SHARED AI NOT USED: %1\n" ).arg( reason ) ) + SharedAI::RunTests( shared, testsPath, route, routeWith );
 }
 
 void ccAniqAIDlg::setBusy( bool busy, const QString& what )
@@ -3294,6 +3398,17 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	QLineEdit* name = new QLineEdit( m_reportName, &dialog );
 	name->setPlaceholderText( "on the PDF report (optional)" );
 	form->addRow( "Your name", name );
+	// the shared AI folder: one AI script for Leica and PostTerra CloudMapper (its answers win over the teaching file's)
+	QCheckBox* sharedOn = new QCheckBox( "Use the shared AI script (Leica and PostTerra CloudMapper)", &dialog );
+	QLineEdit* sharedDir = new QLineEdit( &dialog );
+	{
+		QSettings settings;
+		sharedOn->setChecked( settings.value( "AI/sharedEnabled", true ).toBool() );
+		sharedDir->setText( QDir::toNativeSeparators( settings.value( "AI/sharedFolder", SharedAI::DefaultDir() ).toString() ) );
+		sharedDir->setToolTip( QStringLiteral( "Now: %1" ).arg( sharedAiStatus() ) );
+	}
+	form->addRow( sharedOn );
+	form->addRow( "Shared AI folder", sharedDir );
 	QDialogButtonBox* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog );
 	form->addRow( buttons );
 	connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
@@ -3349,6 +3464,12 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 		m_runAtOnce  = runAtOnce->isChecked();
 		m_chatStyle  = style->currentData().toString();
 		m_reportName = name->text().trimmed();
+		{
+			QSettings settings;
+			settings.setValue( "AI/sharedEnabled", sharedOn->isChecked() );
+			const QString dir = QDir::fromNativeSeparators( sharedDir->text().trimmed() );
+			settings.setValue( "AI/sharedFolder", dir.isEmpty() ? SharedAI::DefaultDir() : dir );
+		}
 #if LCM_WITH_TRIPO
 		m_tripoKey   = tripoKey->text().trimmed();
 		m_tripoModel   = tripoModel->currentData().toString();
@@ -10406,8 +10527,9 @@ QString ccAniqAIDlg::routeRequest( const QString& prompt )
 		for ( int i = 0; i < teaching.examples.size() && action.isEmpty(); ++i )
 		{
 			if ( normalisedRequest( teaching.examples[i].first ) != wanted ) continue;
-			action          = teaching.examples[i].second;
-			action["_from"] = i >= teaching.builtinExamples ? QStringLiteral( "teaching file" ) : QStringLiteral( "example" );
+			const bool fromShared = teaching.sharedStart >= 0 && i >= teaching.sharedStart;
+			action          = fromShared ? sharedOrOwn( prompt, teaching.examples[i].second ) : teaching.examples[i].second;
+			action["_from"] = fromShared ? QStringLiteral( "shared AI" ) : i >= teaching.builtinExamples ? QStringLiteral( "teaching file" ) : QStringLiteral( "example" );
 		}
 		if ( action.isEmpty() ) action = recogniseRequest( prompt );
 	}
@@ -10417,6 +10539,18 @@ QString ccAniqAIDlg::routeRequest( const QString& prompt )
 QString ccAniqAIDlg::cleanReply( const QString& answer, const QString& userText )
 {
 	return AiReply::WithoutLeakedThinking( answer, userText );
+}
+
+QJsonObject ccAniqAIDlg::sharedOrOwn( const QString& prompt, const QJsonObject& shared )
+{
+	// Leica's own reading of the request, when it agrees with the shared answer - the same job, every key of the shared
+	// answer the same - runs with the details it adds ("top view": the top view, and Leica's zoom to fit, which the shared
+	// answer leaves to the app); where they disagree the shared answer runs
+	const QJsonObject own = recogniseRequest( prompt );
+	if ( own.value( "operation" ).toString() != shared.value( "operation" ).toString() ) return shared;
+	for ( auto it = shared.begin(); it != shared.end(); ++it )
+		if ( it.key() != QLatin1String( "_from" ) && ( !own.contains( it.key() ) || own.value( it.key() ) != it.value() ) ) return shared;
+	return own;
 }
 
 //! The file formats named in a request ("... and save it as las and obj"), for the building waiting for its photos
@@ -10702,23 +10836,26 @@ void ccAniqAIDlg::onAsk()
 	// the user's own examples come first: a request that matches one word for word runs it
 	{
 		const Teaching teaching = loadTeaching();
+		showSharedNotes( teaching.sharedNotes );
 		const QString  wanted   = normalisedRequest( prompt );
 		for ( int i = 0; i < teaching.examples.size(); ++i )
 		{
 			const auto& example = teaching.examples[i];
 			if ( normalisedRequest( example.first ) == wanted )
 			{
-				if ( i >= teaching.builtinExamples ) // the plugin's own examples run without a note
+				// (the plugin's own examples and the shared AI script's run without a note)
+				if ( i >= teaching.builtinExamples && ( teaching.sharedStart < 0 || i < teaching.sharedStart ) )
 				{
 					appendBlock( "Assistant", "#62c462", QStringLiteral( "From your teaching file: *%1*" ).arg( example.first ), true );
 				}
 				// remembered as any request run here, so "include the windows also" / "include roof also" after it adds to it
 				// (after "get the building outlines", a built-in example, follow-ups went to Gemini)
+				const QJsonObject run = teaching.sharedStart >= 0 && i >= teaching.sharedStart ? sharedOrOwn( prompt, example.second ) : example.second;
 				const ccPointCloud* selected = firstSelectedCloud();
 				m_lastLocalCloud     = selected ? selected->getUniqueID() : 0;
 				m_lastLocalRequest   = prompt;
-				m_lastLocalOperation = example.second.value( "operation" ).toString();
-				proposeLocally( example.second, prompt );
+				m_lastLocalOperation = run.value( "operation" ).toString();
+				proposeLocally( run, prompt );
 				return;
 			}
 		}
@@ -10986,7 +11123,9 @@ void ccAniqAIDlg::sendToAi( const QString& text, RequestKind kind )
 	m_sending.clear();
 	turns.append( now );
 
-	m_lastSystem  = QString::fromUtf8( SYSTEM_PROMPT ) + teachingText( loadTeaching() );
+	const Teaching teaching = loadTeaching();
+	showSharedNotes( teaching.sharedNotes );
+	m_lastSystem  = QString::fromUtf8( SYSTEM_PROMPT ) + teachingText( teaching );
 	m_lastTurns   = turns;
 	m_lastRequest = AiProvider::Build( m_provider, m_apiKey, m_model, m_lastSystem, m_lastTurns, AiProvider::Options{ 0, false, !m_noFallbacks } );
 	m_attempt     = 0;
