@@ -1,0 +1,7 @@
+<RCC>
+    <!-- Leica's operations and the keys each one reads (docs/dev/tests/make_leica_jobs.py): the shared AI folder's Leica
+         columns are checked against it (ccSharedAI.cpp) -->
+    <qresource prefix="/lcm_ai">
+        <file>leica_jobs.tsv</file>
+    </qresource>
+</RCC>

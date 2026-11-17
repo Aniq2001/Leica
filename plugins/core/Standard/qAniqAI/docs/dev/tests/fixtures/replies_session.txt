@@ -1,0 +1,21 @@
+# the 10-job session: nine answers that run a job (five of them saves through the dialogs) and the summaries after them
+json {"operation":"clean_noise","method":"auto"}
+json {"operation":"save","format":"las","target":"selection"}
+json {"operation":"save","format":"laz","target":"selection"}
+json {"operation":"display","background":"black"}
+json {"operation":"save","format":"csv","target":"selection"}
+json {"operation":"color_by_height"}
+json {"operation":"save","format":"dxf","target":"selection"}
+json {"operation":"split_levels","save_as":"las"}
+json {"operation":"save","format":"ply","target":"selection"}
+summary The stray points are cleaned.\nNext steps: save it as LAS.
+summary thought\nThinking Process:\n\n1.  Understand the Goal: summarise the save.\n2.  Draft: one line.\n3.  Refine: no JSON block.Saved the scan as LAS.\nNext steps: make a DTM.
+summary The cloud is half as dense now.\nNext steps: save it.
+summary Saved as LAZ.
+summary The background is black.
+summary Saved as CSV.
+summary Coloured by height.
+summary Saved as DXF.
+summary The levels are cut and saved.
+summary Saved as PLY.
+summary (spare)

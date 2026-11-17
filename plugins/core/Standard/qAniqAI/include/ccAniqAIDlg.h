@@ -117,6 +117,18 @@ public:
 	//! "undo" / "redo" - or empty when it would go to Gemini.
 	Q_INVOKABLE QString routeRequest( const QString& prompt );
 
+	//! An AI reply as the user reads it: without the model's leaked reasoning (AiReply::WithoutLeakedThinking); 'userText'
+	//! is what the user typed (the test harness's --clean-reply)
+	Q_INVOKABLE QString cleanReply( const QString& answer, const QString& userText );
+
+	//! The AI script in use: "AI script v3 (shared)", "AI script v3 (built in)", "AI script: Leica's own (<why>)" (the status
+	//! line; the test harness prints it)
+	Q_INVOKABLE QString sharedAiStatus();
+	//! The shared AI folder's tests (its Tests.tsv, or another): each request routed here and compared with the shared answer,
+	//! the examples turned to Leica and back, a planted ASK example; a table, the counts, and "PASSED" or "FAILED n" last
+	//! (the test harness's --shared-tests)
+	Q_INVOKABLE QString sharedTests( const QString& testsPath );
+
 	//! The day's step report as a PDF (Report (PDF)); its path, or empty (the test harness's --steps-pdf)
 	Q_INVOKABLE QString exportStepReport();
 	//! Its first page as a picture (the test harness's --steps-png)
@@ -196,6 +208,9 @@ protected slots:
 	QString creditsDialog( const QString& grabTo = QString() );
 #endif
 	void onReplyFinished( QNetworkReply* reply );
+	//! An answer of the AI as it came: from the network (onReplyFinished) or from the test harness's mock AI
+	//! (LCM_HARNESS_REPLIES); 'retryAfterMs' from a Retry-After header, -1 without one
+	void onReplyBody( int status, const QByteArray& payload, const QString& networkError, int retryAfterMs );
 
 protected:
 	//! Lets Ctrl+Z / Ctrl+Y through to Undo / Redo while the typing box has nothing of its own to undo
@@ -395,6 +410,11 @@ protected:
 	QJsonObject recogniseRequest( const QString& request );
 	//! Adds one turn to the remembered conversation
 	void remember( const QString& role, const QString& text );
+	//! The shared AI folder's notes, each once a session (the user's lines it replaced, why it is not used)
+	void showSharedNotes( const QStringList& notes );
+	//! A shared example's action, or Leica's own reading of 'prompt' when it agrees with it (the same job, every key of the
+	//! shared one the same) - Leica's own then runs with the details it adds
+	QJsonObject sharedOrOwn( const QString& prompt, const QJsonObject& shared );
 
 	//! Every file extension the installed I/O filters can save to (las, e57, ply...)
 	static QStringList savableFormats();

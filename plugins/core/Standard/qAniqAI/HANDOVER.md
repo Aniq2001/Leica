@@ -43,6 +43,75 @@ chat's updates 84 and 85 are kept as they came on the git branch `chat-updates`.
 - **92** (19 Oct) **E57**, **Esri File Geodatabase** for the building outlines (GDAL), every everyday wording without a
   key, **light textured 3D models** for the web / ArcGIS / city builders, **trees removed completely**. See below.
 
+## 16 Nov 2026: the AI panel - plan steps 1-3 (branch leica-ai)
+
+The owner: "improve the AI". The plan (16 steps) was written from five studies and three measurements of the panel; its
+steps 1-3 are on the branch `leica-ai` (a worktree, `C:\cc-git\CloudCompare-ai`), one commit each, to be rebased onto
+`leica` after the speed-up work lands.
+- **The eval set** is out of the repository: `C:\cc-git\lcm-eval\` (not in git, not pushed - 138 of its 718 requests are
+  the owner's own prompts). `requests.tsv` (request, expected, kind, split: 203 rows held out, never read while writing
+  patterns), `baseline_16nov.json`, `tools\route_all.py` (routes every row through a private harness copy, emulating
+  the parts of onAsk that --route skips), `score_local.py`, `summary.py` (right / wrong / not understood by split, and
+  the rows that changed). Measure on a private copy of the harness and the plugin, never on the build folder's.
+- **Step 1 (harness and tests):** `--with-key` never sends anything (each request is written to a file and printed as
+  "REQUEST written, not sent"; `--requests <dir>`); test runs are not counted in `AI prompts.csv` (`LCM_PROMPT_LOG=off`,
+  `--log-prompts` to count them); the reports keep their first letter; a second save of the same name in one harness
+  run no longer hangs (the dialog's "replace it?" question); `check_routes.py` / `diff_routes.py` read only the first two
+  columns and know GEMINI, ANSWER[:id], ASK, QUEUE:[...], OFFER; `plain_words.py` (no rules yet); each harness run has
+  settings of its own (an INI file in the temp folder; `--shared-settings` for the registry as before), so two runs at
+  once cannot change each other's AI key. The 4 crashes after saves of the live test did not come back in 10 runs of 4
+  saves each (LAS, DXF, CSV, the levels as LAS) and 10 saves of one file in one run.
+- **Step 2 (the measured misreads):** the 17 rows the plan named are right (wrong actions on the 716 rows 52 -> 36,
+  right 458 -> 475, nothing that was right changed; the held-out rows unchanged). The word lists are in a new
+  `src/ccUnderstand.cpp` (one table, `Understand::Has( text, "list" )`, so they can move to the shared Leica /
+  PostTerra AI folder later) with `Understand::LevelFromWords` (the floor a request names, the Malaysian way: first
+  floor = level 2, "2nd floor" = 3, "tingkat atas" = top - floor plan, see inside and the levels' cut now agree) and
+  `CountFromWords` ("100k"). Note: the floor plan read "2nd floor" as level 2 before; it is level 3 now, as see inside
+  and the AI's instructions already had it. The snapshot job takes a `"view"` ("top"...) for one picture.
+- **Step 3 (the AI's replies):** a new `src/ccAiReply.cpp` (`AiReply::`): the model's leaked reasoning ("thought /
+  Thinking Process: 1. Understand the Goal ...", or a Chinese block before an English answer) is dropped before the
+  chat, the step card, the day's log and the conversation see it; Gemini's monthly spending cap, OpenAI's
+  insufficient_quota and Anthropic's credit balance are told in plain words, once, with no retries (a plain rate limit
+  is still tried again, after its Retry-After); an honest "I can't" or an answer that asks back is shown, not sent back
+  (the send-back keeps only its menu-path trigger until plan step 14); no file path and no Windows user name in what is
+  sent (`AiReply::ForAi` on every turn text and on what `remember()` keeps). `onReplyFinished` reads the reply and
+  hands it to `onReplyBody( status, body, networkError, retryAfterMs )`. **The mock AI:** `LCM_HARNESS_REPLIES`
+  (harness `--replies <file.jsonl>`; `docs/dev/tests/make_replies.py` writes Gemini / ChatGPT / Claude replies from a short
+  script: `reply`, `summary`, `json`, `status`, `cap`, `busy`) answers each request with the next canned reply, nothing
+  sent; `--clean-reply` shows a reply as the user would read it. Reply scripts: `docs/dev/tests/fixtures/`. The 7 real
+  leaked replies are in `C:\cc-git\lcm-eval\fixtures\leaks` (the owner's sessions: not in git).
+- The harness's folder pickers answered once in two runs with the parent of the folder chosen (the levels of "split into
+  levels" went next to it - the live test's M211): fixed in the harness (step 3's commit).
+- The public test scans (`Downloads\LCM test datasets (public)`, the Zurich laz) are no longer on this PC: the route
+  checks ran on a copy of a small scan of the owner's.
+
+## 17 Nov 2026: Leica reads the shared AI folder (one AI script with PostTerra CloudMapper V2)
+
+Leica Cloud Mapper and PostTerra CloudMapper V2 share one AI script folder (`Documents\Leica Cloud Mapper\Shared AI`,
+its README.txt; the master copy is Anthony's): AI script.txt (the rules, "VERSION n, date, who" first), Jobs.csv (the
+shared jobs and settings with each app's columns), Examples.txt ("request => shared answer"), Tests.tsv. The owner's
+choices: "Yes, build it"; "Shared files win" over his AI teaching.txt; "Yes, build them in" for customer editions.
+- `src/ccSharedAI.cpp` (`SharedAI::`): reads the three files (Jobs.csv by its columns' names - postterra_*, sources and
+  any other column are never read), checks them like the folder's check.py (a fault in the shared structure: the folder
+  is not used; a bad example line: skipped and counted; a Leica cell Leica cannot use: that job or setting left out and
+  listed), checks the leica_* columns against Leica's operations and their keys (`data/leica_jobs.tsv`, made by
+  `docs/dev/tests/make_leica_jobs.py` from the verified table of keys), and translates a shared answer to Leica's json
+  and back (value maps, the conversions it knows - the others are left out and listed -, merge_into_previous, a "save"
+  step after a job that saves by itself as that job's save_as, list items' keys checked: build's parts).
+- Hooks: `loadTeaching()` - built-in examples < the user's AI teaching.txt < the shared examples (a user line that differs
+  is dropped and said once in the panel); ASK / WORDS lines never run here (rules for the AI). `teachingText()` - the shared
+  rules after Leica's own instructions, each shared job's meaning in Leica's json, one line for each job Leica can't do
+  (with the closest job from its notes, code references taken out), the ASK / WORDS lines, then the examples, then the
+  user's file (its heading only when it has something). The status line: "AI script v4 (shared)", "(built in)" or "AI
+  script: Leica's own (why)". Settings: "Use the shared AI script" and its folder (AI/sharedEnabled, AI/sharedFolder).
+- Built in: `LcmSharedAi.cmake` (cache LCM_SHARED_AI_DIR, default the folder above; empty: none) runs the folder's own
+  `make_customer_copy.py leica` when Python is there (else its own column filter), checks the copy again (no "tripo",
+  "credits", ".cpp:") and builds it in as `:/lcm_shared_ai`; both editions use it when no live folder is found. Made
+  again when the folder's files change.
+- Harness: `--shared-tests <Tests.tsv>`, `--shared-folder <dir>`, `--no-shared-ai`; the line "AI SCRIPT ..." after the
+  plugin loads. The harness refuses to start without QT_PLUGIN_PATH (17 Nov: a direct start put Qt's "no platform plugin"
+  box on the owner's screen).
+
 ## 10 Nov 2026: 3D Tiles (for Skyline TerraExplorer, "3DML") and Cesium - point clouds and 3D models saved
 
 The user asked for **3DML** for Skyline TerraExplorer. 3DML is Skyline's own closed format (no public description; only

@@ -99,4 +99,9 @@ namespace AiProvider
 	bool FallbacksRefused( int status, const QString& detail );
 	//! The chat models of a key, from the answer to ModelList, the best first
 	QList<Model> ReadModelList( const QString& provider, const QByteArray& reply );
+
+	//! The test harness: the file a request is written to instead of being sent (LCM_HARNESS_REQUEST_FILE); empty: it is sent.
+	//! A '*' in the name is the request's number ("request.*.json": request.001.json, request.002.json..., the first number
+	//! not taken), so every request of a run is kept
+	QString HarnessRequestFile();
 }

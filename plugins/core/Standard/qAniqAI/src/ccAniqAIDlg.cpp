@@ -27,6 +27,9 @@
 #include "ccAiTheme.h"
 #include "ccSpellCheck.h"
 #include "ccPictureAI.h"
+#include "ccUnderstand.h"
+#include "ccAiReply.h"
+#include "ccSharedAI.h"
 #if LCM_WITH_TRIPO
 #include "ccTripo.h"
 #endif
@@ -1214,7 +1217,30 @@ namespace
 		QList<QPair<QString, QJsonObject>> examples; // what the user types -> the action
 		int                                badLines = 0;
 		int                                builtinExamples = 0; // the first ones come with the plugin, the rest from the user's file
+		int                                sharedStart = -1;    // from here on: the shared AI folder's (-1: none)
+		QString                            sharedText;          // the shared rules and what the AI is told of Jobs.csv
+		QStringList                        sharedNotes;         // to show once: the user's lines the shared ones replaced, why none is used...
 	};
+
+	//! (the test harness's --shared-tests: a test copy of the shared folder for one request)
+	QString s_sharedFolderOverride;
+
+	//! The shared AI folder in use: the live one (Settings: AI/sharedFolder, AI/sharedEnabled), else the copy built in, else
+	//! none; 'reason': why the live one is not used
+	const SharedAI::Folder& sharedFolder( QString* reason )
+	{
+		if ( !s_sharedFolderOverride.isEmpty() )
+		{
+			static SharedAI::Folder test;
+			static QString          testDir;
+			if ( testDir != s_sharedFolderOverride ) { test = SharedAI::Load( s_sharedFolderOverride ); testDir = s_sharedFolderOverride; }
+			if ( reason ) reason->clear();
+			return test;
+		}
+		QSettings settings;
+		const QString dir = settings.value( "AI/sharedFolder", SharedAI::DefaultDir() ).toString();
+		return SharedAI::Current( dir, settings.value( "AI/sharedEnabled", true ).toBool(), reason );
+	}
 
 	QString teachingPath()
 	{
@@ -1347,31 +1373,73 @@ namespace
 			t.rules << own.rules;
 			t.badLines = own.badLines;
 		}
+		// the shared AI folder (one AI script for Leica and PostTerra CloudMapper): on the same request its answer wins over
+		// a built-in example and over the user's own line (the owner, 16 Nov 2026: "shared files win"). Its ASK / WORDS lines
+		// are for the AI only: they never run here, but a local example of the same request is dropped
+		QString reason;
+		const SharedAI::Folder& shared = sharedFolder( &reason );
+		if ( !shared.ok )
+		{
+			t.sharedNotes << QStringLiteral( "The shared AI script is not used: %1. Leica's own AI script is." ).arg( reason.isEmpty() ? shared.errors.value( 0 ) : reason );
+			return t;
+		}
+		if ( !reason.isEmpty() ) t.sharedNotes << QStringLiteral( "The shared AI folder is not used (%1): the copy built into Leica is (%2)." ).arg( reason, shared.versionLine );
+		QStringList noRun;
+		const QList<SharedAI::LocalExample> local = SharedAI::LocalExamples( shared, &noRun );
+		QHash<QString, QString> sharedAnswer; // normalised request -> what the shared folder answers
+		for ( const SharedAI::LocalExample& l : local ) sharedAnswer.insert( normalisedRequest( l.request ), QString::fromUtf8( QJsonDocument( l.action ).toJson( QJsonDocument::Compact ) ) );
+		for ( const QString& r : noRun ) sharedAnswer.insert( normalisedRequest( r ), QStringLiteral( "(asks or answers in words)" ) );
+		for ( int i = t.examples.size() - 1; i >= 0; --i )
+		{
+			const QString key = normalisedRequest( t.examples[i].first );
+			const auto it = sharedAnswer.constFind( key );
+			if ( it == sharedAnswer.constEnd() ) continue;
+			if ( i >= t.builtinExamples && QString::fromUtf8( QJsonDocument( t.examples[i].second ).toJson( QJsonDocument::Compact ) ) != it.value() )
+				t.sharedNotes << QStringLiteral( "Your teaching file's line '%1' differs from the shared AI script; the shared one is used." ).arg( t.examples[i].first );
+			t.examples.removeAt( i );
+			if ( i < t.builtinExamples ) --t.builtinExamples;
+		}
+		t.sharedStart = t.examples.size();
+		for ( const SharedAI::LocalExample& l : local ) t.examples << qMakePair( l.request, l.action );
+		int stripped = 0;
+		t.sharedText = SharedAI::TextForAi( shared, &stripped );
+		if ( stripped > 0 ) t.sharedNotes << QStringLiteral( "(log) %1 note(s) of the shared Jobs.csv had code references taken out before the AI was told them." ).arg( stripped );
 		return t;
 	}
 
 	//! What Gemini is told about the teaching file, after the built-in instructions
 	QString teachingText( const Teaching& t )
 	{
-		if ( t.rules.isEmpty() && t.examples.isEmpty() )
+		// the shared rules (after Leica's own instructions), then the examples that come with Leica and the shared ones under
+		// their own heading, then the user's own file - its heading only when it has something under it (the built-in examples
+		// were sent under "the user's own teaching file" even when the user's file was empty)
+		const int userEnd = t.sharedStart >= 0 ? t.sharedStart : static_cast<int>( t.examples.size() );
+		auto example = [&]( int i )
 		{
-			return QString();
-		}
-		QString text = "\n\nThe user's own teaching file (their rules and examples; follow them, they come before the defaults above):\n";
+			return "User: " + t.examples[i].first + "\nAnswer: ```json\n"
+			       + QString::fromUtf8( QJsonDocument( t.examples[i].second ).toJson( QJsonDocument::Compact ) ) + "\n```\n";
+		};
+		QString text = t.sharedText;
+		QString given;
+		for ( int i = 0; i < t.builtinExamples; ++i ) given += example( i );
+		for ( int i = userEnd; i < t.examples.size(); ++i ) given += example( i );
+		if ( !given.isEmpty() ) text += "\n\nExamples of requests and exactly how to answer them (the same words mean the same thing in other requests):\n" + given;
+		QString own;
 		if ( !t.rules.isEmpty() )
 		{
-			text += "Rules:\n";
-			for ( const QString& rule : t.rules ) text += "- " + rule + "\n";
+			own += "Rules:\n";
+			for ( const QString& rule : t.rules ) own += "- " + rule + "\n";
 		}
-		if ( !t.examples.isEmpty() )
+		if ( userEnd > t.builtinExamples )
 		{
-			text += "Examples of requests and exactly how to answer them (the same words mean the same thing in other requests):\n";
-			for ( const auto& example : t.examples )
-			{
-				text += "User: " + example.first + "\nAnswer: ```json\n"
-				        + QString::fromUtf8( QJsonDocument( example.second ).toJson( QJsonDocument::Compact ) ) + "\n```\n";
-			}
+			own += "Examples:\n";
+			for ( int i = t.builtinExamples; i < userEnd; ++i ) own += example( i );
 		}
+		if ( !own.isEmpty() )
+			text += ( t.sharedText.isEmpty() ? QStringLiteral( "\n\nThe user's own teaching file (their rules and examples; follow them, they come before the defaults above):\n" )
+			                                 : QStringLiteral( "\n\nThe user's own teaching file (their rules and examples; follow them, they come before Leica's "
+			                                                   "defaults above, but the shared rules come first):\n" ) )
+			        + own;
 		return text;
 	}
 }
@@ -2904,11 +2972,49 @@ void ccAniqAIDlg::updateStatus( const QString& text )
 	const QString dot = QStringLiteral( "  " ) + QChar( 0x00B7 ) + QStringLiteral( "  " );
 	const QString who = AiProvider::Name( m_provider );
 	if ( QLabel* title = findChild<QLabel*>( QStringLiteral( "aiTitle" ) ) ) title->setText( QStringLiteral( "%1 AI Assistant" ).arg( who ) );
-	m_statusLabel->setText( m_apiKey.isEmpty()
-	                            ? QStringLiteral( "Ready%1no %2 API key yet (Settings)" ).arg( dot, who )
-	                            : QStringLiteral( "Ready%1%2 (%3)%1%4%5" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ),
-	                                                                            AiProvider::Effort() == QLatin1String( "auto" ) ? QString()
-	                                                                            : dot + QStringLiteral( "effort %1" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ) ) );
+	m_statusLabel->setText( ( m_apiKey.isEmpty()
+	                              ? QStringLiteral( "Ready%1no %2 API key yet (Settings)" ).arg( dot, who )
+	                              : QStringLiteral( "Ready%1%2 (%3)%1%4%5" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ),
+	                                                                              AiProvider::Effort() == QLatin1String( "auto" ) ? QString()
+	                                                                              : dot + QStringLiteral( "effort %1" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ) ) )
+	                        + dot + sharedAiStatus() );
+}
+
+QString ccAniqAIDlg::sharedAiStatus()
+{
+	// "AI script v3 (shared)", "AI script v3 (built in)", "AI script: Leica's own (<why>)"
+	QString reason;
+	const SharedAI::Folder& shared = sharedFolder( &reason );
+	return SharedAI::Status( shared, reason );
+}
+
+void ccAniqAIDlg::showSharedNotes( const QStringList& notes )
+{
+	// each once a session: in the chat, and in the console (a "(log)" one in the console only)
+	static QSet<QString> shown;
+	for ( const QString& note : notes )
+	{
+		if ( shown.contains( note ) ) continue;
+		shown.insert( note );
+		if ( m_app ) m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] Shared AI: %1" ).arg( note ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
+		if ( !note.startsWith( QLatin1String( "(log)" ) ) ) appendBlock( "Note", "#b07000", note );
+	}
+}
+
+QString ccAniqAIDlg::sharedTests( const QString& testsPath )
+{
+	QString reason;
+	const SharedAI::Folder& shared = sharedFolder( &reason );
+	auto route     = [this]( const QString& request ) { return routeRequest( request ); };
+	auto routeWith = [this]( const QString& folder, const QString& request )
+	{
+		const QString keep     = s_sharedFolderOverride;
+		s_sharedFolderOverride = folder;
+		const QString out      = routeRequest( request );
+		s_sharedFolderOverride = keep;
+		return out;
+	};
+	return ( shared.ok ? QString() : QStringLiteral( "SHARED AI NOT USED: %1\n" ).arg( reason ) ) + SharedAI::RunTests( shared, testsPath, route, routeWith );
 }
 
 void ccAniqAIDlg::setBusy( bool busy, const QString& what )
@@ -3296,6 +3402,17 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	QLineEdit* name = new QLineEdit( m_reportName, &dialog );
 	name->setPlaceholderText( "on the PDF report (optional)" );
 	form->addRow( "Your name", name );
+	// the shared AI folder: one AI script for Leica and PostTerra CloudMapper (its answers win over the teaching file's)
+	QCheckBox* sharedOn = new QCheckBox( "Use the shared AI script (Leica and PostTerra CloudMapper)", &dialog );
+	QLineEdit* sharedDir = new QLineEdit( &dialog );
+	{
+		QSettings settings;
+		sharedOn->setChecked( settings.value( "AI/sharedEnabled", true ).toBool() );
+		sharedDir->setText( QDir::toNativeSeparators( settings.value( "AI/sharedFolder", SharedAI::DefaultDir() ).toString() ) );
+		sharedDir->setToolTip( QStringLiteral( "Now: %1" ).arg( sharedAiStatus() ) );
+	}
+	form->addRow( sharedOn );
+	form->addRow( "Shared AI folder", sharedDir );
 	QDialogButtonBox* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog );
 	form->addRow( buttons );
 	connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
@@ -3351,6 +3468,12 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 		m_runAtOnce  = runAtOnce->isChecked();
 		m_chatStyle  = style->currentData().toString();
 		m_reportName = name->text().trimmed();
+		{
+			QSettings settings;
+			settings.setValue( "AI/sharedEnabled", sharedOn->isChecked() );
+			const QString dir = QDir::fromNativeSeparators( sharedDir->text().trimmed() );
+			settings.setValue( "AI/sharedFolder", dir.isEmpty() ? SharedAI::DefaultDir() : dir );
+		}
 #if LCM_WITH_TRIPO
 		m_tripoKey   = tripoKey->text().trimmed();
 		m_tripoModel   = tripoModel->currentData().toString();
@@ -3478,6 +3601,9 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		else if ( word == "text" )                              word = "txt";
 		else if ( word == "project" || word == "cloudcompare" ) word = "bin";
 		else if ( word == "gltf" )                              word = "glb";
+		// ("export the outlines to shapefile": the footprint's polygon job took it before 16 Nov 2026 - eval row 695 - and now
+		// it is a save of the outlines made)
+		else if ( word == "shapefile" || word == "shapefiles" ) word = "shp";
 		else if ( word == "tileset" || word == "cesium" || word == "3dml" || word == "terraexplorer" || word == "skyline" ) word = "3dtiles";
 		// (a format this installation cannot write, such as E57 without its plug-in: the save says which ones work)
 		if ( formats.contains( word ) || knownFileFormats().contains( word ) )
@@ -3607,8 +3733,10 @@ static bool asksHowRatherThanDo( const QString& prompt )
 	return how.match( prompt ).hasMatch() || ( prompt.contains( '?' ) && !politeRequest.match( prompt ).hasMatch() );
 }
 
-//! Gemini answering a request to DO something with menu steps ("Go to Edit > Subsample... click OK") or with
-//! "I cannot run that / I don't have a tool for it", although an operation does it
+//! Gemini answering a request to DO something with menu steps ("Go to Edit > Subsample... click OK") although an
+//! operation does it. (An honest "I can't", "I cannot", "I don't have" or an answer that asks something back is not one
+//! any more: it was sent back and the answer the user should read was hidden - "send the dxf to my boss on telegram",
+//! 16 Nov 2026, AI plan step 3. The AI plan's step 14 removes the send-back altogether.)
 static bool answerSendsUserToMenus( const QString& answer )
 {
 	static const QRegularExpression menus(
@@ -3616,11 +3744,7 @@ static bool answerSendsUserToMenus( const QString& answer )
 	    "|\\b(?:in|from|on|use)\\s+the\\s+(?:top\\s+)?menu\\b|\\b(?:Database|DB)\\s+Tree\\b|\\b(?:click|press|hit)\\s+\\*{0,2}(?:OK|Apply)\\b"
 	    "|\\bstep[- ]by[- ]step\\b",
 	    QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression cannot(
-	    "\\bI\\s+(?:can(?:no|['\\x{2019}])t|cannot|am unable to|['\\x{2019}]m unable to|am not able to|don['\\x{2019}]t have|do not have)\\b"
-	    "|\\b(?:there is|there['\\x{2019}]s)\\s+no\\s+(?:automated|direct|built-in)\\b|\\byou can (?:perform|do) this (?:directly|manually|yourself)\\b",
-	    QRegularExpression::CaseInsensitiveOption );
-	return menus.match( answer ).hasMatch() || cannot.match( answer ).hasMatch();
+	return menus.match( answer ).hasMatch() && !AiReply::AsksBack( answer );
 }
 
 //! Recognises "change the background to black", "make the background red and black"...
@@ -3724,6 +3848,16 @@ static QJsonObject localDisplayAction( const QString& prompt )
 
 	QJsonObject action;
 	action["operation"] = "display";
+	// a view and a point size asked for with the background are kept too: "top view with white background and bigger points"
+	// kept only the background (16 Nov 2026, eval row 413)
+	{
+		static const std::pair<const char*, const char*> views[] = { { "view_top", "top" },   { "view_front", "front" }, { "view_back", "back" },
+		                                                             { "view_side", "left" }, { "view_right", "right" }, { "view_iso", "iso" } };
+		for ( const auto& v : views )
+			if ( Understand::Has( prompt, v.first ) ) { action["view"] = v.second; action["zoom"] = "fit"; break; }
+		if ( Understand::Has( prompt, "points_bigger" ) ) action["point_size"] = 3;
+		else if ( Understand::Has( prompt, "points_smaller" ) ) action["point_size"] = 1;
+	}
 	const QString first = found.front().second;
 	if ( first == "default" || first == "original" )
 	{
@@ -3746,6 +3880,13 @@ static QJsonObject localDisplayAction( const QString& prompt )
 //! Recognises "get the building outline for me", "extract building footprints as dxf"...
 static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 {
+	// the owner's shorthand, "outline + dxf + shp + kmz + gdb, epsg 32649" (16 Nov 2026, eval row 417: it made the colour-index
+	// footprint and dropped the KMZ and the GDB): the building outlines with every file named
+	if ( Understand::Has( prompt, "outline_shorthand" ) )
+	{
+		static const QRegularExpression lead( "^\\s*(?:the\\s+)?outlines?", QRegularExpression::CaseInsensitiveOption );
+		return localOutlineAction( QString( prompt ).replace( lead, QStringLiteral( "building outlines" ) ), noApiKey );
+	}
 	// (the columns and poles of a building too: "outline every corner including the pillars")
 	static const QRegularExpression building( "\\b(buildings?|buidings?|buldings?|buildngs?|builidngs?|bldgs?|houses?|roofs?|shophouses?|columns|pillars?|piers|bangunan|rumah)\\b",
 	                                          QRegularExpression::CaseInsensitiveOption );
@@ -3973,8 +4114,8 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		action["ground"] = "keep";
 	}
-	// easier to see: thicker lines, another colour
-	if ( wants( "\\b(thick(er)?|bold(er)?|bigger|wider|hard to see|more visible|can'?t see)\\b" ) )
+	// easier to see: thicker lines, another colour ("bigger" only of the lines: "outline the bigger buildings" is no thicker line)
+	if ( wants( "\\b(thick(er)?|bold(er)?|wider|hard to see|more visible|can'?t see)\\b" ) || Understand::Has( prompt, "bigger_lines" ) )
 	{
 		action["line_width"] = 4;
 	}
@@ -4545,6 +4686,13 @@ static QJsonObject localClassifyAction( const QString& prompt )
 	static const QRegularExpression other( "\\b(filter|keep|only|remove|delete|show|display|colou?r|what|which|map|raster|rasteri[sz]e[ds]?|"
 	                                       "rasteri[sz]ation|grid|image|geo ?tiff?|tiff?)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
+	// "check the classification", "chweck the classification", "semak klasifikasi": the classes shown in their colours, never a
+	// new classification (16 Nov 2026 live test: "chweck the classification" classified the scan again)
+	if ( !asksHowRatherThanDo( prompt ) && classify.match( prompt ).hasMatch() && !manual.match( prompt ).hasMatch()
+	     && Understand::Has( prompt, "check_words" ) )
+	{
+		return QJsonObject{ { "operation", "display" }, { "show", "scalar_field" }, { "field", "Classification" } };
+	}
 	if ( looksLikeQuestion( prompt ) || hasNumbers( prompt ) || !classify.match( prompt ).hasMatch()
 	     || manual.match( prompt ).hasMatch() || other.match( prompt ).hasMatch() )
 	{
@@ -4688,8 +4836,21 @@ static QJsonObject localOptimizeModelAction( const QString& prompt )
 	if ( !modelWord || !lighten || newModel ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "optimize_model";
-	const double tris = triangleCountIn( prompt );
-	if ( tris > 0.0 ) action["triangles"] = tris;
+	double tris = triangleCountIn( prompt );
+	// ("make the modle ligther 100k": a count with k / thousand / million and no word after it is the triangles - eval row 683)
+	if ( tris <= 0.0 ) tris = Understand::CountFromWords( prompt );
+	if ( tris >= 1000.0 ) action["triangles"] = tris;
+	return action;
+}
+
+//! Recognises "turn the mesh into points, 100000 points", "mesh to points", "50k points on the model", "sample the model": points
+//! sampled on the selected 3D model's surface (16 Nov 2026, eval row 724: it made a model from the points instead)
+static QJsonObject localSamplePointsAction( const QString& prompt )
+{
+	if ( asksHowRatherThanDo( prompt ) || !Understand::Has( prompt, "mesh_to_points" ) ) return QJsonObject();
+	QJsonObject action{ { "operation", "sample_points" } };
+	const double count = Understand::CountFromWords( prompt, QStringLiteral( "points?|titik" ) );
+	if ( count >= 1.0 && count <= 2.0e9 ) action["count"] = static_cast<qint64>( count );
 	return action;
 }
 
@@ -4960,8 +5121,8 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 	const QRegularExpressionMatch st = rx( "\\b(\\d+(?:\\.\\d+)?) ?m (storeys?|floors?|levels?)\\b|\\b(storey|floor|level) height (of )?(\\d+(?:\\.\\d+)?)" );
 	if ( st.hasMatch() ) action["storey"] = ( st.captured( 1 ).isEmpty() ? st.captured( 5 ) : st.captured( 1 ) ).toDouble();
 	// the floors to cut out (the user, 5 Nov 2026: "the building can divided 1 by 1 which is u can cut each floor u want"):
-	// "cut level 2", "cut floors 1 and 3", "level 2 only", "the ground floor" (1, the lowest), "the top floor" - not "the
-	// first floor", the ground floor to some and the one above it to others
+	// "cut level 2", "cut floors 1 and 3", "level 2 only", "the ground floor" (1, the lowest), "the top floor", "tingkat atas";
+	// "the first floor" the Malaysian way, as the AI is told: level 2 (the ground floor is level 1)
 	{
 		QJsonArray cut;
 		static const QRegularExpression numbered( "\\b(?:levels?|floors?|storeys?|tingkat|aras)\\s*(\\d+(?:\\s*(?:,|and|&|dan)\\s*\\d+)*)\\b(?! ?m\\b)",
@@ -4972,6 +5133,11 @@ static QJsonObject localSplitLevelsAction( const QString& prompt )
 				if ( number.toInt() >= 1 && number.toInt() <= 200 ) cut.append( number.toInt() );
 		if ( rx( "\\bground floor\\b" ).hasMatch() ) cut.append( 1 );
 		if ( rx( "\\b(top|highest|last|uppermost) (floor|level|storey)\\b" ).hasMatch() ) cut.append( QStringLiteral( "top" ) );
+		if ( cut.isEmpty() )
+		{
+			const QJsonValue named = Understand::LevelFromWords( prompt ); // ("first floor" 2, "tingkat atas" top)
+			if ( !named.isUndefined() ) cut.append( named );
+		}
 		if ( cut.isEmpty() && rx( "\\b(cut|separate|seperate)\\b.*\\b(each|every|all(?: the)?) (floors?|levels?|storeys?)\\b" ).hasMatch() ) cut.append( QStringLiteral( "all" ) );
 		if ( !cut.isEmpty() ) action["cut"] = cut;
 	}
@@ -5034,17 +5200,10 @@ static QJsonObject localSeeInsideAction( const QString& prompt )
 	                     || rx( "^\\s*(?:please\\s+)?(?:cut|take|remove)\\s+(?:off\\s+)?(?:the\\s+|all\\s+the\\s+)?roofs?(?:\\s+off)?\\s*\\.?\\s*$" ).hasMatch();
 	if ( !inside && !cutRoof ) return QJsonObject();
 	// one floor of the building: "level 2", "floor 3", "tingkat 2", "ground floor"; the "first floor" is the one above
-	// the ground floor, as in Malaysia and Britain
-	static const QStringList ordinals{ "first", "second", "third", "fourth", "fifth", "sixth" };
-	auto ordinal = []( const QString& word ) { return word.at( 0 ).isDigit() ? word.left( 1 ).toInt() : ordinals.indexOf( word.toLower() ) + 1; };
-	int level = 0;
-	QRegularExpressionMatch m = rx( "\\b(?:level|floor|storey|story|tingkat|aras)\\s*(?:no\\.?|number)?\\s*(\\d{1,2})\\b" );
-	if ( m.hasMatch() ) level = m.captured( 1 ).toInt();
-	else if ( rx( "\\b(ground|bottom|lowest) (?:floor|level|storey)\\b|\\btingkat bawah\\b" ).hasMatch() ) level = 1;
-	else if ( ( m = rx( "\\b(first|second|third|fourth|fifth|sixth|1st|2nd|3rd|4th|5th|6th) (?:floor|storey|story)\\b" ) ).hasMatch() )
-		level = ordinal( m.captured( 1 ) ) + 1;
-	else if ( ( m = rx( "\\b(first|second|third|fourth|fifth|sixth|1st|2nd|3rd|4th|5th|6th) level\\b" ) ).hasMatch() )
-		level = ordinal( m.captured( 1 ) );
+	// the ground floor, as in Malaysia and Britain (Understand::LevelFromWords, shared with the floor plan and the levels)
+	const QJsonValue named = Understand::LevelFromWords( prompt );
+	const int level = named.isDouble() && named.toInt() >= 1 && named.toInt() <= 99 ? named.toInt() : 0;
+	QRegularExpressionMatch m;
 	// (with a level asked for, "level" is not the levels job's word)
 	if ( rx( level > 0 ? "\\b(outlines?|footprints?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b"
 	                   : "\\b(outlines?|footprints?|levels?|floors? ?plan|pelan lantai|dtm|dsm|volume|section)\\b" ).hasMatch() ) return QJsonObject();
@@ -5069,7 +5228,9 @@ static QJsonObject localFlyAroundAction( const QString& prompt )
 	                     "|\\b(video|movie|clip)\\b.*\\b(around|round|keliling|spin|rotat\\w*)\\b|\\b(around|round|spin|rotat\\w*)\\b.*\\b(video|movie|clip)\\b"
 	                     "|\\bvideo keliling\\b|\\b360\\b.*\\b(?:video|movie|clip|animation)\\b|\\b(?:video|movie|clip)\\b.*\\b360\\b" ).hasMatch();
 	if ( !fly ) return QJsonObject();
-	if ( rx( "\\b(record|screen ?record|tutorial|youtube)\\b" ).hasMatch() ) return QJsonObject();
+	// (a recording of the screen or a tutorial is not this; "record a video of the scan going round so the boss can see" is - it
+	// went to the AI, 16 Nov 2026, eval row 187)
+	if ( Understand::Has( prompt, "screen_recording" ) ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "fly_around";
 	QRegularExpressionMatch m = rx( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:s|sec|secs|second|seconds|saat)\\b" );
@@ -5110,6 +5271,11 @@ static QJsonObject localPictureAction( const QString& prompt, const QString& typ
 		         "|outlines?|footprints?|points?)\\b" ).hasMatch() ) return QJsonObject();
 	}
 	else return QJsonObject();
+	// the orthophoto of the scan ("buat gambar atas ortho") and a picture of the scan from above ("buat gambar dari atas", "a
+	// picture from the top"): pictures of the scan, not pictures to paint (16 Nov 2026, eval rows 164 and 720 asked the AI to
+	// paint one)
+	if ( Understand::Has( prompt, "ortho_words" ) ) return QJsonObject{ { "operation", "rasterize" }, { "statistic", "max" }, { "save_as", "png" } };
+	if ( Understand::Has( prompt, "picture_from_above" ) ) return QJsonObject{ { "operation", "snapshot" }, { "view", "top" } };
 	// a picture of the scan, the view or a result; a picture into a model; a picture there is already
 	if ( rx( "\\b(?:screen ?shots?|snapshots?|screen ?grabs?|print ?screen)\\b"
 	         "|\\b(?:the|this|current|my|3d|top|side|front|plan) view\\b|\\b(?:the|this|my) plan\\b"
@@ -5132,7 +5298,9 @@ static QJsonObject localPictureAction( const QString& prompt, const QString& typ
 	QString aspect;
 	QRegularExpressionMatch m = rx( "\\b(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9)\\b" );
 	if ( m.hasMatch() ) aspect = m.captured( 1 );
-	else if ( rx( "\\b(?:landscape (?:format|orientation|mode)|widescreen|wide (?:format|picture|image|shot)|panorama|panoramic|banner)\\b" ).hasMatch() ) aspect = "16:9";
+	else if ( rx( "\\b(?:landscape (?:format|orientation|mode)|widescreen|wide (?:format|picture|image|shot)|panorama|panoramic|banner)\\b" ).hasMatch()
+	          || Understand::Has( prompt, "landscape_shape" ) ) // ("design a poster for our survey company, landscape": eval row 343)
+		aspect = "16:9";
 	else if ( rx( "\\b(?:portrait (?:format|orientation|mode)|vertical|phone wallpaper)\\b" ).hasMatch() ) aspect = "9:16";
 	else if ( rx( "\\b(?:square|instagram post|profile picture)\\b" ).hasMatch() ) aspect = "1:1";
 	if ( !aspect.isEmpty() ) action["aspect"] = aspect;
@@ -5632,6 +5800,17 @@ static QJsonObject localFootprintPolygonsAction( const QString& prompt )
 	const bool shapefile = rx( "\\bshape\\s*files?\\b|\\bshp\\b|\\bgeo\\s*json\\b" ).hasMatch();
 	if ( !polygon && !shapefile ) return QJsonObject();
 	if ( rx( "\\bwhat(?:'s| is| are)\\b|\\bmeans?\\b|\\bdifference\\b|\\bexplain\\b" ).hasMatch() ) return QJsonObject(); // "what is a polygon?"
+	// a request for the building outlines, or about the outlines made, is not this one (it made a new colour-index footprint
+	// of the scan: "outline the buildings, save dxf and shp", "outline the bangunan and simpan shp", "outline + dxf + shp + kmz",
+	// "expor the outlines to shapfile" - 16 Nov 2026, eval rows 17, 398, 417, 695, 715): the outline job, or a save of the
+	// outlines, unless the colour-index footprint is named. ("the footprint polygons of the buildings" stays here.)
+	{
+		const bool outlines = Understand::Has( prompt, "outline_words" ), outlineJob = Understand::Has( prompt, "outline_job" );
+		if ( !Understand::Has( prompt, "colour_index" )
+		     && ( Understand::Has( prompt, "outline_shorthand" ) || ( outlines && ( outlineJob || !Understand::Has( prompt, "footprint_named" ) ) )
+		          || ( outlineJob && !polygon ) ) )
+			return QJsonObject();
+	}
 	// "save the model as shp", "the 3d model as a shapefile for arcgis": the model itself, a MultiPatch shapefile
 	if ( shapefile && !polygon && rx( "\\b(?:3d\\s*)?(?:models?|mesh(?:es)?|building model)\\b" ).hasMatch() && !rx( "\\bfootprints?\\b|\\boutlines?\\b" ).hasMatch() )
 	{
@@ -5823,16 +6002,13 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	QJsonObject action;
 	action["operation"] = "floor_plan";
 	action["levels"]    = "all";
-	static const QRegularExpression levelNumber( "\\b(?:level|floor|storey|tingkat|aras)\\s*(\\d+)\\b|\\b(\\d+)(?:st|nd|rd|th)\\s+(?:floor|level|storey)\\b",
-	                                             QRegularExpression::CaseInsensitiveOption );
-	const QRegularExpressionMatch lm = levelNumber.match( prompt );
 	// "floor by floor ... e.g. cut floors 1 and 2, only the ground floor left ... do the same for floors 1 and 2": every
-	// floor; "cut floors 1 and 2, only the ground floor left": the ground floor, whatever numbers came before it
+	// floor; "cut floors 1 and 2, only the ground floor left": the ground floor, whatever numbers came before it; else the
+	// floor named, the Malaysian way ("first floor" level 2, "tingkat atas" the top one: 16 Nov 2026, eval rows 193 and 208
+	// drew every floor) - Understand::LevelFromWords, shared with see inside and the levels
 	if ( floorByFloor || wants( "\\b(do the same|same for|and the others?|all (the )?(floors|levels))\\b" ) ) action["levels"] = "all";
 	else if ( wants( "\\b(only|just)\\s+(the\\s+)?ground floor\\b|\\bground floor\\s+(left|only|remains?|remaining)\\b" ) ) action["levels"] = 1;
-	else if ( lm.hasMatch() ) action["levels"] = ( lm.captured( 1 ).isEmpty() ? lm.captured( 2 ) : lm.captured( 1 ) ).toInt();
-	else if ( wants( "\\b(ground floor|lowest floor|bottom floor|tingkat bawah)\\b" ) ) action["levels"] = 1;
-	else if ( wants( "\\b(top floor|highest floor|top level)\\b" ) )                    action["levels"] = "top";
+	else if ( const QJsonValue named = Understand::LevelFromWords( prompt ); !named.isUndefined() ) action["levels"] = named;
 	static const QRegularExpression cutAt( "\\b(?:cut|slice|section)\\s*(?:at|height)?\\s*(\\d+(?:\\.\\d+)?)\\s*m\\b", QRegularExpression::CaseInsensitiveOption );
 	const QRegularExpressionMatch cm = cutAt.match( prompt );
 	if ( cm.hasMatch() ) action["cut_height"] = cm.captured( 1 ).toDouble();
@@ -5844,7 +6020,7 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	if ( wants( "\\b(walls? only|only (the )?walls|no (doors|windows|openings))\\b" ) ) action["openings"] = false;
 	if ( wants( "\\b(walls? only|only (the )?walls|(without|no|leave out|skip)( the)? (furniture|chairs?))\\b" ) ) action["furniture"] = false;
 	// (the furniture is drawn only when asked for - by default the rooms only, the user's "detect room only NO FURNITURES")
-	else if ( furniture || wants( "\\b(with|including|include|and|plus) (the |all the )?(furniture|chairs?|tables?|desks?|perabot)\\b" ) ) action["furniture"] = true;
+	else if ( furniture || Understand::Has( prompt, "with_furniture" ) ) action["furniture"] = true; // ("pelan lantai dengan perabot": eval row 710)
 	if ( wants( "\\b(keep|with|include|including|show)( the)? (outside|cars|vehicles|fences)\\b" ) ) action["keep_outside"] = true;
 	// the sheet's style: "floor plan, blueprint style", "like an architect", "colour the rooms"; the ten side by side: "all styles"
 	if ( wants( "\\b(all|every|10|ten)( the)? styles?\\b|\\bstyles? side by side\\b|\\b(show|list) (me )?(the )?styles\\b" ) ) action["style"] = "all";
@@ -5853,7 +6029,7 @@ static QJsonObject localFloorPlanAction( const QString& prompt )
 	if ( wants( "\\b(dxf|autocad|cad|dwg)\\b" ) ) formats.append( "dxf" );
 	// (a "table" is furniture here: a list of the walls is asked for "as a table")
 	if ( wants( "\\b(csv|excel|spreadsheet|list)\\b|\\b(as|in|into) (a )?table\\b" ) ) formats.append( "csv" );
-	if ( wants( "\\bpdf\\b" ) ) formats.append( "pdf" ); // (the A3 sheet)
+	if ( wants( "\\bpdf\\b" ) || Understand::Has( prompt, "print_sheet" ) ) formats.append( "pdf" ); // (the A3 sheet; "print the floor plan on a3": eval row 199)
 	if ( !formats.isEmpty() ) action["save_as"] = formats.size() == 1 ? formats.at( 0 ) : QJsonValue( formats );
 	return action;
 }
@@ -8712,8 +8888,11 @@ void ccAniqAIDlg::closeNativeStep( bool now )
 	m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] %1 - press Ctrl+Z to take it back" ).arg( record->label ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 }
 
-void ccAniqAIDlg::remember( const QString& role, const QString& text )
+void ccAniqAIDlg::remember( const QString& role, const QString& said )
 {
+	// (what is remembered goes to the AI with the next request: no file paths in it, nor the Windows user name - a report's
+	// "Saved in C:\Users\...\x.dxf" is kept as "x.dxf")
+	const QString text = AiReply::ForAi( said );
 	if ( text.trimmed().isEmpty() )
 	{
 		return;
@@ -10163,6 +10342,8 @@ void ccAniqAIDlg::runPending()
 //! "test" from the test harness), the cloud selected, the request. UTF-8 with a BOM so Excel reads it as it is.
 static void logPrompt( const QString& prompt, const QString& cloudName )
 {
+	// (LCM_PROMPT_LOG=off: not counted at all - the test harness sets it, so test runs add nothing to the boss's count)
+	if ( qEnvironmentVariable( "LCM_PROMPT_LOG" ).trimmed().compare( QLatin1String( "off" ), Qt::CaseInsensitive ) == 0 ) return;
 	const QString folder = QStandardPaths::writableLocation( QStandardPaths::DocumentsLocation ) + "/Leica Cloud Mapper";
 	if ( !QDir().mkpath( folder ) ) return;
 	QFile file( folder + "/AI prompts.csv" );
@@ -10506,6 +10687,8 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 		local = localPhotoModelAction( request, true );
 		local.remove( "photo" ); // (the newest picture)
 	}
+	// "turn the mesh into points, 100000 points": points sampled on the model (before the model job, which took it)
+	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localSamplePointsAction( request );
 	if ( local.isEmpty() && !startsWithSave.match( request ).hasMatch() ) local = localModelAction( request );
 	if ( local.isEmpty() )
 	{
@@ -10583,12 +10766,30 @@ QString ccAniqAIDlg::routeRequest( const QString& prompt )
 		for ( int i = 0; i < teaching.examples.size() && action.isEmpty(); ++i )
 		{
 			if ( normalisedRequest( teaching.examples[i].first ) != wanted ) continue;
-			action          = teaching.examples[i].second;
-			action["_from"] = i >= teaching.builtinExamples ? QStringLiteral( "teaching file" ) : QStringLiteral( "example" );
+			const bool fromShared = teaching.sharedStart >= 0 && i >= teaching.sharedStart;
+			action          = fromShared ? sharedOrOwn( prompt, teaching.examples[i].second ) : teaching.examples[i].second;
+			action["_from"] = fromShared ? QStringLiteral( "shared AI" ) : i >= teaching.builtinExamples ? QStringLiteral( "teaching file" ) : QStringLiteral( "example" );
 		}
 		if ( action.isEmpty() ) action = recogniseRequest( prompt );
 	}
 	return action.isEmpty() ? QString() : QString::fromUtf8( QJsonDocument( action ).toJson( QJsonDocument::Compact ) );
+}
+
+QString ccAniqAIDlg::cleanReply( const QString& answer, const QString& userText )
+{
+	return AiReply::WithoutLeakedThinking( answer, userText );
+}
+
+QJsonObject ccAniqAIDlg::sharedOrOwn( const QString& prompt, const QJsonObject& shared )
+{
+	// Leica's own reading of the request, when it agrees with the shared answer - the same job, every key of the shared
+	// answer the same - runs with the details it adds ("top view": the top view, and Leica's zoom to fit, which the shared
+	// answer leaves to the app); where they disagree the shared answer runs
+	const QJsonObject own = recogniseRequest( prompt );
+	if ( own.value( "operation" ).toString() != shared.value( "operation" ).toString() ) return shared;
+	for ( auto it = shared.begin(); it != shared.end(); ++it )
+		if ( it.key() != QLatin1String( "_from" ) && ( !own.contains( it.key() ) || own.value( it.key() ) != it.value() ) ) return shared;
+	return own;
 }
 
 //! The file formats named in a request ("... and save it as las and obj"), for the building waiting for its photos
@@ -10874,23 +11075,26 @@ void ccAniqAIDlg::onAsk()
 	// the user's own examples come first: a request that matches one word for word runs it
 	{
 		const Teaching teaching = loadTeaching();
+		showSharedNotes( teaching.sharedNotes );
 		const QString  wanted   = normalisedRequest( prompt );
 		for ( int i = 0; i < teaching.examples.size(); ++i )
 		{
 			const auto& example = teaching.examples[i];
 			if ( normalisedRequest( example.first ) == wanted )
 			{
-				if ( i >= teaching.builtinExamples ) // the plugin's own examples run without a note
+				// (the plugin's own examples and the shared AI script's run without a note)
+				if ( i >= teaching.builtinExamples && ( teaching.sharedStart < 0 || i < teaching.sharedStart ) )
 				{
 					appendBlock( "Assistant", "#62c462", QStringLiteral( "From your teaching file: *%1*" ).arg( example.first ), true );
 				}
 				// remembered as any request run here, so "include the windows also" / "include roof also" after it adds to it
 				// (after "get the building outlines", a built-in example, follow-ups went to Gemini)
+				const QJsonObject run = teaching.sharedStart >= 0 && i >= teaching.sharedStart ? sharedOrOwn( prompt, example.second ) : example.second;
 				const ccPointCloud* selected = firstSelectedCloud();
 				m_lastLocalCloud     = selected ? selected->getUniqueID() : 0;
 				m_lastLocalRequest   = prompt;
-				m_lastLocalOperation = example.second.value( "operation" ).toString();
-				proposeLocally( example.second, prompt );
+				m_lastLocalOperation = run.value( "operation" ).toString();
+				proposeLocally( run, prompt );
 				return;
 			}
 		}
@@ -11050,8 +11254,10 @@ void ccAniqAIDlg::onAsk()
 	if ( !followUp && !m_lastLocalRequest.isEmpty() && m_lastLocalOperation != "save" && m_app )
 	{
 		static const QRegularExpression andThen( "^\\s*(?:and|also|then|now|plus)\\b", QRegularExpression::CaseInsensitiveOption );
+		// ("save as shp too" after the outlines made a new colour-index footprint: a "too" at the end broke it - 16 Nov 2026,
+		// eval row 435)
 		static const QRegularExpression saveOnly( "^\\s*(?:(?:and|also|then|now|plus)\\s*,?\\s+)?(?:save|export|write)\\b(?:\\s+(?:it|this|that|them|the\\s+result|the\\s+file))?"
-		                                          "\\s+(?:as|to|in|into)\\s+(?:an?\\s+)?\\.?([a-z0-9]+)(?:\\s+files?)?\\s*[.!]?\\s*$",
+		                                          "\\s+(?:as|to|in|into)\\s+(?:an?\\s+)?\\.?([a-z0-9]+)(?:\\s+files?)?(?:\\s*,?\\s*(?:too|also|as\\s+well|juga))?\\s*[.!]?\\s*$",
 		                                          QRegularExpression::CaseInsensitiveOption );
 		static const QStringList drawingJobs = { "building_outlines", "footprints", "sections", "long_section", "floor_plan", "dsm_to_dtm", "terrain",
 		                                         "rasterize", "compare", "volume" };
@@ -11142,11 +11348,13 @@ void ccAniqAIDlg::sendToAi( const QString& text, RequestKind kind )
 		const QJsonObject turn = v.toObject();
 		turns.append( { turn.value( "role" ).toString(), turn.value( "parts" ).toArray().at( 0 ).toObject().value( "text" ).toString(), {} } );
 	}
-	AiProvider::Turn now{ QStringLiteral( "user" ), text, {} };
+	// (no file paths leave the PC: the question, the scene, a job's report for its summary or its failure review all name
+	// files by their names only - AiReply::ForAi; the earlier turns were kept so by remember())
+	AiProvider::Turn now{ QStringLiteral( "user" ), AiReply::ForAi( text ), {} };
 	if ( !turns.isEmpty() && turns.last().role == QLatin1String( "user" ) )
 	{
 		// keep the turns alternating: fold the waiting user turn into this one
-		now.text = turns.last().text + "\n" + text;
+		now.text = turns.last().text + "\n" + now.text;
 		turns.removeLast();
 	}
 	if ( kind == Question )
@@ -11154,7 +11362,9 @@ void ccAniqAIDlg::sendToAi( const QString& text, RequestKind kind )
 	m_sending.clear();
 	turns.append( now );
 
-	m_lastSystem  = QString::fromUtf8( SYSTEM_PROMPT ) + teachingText( loadTeaching() );
+	const Teaching teaching = loadTeaching();
+	showSharedNotes( teaching.sharedNotes );
+	m_lastSystem  = QString::fromUtf8( SYSTEM_PROMPT ) + teachingText( teaching );
 	m_lastTurns   = turns;
 	m_lastRequest = AiProvider::Build( m_provider, m_apiKey, m_model, m_lastSystem, m_lastTurns, AiProvider::Options{ 0, false, !m_noFallbacks } );
 	m_attempt     = 0;
@@ -11165,14 +11375,24 @@ void ccAniqAIDlg::sendToAi( const QString& text, RequestKind kind )
 //! Sends the request (again); 2 minutes at most for Gemini's answer, 5 for the thinking models of OpenAI and Anthropic
 void ccAniqAIDlg::postRequest()
 {
-	// (the test harness: the request written to this file instead of sent - what the AI would get, pictures included)
-	const QString harnessFile = qEnvironmentVariable( "LCM_HARNESS_REQUEST_FILE" );
+	// (the test harness: the request written to this file instead of sent - what the AI would get, pictures included; each
+	// request a file of its own when the name has a '*')
+	const QString harnessFile = AiProvider::HarnessRequestFile();
 	if ( !harnessFile.isEmpty() )
 	{
 		QFile out( harnessFile );
 		if ( out.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) out.write( m_lastRequest.body );
+		// the harness's mock AI (--replies, LCM_HARNESS_REPLIES): the next canned answer, as if it came back over the network
+		AiReply::Canned canned;
+		const QString kind = m_requestKind == Summary ? QStringLiteral( "summary" ) : m_requestKind == FailureReview ? QStringLiteral( "review" ) : QStringLiteral( "question" );
+		if ( AiReply::Mocked() && AiReply::NextMockReply( kind, canned ) )
+		{
+			QTimer::singleShot( 10, this, [this, canned]() { onReplyBody( canned.status, canned.body, QString(), canned.retryAfterMs ); } );
+			return;
+		}
 		setBusy( false );
-		updateStatus( QStringLiteral( "(test harness: the request was written to a file, not sent)" ) );
+		updateStatus( AiReply::Mocked() ? QStringLiteral( "(test harness: no canned answer left for this request)" )
+		                                : QStringLiteral( "(test harness: the request was written to a file, not sent)" ) );
 		return;
 	}
 	m_network->post( AiProvider::NetworkRequest( m_lastRequest, AiProvider::Timeout( m_provider ) ), m_lastRequest.body );
@@ -11180,16 +11400,24 @@ void ccAniqAIDlg::postRequest()
 
 void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 {
-	setBusy( false );
 	if ( !reply )
 	{
+		setBusy( false );
 		return;
 	}
-
 	const QByteArray payload = reply->readAll();
 	const int status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
 	const QString networkError = ( reply->error() != QNetworkReply::NoError ) ? reply->errorString() : QString();
+	// "Retry-After: 20" (seconds) with a rate limit: waited for before asking again
+	bool seconds = false;
+	const int retryAfter = QString::fromLatin1( reply->rawHeader( "Retry-After" ) ).trimmed().toInt( &seconds );
 	reply->deleteLater();
+	onReplyBody( status, payload, networkError, seconds && retryAfter > 0 ? retryAfter * 1000 : -1 );
+}
+
+void ccAniqAIDlg::onReplyBody( int status, const QByteArray& payload, const QString& networkError, int retryAfterMs )
+{
+	setBusy( false );
 #if LCM_WITH_USAGE
 	if ( status == 200 ) AiUsage::Record( m_provider, payload ); // (its tokens, for Credits and tokens)
 #endif
@@ -11227,13 +11455,24 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 			postRequest();
 			return;
 		}
-		// busy, rate-limited, overloaded (Anthropic's 529) or a dropped connection: twice more, 3 and 8 s later
+		// no money left on the key - Gemini's monthly spending cap, OpenAI's quota, Anthropic's credit: asking again cannot help
+		// (it was asked three times), and the user is told in plain words what happened and what still works (16 Nov 2026:
+		// Google stopped the AI at 11:39 with "HTTP 429: Your project has exceeded its monthly spending cap" and "wait a little")
+		const QString noMoney = AiReply::NoMoneyLeft( m_provider, status, payload );
+		if ( !noMoney.isEmpty() )
+		{
+			appendBlock( "Error", "#ec1d42", noMoney );
+			return;
+		}
+		// busy, rate-limited, overloaded (Anthropic's 529) or a dropped connection: twice more, 3 and 8 s later - or when the
+		// answer's Retry-After says (a minute at most); the harness's mock AI waits no time
 		const bool transient = status == 429 || status == 500 || status == 502 || status == 503 || status == 504 || status == 529 || status == 0;
 		if ( transient && m_attempt < 2 && !m_lastRequest.empty() )
 		{
-			const int wait = m_attempt == 0 ? 3000 : 8000;
+			int wait = retryAfterMs > 0 ? std::min( std::max( retryAfterMs, 1000 ), 60000 ) : m_attempt == 0 ? 3000 : 8000;
+			if ( AiReply::Mocked() ) wait = 10;
 			++m_attempt;
-			setBusy( true, QStringLiteral( "%1 is busy (%2) - trying again in %3 s..." ).arg( who, status ? QString::number( status ) : networkError ).arg( wait / 1000 ) );
+			setBusy( true, QStringLiteral( "%1 is busy (%2) - trying again in %3 s..." ).arg( who, status ? QString::number( status ) : networkError ).arg( ( wait + 999 ) / 1000 ) );
 			QTimer::singleShot( wait, this, [this]() { postRequest(); } );
 			return;
 		}
@@ -11275,8 +11514,23 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 		answer = answer.left( stray ) + "\n(the model ran out of room while thinking - try again)";
 	}
 	answer = answer.trimmed();
-
+	// ... and some narrate it with no tags at all: "thought / Thinking Process: 1. Understand the Goal ...", or in Chinese -
+	// dropped up to where the answer starts, before the chat, the step card, the day's log and the conversation see it
+	// (16 Nov 2026: 5 summaries of 2 Nov and 2 of the live test opened with it)
 	const RequestKind kind = m_requestKind;
+	{
+		bool leaked = false;
+		const QString clean = AiReply::WithoutLeakedThinking( answer, kind == Question ? m_lastPrompt : QString(), &leaked );
+		if ( leaked && clean.isEmpty() )
+		{
+			// nothing but reasoning: after a job its report is there already; a question is told so
+			remember( "user", kind == Question ? m_lastPrompt : m_lastPrompt.section( "\n\n", 0, 1 ) );
+			if ( kind == Question ) appendBlock( "Assistant", "#62c462", AiReply::Text( "only_thinking" ), true );
+			return;
+		}
+		answer = clean;
+	}
+
 	remember( "user", kind == Question ? m_lastPrompt : m_lastPrompt.section( "\n\n", 0, 1 ) );
 	remember( "model", answer );
 
@@ -11291,16 +11545,17 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 		if ( prose.trimmed().startsWith( '{' ) ) prose.clear(); // a bare json object
 	}
 
-	// Automation: a request to DO something ("reduce it to 10%", "do it for me") answered with menu steps or
-	// "I cannot run that" is sent back once, so the operation that does it comes back and runs. The menu
-	// steps are not shown (the job is done instead); a request that asks how, or what, keeps its answer.
+	// Automation: a request to DO something ("reduce it to 10%", "do it for me") answered with menu steps is sent back
+	// once, so the operation that does it comes back and runs. The menu steps are not shown (the job is done instead); a
+	// request that asks how, or what, keeps its answer - and so does an honest "I can't" or an answer that asks back
+	// (answerSendsUserToMenus)
 	if ( kind == Question && action.isEmpty() && !m_nudged && !m_lastPrompt.trimmed().isEmpty()
 	     && !asksHowRatherThanDo( m_lastPrompt ) && answerSendsUserToMenus( prose ) )
 	{
 		m_nudged          = true;
 		m_nudgedFor       = m_lastPrompt;
 		const bool runNow = m_autoRun;
-		sendToAi( QStringLiteral( "[You answered with menu steps, or said you cannot do it. You run the operations in your "
+		sendToAi( QStringLiteral( "[You answered with menu steps. You run the operations in your "
 		                              "instructions yourself (command_line gives you Leica Cloud Mapper's full command set), and I want "
 		                              "the job done, not explained. If an operation does what I asked, reply now with only its "
 		                              "json block. If none can, say so in one short sentence and name the closest one.]" ),
@@ -12184,7 +12439,8 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 	}
 	if ( op == "snapshot" || op == "screenshot" || op == "view_pictures" )
 		return action.value( "views" ).toInt( 1 ) >= 4 ? QStringLiteral( "About to take 4 pictures of the scan (front, back, left, right), saved as PNG." )
-		                                                : QStringLiteral( "About to save a picture of the 3D view as it is (PNG)." );
+		       : action.contains( "view" ) ? QStringLiteral( "About to save a picture of the scan seen from the %1 (PNG)." ).arg( action.value( "view" ).toString() )
+		                                   : QStringLiteral( "About to save a picture of the 3D view as it is (PNG)." );
 	if ( op == "fly_around" || op == "animation" || op == "fly_through" || op == "orbit" )
 		return QStringLiteral( "About to make a %1 second fly-around video: the camera goes once round the scan through %2 viewpoints, saved as an MP4." )
 		    .arg( action.value( "seconds" ).toDouble( 12.0 ) ).arg( action.value( "viewpoints" ).toInt( 4 ) );
@@ -46671,12 +46927,21 @@ bool ccAniqAIDlg::opSnapshot( const QJsonObject& action, QString& error )
 	struct Side { CC_VIEW_ORIENTATION view; const char* label; };
 	const std::vector<Side> sides = four ? std::vector<Side>{ { CC_FRONT_VIEW, "front" }, { CC_BACK_VIEW, "back" }, { CC_LEFT_VIEW, "left" }, { CC_RIGHT_VIEW, "right" } }
 	                                     : std::vector<Side>{ { CC_TOP_VIEW, "" } };
+	// one picture from a side when one is asked for ("buat gambar dari atas": "view": "top"), else the view as it is
+	static const QMap<QString, CC_VIEW_ORIENTATION> sideNamed{ { "top", CC_TOP_VIEW },   { "bottom", CC_BOTTOM_VIEW }, { "front", CC_FRONT_VIEW },
+	                                                           { "back", CC_BACK_VIEW }, { "left", CC_LEFT_VIEW },     { "right", CC_RIGHT_VIEW } };
+	const QString askedSide = action.value( "view" ).toString().trimmed().toLower();
 	QStringList saved;
 	for ( const Side& side : sides )
 	{
 		if ( four )
 		{
 			win->setView( side.view, false );
+			win->zoomGlobal();
+		}
+		else if ( sideNamed.contains( askedSide ) )
+		{
+			win->setView( sideNamed.value( askedSide ), false );
 			win->zoomGlobal();
 		}
 		win->redraw();
