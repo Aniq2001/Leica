@@ -28,6 +28,7 @@
 #include "ccSpellCheck.h"
 #include "ccPictureAI.h"
 #include "ccUnderstand.h"
+#include "ccAiReply.h"
 #if LCM_WITH_TRIPO
 #include "ccTripo.h"
 #endif
@@ -3607,8 +3608,10 @@ static bool asksHowRatherThanDo( const QString& prompt )
 	return how.match( prompt ).hasMatch() || ( prompt.contains( '?' ) && !politeRequest.match( prompt ).hasMatch() );
 }
 
-//! Gemini answering a request to DO something with menu steps ("Go to Edit > Subsample... click OK") or with
-//! "I cannot run that / I don't have a tool for it", although an operation does it
+//! Gemini answering a request to DO something with menu steps ("Go to Edit > Subsample... click OK") although an
+//! operation does it. (An honest "I can't", "I cannot", "I don't have" or an answer that asks something back is not one
+//! any more: it was sent back and the answer the user should read was hidden - "send the dxf to my boss on telegram",
+//! 16 Nov 2026, AI plan step 3. The AI plan's step 14 removes the send-back altogether.)
 static bool answerSendsUserToMenus( const QString& answer )
 {
 	static const QRegularExpression menus(
@@ -3616,11 +3619,7 @@ static bool answerSendsUserToMenus( const QString& answer )
 	    "|\\b(?:in|from|on|use)\\s+the\\s+(?:top\\s+)?menu\\b|\\b(?:Database|DB)\\s+Tree\\b|\\b(?:click|press|hit)\\s+\\*{0,2}(?:OK|Apply)\\b"
 	    "|\\bstep[- ]by[- ]step\\b",
 	    QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression cannot(
-	    "\\bI\\s+(?:can(?:no|['\\x{2019}])t|cannot|am unable to|['\\x{2019}]m unable to|am not able to|don['\\x{2019}]t have|do not have)\\b"
-	    "|\\b(?:there is|there['\\x{2019}]s)\\s+no\\s+(?:automated|direct|built-in)\\b|\\byou can (?:perform|do) this (?:directly|manually|yourself)\\b",
-	    QRegularExpression::CaseInsensitiveOption );
-	return menus.match( answer ).hasMatch() || cannot.match( answer ).hasMatch();
+	return menus.match( answer ).hasMatch() && !AiReply::AsksBack( answer );
 }
 
 //! Recognises "change the background to black", "make the background red and black"...
@@ -8613,8 +8612,11 @@ void ccAniqAIDlg::closeNativeStep( bool now )
 	m_app->dispToConsole( QStringLiteral( "[Leica Cloud Mapper] %1 - press Ctrl+Z to take it back" ).arg( record->label ), ccMainAppInterface::STD_CONSOLE_MESSAGE );
 }
 
-void ccAniqAIDlg::remember( const QString& role, const QString& text )
+void ccAniqAIDlg::remember( const QString& role, const QString& said )
 {
+	// (what is remembered goes to the AI with the next request: no file paths in it, nor the Windows user name - a report's
+	// "Saved in C:\Users\...\x.dxf" is kept as "x.dxf")
+	const QString text = AiReply::ForAi( said );
 	if ( text.trimmed().isEmpty() )
 	{
 		return;
@@ -10412,6 +10414,11 @@ QString ccAniqAIDlg::routeRequest( const QString& prompt )
 	return action.isEmpty() ? QString() : QString::fromUtf8( QJsonDocument( action ).toJson( QJsonDocument::Compact ) );
 }
 
+QString ccAniqAIDlg::cleanReply( const QString& answer, const QString& userText )
+{
+	return AiReply::WithoutLeakedThinking( answer, userText );
+}
+
 //! The file formats named in a request ("... and save it as las and obj"), for the building waiting for its photos
 static QJsonArray formatsNamed( const QString& text )
 {
@@ -10965,11 +10972,13 @@ void ccAniqAIDlg::sendToAi( const QString& text, RequestKind kind )
 		const QJsonObject turn = v.toObject();
 		turns.append( { turn.value( "role" ).toString(), turn.value( "parts" ).toArray().at( 0 ).toObject().value( "text" ).toString(), {} } );
 	}
-	AiProvider::Turn now{ QStringLiteral( "user" ), text, {} };
+	// (no file paths leave the PC: the question, the scene, a job's report for its summary or its failure review all name
+	// files by their names only - AiReply::ForAi; the earlier turns were kept so by remember())
+	AiProvider::Turn now{ QStringLiteral( "user" ), AiReply::ForAi( text ), {} };
 	if ( !turns.isEmpty() && turns.last().role == QLatin1String( "user" ) )
 	{
 		// keep the turns alternating: fold the waiting user turn into this one
-		now.text = turns.last().text + "\n" + text;
+		now.text = turns.last().text + "\n" + now.text;
 		turns.removeLast();
 	}
 	if ( kind == Question )
@@ -10995,8 +11004,17 @@ void ccAniqAIDlg::postRequest()
 	{
 		QFile out( harnessFile );
 		if ( out.open( QIODevice::WriteOnly | QIODevice::Truncate ) ) out.write( m_lastRequest.body );
+		// the harness's mock AI (--replies, LCM_HARNESS_REPLIES): the next canned answer, as if it came back over the network
+		AiReply::Canned canned;
+		const QString kind = m_requestKind == Summary ? QStringLiteral( "summary" ) : m_requestKind == FailureReview ? QStringLiteral( "review" ) : QStringLiteral( "question" );
+		if ( AiReply::Mocked() && AiReply::NextMockReply( kind, canned ) )
+		{
+			QTimer::singleShot( 10, this, [this, canned]() { onReplyBody( canned.status, canned.body, QString(), canned.retryAfterMs ); } );
+			return;
+		}
 		setBusy( false );
-		updateStatus( QStringLiteral( "(test harness: the request was written to a file, not sent)" ) );
+		updateStatus( AiReply::Mocked() ? QStringLiteral( "(test harness: no canned answer left for this request)" )
+		                                : QStringLiteral( "(test harness: the request was written to a file, not sent)" ) );
 		return;
 	}
 	m_network->post( AiProvider::NetworkRequest( m_lastRequest, AiProvider::Timeout( m_provider ) ), m_lastRequest.body );
@@ -11004,16 +11022,24 @@ void ccAniqAIDlg::postRequest()
 
 void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 {
-	setBusy( false );
 	if ( !reply )
 	{
+		setBusy( false );
 		return;
 	}
-
 	const QByteArray payload = reply->readAll();
 	const int status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
 	const QString networkError = ( reply->error() != QNetworkReply::NoError ) ? reply->errorString() : QString();
+	// "Retry-After: 20" (seconds) with a rate limit: waited for before asking again
+	bool seconds = false;
+	const int retryAfter = QString::fromLatin1( reply->rawHeader( "Retry-After" ) ).trimmed().toInt( &seconds );
 	reply->deleteLater();
+	onReplyBody( status, payload, networkError, seconds && retryAfter > 0 ? retryAfter * 1000 : -1 );
+}
+
+void ccAniqAIDlg::onReplyBody( int status, const QByteArray& payload, const QString& networkError, int retryAfterMs )
+{
+	setBusy( false );
 #if LCM_WITH_USAGE
 	if ( status == 200 ) AiUsage::Record( m_provider, payload ); // (its tokens, for Credits and tokens)
 #endif
@@ -11051,13 +11077,24 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 			postRequest();
 			return;
 		}
-		// busy, rate-limited, overloaded (Anthropic's 529) or a dropped connection: twice more, 3 and 8 s later
+		// no money left on the key - Gemini's monthly spending cap, OpenAI's quota, Anthropic's credit: asking again cannot help
+		// (it was asked three times), and the user is told in plain words what happened and what still works (16 Nov 2026:
+		// Google stopped the AI at 11:39 with "HTTP 429: Your project has exceeded its monthly spending cap" and "wait a little")
+		const QString noMoney = AiReply::NoMoneyLeft( m_provider, status, payload );
+		if ( !noMoney.isEmpty() )
+		{
+			appendBlock( "Error", "#ec1d42", noMoney );
+			return;
+		}
+		// busy, rate-limited, overloaded (Anthropic's 529) or a dropped connection: twice more, 3 and 8 s later - or when the
+		// answer's Retry-After says (a minute at most); the harness's mock AI waits no time
 		const bool transient = status == 429 || status == 500 || status == 502 || status == 503 || status == 504 || status == 529 || status == 0;
 		if ( transient && m_attempt < 2 && !m_lastRequest.empty() )
 		{
-			const int wait = m_attempt == 0 ? 3000 : 8000;
+			int wait = retryAfterMs > 0 ? std::min( std::max( retryAfterMs, 1000 ), 60000 ) : m_attempt == 0 ? 3000 : 8000;
+			if ( AiReply::Mocked() ) wait = 10;
 			++m_attempt;
-			setBusy( true, QStringLiteral( "%1 is busy (%2) - trying again in %3 s..." ).arg( who, status ? QString::number( status ) : networkError ).arg( wait / 1000 ) );
+			setBusy( true, QStringLiteral( "%1 is busy (%2) - trying again in %3 s..." ).arg( who, status ? QString::number( status ) : networkError ).arg( ( wait + 999 ) / 1000 ) );
 			QTimer::singleShot( wait, this, [this]() { postRequest(); } );
 			return;
 		}
@@ -11099,8 +11136,23 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 		answer = answer.left( stray ) + "\n(the model ran out of room while thinking - try again)";
 	}
 	answer = answer.trimmed();
-
+	// ... and some narrate it with no tags at all: "thought / Thinking Process: 1. Understand the Goal ...", or in Chinese -
+	// dropped up to where the answer starts, before the chat, the step card, the day's log and the conversation see it
+	// (16 Nov 2026: 5 summaries of 2 Nov and 2 of the live test opened with it)
 	const RequestKind kind = m_requestKind;
+	{
+		bool leaked = false;
+		const QString clean = AiReply::WithoutLeakedThinking( answer, kind == Question ? m_lastPrompt : QString(), &leaked );
+		if ( leaked && clean.isEmpty() )
+		{
+			// nothing but reasoning: after a job its report is there already; a question is told so
+			remember( "user", kind == Question ? m_lastPrompt : m_lastPrompt.section( "\n\n", 0, 1 ) );
+			if ( kind == Question ) appendBlock( "Assistant", "#62c462", AiReply::Text( "only_thinking" ), true );
+			return;
+		}
+		answer = clean;
+	}
+
 	remember( "user", kind == Question ? m_lastPrompt : m_lastPrompt.section( "\n\n", 0, 1 ) );
 	remember( "model", answer );
 
@@ -11115,16 +11167,17 @@ void ccAniqAIDlg::onReplyFinished( QNetworkReply* reply )
 		if ( prose.trimmed().startsWith( '{' ) ) prose.clear(); // a bare json object
 	}
 
-	// Automation: a request to DO something ("reduce it to 10%", "do it for me") answered with menu steps or
-	// "I cannot run that" is sent back once, so the operation that does it comes back and runs. The menu
-	// steps are not shown (the job is done instead); a request that asks how, or what, keeps its answer.
+	// Automation: a request to DO something ("reduce it to 10%", "do it for me") answered with menu steps is sent back
+	// once, so the operation that does it comes back and runs. The menu steps are not shown (the job is done instead); a
+	// request that asks how, or what, keeps its answer - and so does an honest "I can't" or an answer that asks back
+	// (answerSendsUserToMenus)
 	if ( kind == Question && action.isEmpty() && !m_nudged && !m_lastPrompt.trimmed().isEmpty()
 	     && !asksHowRatherThanDo( m_lastPrompt ) && answerSendsUserToMenus( prose ) )
 	{
 		m_nudged          = true;
 		m_nudgedFor       = m_lastPrompt;
 		const bool runNow = m_autoRun;
-		sendToAi( QStringLiteral( "[You answered with menu steps, or said you cannot do it. You run the operations in your "
+		sendToAi( QStringLiteral( "[You answered with menu steps. You run the operations in your "
 		                              "instructions yourself (command_line gives you Leica Cloud Mapper's full command set), and I want "
 		                              "the job done, not explained. If an operation does what I asked, reply now with only its "
 		                              "json block. If none can, say so in one short sentence and name the closest one.]" ),

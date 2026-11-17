@@ -117,6 +117,10 @@ public:
 	//! "undo" / "redo" - or empty when it would go to Gemini.
 	Q_INVOKABLE QString routeRequest( const QString& prompt );
 
+	//! An AI reply as the user reads it: without the model's leaked reasoning (AiReply::WithoutLeakedThinking); 'userText'
+	//! is what the user typed (the test harness's --clean-reply)
+	Q_INVOKABLE QString cleanReply( const QString& answer, const QString& userText );
+
 	//! The day's step report as a PDF (Report (PDF)); its path, or empty (the test harness's --steps-pdf)
 	Q_INVOKABLE QString exportStepReport();
 	//! Its first page as a picture (the test harness's --steps-png)
@@ -196,6 +200,9 @@ protected slots:
 	QString creditsDialog( const QString& grabTo = QString() );
 #endif
 	void onReplyFinished( QNetworkReply* reply );
+	//! An answer of the AI as it came: from the network (onReplyFinished) or from the test harness's mock AI
+	//! (LCM_HARNESS_REPLIES); 'retryAfterMs' from a Retry-After header, -1 without one
+	void onReplyBody( int status, const QByteArray& payload, const QString& networkError, int retryAfterMs );
 
 protected:
 	//! Lets Ctrl+Z / Ctrl+Y through to Undo / Redo while the typing box has nothing of its own to undo

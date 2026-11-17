@@ -1,0 +1,4 @@
+# a plain rate limit: tried again (after its Retry-After), then answered
+busy 1
+busy
+reply A DTM (digital terrain model) is the bare ground of the scan, without the buildings and trees.

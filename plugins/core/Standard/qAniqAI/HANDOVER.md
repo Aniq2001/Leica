@@ -68,6 +68,20 @@ steps 1-3 are on the branch `leica-ai` (a worktree, `C:\cc-git\CloudCompare-ai`)
   floor = level 2, "2nd floor" = 3, "tingkat atas" = top - floor plan, see inside and the levels' cut now agree) and
   `CountFromWords` ("100k"). Note: the floor plan read "2nd floor" as level 2 before; it is level 3 now, as see inside
   and the AI's instructions already had it. The snapshot job takes a `"view"` ("top"...) for one picture.
+- **Step 3 (the AI's replies):** a new `src/ccAiReply.cpp` (`AiReply::`): the model's leaked reasoning ("thought /
+  Thinking Process: 1. Understand the Goal ...", or a Chinese block before an English answer) is dropped before the
+  chat, the step card, the day's log and the conversation see it; Gemini's monthly spending cap, OpenAI's
+  insufficient_quota and Anthropic's credit balance are told in plain words, once, with no retries (a plain rate limit
+  is still tried again, after its Retry-After); an honest "I can't" or an answer that asks back is shown, not sent back
+  (the send-back keeps only its menu-path trigger until plan step 14); no file path and no Windows user name in what is
+  sent (`AiReply::ForAi` on every turn text and on what `remember()` keeps). `onReplyFinished` reads the reply and
+  hands it to `onReplyBody( status, body, networkError, retryAfterMs )`. **The mock AI:** `LCM_HARNESS_REPLIES`
+  (harness `--replies <file.jsonl>`; `docs/dev/tests/make_replies.py` writes Gemini / ChatGPT / Claude replies from a short
+  script: `reply`, `summary`, `json`, `status`, `cap`, `busy`) answers each request with the next canned reply, nothing
+  sent; `--clean-reply` shows a reply as the user would read it. Reply scripts: `docs/dev/tests/fixtures/`. The 7 real
+  leaked replies are in `C:\cc-git\lcm-eval\fixtures\leaks` (the owner's sessions: not in git).
+- The harness's folder pickers answered once in two runs with the parent of the folder chosen (the levels of "split into
+  levels" went next to it - the live test's M211): fixed in the harness (step 3's commit).
 - The public test scans (`Downloads\LCM test datasets (public)`, the Zurich laz) are no longer on this PC: the route
   checks ran on a copy of a small scan of the owner's.
 

@@ -1,0 +1,2 @@
+# the monthly spending cap: one request, no retries
+cap

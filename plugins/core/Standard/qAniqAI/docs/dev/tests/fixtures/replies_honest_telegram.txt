@@ -1,0 +1,1 @@
+reply I can't send files on Telegram: Leica Cloud Mapper has no messaging. Save the DXF ("save as dxf") and send the file from Telegram yourself.

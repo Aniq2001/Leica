@@ -37,6 +37,10 @@
 //                             the panel would send is written to a file instead and printed as "REQUEST written, not sent")
 //   --requests <dir>          where those request files go (request.001.json, request.002.json...; default a new folder in the
 //                             temp folder); a LCM_HARNESS_REQUEST_FILE set before the run is kept (a '*' in it is the number)
+//   --replies <file.jsonl>    the mock AI: each request is written to its file and answered by the next canned reply of the file
+//                             (docs/dev/tests/make_replies.py writes it from a short script) - nothing is ever sent
+//   --clean-reply <text|@f>   an AI reply as the user would read it, without the model's leaked reasoning ("CLEAN REPLY")
+//   --clean-user <text|@f>    (before --clean-reply) what the user typed: a Chinese block before an English answer is reasoning
 //   --log-prompts             count the requests typed in Documents\Leica Cloud Mapper\AI prompts.csv (default: not - the harness
 //                             sets LCM_PROMPT_LOG=off, so test runs add nothing to the prompts-a-day count)
 //   --shared-settings         the harness's settings in the registry, shared by every run (default: each run its own INI file
@@ -425,7 +429,12 @@ int main( int argc, char** argv )
 		// send is written to a file of its own instead - in --requests <dir>, else a new folder in the temp folder - and printed
 		// as "REQUEST written, not sent" (16 Nov 2026: --with-key --prompt "what is a dtm" really posted the system text and
 		// the scene with the stand-in key). A LCM_HARNESS_REQUEST_FILE set before is kept.
-		if ( !keyFromApp && qEnvironmentVariableIsEmpty( "LCM_HARNESS_REQUEST_FILE" ) )
+		// --replies <file.jsonl>: the mock AI - each request is answered by the next canned reply of the file (made by
+		// docs/dev/tests/make_replies.py), as if it came back; with it nothing is ever sent, --key-from-app or not
+		QString replies;
+		for ( int i = 1; i + 1 < argc; ++i ) if ( QString( argv[i] ) == "--replies" ) replies = QString::fromLocal8Bit( argv[i + 1] );
+		if ( !replies.isEmpty() ) qputenv( "LCM_HARNESS_REPLIES", QDir::toNativeSeparators( QFileInfo( replies ).absoluteFilePath() ).toLocal8Bit() );
+		if ( ( !keyFromApp || !replies.isEmpty() ) && qEnvironmentVariableIsEmpty( "LCM_HARNESS_REQUEST_FILE" ) )
 		{
 			QString dir;
 			for ( int i = 1; i + 1 < argc; ++i ) if ( QString( argv[i] ) == "--requests" ) dir = QString::fromLocal8Bit( argv[i + 1] );
@@ -587,8 +596,10 @@ int main( int argc, char** argv )
 			// --save-dir: a save (or a folder for the files) goes to that folder, under the name the operation suggested
 			if ( files->fileMode() == QFileDialog::Directory )
 			{
+				// the folder itself, opened, with nothing typed: selectFile( <the folder> ) typed its name into its parent, and
+				// when the parent's listing had not come in yet the dialog answered with the parent - the levels went next to
+				// the folder chosen (the live test's "potong tingkat 2 simpan las", and once in 2 runs of one session here)
 				files->setDirectory( saveDir );
-				files->selectFile( saveDir );
 			}
 			else
 			{
@@ -706,13 +717,37 @@ int main( int argc, char** argv )
 
 	int status = 0;
 	unsigned every = 1; // --clouds writes every n-th point
+	QString  cleanUser; // --clean-user: the user's words for the next --clean-reply
 	for ( int i = 1; i < argc; ++i )
 	{
 		const QString arg = QString::fromLocal8Bit( argv[i] );
 		auto next = [&]() -> QString { return i + 1 < argc ? QString::fromLocal8Bit( argv[++i] ) : QString(); };
 		if ( arg == "--gui" || arg == "--with-key" || arg == "--key-from-app" || arg == "--tripo-from-app" || arg == "--progress" || arg == "--undo-watch"
 		     || arg == "--log-prompts" || arg == "--shared-settings" ) continue;
-		if ( arg == "--provider" || arg == "--requests" ) { next(); continue; }
+		if ( arg == "--provider" || arg == "--requests" || arg == "--replies" ) { next(); continue; }
+		if ( arg == "--clean-user" ) { cleanUser = next(); continue; }
+		if ( arg == "--clean-reply" )
+		{
+			// an AI reply as the user would read it, without the model's leaked reasoning (the text, or @file; --clean-user
+			// before it: what the user typed, for a reply in another script)
+			auto textOf = []( QString t )
+			{
+				if ( t.startsWith( '@' ) )
+				{
+					QFile f( t.mid( 1 ) );
+					t = f.open( QIODevice::ReadOnly ) ? QString::fromUtf8( f.readAll() ) : QString();
+				}
+				return t;
+			};
+			const QString reply = textOf( next() );
+			if ( !ensurePlugin() ) return 5;
+			QString clean;
+			QMetaObject::invokeMethod( dialog, "cleanReply", Qt::DirectConnection, Q_RETURN_ARG( QString, clean ), Q_ARG( QString, reply ),
+			                           Q_ARG( QString, textOf( cleanUser ) ) );
+			say( QStringLiteral( "CLEAN REPLY (%1 -> %2 characters):\n%3\nEND CLEAN REPLY" ).arg( reply.size() ).arg( clean.size() ).arg( clean ) );
+			cleanUser.clear();
+			continue;
+		}
 		if ( arg == "--save-dir" ) { next(); continue; } // (read before the plugin loads, for the dialog watchdog)
 		if ( arg == "--dll" ) { pluginPath = next(); continue; }
 		if ( arg == "--every" ) { every = std::max( 1u, next().toUInt() ); continue; }
@@ -816,7 +851,21 @@ int main( int argc, char** argv )
 			for ( int k = 0; k < 20; ++k ) QCoreApplication::processEvents();
 			// a request really sent (--key-from-app): its answer waited for, 5 minutes at most (Send is off meanwhile)
 			if ( QPushButton* send = dialog->findChild<QPushButton*>( QStringLiteral( "aiSend" ) ) )
-				while ( !send->isEnabled() && clock.elapsed() < 300000 ) { QCoreApplication::processEvents( QEventLoop::AllEvents, 50 ); QThread::msleep( 10 ); }
+			{
+				// ... and with the mock AI (--replies) until the panel stays idle a moment: its answer comes at once and can start
+				// a job, and the job's summary request makes the panel busy again (without it nothing changes: the TIME lines
+				// time the jobs)
+				const bool mock = !qEnvironmentVariableIsEmpty( "LCM_HARNESS_REPLIES" );
+				for ( int settle = 0; settle < 100 && clock.elapsed() < 300000; ++settle )
+				{
+					while ( !send->isEnabled() && clock.elapsed() < 300000 ) { QCoreApplication::processEvents( QEventLoop::AllEvents, 50 ); QThread::msleep( 10 ); }
+					if ( !mock ) break;
+					QElapsedTimer quiet;
+					quiet.start();
+					while ( quiet.elapsed() < 150 && send->isEnabled() ) { QCoreApplication::processEvents( QEventLoop::AllEvents, 20 ); QThread::msleep( 5 ); }
+					if ( send->isEnabled() ) break;
+				}
+			}
 			say( QStringLiteral( "CHAT:\n%1\nEND CHAT" ).arg( newChat() ) );
 			printReports( clock.elapsed(), QString() );
 			printRequests( false );

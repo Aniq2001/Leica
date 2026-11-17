@@ -53,6 +53,10 @@ function( lcm_add_ai_sources target )
 			# how a request's words are read without the AI: the word lists the recognisers share (AI plan step 2)
 			${LCM_AI_DIR}/include/ccUnderstand.h
 			${LCM_AI_DIR}/src/ccUnderstand.cpp
+			# what is done to an AI reply and to what is sent: leaked reasoning, "no money left", no file paths, the mock AI
+			# (AI plan step 3)
+			${LCM_AI_DIR}/include/ccAiReply.h
+			${LCM_AI_DIR}/src/ccAiReply.cpp
 			${LCM_AI_DIR}/src/ccAniqAIDlg.cpp
 			${LCM_AI_DIR}/src/ccBuildingOutlines.cpp
 			${LCM_AI_DIR}/src/ccTerrainTools.cpp
