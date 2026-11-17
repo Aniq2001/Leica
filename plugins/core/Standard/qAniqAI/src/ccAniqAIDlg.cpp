@@ -18846,6 +18846,17 @@ static ccMesh* makeDifferenceMap( const std::vector<double>& surfaceZ, const std
 	return mesh;
 }
 
+//! A cloud's name as the user (or the shared AI script) says it: case aside, with or without its file ending - the reference
+//! "stockpile_on_slope_before" is the cloud "Stockpile_on_slope_before.las" (before, only the exact name with ".las" was)
+static bool sameCloudName( const QString& name, const QString& wanted )
+{
+	static const QRegularExpression ending( "\\.(?:las|laz|e57|ply|xyz|txt|pts|bin|asc|csv|obj|tif|tiff|dxf|shp)$", QRegularExpression::CaseInsensitiveOption );
+	QString a = name.trimmed(), b = wanted.trimmed();
+	a.remove( ending );
+	b.remove( ending );
+	return !b.isEmpty() && a.compare( b, Qt::CaseInsensitive ) == 0;
+}
+
 bool ccAniqAIDlg::opVolume( const QJsonObject& action, QString& error )
 {
 	// ---- the selected clouds ----
@@ -18884,7 +18895,7 @@ bool ccAniqAIDlg::opVolume( const QJsonObject& action, QString& error )
 		const QString refName = action.value( "reference" ).toString();
 		ref     = clouds[0];
 		compare = clouds[1];
-		if ( !refName.isEmpty() && clouds[1]->getName() == refName && clouds[0]->getName() != refName )
+		if ( !refName.isEmpty() && sameCloudName( clouds[1]->getName(), refName ) && !sameCloudName( clouds[0]->getName(), refName ) )
 		{
 			std::swap( ref, compare );
 		}
