@@ -59,6 +59,10 @@ static const WordList kWords[] = {
 	{ "view_iso", R"rx(\b(?:3d|3-d|iso(?:metric)?|perspective)[- ]?view\b)rx", "the 3D view" },
 	{ "points_bigger", R"rx(\b(?:bigger|larger|thicker)\s+points?\b|\bpoints?\s+(?:bigger|larger|thicker)\b)rx", "bigger points (size 3)" },
 	{ "points_smaller", R"rx(\b(?:smaller|thinner)\s+points?\b|\bpoints?\s+(?:smaller|thinner)\b)rx", "smaller points (size 1)" },
+	// a 3D outline draws the doors and windows unless they are left out (the owner, 17 Nov 2026: "keep outline 3D include doors
+	// and window fix it for both")
+	{ "no_openings", R"rx(\b(?:no|without|leave\s+out|skip|minus|tanpa|tak\s+(?:payah|perlu|nak))\s+(?:the\s+|any\s+|all\s+the\s+)?(?:windows?|doors?|openings?|tingkap|pintu)\b|\b(?:windows?|doors?|openings?)\s+off\b|\bplain\b)rx",
+	  "the doors and windows left out of a 3D outline (\"no windows\", \"without doors\", \"tanpa tingkap\", \"plain\")" },
 };
 
 const WordList* WordLists( int* count )

@@ -85,6 +85,15 @@ steps 1-3 are on the branch `leica-ai` (a worktree, `C:\cc-git\CloudCompare-ai`)
 - The public test scans (`Downloads\LCM test datasets (public)`, the Zurich laz) are no longer on this PC: the route
   checks ran on a copy of a small scan of the owner's.
 
+## 17 Nov 2026: every 3D outline with its doors and windows
+
+The owner: "keep outline 3D include doors and window fix it for both". `opBuildingOutlines`: an all-sides outline draws
+the doors and windows unless "windows" (or "openings", "doors") is false; footprints mode never. Recognisers: the
+ccUnderstand word list `no_openings` ("no windows", "without doors", "tanpa tingkap / pintu", "plain"...) sets windows
+false; `localOutlineAction` and the folder's batch steps set it true otherwise. The prompt and five built-in examples
+say the same (a new one: "3d outline, no windows"). `docs/dev/tests/check_routes.py` checks keys in an expected route
+(`building_outlines{all_sides=true,windows=false}`; `=-`: the key must be absent).
+
 ## 17 Nov 2026: Leica reads the shared AI folder (one AI script with PostTerra CloudMapper V2)
 
 Leica Cloud Mapper and PostTerra CloudMapper V2 share one AI script folder (`Documents\Leica Cloud Mapper\Shared AI`,

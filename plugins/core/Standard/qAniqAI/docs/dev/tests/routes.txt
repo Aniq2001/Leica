@@ -12,10 +12,23 @@ outline buildings save dxf	building_outlines
 make building footprints	building_outlines
 building footprint	building_outlines
 footprint of the buildings and save as dxf	building_outlines
-outline the building with windows	building_outlines
-show me the windows and doors	building_outlines
-facade outline	building_outlines
-elevation drawing of the building	building_outlines
+outline the building with windows	building_outlines{windows=true}
+show me the windows and doors	building_outlines{windows=true}
+facade outline	building_outlines{all_sides=true,windows=true}
+elevation drawing of the building	building_outlines{all_sides=true,windows=true}
+# every 3D outline with its doors and windows, unless they are left out (17 Nov 2026)
+outline the building on all sides please	building_outlines{all_sides=true,windows=true}
+elevations of the building	building_outlines{all_sides=true,windows=true}
+full 3d outline with windows and doors	building_outlines{all_sides=true,windows=true}
+3d outline, no windows	building_outlines{all_sides=true,windows=false}
+plain 3d outline	building_outlines{all_sides=true,windows=false}
+outline all sides without doors	building_outlines{all_sides=true,windows=false}
+outline every side, leave out the windows	building_outlines{all_sides=true,windows=false}
+outline all sides, windows off	building_outlines{all_sides=true,windows=false}
+3d outline but skip the doors	building_outlines{all_sides=true,windows=false}
+outline semua sisi bangunan tanpa tingkap	building_outlines{all_sides=true,windows=false}
+outline semua sisi tanpa pintu	building_outlines{all_sides=true,windows=false}
+outline the building, no windows	building_outlines{all_sides=-}
 how many storeys does the building have	building_outlines
 count the floors of each building	building_outlines
 outline the roof	building_outlines

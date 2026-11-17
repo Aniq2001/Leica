@@ -4,7 +4,9 @@ python check_routes.py [--with-key] [harness dir] [scan]
 
 Only the first two tab columns are read, of routes.txt and of the harness's ROUTE lines (more may follow). The expected
 column is one or more kinds separated by '|': an operation, GEMINI (no local job), ANSWER or ANSWER:<id> (answered in
-words; ANSWER matches any), ASK (asked back), QUEUE:[op,op] (several jobs, in that order) or OFFER (offered, not run)."""
+words; ANSWER matches any), ASK (asked back), QUEUE:[op,op] (several jobs, in that order) or OFFER (offered, not run).
+An operation may carry keys its action must have: building_outlines{all_sides=true,windows=false} (json values; a key
+=- must be absent)."""
 import json
 import os
 import subprocess
@@ -80,11 +82,35 @@ for line in out.splitlines():
         cols = line[6:].split("\t")
         got[cols[0].strip()] = cols[1].strip() if len(cols) > 1 else "MISSING"
 
+def keys_match(js, exp):
+    """'op{k=v,...}': the action has each key at that json value (=-: not there); else True"""
+    if "{" not in exp or not js.startswith("{"):
+        return True
+    try:
+        action = json.loads(js)
+    except ValueError:
+        return False
+    for pair in exp[exp.index("{") + 1:exp.rindex("}")].split(","):
+        k, _, v = pair.partition("=")
+        k, v = k.strip(), v.strip()
+        if v == "-":
+            if k in action:
+                return False
+            continue
+        try:
+            want = json.loads(v)
+        except ValueError:
+            want = v
+        if action.get(k) != want:
+            return False
+    return True
+
+
 bad, ok = [], 0
 for req in order:
     js = got.get(req, "MISSING")
     op = kind_of(js)
-    if any(matches(op, e) for e in expected[req]):
+    if any(matches(op, e.split("{")[0]) and keys_match(js, e) for e in expected[req]):
         ok += 1
     else:
         bad.append((req, "|".join(expected[req]), op, js))

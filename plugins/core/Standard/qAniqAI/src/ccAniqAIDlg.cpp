@@ -812,10 +812,11 @@ static const char* SYSTEM_PROMPT =
     "with all_sides), only the buildings with a roof truss are shown and saved; truss_only: false keeps the flat roofs too "
     "(\"on every building\"). roof_colour: a colour name for the truss (\"roof truss in red\"). On with all_sides; set it alone when the "
     "user asks for the roof truss, roof lines, roof plan, roof structure, the ridges and valleys of the roofs. Buildings mode only.\n"
-    "   windows: true also finds the windows and doors in every scanned wall (dark, recessed or empty patches of "
-    "window size on the wall) and draws each on its wall: windows light blue, doors orange, named with their size. "
-    "Use it when the user asks for windows, doors, openings, or the outline of the windows on the building; "
-    "usually together with all_sides.\n"
+    "   windows: the windows and doors in every scanned wall (dark, recessed or empty patches of "
+    "window size on the wall), each drawn on its wall: windows light blue, doors orange, named with their size. "
+    "Every 3D outline (all_sides) includes the doors and windows: windows is true by itself with all_sides; send "
+    "\"windows\": false only when the user says no windows, no doors, without them, tanpa tingkap / pintu or plain. "
+    "Never in footprints mode.\n"
     "   columns (buildings mode; default true for a scan from the street, false from the air): the columns and posts in front of each building - the piers of a "
     "five-foot way or an arcade, the posts of a porch or a carport - are drawn in 3D from the ground up to what each "
     "holds (orange, DXF layer BUILDINGS_COLUMNS, <name>_columns.shp): the main poles along the outside of the building, "
@@ -1002,10 +1003,11 @@ strata layout plan from this las => {"operation": "building_outlines", "mode": "
 layout plan => {"operation": "building_outlines", "mode": "buildings"}
 footprint the ground too => {"operation": "building_outlines", "mode": "buildings", "z": "both"}
 building footprint on the ground => {"operation": "building_outlines", "mode": "buildings", "z": "base"}
-building outline on all sides => {"operation": "building_outlines", "mode": "buildings", "all_sides": true}
-outline top bottom and every side of the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true}
-3d outline of the building and save as dxf => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "save_as": "dxf"}
-elevations of the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true}
+building outline on all sides => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
+outline top bottom and every side of the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
+3d outline of the building and save as dxf => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true, "save_as": "dxf"}
+elevations of the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
+3d outline, no windows => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": false}
 outline the windows on the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 building outline with windows and doors => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 windows and doors of the building, save as dxf => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true, "save_as": "dxf"}
@@ -1075,7 +1077,7 @@ get the footprints => {"operation": "building_outlines", "mode": "footprints"}
 footprint of everything with smooth lines => {"operation": "building_outlines", "mode": "footprints", "edges": "smooth"}
 the lines are broken, join them => {"operation": "building_outlines", "mode": "footprints", "join_gaps": 4, "min_area": 8}
 outline bangunan => {"operation": "building_outlines", "mode": "buildings"}
-outline semua sisi bangunan => {"operation": "building_outlines", "mode": "buildings", "all_sides": true}
+outline semua sisi bangunan => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 buat segmented contour simpan dxf => {"operation": "building_outlines", "mode": "buildings", "save_as": "dxf"}
 make a dtm => {"operation": "dsm_to_dtm", "cell_size": 1.0}
 dsm to dtm 1 m => {"operation": "dsm_to_dtm", "cell_size": 1.0}
@@ -3935,7 +3937,10 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	                                             "all (the )?details?|with everything|everything on|outline everything)\\b",
 	                                             QRegularExpression::CaseInsensitiveOption );
 	const bool fullWanted  = fullOutline.match( prompt ).hasMatch() && building.match( prompt ).hasMatch();
-	const bool wantWindows = openingWords.match( prompt ).hasMatch() || fullWanted;
+	// every 3D outline draws the doors and windows unless they are left out ("no windows", "without doors", "tanpa tingkap",
+	// "plain"; 17 Nov 2026) - and "no windows" alone asks for no 3D outline ("outline the building, no windows")
+	const bool openingsOff = Understand::Has( prompt, "no_openings" );
+	const bool wantWindows = ( openingWords.match( prompt ).hasMatch() || fullWanted ) && !openingsOff;
 	const bool allSides = everySide.match( prompt ).hasMatch() || wantWindows;
 	// "outline the roof truss" (typed on 24 Oct), "roof lines", "roof plan", "the ridges and valleys": the outlines with each
 	// roof's own lines (ridges, hips, valleys and steps), without the side views
@@ -4016,7 +4021,7 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	if ( allSides && buildingsOnly )
 	{
 		action["all_sides"] = true;
-		if ( wantWindows ) action["windows"] = true;
+		action["windows"]   = !openingsOff; // ("outline the building on all sides please": with them, as every 3D outline)
 	}
 	if ( wants( "\\b(keep|include|show|with) (the )?(irregular|trees?|everything|all shapes)" ) && buildingsOnly )
 	{
@@ -6141,7 +6146,7 @@ static QJsonObject batchStepFrom( const QString& prompt )
 		if ( wants( "\\b(windows|doors|all sides|every side|elevations)\\b" ) )
 		{
 			step["all_sides"] = true;
-			if ( wants( "\\b(windows|doors)\\b" ) ) step["windows"] = true;
+			step["windows"]   = !Understand::Has( prompt, "no_openings" ); // (every 3D outline: with the doors and windows, unless left out)
 		}
 	}
 	else if ( wants( "\\b(trees?|vegetation|pokok|canopy)\\b" ) )
@@ -11849,7 +11854,14 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 			steps << QStringLiteral( "- all sides of each building: the top (green), the bottom where the walls stand (cyan) and a side "
 			                         "view on every wall (yellow), as one 3D wireframe" );
 		}
-		if ( action.value( "windows" ).toBool( false ) || action.value( "openings" ).toBool( false ) || action.value( "doors" ).toBool( false ) )
+		// (as the job: in every 3D outline unless the action says false, never in the footprints)
+		const bool sides    = action.value( "all_sides" ).toBool( false ) || action.value( "sides" ).toBool( false ) || action.value( "3d" ).toBool( false )
+		                      || action.value( "elevations" ).toBool( false );
+		const bool flat     = action.value( "mode" ).toString( "footprints" ).toLower() == QLatin1String( "footprints" );
+		const bool noneWanted = ( action.contains( "windows" ) && !action.value( "windows" ).toBool( true ) ) || ( action.contains( "openings" ) && !action.value( "openings" ).toBool( true ) )
+		                        || ( action.contains( "doors" ) && !action.value( "doors" ).toBool( true ) );
+		if ( !flat && ( action.value( "windows" ).toBool( false ) || action.value( "openings" ).toBool( false ) || action.value( "doors" ).toBool( false )
+		                || ( sides && !noneWanted ) ) )
 		{
 			steps << QStringLiteral( "- the windows (light blue) and doors (orange) in every scanned wall, drawn on the wall" );
 		}
@@ -26167,9 +26179,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// and a side view on every wall, as one 3D wireframe
 	const bool allSides  = !footprints && ( action.value( "all_sides" ).toBool( false ) || action.value( "sides" ).toBool( false )
 	                                        || action.value( "3d" ).toBool( false ) || action.value( "elevations" ).toBool( false ) );
-	// windows and doors: the openings in each wall, drawn on the wall
+	// windows and doors: the openings in each wall, drawn on the wall - in every 3D outline unless the action says false (the
+	// owner, 17 Nov 2026: "keep outline 3D include doors and window"; the footprints stay flat, without them)
+	const bool openingsOff = ( action.contains( "windows" ) && !action.value( "windows" ).toBool( true ) )
+	                         || ( action.contains( "openings" ) && !action.value( "openings" ).toBool( true ) )
+	                         || ( action.contains( "doors" ) && !action.value( "doors" ).toBool( true ) );
 	const bool wantWindows = !footprints && ( action.value( "windows" ).toBool( false ) || action.value( "openings" ).toBool( false )
-	                                          || action.value( "doors" ).toBool( false ) );
+	                                          || action.value( "doors" ).toBool( false ) || ( allSides && !openingsOff ) );
 	const double  maxRoughness  = action.value( "max_roughness" ).toDouble( 0.3 );
 	const bool    excludeGreen  = action.value( "exclude_green" ).toBool( true );
 	const QString zMode         = action.value( "z" ).toString( "roof" ).toLower();
