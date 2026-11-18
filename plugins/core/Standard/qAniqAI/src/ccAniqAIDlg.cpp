@@ -658,7 +658,8 @@ static const char* SYSTEM_PROMPT =
     "(0+000 from the first point; start_chainage moves it); a cross section every interval metres (at round chainages, "
     "plus the start and the end; at_vertices true adds the bends), width metres wide (half each side; or each_side). "
     "Levels are the ground points in a thin slice (the file's ground class or CSF), the ground model where the ground is "
-    "hidden; top true (default) also draws the top of what stands on it. vertical_scale exaggerates the levels (long "
+    "hidden; a DTM made before (dsm_to_dtm, then sections; or the DTM named by surface) is the ground model then; levels "
+    "\"dtm\" takes the DTM's own heights. top true (default) also draws the top of what stands on it. vertical_scale exaggerates the levels (long "
     "section 10, cross sections cross_vertical_scale 2). Draws them as 3D lines in the tree and saves save_as "
     "[\"dxf\", \"pdf\", \"csv\"] (all three by default): a DXF drawing with levels and chainages, an A3 PDF, CSV "
     "tables of chainage, offset, easting, northing and level. long_section false = only the cross sections; "
@@ -43871,11 +43872,56 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 			if ( !cloud || c->size() > cloud->size() ) cloud = c;
 		}
 	}
+	// ---- the DTM made before, when there is one: the one named by "surface", a DTM selected with the line, else the newest
+	// made from this scan that the line lies on ("dtm, then sections": the shared answer's two steps - a 0.5 m grid in both
+	// apps). The scan's own points still give the levels (the DTM tells the ground points apart and fills the gaps; "levels":
+	// "dtm" takes the DTM's own heights). With none, the ground is modelled here as before ----
+	auto isDtmCloud = []( const ccHObject* o ) { return o && o->isA( CC_TYPES::POINT_CLOUD ) && o->hasMetaData( "LCM.dtmCell" ); };
+	ccPointCloud* dtmCloud = nullptr;
+	if ( cloud && isDtmCloud( cloud ) )
+	{
+		// the DTM selected: the scan it was made from gives the levels, when it is still in the tree
+		dtmCloud = cloud;
+		ccHObject* source = m_app && m_app->dbRootObject() ? m_app->dbRootObject()->find( cloud->getMetaData( "LCM.dtmSourceId" ).toUInt() ) : nullptr;
+		if ( source && source->isA( CC_TYPES::POINT_CLOUD ) && !isDtmCloud( source ) && static_cast<ccPointCloud*>( source )->size() >= 100 )
+			cloud = static_cast<ccPointCloud*>( source );
+	}
+	const QString surfaceName = action.value( "surface" ).toString().trimmed();
+	if ( cloud && m_app && m_app->dbRootObject() && ( !dtmCloud || !surfaceName.isEmpty() ) )
+	{
+		ccHObject::Container all;
+		m_app->dbRootObject()->filterChildren( all, true, CC_TYPES::POINT_CLOUD, true );
+		const CCVector3d onLine = alignments.front()->toGlobal3d( *alignments.front()->getPoint( 0 ) );
+		ccPointCloud* named  = nullptr;
+		ccPointCloud* newest = nullptr;
+		for ( ccHObject* o : all )
+		{
+			if ( !isDtmCloud( o ) || o == cloud ) continue;
+			ccPointCloud* d = static_cast<ccPointCloud*>( o );
+			if ( !surfaceName.isEmpty() && ( sameCloudName( d->getName(), surfaceName ) || ( d->getParent() && sameCloudName( d->getParent()->getName(), surfaceName ) ) ) )
+			{
+				if ( !named || d->getUniqueID() > named->getUniqueID() ) named = d;
+				continue;
+			}
+			const ccBBox b = d->getOwnBB();
+			const CCVector3d L = d->toLocal3d( onLine );
+			const bool under = L.x >= b.minCorner().x && L.x <= b.maxCorner().x && L.y >= b.minCorner().y && L.y <= b.maxCorner().y;
+			if ( under && d->getMetaData( "LCM.dtmSourceId" ).toUInt() == cloud->getUniqueID() && ( !newest || d->getUniqueID() > newest->getUniqueID() ) ) newest = d;
+		}
+		if ( !surfaceName.isEmpty() && !named )
+		{
+			error = QStringLiteral( "No DTM named \"%1\" in the tree: make it first (\"dsm to dtm\"), or leave the surface out to model the ground here." ).arg( surfaceName );
+			return false;
+		}
+		if ( named ) dtmCloud = named;
+		else if ( !dtmCloud ) dtmCloud = newest;
+	}
 	if ( !cloud || cloud->size() < 100 )
 	{
 		error = "No scan under the line: select the point cloud together with the polyline.";
 		return false;
 	}
+	const bool levelsFromDtm = dtmCloud && action.value( "levels" ).toString().toLower() == QLatin1String( "dtm" );
 
 	// ---- settings ----
 	const double scale    = unitsPerMetre( cloud );
@@ -43942,7 +43988,37 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 #endif
 	const bool askedCsf = action.value( "source" ).toString() == "csf";
 	bool modelled = false;
-	if ( !askedCsf && classGround >= 500 && deepCount > 0 )
+	if ( dtmCloud )
+	{
+		// the DTM's grid back from its points (a point per cell, its metadata the layout), in the scan's coordinates
+		const double dcell = dtmCloud->getMetaData( "LCM.dtmCell" ).toDouble();
+		const double dox = dtmCloud->getMetaData( "LCM.dtmOriginX" ).toDouble(), doy = dtmCloud->getMetaData( "LCM.dtmOriginY" ).toDouble();
+		const int    dcols = dtmCloud->getMetaData( "LCM.dtmCols" ).toInt(), drows = dtmCloud->getMetaData( "LCM.dtmRows" ).toInt();
+		if ( dcell > 0.0 && dcols >= 2 && drows >= 2 )
+		{
+			const double     k = dtmCloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() / dtmCloud->getGlobalScale() : 1.0;
+			const CCVector3d o = cloud->toLocal3d( dtmCloud->toGlobal3d( CCVector3d( dox, doy, 0.0 ) ) );
+			dtm.cellSize = dcell * k;
+			dtm.cols     = dcols;
+			dtm.rows     = drows;
+			dtm.originX  = o.x;
+			dtm.originY  = o.y;
+			dtm.heights.assign( static_cast<size_t>( dcols ) * drows, DTM_NODATA );
+			for ( unsigned i = 0; i < dtmCloud->size(); ++i )
+			{
+				const CCVector3* P = dtmCloud->getPoint( i );
+				const int cx = static_cast<int>( std::floor( ( P->x - dox ) / dcell ) ), cy = static_cast<int>( std::floor( ( P->y - doy ) / dcell ) );
+				if ( cx >= 0 && cy >= 0 && cx < dcols && cy < drows )
+					dtm.heights[static_cast<size_t>( cy ) * dcols + cx] = cloud->toLocal3d( dtmCloud->toGlobal3d( CCVector3d( P->x, P->y, P->z ) ) ).z;
+			}
+			modelled     = true;
+			groundSource = QStringLiteral( "the DTM \"%1\" made before (a %2 m grid)%3" )
+			                   .arg( dtmCloud->getName() )
+			                   .arg( dcell / std::max( 1e-12, unitsPerMetre( dtmCloud ) ) )
+			                   .arg( levelsFromDtm ? QStringLiteral( "; the levels are the DTM's own" ) : QString() );
+		}
+	}
+	if ( !modelled && !askedCsf && classGround >= 500 && deepCount > 0 )
 	{
 		// the file's ground class without the reflections under it
 		ccPointCloud ground( QStringLiteral( "ground" ) );
@@ -44165,9 +44241,10 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 				p.y.push_back( G.y );
 				double z = std::numeric_limits<double>::quiet_NaN();
 				unsigned char model = 0;
-				if ( bins[b].n > 0 ) z = realZ( bins[b].sum / bins[b].n );
+				if ( bins[b].n > 0 && !levelsFromDtm ) z = realZ( bins[b].sum / bins[b].n );
 				else
 				{
+					// (levels from the DTM made before, "levels": "dtm": its own height under every step, where the scan is)
 					const double m = groundAt( at.x, at.y );
 					const bool inGap = bins[b].all > 0
 					                   || ( lastSeen[b] >= 0 && nextSeen[b] >= 0 && nextSeen[b] - lastSeen[b] <= maxGap );
@@ -44574,9 +44651,12 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 		                          "those of the surface (\"surface\" in the CSV). Open drains and ditches are kept as scanned." )
 		              .arg( where.join( " and " ) );
 	}
-	report << QStringLiteral( "  Levels: the ground points in a %1 m slice at every %2 m (mean of those within 30 cm of the ground model; where none were "
-	                          "scanned, the ground model's level - marked \"model\" in the CSV). Ground model: %3." )
-	              .arg( 2.0 * band, 0, 'f', 2 ).arg( step, 0, 'f', 2 ).arg( groundSource );
+	if ( levelsFromDtm )
+		report << QStringLiteral( "  Levels: the DTM's height at every %1 m (marked \"model\" in the CSV). Ground model: %2." ).arg( step, 0, 'f', 2 ).arg( groundSource );
+	else
+		report << QStringLiteral( "  Levels: the ground points in a %1 m slice at every %2 m (mean of those within 30 cm of the ground model; where none were "
+		                          "scanned, the ground model's level - marked \"model\" in the CSV). Ground model: %3." )
+		              .arg( 2.0 * band, 0, 'f', 2 ).arg( step, 0, 'f', 2 ).arg( groundSource );
 	report << QStringLiteral( "  Offsets: + to the right, - to the left looking along the line (from its first point). Long section every %1 m, "
 	                          "drawn %2 times higher than long; cross sections %3 times%4." )
 	              .arg( lsStep, 0, 'f', 2 ).arg( vLong ).arg( vCross )

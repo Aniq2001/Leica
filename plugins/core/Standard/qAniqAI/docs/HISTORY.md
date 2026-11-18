@@ -2741,3 +2741,7 @@ The owner: "keep outline 3D include doors and window fix it for both". An all-si
 ### Volume between two scans: the reference named with or without its file ending (Claude Code, 17 Nov 2026, branch leica-ai)
 
 The shared AI script names the ground of a volume as the user says it ("stockpile_on_slope_before"); Leica matched the cloud's name exactly, so the first cloud selected became the reference and the volumes came out swapped (fill 3.943 m3, cut 992.850 m3 on the shared test scans). Now case aside and with or without a file ending: fill 992.850 m3, cut 3.943 m3 for "stockpile_on_slope_before", "Stockpile_On_Slope_Before.LAS" and "stockpile_on_slope_before.las" alike.
+
+### Sections on the DTM made before (Claude Code, 18 Nov 2026, branch leica-ai)
+
+"Make a DTM, then sections" (the shared AI script's two steps; a 0.5 m DTM in both apps) cut the sections on a ground model the sections job made again. Now `opSections` takes the DTM made before as its ground model: the one named by "surface", a DTM selected with the line, else the newest DTM made from the scan that the line lies on; the scan's points still give the levels ("levels": "dtm" takes the DTM's own heights); with no DTM, as before. R06 (shared result test, scorer 1.1): on the 0.5 m DTM the same five shares as round 1 (0.973 / 0.940 / 0.980 / 0.977 / 0.940); with the DTM's own heights 0.957 / 0.960 / 0.957 / 0.960 / 0.957.
