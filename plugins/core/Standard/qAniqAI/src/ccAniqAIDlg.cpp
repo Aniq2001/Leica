@@ -627,7 +627,9 @@ static const char* SYSTEM_PROMPT =
     "   Saves the selected entity (or entities) to a file. format is a file extension from "
     "the list of formats this application can save, which is given with every request (for "
     "example las, laz, e57, ply, obj, stl, bin, asc, xyz, pts, csv). The user chooses the "
-    "folder and file name in a save dialog. target \"all\" saves everything that is loaded "
+    "folder and file name in a save dialog. target \"newest\" saves what the last job made, the part that suits the format "
+    "(its lines for dxf / shp / kmz, its model for ply / obj / glb, its cloud for las / laz / e57): use it for \"now save it "
+    "as ...\" and \"save the result as ...\" after a job. target \"all\" saves everything that is loaded "
     "as one file: format bin (a project) or glb. glb (binary glTF, also for \"gltf\") takes anything: clouds, "
     "meshes (with colours or textures), polylines, primitives, groups - max_points (20 million) caps the points. "
     "slpk (an Esri scene layer package that ArcGIS Pro and ArcGIS Online open directly; also for \"scene layer package\", "
@@ -1167,6 +1169,8 @@ classify every file in the folder => {"operation": "batch", "source": "folder", 
 the cloud is too big, do the outlines tile by tile => {"operation": "batch", "source": "tiles", "steps": [{"operation": "building_outlines", "mode": "buildings"}]}
 remove the trees tile by tile => {"operation": "batch", "source": "tiles", "steps": [{"operation": "filter_trees", "mode": "remove"}]}
 save as las => {"operation": "save", "format": "las", "target": "selection"}
+now save it as dxf => {"operation": "save", "format": "dxf", "target": "newest"}
+save the result as las => {"operation": "save", "format": "las", "target": "newest"}
 save everything as a bin project => {"operation": "save", "format": "bin", "target": "all"}
 save as glb => {"operation": "save", "format": "glb", "target": "selection"}
 save everything as glb => {"operation": "save", "format": "glb", "target": "all"}
@@ -3598,11 +3602,18 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		action["target"]    = "all";
 		return action;
 	}
+	// "save it", "save that", "save the result" (as the shared AI script's 'it' / 'that': the newest result): what the last job
+	// made, when it was the last job and nothing else was picked since (opSave's target "newest"); "save this", "save the scan",
+	// "save as las": the selection
+	static const QRegularExpression newestWords( "\\b(?:save|export|write|simpan)\\s+(?:it|that|them|the\\s+(?:results?|outputs?|(?:newest|latest|last)\\s+results?))\\b",
+	                                             QRegularExpression::CaseInsensitiveOption );
+	const bool newest = newestWords.match( prompt ).hasMatch();
 	if ( bare.match( prompt ).hasMatch() )
 	{
 		QJsonObject action;
 		action["operation"] = "save";
 		action["format"]    = "auto";
+		if ( newest ) action["target"] = "newest";
 		return action;
 	}
 
@@ -3667,6 +3678,10 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 	if ( ( format == "bin" || format == "glb" ) && everything.match( prompt ).hasMatch() )
 	{
 		action["target"] = "all";
+	}
+	else if ( newest )
+	{
+		action["target"] = "newest"; // ("save it as dxf", "now save it as las", "export the result as shp")
 	}
 	// an SLPK of 3D models: "as 3d objects" / "each building" (clickable features), "as an integrated mesh" (one surface)
 	if ( format == "slpk" )
@@ -10120,6 +10135,13 @@ void ccAniqAIDlg::runPending()
 	const QString report = m_lastReport.isEmpty() ? QStringLiteral( "Done: " ) + done + "." : m_lastReport;
 	appendBlock( "Action", "#f0a030", report );
 	if ( m_steps ) m_steps->finished( report, stepResults, stepUndo );
+	// what this job made, for "now save it as ..." (a save with target "newest"): every job but a save, a conversion of files
+	// or a change of the view sets it - a job that made nothing new (it coloured or changed the cloud in place) leaves none,
+	// and the save takes the selection
+	{
+		static const QStringList keepNewest = { "save", "convert", "display", "view", "zoom", "undo", "redo" };
+		if ( !keepNewest.contains( action.value( "operation" ).toString() ) ) m_newestResults = stepResults;
+	}
 	if ( !m_queuedRequests.isEmpty() )
 	{
 		// the next job (its summary and the others' come at the end; Gemini is not asked in between)
@@ -21689,6 +21711,73 @@ QStringList ccAniqAIDlg::savableFormats()
 	return formats;
 }
 
+//! What the last job made, for a save of "the newest result" (target "newest"): the part of its results that suits the
+//! format - its lines for dxf / shp (each line shown), its groups of lines for kmz / kml / gdb, its model for ply / obj / stl
+//! / fbx, its cloud for the point formats (the one shown; else the ground of a ground filter, or the hidden cloud of a raster
+//! under the surface shown), everything it made for a project (bin) or a GLB. Empty when it made none of that kind, or for
+//! another format (SLPK, 3D Tiles, IFC, a picture: the selection)
+ccHObject::Container ccAniqAIDlg::newestResultsFor( const QString& format ) const
+{
+	ccHObject::Container out;
+	if ( !m_app || !m_app->dbRootObject() ) return out;
+	static const QStringList lineFiles  = { "dxf", "shp" };
+	static const QStringList lineGroups = { "kmz", "kml", "gdb" };
+	static const QStringList modelFiles = { "ply", "obj", "glb", "gltf", "stl", "fbx", "off", "3ds", "dae" };
+	static const QStringList cloudFiles = { "las", "laz", "e57", "xyz", "txt", "asc", "pts", "pcd", "sbf", "csv" };
+	// (an SLPK, 3D Tiles, IFC, a picture...: the selection, as before - their own rules pick the groups and models in it)
+	if ( format != QLatin1String( "bin" ) && !lineFiles.contains( format ) && !lineGroups.contains( format ) && !modelFiles.contains( format )
+	     && !cloudFiles.contains( format ) )
+		return out;
+	ccHObject::Container tops;
+	for ( unsigned id : m_newestResults )
+		if ( ccHObject* top = m_app->dbRootObject()->find( id ) ) tops.push_back( top );
+	if ( format == QLatin1String( "bin" ) || format == QLatin1String( "glb" ) || format == QLatin1String( "gltf" ) ) return tops; // (they take anything)
+	auto underShape = []( const ccHObject* o )
+	{
+		const ccHObject* p = o->getParent();
+		return p && ( p->isKindOf( CC_TYPES::MESH ) || p->isKindOf( CC_TYPES::POLY_LINE ) );
+	};
+	for ( ccHObject* top : tops )
+	{
+		if ( lineFiles.contains( format ) || lineGroups.contains( format ) )
+		{
+			ccHObject::Container lines;
+			if ( top->isA( CC_TYPES::POLY_LINE ) ) lines.push_back( top );
+			top->filterChildren( lines, true, CC_TYPES::POLY_LINE, true );
+			if ( lines.empty() ) continue;
+			if ( lineGroups.contains( format ) ) { out.push_back( top ); continue; }
+			for ( ccHObject* l : lines )
+				if ( l->isBranchEnabled() ) out.push_back( l );
+			continue;
+		}
+		if ( modelFiles.contains( format ) )
+		{
+			ccHObject::Container meshes;
+			if ( top->isKindOf( CC_TYPES::MESH ) ) meshes.push_back( top );
+			top->filterChildren( meshes, true, CC_TYPES::MESH, true );
+			bool found = false;
+			for ( ccHObject* m : meshes )
+				if ( !found && m->isBranchEnabled() ) { out.push_back( m ); found = true; }
+			if ( found || format != QLatin1String( "ply" ) ) continue; // (a PLY may be a cloud too)
+		}
+		ccHObject::Container clouds;
+		if ( top->isA( CC_TYPES::POINT_CLOUD ) ) clouds.push_back( top );
+		top->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+		ccHObject::Container shown, hidden;
+		for ( ccHObject* c : clouds )
+		{
+			if ( underShape( c ) ) continue;
+			( c->isBranchEnabled() ? shown : hidden ).push_back( c );
+		}
+		if ( shown.size() > 1 ) // (a ground filter: the ground, as its own "and save as" takes)
+			for ( ccHObject* c : shown )
+				if ( c->getName().startsWith( QLatin1String( "Ground" ) ) ) { shown.assign( 1, c ); break; }
+		if ( shown.size() == 1 ) out.push_back( shown.front() );
+		else if ( shown.empty() && hidden.size() == 1 ) out.push_back( hidden.front() ); // (a raster: its cloud under the surface)
+	}
+	return out;
+}
+
 bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 {
 	if ( !m_app )
@@ -21699,6 +21788,25 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 
 	QString format = action.value( "format" ).toString().trimmed().toLower();
 	format.remove( '.' );
+	// target "newest" ("now save it as las" after a job; the shared AI script's save of the newest result): what the last
+	// job made - only when it was the last job and nothing else was picked since (then the selection, as before)
+	const bool newestAsked = action.value( "target" ).toString() == QLatin1String( "newest" ) && !m_newestResults.isEmpty()
+	                         && selectedIds( m_app ) == m_selectionAfterJob;
+	if ( format == "auto" && newestAsked )
+	{
+		// "save it" after a job: the format that suits what it made - its model as PLY, else its lines as DXF, else its cloud as LAS
+		const QStringList can = savableFormats();
+		for ( const char* f : { "ply", "dxf", "las" } )
+		{
+			const ccHObject::Container part = newestResultsFor( QString::fromLatin1( f ) );
+			const bool meshPart = !part.empty() && part.front()->isKindOf( CC_TYPES::MESH );
+			if ( !part.empty() && can.contains( QString::fromLatin1( f ) ) && ( QLatin1String( f ) != QLatin1String( "ply" ) || meshPart ) )
+			{
+				format = QString::fromLatin1( f );
+				break;
+			}
+		}
+	}
 	if ( format == "auto" )
 	{
 		// "save": the format that suits what is selected - a scan as LAS, a mesh as PLY, lines as DXF, anything else
@@ -21723,7 +21831,15 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	// ---- what to save ----
 	const bool saveAll = ( action.value( "target" ).toString() == "all" );
 	ccHObject::Container entities;
-	if ( saveAll )
+	// target "newest": the part of what the last job made that suits the format - before, the selection, which after a ground
+	// filter, a raster or the building outlines was still the original scan (18 Nov 2026). The selection when the last job
+	// made none of that kind
+	const ccHObject::Container newest = newestAsked ? newestResultsFor( format ) : ccHObject::Container();
+	if ( !newest.empty() )
+	{
+		entities = newest;
+	}
+	else if ( saveAll )
 	{
 		if ( format != "bin" && format != "glb" )
 		{
@@ -21863,6 +21979,10 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 
 	QString baseName = saveAll ? QStringLiteral( "project" ) : entities.front()->getName();
+	// the lines of a job's result (target "newest"): named after the result ("gable_house.las - Building outlines"), not its
+	// first line
+	if ( !newest.empty() && entities.size() > 1 && m_newestResults.size() == 1 )
+		if ( const ccHObject* top = m_app->dbRootObject() ? m_app->dbRootObject()->find( m_newestResults.front() ) : nullptr ) baseName = top->getName();
 	// a file's group is "<name> (<its folder>)": the name only (the folder went into the file name)
 	static const QRegularExpression fileGroup( "^(.+\\.[A-Za-z0-9]+)\\s+\\((?:[A-Za-z]:)?[\\\\/].*\\)$" );
 	const QRegularExpressionMatch fileName = fileGroup.match( baseName );
@@ -21995,10 +22115,11 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	const QString colourNote = meshColourNote( toSave, path );
 	if ( !colourNote.isEmpty() ) stlNote += ( stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) ) + colourNote;
 	if ( tiles3d && !TilesFilter::s_written.isEmpty() ) path = TilesFilter::s_written; // (the tileset's folder, not the name typed)
-	showReport( QStringLiteral( "Saved %1 as %2:\n  %3%4" )
+	showReport( QStringLiteral( "Saved %1%2 as %3:\n  %4%5" )
 	                .arg( saveAll ? QStringLiteral( "everything" )
 	                              : ( entities.size() > 1 ? QStringLiteral( "%1 entities" ).arg( entities.size() )
 	                                                      : QStringLiteral( "\"%1\"" ).arg( entities.front()->getName() ) ),
+	                      newest.empty() ? QString() : QStringLiteral( " (what the last job made)" ),
 	                      shownFormat,
 	                      QDir::toNativeSeparators( path ),
 	                      stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) + stlNote ) );

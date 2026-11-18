@@ -130,6 +130,11 @@ choices: "Yes, build it"; "Shared files win" over his AI teaching.txt; "Yes, bui
   structural faults still stop the folder. `SharedAI::LeftOut` counts what is left out for the status line ("AI script
   v4 (shared; 1 setting not in this build)") and the panel's one-time note ("This Leica can't use 1 entry of the shared
   AI script: ... The rest of it is used."); --shared-tests plants such rows in a test copy ("PLANTED ROWS").
+- 18 Nov: the save's `"target": "newest"` (`ccAniqAIDlg::newestResultsFor`, `m_newestResults` set in runPending by every
+  job but save / convert / display / view / zoom / undo / redo): what the last job made, the part that suits the format;
+  only while the selection is what the job left (`m_selectionAfterJob`), else the selection. The translator sends it for
+  the shared save's input "newest"; the recogniser for "save it / that / them / the result"; "save it" picks the format
+  from the result (model PLY, lines DXF, cloud LAS).
 
 ## 10 Nov 2026: 3D Tiles (for Skyline TerraExplorer, "3DML") and Cesium - point clouds and 3D models saved
 

@@ -635,11 +635,16 @@ thin the points	subsample
 reduce to half	subsample
 save as las	save
 export las	save
-save it	save
+save it	save{target=newest}
 simpan as laz	save
 export to laz	save
 export as ply	save
-save the result	save
+save the result	save{target=newest}
+save it as dxf	save{format=dxf,target=newest}
+now save it as las	save{format=las,target=newest}
+save the result as laz	save{format=laz,target=newest}
+save this as las	save{target=-}
+save the scan as las	save{target=-}
 color by elevation	color_by_height|display
 show intensity	display
 show in rgb	display

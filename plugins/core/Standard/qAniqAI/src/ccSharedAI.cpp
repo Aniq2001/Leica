@@ -893,6 +893,8 @@ Leica ToLeica( const Folder& f, const QJsonValue& shared )
 			}
 			( *action )[c.name] = value;
 		}
+		// a save of the newest result ("now save it as las"): what the last job made, not the selection (opSave's target "newest")
+		if ( target == QLatin1String( "save" ) && step.value( "input" ).toString() == QLatin1String( "newest" ) ) ( *action )["target"] = QStringLiteral( "newest" );
 		// slice's heights: the bottom alone removes what is below it, the top alone what is above it, both keep the slice between
 		// them (Leica's height its middle, its thickness top - bottom)
 		if ( !sliceCell.isEmpty() )
@@ -1029,6 +1031,9 @@ QJsonArray FromLeica( const Folder& f, const QList<QJsonObject>& actions, QStrin
 			const QJsonObject first = best->leicaSteps.isEmpty() ? QJsonObject{ { "operation", best->leicaName } } : best->leicaSteps[0].toObject();
 			for ( auto it = first.begin(); it != first.end(); ++it ) used.insert( it.key() );
 		}
+		// a save of what the last job made (opSave's target "newest") is the shared save of the newest result
+		const bool newestSave = op == QLatin1String( "save" ) && a.value( "target" ).toString() == QLatin1String( "newest" );
+		if ( newestSave ) used.insert( QStringLiteral( "target" ) );
 		// one Leica key through a job's cells into that job's shared setting; false when none of its settings takes the key (a
 		// value with no shared one, or one that is not turned back, is noted and counts as taken)
 		auto takeKey = [&]( const Job& job, const QString& key, const QJsonValue& value, QJsonObject& into ) -> bool
@@ -1226,6 +1231,7 @@ QJsonArray FromLeica( const Folder& f, const QList<QJsonObject>& actions, QStrin
 			out.append( dtmStep );
 		}
 		if ( !out.isEmpty() ) shared["input"] = QStringLiteral( "previous" );
+		if ( newestSave ) shared["input"] = QStringLiteral( "newest" );
 		out.append( shared );
 		for ( const QJsonValue& m : merged ) out.append( m );
 		for ( const QJsonValue& s : saves ) out.append( s );

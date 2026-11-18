@@ -586,6 +586,10 @@ private:
 	void applyTheme();
 	//! Selects what a step made and shows it in the 3D view (a step's Show in 3D)
 	void showStepResults( const QList<unsigned>& ids );
+	//! what the last job made (its new entries in the tree), for a save of "the newest result" (target "newest")
+	QList<unsigned> m_newestResults;
+	//! the part of the last job's results that suits a file format (its lines, its model, its cloud...): see opSave
+	ccHObject::Container newestResultsFor( const QString& format ) const;
 
 	//! Adds a finished step to the Undo list (and clears Redo, as a new edit does in Word - a move of the 3D view does not)
 	void pushUndo( const std::shared_ptr<UndoRecord>& step, bool clearRedo = true );
