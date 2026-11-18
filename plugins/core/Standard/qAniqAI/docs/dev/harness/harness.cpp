@@ -54,7 +54,8 @@
 //   --log-prompts             count the requests typed in Documents\Leica Cloud Mapper\AI prompts.csv (default: not - the harness
 //                             sets LCM_PROMPT_LOG=off, so test runs add nothing to the prompts-a-day count)
 //   --shared-settings         the harness's settings in the registry, shared by every run (default: each run its own INI file
-//                             in a new folder in the temp folder, so two runs at once cannot change each other's key)
+//                             in a new folder in the temp folder, so two runs at once cannot change each other's key; the
+//                             folder is deleted when the run ends)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
 //   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
@@ -392,7 +393,10 @@ int main( int argc, char** argv )
 	QCoreApplication::setApplicationName( "qAniqAI harness" );
 	// ... and each run its own (an INI file in a folder of its own), unless --shared-settings: all runs shared one registry
 	// key, and with two harness runs at once (this PC's jobs run theirs side by side) one run's "no key" reached the other's
-	// panel between its settings being written and read - 3 of 662 routes with a key went the no-key way once (16 Nov 2026)
+	// panel between its settings being written and read - 3 of 662 routes with a key went the no-key way once (16 Nov 2026).
+	// That folder is deleted at the end of the run: it holds the AI key the run was given, Leica's own with --key-from-app
+	// (and its Tripo key with --tripo-from-app), and nothing deleted it (18 Nov 2026, release 1 review: 384 folders were left)
+	QString runSettingsDir;
 	{
 		bool shared = false;
 		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--shared-settings" ) shared = true;
@@ -403,6 +407,7 @@ int main( int argc, char** argv )
 			QDir().mkpath( dir );
 			QSettings::setDefaultFormat( QSettings::IniFormat );
 			QSettings::setPath( QSettings::IniFormat, QSettings::UserScope, dir );
+			runSettingsDir = dir;
 		}
 	}
 	{
@@ -1580,6 +1585,8 @@ int main( int argc, char** argv )
 		say( QStringLiteral( "UNKNOWN ARGUMENT %1" ).arg( arg ) );
 		status = 1;
 	}
+	// this run's own settings folder (see above) deleted, the key in it too (nothing writes settings after this: _exit below)
+	if ( !runSettingsDir.isEmpty() ) QDir( runSettingsDir ).removeRecursively();
 	fflush( stdout );
 	// leave without tearing down the plugin and the clouds (fast, and no shutdown order to get right)
 	_exit( status );
