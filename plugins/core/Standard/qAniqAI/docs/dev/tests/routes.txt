@@ -116,6 +116,14 @@ remove isolated points	clean_noise
 remove points below the ground	clean_noise
 remove the birds	clean_noise
 bersihkan noise	clean_noise
+# the ground or road surface kept clean: the ground filter with a 0.5 m cloth and a 0.25 m threshold (the owner, 17 Nov 2026)
+clean the noise for the surface	ground_filter{cloth_resolution=0.5,class_threshold=0.25}
+clean the road	ground_filter{cloth_resolution=0.5,class_threshold=0.25}
+keep only the ground	ground_filter{cloth_resolution=0.5,class_threshold=0.25}
+keep only the road surface	ground_filter{cloth_resolution=0.5,class_threshold=0.25}
+clean the road surface and save as laz	ground_filter{cloth_resolution=0.5,class_threshold=0.25,save_as="laz"}
+clean noise	clean_noise{method="auto"}
+clean the noise	clean_noise
 # --- terrain maps
 hill shade	terrain
 make a hillshade	terrain

@@ -873,7 +873,8 @@ static const char* SYSTEM_PROMPT =
     "{\"operation\": \"ground_filter\", \"cloth_resolution\": 2.0, \"class_threshold\": 0.5, \"rigidness\": 2}\n"
     "   Runs CSF (Cloth Simulation Filter) on the selected cloud and splits it into \"Ground points\" and "
     "\"Off-ground points\" (buildings, trees, cars). rigidness: 1 steep slope, 2 relief, 3 flat or urban. "
-    "\"export_cloth\": true also adds the cloth mesh.\n"
+    "\"export_cloth\": true also adds the cloth mesh. For clean the noise for the surface, clean the road, keep only the "
+    "ground or the road surface: cloth_resolution 0.5 and class_threshold 0.25 (plain clean noise is clean_noise).\n"
     "{\"operation\": \"classify\"}\n"
     "   Automatic classification of the selected cloud into LAS classes, like PostTerra / TerraScan: 2 ground (the "
     "file's ground class, or CSF), 3 / 4 / 5 low, medium and high vegetation by height above the ground, 6 buildings "
@@ -1109,7 +1110,8 @@ run csf => {"operation": "ground_filter"}
 csf steep slope => {"operation": "ground_filter", "rigidness": 1}
 clean the noise => {"operation": "clean_noise", "method": "auto"}
 noise cleaning => {"operation": "clean_noise", "method": "auto"}
-clean the noise for the surface => {"operation": "clean_noise", "method": "auto"}
+clean the noise for the surface => {"operation": "ground_filter", "cloth_resolution": 0.5, "class_threshold": 0.25}
+keep only the road surface => {"operation": "ground_filter", "cloth_resolution": 0.5, "class_threshold": 0.25}
 remove the stray points in the air => {"operation": "clean_noise", "method": "isolated"}
 remove outliers with sor => {"operation": "clean_noise", "method": ["isolated", "low", "sor"]}
 mark the noise as class 7 => {"operation": "clean_noise", "method": "auto", "mode": "classify"}
@@ -4237,6 +4239,19 @@ static QJsonObject localGroundFilterAction( const QString& prompt )
 	                                        QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression other( "\\b(dtm|dsm|terrain|contours?|outlines?|footprints?|volume|rasteri[sz]e|command)\\b",
 	                                       QRegularExpression::CaseInsensitiveOption );
+	// "clean the noise for the surface", "clean the road", "keep only the ground": the ground (or road) surface kept, by the
+	// ground filter with a fine cloth (0.5 m) and a tight threshold (0.25 m) - the owner, 17 Nov 2026 (fix list item 15; the
+	// shared AI script's clean_surface; before, the first was the noise cleaning). Plain "clean noise" stays the noise cleaning
+	static const QRegularExpression otherJob( "\\b(dtm|dsm|terrain|contours?|outlines?|footprints?|volume|rasteri[sz]e|command|sections?|classif(?:y|ication)|"
+	                                          "class(?:es)?\\s*\\d|trees?|buildings?)\\b",
+	                                          QRegularExpression::CaseInsensitiveOption );
+	if ( !looksLikeQuestion( prompt ) && Understand::Has( prompt, "clean_surface" ) && !otherJob.match( prompt ).hasMatch() )
+	{
+		QJsonObject action{ { "operation", "ground_filter" }, { "cloth_resolution", 0.5 }, { "class_threshold", 0.25 } };
+		const QString saveFormat = cloudSaveFormatIn( prompt );
+		if ( !saveFormat.isEmpty() ) action["save_as"] = saveFormat;
+		return action;
+	}
 	if ( looksLikeQuestion( prompt ) || hasNumbers( prompt ) || !ground.match( prompt ).hasMatch() || other.match( prompt ).hasMatch() )
 	{
 		return QJsonObject();
@@ -4722,7 +4737,7 @@ static QJsonObject localClassifyAction( const QString& prompt )
 	return action;
 }
 
-//! Recognises "clean the noise", "remove outliers", "clean the noise for the surface"
+//! Recognises "clean the noise", "remove outliers" ("clean the noise for the surface" is the ground filter, above)
 static QJsonObject localNoiseAction( const QString& prompt )
 {
 	static const QRegularExpression noise( "\\b(noise|noisy|de-?noise|denoising|outliers?|stray points?|clean(ing)? (the )?(cloud|data|las|scan|points|surface)|"
@@ -10489,7 +10504,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	// ... unless it starts with save / export ("save the dtm as laz", "save the cloud without trees as laz": what
 	// is selected) and asks for a point cloud format - an .asc / .tif / .png of a DTM or a map is the job's grid
 	static const QRegularExpression gridFormat( "\\b(asc|ascii grid|tiff?|geotiff|png)\\b", QRegularExpression::CaseInsensitiveOption );
-	const bool saveOfAJob = namesJob.match( request ).hasMatch()
+	const bool saveOfAJob = ( namesJob.match( request ).hasMatch() || Understand::Has( request, "clean_surface" ) ) // ("clean the road surface and save as laz")
 	                        && ( !startsWithSave.match( request ).hasMatch() || gridFormat.match( request ).hasMatch() );
 	// "building outlines and save as kmz, 0.5 m grid" that the outline job left to Gemini: the outlines' own save, never a
 	// save of the scan as it is (in the app on 29 Oct 2026 that ran first, failed, and left the outlines waiting for Run)

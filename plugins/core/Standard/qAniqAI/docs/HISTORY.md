@@ -2749,3 +2749,7 @@ The shared AI script names the ground of a volume as the user says it ("stockpil
 ### "Footprint" alone is the buildings (Claude Code, 18 Nov 2026, branch leica-ai)
 
 The owner's one meaning for the shared AI script (fix list item 14): "footprint" or "footprints" on its own now gives the building outlines (mode buildings), as in PostTerra CloudMapper; the outline around everything only for "footprints of everything", "trees too", "all shapes", "the whole site" (mode footprints, now said in the action). The recogniser, the folder's batch steps, the AI's instructions, the built-in example "get the footprints" and two hints in the outline report follow it; the job's own default (no mode) is unchanged. The eval set's "get the footprints" expects the buildings now.
+
+### "Clean the noise for the surface" is the ground filter with a fine cloth (Claude Code, 18 Nov 2026, branch leica-ai)
+
+The owner's choice (fix list item 15; the shared AI script's clean_surface): "clean the noise for the surface", "clean the road", "keep only the ground" and "keep only the road surface" run the ground filter with a 0.5 m cloth and a 0.25 m threshold (ccUnderstand's clean_surface word list, the built-in examples, the AI's instructions); "clean noise" stays the noise cleaning, "the ground points" / "the ground class" keep class 2. On the shared test scan road.las those settings keep all of the ground; the filter's defaults (2 m cloth) 64 %.

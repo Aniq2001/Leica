@@ -63,6 +63,10 @@ static const WordList kWords[] = {
 	// and window fix it for both")
 	{ "no_openings", R"rx(\b(?:no|without|leave\s+out|skip|minus|tanpa|tak\s+(?:payah|perlu|nak))\s+(?:the\s+|any\s+|all\s+the\s+)?(?:windows?|doors?|openings?|tingkap|pintu)\b|\b(?:windows?|doors?|openings?)\s+off\b|\bplain\b)rx",
 	  "the doors and windows left out of a 3D outline (\"no windows\", \"without doors\", \"tanpa tingkap\", \"plain\")" },
+	// the ground or road surface kept clean - the ground filter with a fine cloth (the owner, 17 Nov 2026, fix list item 15;
+	// the shared AI script's clean_surface). Not "the ground points" / "the ground class" (class 2 kept as it is)
+	{ "clean_surface", R"rx(\bclean(?:ing)?\s+(?:up\s+)?(?:the\s+)?noise\s+(?:for|of|on|from)\s+(?:the\s+)?(?:road\s+)?(?:surface|road|ground)\b|\bclean(?:ing)?\s+(?:up\s+)?(?:the\s+)?(?:road(?:\s+surface)?|surface)\b|\b(?:keep|leave)\s+(?:only\s+)?(?:the\s+)?(?:road\s+)?(?:surface|ground)(?:\s+only)?\b(?!\s+(?:class|classes|points?|level|floor|grid))|\bonly\s+the\s+(?:road\s+)?(?:surface|ground)\b(?!\s+(?:class|classes|points?|level|floor|grid)))rx",
+	  "the ground or road surface kept clean (\"clean the noise for the surface\", \"clean the road\", \"keep only the ground\")" },
 };
 
 const WordList* WordLists( int* count )
