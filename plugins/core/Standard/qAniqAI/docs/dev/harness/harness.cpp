@@ -393,12 +393,14 @@ struct RunSettingsFolder
 
 //! The settings folders left by runs that crashed or were killed (nothing of theirs ran at the end), deleted with the key in
 //! them. Each is named <date>-<time>-<process number>; it goes when that process has ended, or when the process with that
-//! number now was started after the folder was made (another program got the number). A folder of a run still going is kept,
-//! and so is one whose process this user may not look at
+//! number now was started after the folder was made (another program got the number), or when the folder was made before the
+//! PC last started and its number now belongs to a process this user may not look at (a Windows service). A folder of a run
+//! still going is kept, and so is one of this start of the PC whose number such a process has
 static void removeLeftSettingsFolders( const QString& root )
 {
 #ifdef _WIN32
 	static const QRegularExpression folderName( QStringLiteral( "^(\\d{8}-\\d{6})-(\\d+)$" ) );
+	const QDateTime pcStarted = QDateTime::currentDateTime().addMSecs( -static_cast<qint64>( GetTickCount64() ) );
 	for ( const QString& name : QDir( root ).entryList( QDir::Dirs | QDir::NoDotAndDotDot ) )
 	{
 		const QRegularExpressionMatch m = folderName.match( name );
@@ -420,7 +422,11 @@ static void removeLeftSettingsFolders( const QString& root )
 		}
 		else
 		{
-			gone = GetLastError() == ERROR_INVALID_PARAMETER; // (no process has that number)
+			// no process has that number; or one this user may not look at has it, while the folder is older than the PC's last
+			// start, so its run has ended (18 Nov 2026: the 9 folders left in the temp folder from 17 Nov, before the restart, were
+			// kept, their numbers now Windows services')
+			const DWORD why = GetLastError();
+			gone = why == ERROR_INVALID_PARAMETER || ( why == ERROR_ACCESS_DENIED && made.isValid() && made < pcStarted );
 		}
 		if ( gone ) QDir( QDir( root ).filePath( name ) ).removeRecursively();
 	}
