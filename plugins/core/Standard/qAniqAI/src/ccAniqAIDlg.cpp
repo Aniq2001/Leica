@@ -27207,6 +27207,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// shared test scan's B5 / B6, 1.5 m apart, were one building; "peer_split": false keeps them together)
 	params.splitPeers    = split && !footprints && action.value( "peer_split" ).toBool( true );
 	params.peerStep      = std::max( 0.3, action.value( "peer_step" ).toDouble( 1.0 ) );
+	// a porch's roof before a building is a building of its own (the shared way, R11 18 Nov 2026) - "porch_split": true; off
+	// by default until both apps' checks on real scans decide it the same way
+	params.splitPorches  = split && !footprints && action.value( "porch_split" ).toBool( false );
 	params.simplify      = simplify * scale; // 0 = the default for the edge style
 	params.square        = square;
 	params.edges         = !footprints ? 0 : ( edgeStyle == "smooth" ? 2 : ( edgeStyle == "grid" ? 3 : 1 ) );
@@ -27229,7 +27232,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// the ground under each cell: with a min_height under 2.5 m (which lets cars in), a car or a bush against a
 	// wall stays out of the building. (A porch or carport under 2.5 m and under min_area is left out with them.)
 	std::vector<float> groundGrid;
-	if ( haveDtm && !groundless && !footprints && ( minHeight < 2.5 || params.splitPeers ) )
+	if ( haveDtm && !groundless && !footprints && ( minHeight < 2.5 || params.splitPeers || params.splitPorches ) )
 	{
 		groundGrid.assign( cells, NaN );
 		for ( int y = 0; y < rows; ++y )
@@ -27241,7 +27244,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 		if ( minHeight < 2.5 ) params.ground = &groundGrid;
-		if ( params.splitPeers ) params.peerGround = &groundGrid; // (the attached blocks' heights above the ground)
+		if ( params.splitPeers || params.splitPorches ) params.peerGround = &groundGrid; // (the attached blocks' heights above the ground)
 	}
 	std::vector<int>          labels;
 	BuildingOutlines::Stats   stats;
@@ -28709,6 +28712,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 	std::vector<std::vector<float>> roofSamples( labelCount + 1 );
 	std::vector<std::vector<float>> edgeSamples( labelCount + 1 ); // the tops of the cells along the roof's edge
+	std::vector<std::vector<float>> rimSamples( labelCount + 1 );  // ... of its outermost cells only (the eaves of a pitched roof)
+	std::vector<std::vector<float>> slopeSamples( labelCount + 1 ); // the roof's rise from a cell to the next (pitched or flat)
 	const int edgeReach = std::max( 1, static_cast<int>( std::lround( 1.0 * scale / csLocal ) ) );
 	std::vector<std::vector<float>> groundSamples( labelCount + 1 );
 	for ( int y = 0; y < rows; ++y )
@@ -28730,6 +28735,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						edge = xx < 0 || yy < 0 || xx >= cols || yy >= rows || labels[static_cast<size_t>( yy ) * cols + xx] != l;
 					}
 				if ( edge ) edgeSamples[l].push_back( topZ[c] );
+				const bool rim = x == 0 || y == 0 || x + 1 == cols || y + 1 == rows || labels[c - 1] != l || labels[c + 1] != l || labels[c - cols] != l
+				                 || labels[c + cols] != l;
+				if ( rim ) rimSamples[l].push_back( topZ[c] );
+				// how steeply the roof rises from cell to cell (a pitched roof: a third or more; a flat one: its noise)
+				if ( !rim && ( ( x + y ) & 1 ) == 0 ) // (every other cell: enough, and half the memory)
+					for ( const size_t nb : { c + 1, c + cols } )
+						if ( labels[nb] == l && !std::isnan( topZ[nb] ) ) slopeSamples[l].push_back( std::fabs( topZ[nb] - topZ[c] ) / static_cast<float>( csLocal ) );
 			}
 			if ( haveDtm )
 			{
@@ -28765,6 +28777,70 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		return v[k];
 	};
 
+	// ---- 7b. pitched and hipped roofs, and their eaves (R09, 18 Nov 2026: the outline, 3D frame and wall tops of the
+	// shared test scan's gable house were drawn up its slope - the 1 m band's middle 0.4 m over the eaves, the frame at the
+	// roof's three quarters 2.3 m over them). A pitched roof: its tops rise over a metre or more and from cell to cell by
+	// 0.15 or more (8.5 degrees; a flat roof's noise is under 0.05). Its eaves, the shared way: where its own slope at each
+	// wall meets the wall - the roof's points within a metre inside each edge of 3 m or more, a straight line through
+	// their heights across the edge, at the edge; the edges where the roof rises inwards steadily (not a gable's end, along
+	// which it rises to the ridge) agree, the middle of theirs taken. Without such an edge: the outermost cells' most
+	// common height ----
+	std::vector<char>   pitchedLabel( static_cast<size_t>( labelCount ) + 1, 0 );
+	std::vector<double> rimLevelOf( static_cast<size_t>( labelCount ) + 1, std::numeric_limits<double>::quiet_NaN() );
+	for ( int l = 1; l <= labelCount; ++l )
+	{
+		std::vector<float>& rim = rimSamples[static_cast<size_t>( l )];
+		if ( rim.empty() ) continue;
+		const double q25 = percentile( roofSamples[static_cast<size_t>( l )], 0.25 ), q75 = percentile( roofSamples[static_cast<size_t>( l )], 0.75 );
+		const double rise = percentile( slopeSamples[static_cast<size_t>( l )], 0.5 );
+		std::vector<float>().swap( slopeSamples[static_cast<size_t>( l )] );
+		// the outermost cells' most common height (10 cm steps; a gable's ends rise from it, and the cells half off the roof
+		// hold lower wall tops), then the middle of those within 15 cm of it
+		const double binSize = 0.1 * scale;
+		std::map<long, size_t> bins;
+		for ( float z : rim ) ++bins[std::lround( std::floor( z / binSize ) )];
+		long best = 0;
+		size_t most = 0;
+		for ( const auto& bin : bins ) if ( bin.second > most ) { most = bin.second; best = bin.first; }
+		std::vector<float> near;
+		const double centre = ( best + 0.5 ) * binSize;
+		for ( float z : rim ) if ( std::fabs( z - centre ) <= 0.15 * scale ) near.push_back( z );
+		rimLevelOf[static_cast<size_t>( l )] = percentile( near, 0.5 );
+		pitchedLabel[static_cast<size_t>( l )] = std::isfinite( q25 ) && std::isfinite( q75 ) && std::isfinite( rise ) && q75 - q25 >= 1.0 * scale && rise >= 0.15;
+		if ( outlineDebug )
+			fprintf( stderr, "EAVES label %d: rim level %.2f, tops q25 %.2f q75 %.2f, rise %.2f -> %s\n", l, rimLevelOf[static_cast<size_t>( l )] / scale, q25 / scale,
+			         q75 / scale, rise, pitchedLabel[static_cast<size_t>( l )] ? "pitched" : "flat" );
+	}
+	std::vector<std::vector<CCVector3>> eavePoints( static_cast<size_t>( labelCount ) + 1 ); // the roof's points along its edges
+	if ( std::find( pitchedLabel.begin(), pitchedLabel.end(), 1 ) != pitchedLabel.end() )
+	{
+		const int reach = std::max( 1, static_cast<int>( std::ceil( 1.2 * scale / csLocal ) ) );
+		std::vector<char> nearEdge( cells, 0 );
+		for ( int y = 0; y < rows; ++y )
+			for ( int x = 0; x < cols; ++x )
+			{
+				const size_t c = static_cast<size_t>( y ) * cols + x;
+				const int l = labels[c];
+				if ( l <= 0 || l > labelCount || !pitchedLabel[static_cast<size_t>( l )] ) continue;
+				bool edge = false;
+				for ( int dy = -reach; dy <= reach && !edge; ++dy )
+					for ( int dx = -reach; dx <= reach && !edge; ++dx )
+					{
+						const int xx = x + dx, yy = y + dy;
+						edge = xx < 0 || yy < 0 || xx >= cols || yy >= rows || labels[static_cast<size_t>( yy ) * cols + xx] != l;
+					}
+				nearEdge[c] = edge ? 1 : 0;
+			}
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			const size_t c = cellOf( P );
+			if ( !nearEdge[c] || std::isnan( topZ[c] ) || P->z < topZ[c] - 0.2 * scale ) continue; // (the roof's surface, not a wall under it)
+			std::vector<CCVector3>& v = eavePoints[static_cast<size_t>( labels[c] )];
+			if ( v.size() < 400000 ) v.push_back( *P );
+		}
+	}
+
 	// ---- 8. into the DB tree ----
 	step( "Creating the outlines..." );
 	// footprints: one flat group like the Footprints tool; buildings: outlines plus the building points
@@ -28790,6 +28866,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	std::vector<ccPolyline*> lineOf;
 	std::vector<double>      baseOf, topOf, eaveOf; // local Z of the base, of the highest cell (masts included) and of the eaves
 	std::vector<double>      frameTopOf;            // local Z the building's 3D frame goes up to: its main roof (8f)
+	std::vector<char>        pitchedOf;             // a pitched or hipped roof: outline, frame and wall tops at its eaves
+	std::vector<double>      roofSlopeOf;           // ... and its rise across the eaves (height per distance)
+	std::vector<char>        porchRoofOf;           // a porch's roof on its columns: no walls under it, no side views
 	double     totalArea      = 0.0;
 	ccHObject* irregularGroup = nullptr;
 	size_t     irregularCount = 0;
@@ -28895,9 +28974,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		{
 			roofLocal = baseLocal;
 		}
+		// a porch's roof split off from the building it stands before (Extract): long, narrow and low too, but no vehicle
+		bool porchRoof = false;
+		for ( const BuildingOutlines::Stats::PeerStep& s : stats.peerSteps ) porchRoof = porchRoof || ( s.porch && s.lower == l );
 		// a vehicle by the buildings - a bus, a lorry, a container: long and narrow (at most 3.5 m
 		// wide and 2.5 times as long), small (up to 60 m2) and low (up to 4.5 m). Kept aside, hidden
-		if ( setAsideVehicles && b.outer.size() >= 3 )
+		if ( setAsideVehicles && !porchRoof && b.outer.size() >= 3 )
 		{
 			BuildingOutlines::Ring rect;
 			if ( BuildingOutlines::BoundingRectangle( b.outer, rect ) && rect.size() == 4 )
@@ -28922,7 +29004,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				}
 			}
 		}
-		if ( setAsideThin && b.outer.size() >= 3 )
+		if ( setAsideThin && !porchRoof && b.outer.size() >= 3 )
 		{
 			BuildingOutlines::Ring rect;
 			if ( BuildingOutlines::BoundingRectangle( b.outer, rect ) && rect.size() == 4 )
@@ -28996,6 +29078,114 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		// roof's edge (its parapet) is its top, and the line stays there; "z": "top" draws it at the top as before
 		double eaveLocal = percentile( edgeSamples[l], 0.5 );
 		if ( !std::isfinite( eaveLocal ) || eaveLocal > roofLocal || eaveLocal < baseLocal ) eaveLocal = roofLocal;
+		// a pitched or hipped roof (7b): its outline, 3D frame and wall tops at its eaves
+		bool pitched = false;
+		double roofSlope = 0.5; // (its rise across the eaves, for its walls' tops below; 27 degrees when not measured)
+		if ( pitchedLabel[static_cast<size_t>( l )] )
+		{
+			double eave = std::numeric_limits<double>::quiet_NaN();
+			const std::vector<CCVector3>& pts = eavePoints[static_cast<size_t>( l )];
+			const BuildingOutlines::Ring& ring = b.outer;
+			if ( ring.size() >= 3 && pts.size() >= 50 )
+			{
+				const double turn = BuildingOutlines::SignedArea( ring ) >= 0.0 ? 1.0 : -1.0; // (inwards: left of a counter-clockwise edge)
+				std::vector<float> atEdges, slopes;
+				std::vector<double> edgeLengths;
+				for ( size_t e = 0; e < ring.size(); ++e )
+				{
+					const BuildingOutlines::Point& A = ring[e];
+					const BuildingOutlines::Point& B = ring[( e + 1 ) % ring.size()];
+					const double L = std::hypot( B.x - A.x, B.y - A.y );
+					if ( L < 3.0 * scale ) continue;
+					const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L, nx = -ey * turn, ny = ex * turn;
+					// the points 0.35 to 1.2 m inside the edge (not the wall's top at it), away from its ends (another side's
+					// slope runs there)
+					std::vector<std::pair<double, double>> dz;
+					for ( const CCVector3& P : pts )
+					{
+						const double u = ( P.x - A.x ) * ex + ( P.y - A.y ) * ey, d = ( P.x - A.x ) * nx + ( P.y - A.y ) * ny;
+						if ( u < 1.2 * scale || u > L - 1.2 * scale || d < 0.35 * scale || d > 1.2 * scale ) continue;
+						dz.emplace_back( d, P.z );
+					}
+					if ( dz.size() < 30 ) continue;
+					// a straight line z = a + s d, twice (the second time without the points over 2.5 times the first's spread)
+					double a = 0.0, s = 0.0, spread = 0.0;
+					for ( int pass = 0; pass < 2; ++pass )
+					{
+						double n = 0.0, sd = 0.0, sz = 0.0, sdd = 0.0, sdz = 0.0;
+						for ( const auto& p : dz )
+						{
+							if ( pass == 1 && std::fabs( p.second - ( a + s * p.first ) ) > 2.5 * spread ) continue;
+							n += 1.0; sd += p.first; sz += p.second; sdd += p.first * p.first; sdz += p.first * p.second;
+						}
+						const double det = n * sdd - sd * sd;
+						if ( n < 20.0 || det <= 0.0 ) { n = 0.0; break; }
+						s = ( n * sdz - sd * sz ) / det;
+						a = ( sz - s * sd ) / n;
+						double r2 = 0.0;
+						for ( const auto& p : dz ) { const double r = p.second - ( a + s * p.first ); r2 += r * r; }
+						spread = std::max( 0.01 * scale, std::sqrt( r2 / dz.size() ) );
+					}
+					// the roof rising inwards steadily from this edge: an eave (along a gable's end it rises to the ridge
+					// along the edge, and the line across it does not fit) - taken where the roof's own points end (the
+					// outline stands a little outside them: the second point out every half metre along the edge)
+					if ( s >= 0.15 && spread <= 0.08 * scale )
+					{
+						const int slices = std::max( 1, static_cast<int>( L / ( 0.5 * scale ) ) );
+						std::vector<double> first( static_cast<size_t>( slices ), 1e30 ), second( static_cast<size_t>( slices ), 1e30 );
+						for ( const CCVector3& P : pts )
+						{
+							const double u = ( P.x - A.x ) * ex + ( P.y - A.y ) * ey, d = ( P.x - A.x ) * nx + ( P.y - A.y ) * ny;
+							if ( u < 1.2 * scale || u > L - 1.2 * scale || d < -0.6 * scale || d > 0.6 * scale ) continue;
+							const size_t k2 = static_cast<size_t>( std::min( slices - 1, static_cast<int>( u / ( 0.5 * scale ) ) ) );
+							if ( d < first[k2] ) { second[k2] = first[k2]; first[k2] = d; }
+							else if ( d < second[k2] ) second[k2] = d;
+						}
+						std::vector<float> ends;
+						for ( double v : second ) if ( v < 1e29 ) ends.push_back( static_cast<float>( v ) );
+						const double dEdge = ends.empty() ? 0.0 : std::max( 0.0, percentile( ends, 0.5 ) );
+						atEdges.push_back( static_cast<float>( a + s * dEdge ) );
+						slopes.push_back( static_cast<float>( s ) );
+						edgeLengths.push_back( L );
+					}
+					if ( outlineDebug ) fprintf( stderr, "EAVES label %d edge %zu: %zu points, at the edge %.3f, rise %.2f, spread %.3f\n", l, e, dz.size(), a / scale, s, spread / scale );
+				}
+				if ( !atEdges.empty() )
+				{
+					// the main roof's eaves: the edges in groups within 30 cm of each other, the group along the most wall
+					// among those at most a metre under the edge band's middle (a lower annex's or wing's eave sides are a
+					// group of their own, metres down - the House clip's eaves came out 2.6 m down with them; the band's
+					// middle stands up the slope from the eaves by half a metre's rise)
+					std::vector<size_t> order( atEdges.size() );
+					std::iota( order.begin(), order.end(), 0 );
+					std::sort( order.begin(), order.end(), [&]( size_t p, size_t q ) { return atEdges[p] < atEdges[q]; } );
+					double bestLength = -1.0;
+					size_t from = 0;
+					for ( size_t i = 0; i < order.size(); ++i )
+					{
+						if ( i + 1 < order.size() && atEdges[order[i + 1]] - atEdges[order[i]] <= 0.3 * scale ) continue;
+						double length = 0.0;
+						std::vector<float> group, groupSlopes;
+						for ( size_t j = from; j <= i; ++j ) { length += edgeLengths[order[j]]; group.push_back( atEdges[order[j]] ); groupSlopes.push_back( slopes[order[j]] ); }
+						const double level = percentile( group, 0.5 );
+						if ( length > bestLength && level >= eaveLocal - 1.0 * scale )
+						{
+							bestLength = length;
+							eave       = level;
+							roofSlope  = percentile( groupSlopes, 0.5 );
+						}
+						from = i + 1;
+					}
+				}
+			}
+			if ( !std::isfinite( eave ) && rimLevelOf[static_cast<size_t>( l )] >= eaveLocal - 1.0 * scale ) eave = rimLevelOf[static_cast<size_t>( l )];
+			if ( outlineDebug ) fprintf( stderr, "EAVES label %d: the band's middle %.2f, the eaves %.2f\n", l, eaveLocal / scale, eave / scale );
+			if ( std::isfinite( eave ) && eave < eaveLocal && eave > baseLocal )
+			{
+				eaveLocal = eave;
+				pitched  = true;
+			}
+		}
 		if ( eaveLocal < roofLocal - 1.0 * scale ) ++drawnAtEaves;
 		const double lineLocal = ( zMode == "roof" || zMode == "both" ) ? eaveLocal
 		                       : ( zMode == "top" ) ? roofLocal
@@ -29116,7 +29306,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		eaveOf.push_back( eaveLocal );
 		// the building's height in 3D (its frame, 8f): its main roof - three quarters of its roof's tops under it (not a
 		// mast; not the lower roof of a five-foot way along its front, where the edge's middle can sit: the TSS block's
-		// edge was at 4.6 m, its roof at 12 m) - never under the line the outline is drawn at nor over the top
+		// edge was at 4.6 m, its roof at 12 m) - never under the line the outline is drawn at nor over the top. A pitched
+		// roof's frame stands to its eaves, the walls' tops (the roof's three quarters are up its slope)
+		pitchedOf.push_back( pitched ? 1 : 0 );
+		roofSlopeOf.push_back( roofSlope );
+		porchRoofOf.push_back( porchRoof ? 1 : 0 );
+		if ( pitched )
+		{
+			frameTopOf.push_back( std::max( lineLocal, eaveLocal ) );
+		}
+		else
 		{
 			const double mainRoof = percentile( roofSamples[l], 0.75 );
 			frameTopOf.push_back( std::max( lineLocal, std::min( roofLocal, std::isfinite( mainRoof ) ? std::max( eaveLocal, mainRoof ) : eaveLocal ) ) );
@@ -29485,8 +29684,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			{
 				BuildingOutlines::Ring walls = record.sidesOnTop ? b.outer : bottomRing;
 				if ( BuildingOutlines::SignedArea( walls ) < 0.0 ) std::reverse( walls.begin(), walls.end() );
-				std::vector<BuildingOutlines::FacePoint> facePoints;
+				std::vector<BuildingOutlines::FacePoint> facePoints, wallPoints;
 				facePoints.reserve( facePointsOf[k].size() );
+				// (a pitched roof: its walls stand to its eaves and its gables to the roof line - the wall's own points,
+				// not the roof's slope behind it, which the 3 m behind each wall took in: on the shared test scan's gable
+				// house the side views of its long walls stood 1.5 m over the eaves, R09 18 Nov 2026. A point of the
+				// roof's surface is one in the top of its cell - as deep as the roof falls across a cell, and 5 cm)
+				const bool wallTops = k < pitchedOf.size() && pitchedOf[k];
+				const double roofDepth = wallTops ? std::max( 0.1 * scale, roofSlopeOf[k] * csLocal + 0.05 * scale ) : 0.0;
 				for ( unsigned i : facePointsOf[k] )
 				{
 					const CCVector3* P = cloud->getPoint( i );
@@ -29495,15 +29700,33 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					q.y = P->y;
 					q.h = P->z - baseOf[k];
 					facePoints.push_back( q );
+					if ( wallTops )
+					{
+						const float t = topZ[cellOf( P )];
+						if ( !std::isnan( t ) && P->z < t - roofDepth ) wallPoints.push_back( q );
+					}
 				}
 				std::vector<unsigned>().swap( facePointsOf[k] );
 				// half a metre in front of each wall; 1.5 m for a building seen only as walls, whose squared outline can
 				// run a metre inside the facade (unless it was fitted to the facades)
 				// (a building seen only from the street has its facade tops caught here and there: dips up to 6 m wide
 				// in its roof line are closed, 3 m for a building with its roof scanned)
-				const std::vector<BuildingOutlines::Ring> faces =
+				std::vector<BuildingOutlines::Ring> faces =
 				    BuildingOutlines::WallFaces( walls, facePoints, csLocal, scale, 1.0, 3.0, roofUnscanned( b.label ) && !record.sidesOnTop ? 1.5 : 0.5,
 				                                 roofUnscanned( b.label ) ? 2.0 : 1.0 );
+				if ( wallTops && !wallPoints.empty() )
+				{
+					// each wall from its own points where it has them, within 0.6 m behind it (not the end walls' across it; a
+					// scan from the air may show none, or the outline run outside the facade under an overhang: the roof's then)
+					const std::vector<BuildingOutlines::Ring> own =
+					    BuildingOutlines::WallFaces( walls, wallPoints, csLocal, scale, 1.0, 0.6, roofUnscanned( b.label ) && !record.sidesOnTop ? 1.5 : 0.5,
+					                                 roofUnscanned( b.label ) ? 2.0 : 1.0 );
+					for ( size_t e = 0; e < faces.size() && e < own.size(); ++e )
+						if ( own[e].size() >= 3 ) faces[e] = own[e];
+				}
+				// (a porch's roof has no walls: what stands behind it is the house's - the porch house's side view
+				// stood 2 m over its corner column, R11)
+				if ( k < porchRoofOf.size() && porchRoofOf[k] ) faces.clear();
 				int faceNumber = 0;
 				for ( size_t e = 0; e < faces.size() && e < walls.size(); ++e )
 				{
@@ -29804,7 +30027,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// of a porch or a carport. Only those along the outline (the main poles in front of the building, not inside it):
 	// a stack of points standing straight from the ground to whatever it holds up, on its own (not part of a wall).
 	// A scan from the air sees none under the eaves - then there are none to draw.
-	size_t columnsFound = 0, columnsRound = 0, columnsOneSide = 0, columnBuildings = 0;
+	size_t columnsFound = 0, columnsRound = 0, columnsOneSide = 0, columnBuildings = 0, columnsAtCorners = 0;
 	// on by default for a scan from the street (where the columns' faces are seen from the ground up); from the air a
 	// lamp post, a bollard or a person on the paving round a building looks the same, so only when asked
 	const bool wantColumns = !footprints && action.value( "columns" ).toBool( action.value( "poles" ).toBool( fromStreet ) );
@@ -29903,6 +30126,60 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 			std::vector<BuildingOutlines::Column> found =
 			    BuildingOutlines::FindColumns( columnPointsOf[k], b.outer, bottomLocal.size() >= 3 ? &bottomLocal : nullptr, theta, cp );
+			// a stack seen from one face only with a wall running on from a side - points 0.7 to 2.8 m up on 70 % of the
+			// steps out to 1.5 m along the nearest wall, either way - is that wall's (the shared way's "alone", PostTerra's
+			// note 9.4: the porch house's posts flush with its walls were drawn as columns 5.8 m high, R11 18 Nov 2026)
+			size_t flushPosts = 0;
+			if ( !found.empty() )
+			{
+				const double g = 0.15 * scale;
+				std::unordered_set<uint64_t> held;
+				auto key = [&]( double x, double y ) { return ( static_cast<uint64_t>( static_cast<int64_t>( std::floor( x / g ) ) + ( 1LL << 30 ) ) << 32 )
+					                                          | static_cast<uint64_t>( static_cast<int64_t>( std::floor( y / g ) ) + ( 1LL << 30 ) ); };
+				for ( const BuildingOutlines::ColumnPoint& q : columnPointsOf[k] )
+					if ( q.h >= 0.7 * scale && q.h <= 2.8 * scale ) held.insert( key( q.x, q.y ) );
+				std::vector<BuildingOutlines::Column> kept;
+				for ( const BuildingOutlines::Column& col : found )
+				{
+					bool flush = false;
+					if ( col.oneSide && b.outer.size() >= 3 )
+					{
+						// the nearest wall (an edge of the outline): its direction, and the column's place on it
+						double best = std::numeric_limits<double>::max(), tx = 1.0, ty = 0.0, ox = col.cx, oy = col.cy;
+						for ( size_t e = 0; e < b.outer.size(); ++e )
+						{
+							const BuildingOutlines::Point& A = b.outer[e];
+							const BuildingOutlines::Point& B = b.outer[( e + 1 ) % b.outer.size()];
+							const double L = std::hypot( B.x - A.x, B.y - A.y );
+							if ( L <= 0.0 ) continue;
+							const double ux = ( B.x - A.x ) / L, uy = ( B.y - A.y ) / L;
+							const double t = std::max( 0.0, std::min( L, ( col.cx - A.x ) * ux + ( col.cy - A.y ) * uy ) );
+							const double d = std::hypot( col.cx - A.x - t * ux, col.cy - A.y - t * uy );
+							if ( d < best ) { best = d; tx = ux; ty = uy; ox = A.x + t * ux; oy = A.y + t * uy; }
+						}
+						// (looked for along the wall's line through the outline: a stack seen from one face, taken as square,
+						// has its middle inside)
+						for ( int side : { -1, 1 } )
+						{
+							int steps = 0, holding = 0;
+							for ( double s = 0.4; s <= 1.5 + 1e-9; s += 0.25 )
+							{
+								++steps;
+								const double px = ox + side * s * scale * tx, py = oy + side * s * scale * ty;
+								bool any = false;
+								for ( int dx = -1; dx <= 1 && !any; ++dx )
+									for ( int dy = -1; dy <= 1 && !any; ++dy ) any = held.count( key( px + dx * g, py + dy * g ) ) > 0;
+								holding += any ? 1 : 0;
+							}
+							flush = flush || ( steps > 0 && holding * 10 >= steps * 7 );
+						}
+					}
+					if ( flush ) ++flushPosts;
+					else kept.push_back( col );
+				}
+				found.swap( kept );
+			}
+			columnsAtCorners += flushPosts;
 			std::vector<BuildingOutlines::ColumnPoint>().swap( columnPointsOf[k] );
 			if ( found.empty() ) continue;
 			// along the outline, so the numbers run round the building
@@ -29912,6 +30189,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			int number = 0;
 			for ( const BuildingOutlines::Column& col : found )
 			{
+				// one face seen, at a corner of the building's walls: that corner, not a column standing on its own (the
+				// shared test scan's porch house: its four corners drawn as columns 5.8 m high, R11 18 Nov 2026)
+				if ( col.oneSide )
+				{
+					bool atCorner = false;
+					for ( const BuildingOutlines::Ring* ring : std::initializer_list<const BuildingOutlines::Ring*>{ &b.outer, &bottomLocal } )
+						for ( const BuildingOutlines::Point& q : *ring )
+							atCorner = atCorner || std::hypot( q.x - col.cx, q.y - col.cy ) <= 0.75 * scale;
+					if ( atCorner ) { ++columnsAtCorners; continue; }
+				}
 				double g = DTM_NODATA;
 				if ( haveDtm && !groundless ) g = groundAt( col.cx, col.cy );
 				if ( g == DTM_NODATA ) g = baseOf[k];
@@ -30534,6 +30821,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			              .arg( stats.peersSplit ).arg( stats.peersSplit == 1 ? "" : "s" ).arg( stats.peersSplit == 1 ? "its" : "their" )
 			              .arg( stats.peersSplit == 1 ? "its" : "each one's" ).arg( params.peerStep );
 		}
+		if ( stats.porchesSplit )
+		{
+			report << QStringLiteral( "  Porches:         %1 porch roof%2 (a flat roof 1.5 m or more under the building it stands before, the roof stepping a "
+			                          "metre or more between them) drawn as %3 own building%2" )
+			              .arg( stats.porchesSplit ).arg( stats.porchesSplit == 1 ? "" : "s" ).arg( stats.porchesSplit == 1 ? "its" : "their" );
+		}
 		{
 			size_t squaredCount = 0;
 			double worst = 0.0;
@@ -30657,7 +30950,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                      .arg( columnsFound ).arg( columnsFound == 1 ? "" : "s" ).arg( columnsFound == 1 ? "" : "s" )
 				                      .arg( columnBuildings ).arg( columnBuildings == 1 ? "" : "s" )
 				                      .arg( columnsRound ? QStringLiteral( "; %1 round (poles)" ).arg( columnsRound ) : QString() )
-				                      .arg( columnsOneSide ? QStringLiteral( "; %1 seen on one face only, drawn square" ).arg( columnsOneSide ) : QString() )
+				                      .arg( QStringLiteral( "%1%2" )
+				                                .arg( columnsOneSide ? QStringLiteral( "; %1 seen on one face only, drawn square" ).arg( columnsOneSide ) : QString() )
+				                                .arg( columnsAtCorners ? QStringLiteral( "; %1 left out at the corners of the walls or flush with them (one face seen: part of the wall)" )
+				                                                             .arg( columnsAtCorners )
+				                                                       : QString() ) )
 				                : QStringLiteral( "  Columns:         none seen in front of the buildings (a scan from the air does not see under the eaves; "
 				                                  "a street scan needs the columns' faces from the ground up, not hidden behind cars)" ) );
 			}

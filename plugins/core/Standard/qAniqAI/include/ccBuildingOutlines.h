@@ -80,6 +80,10 @@ namespace BuildingOutlines
 		//! porch, an annex, a wing or a tower on its building
 		bool   splitPeers = false;
 		double peerStep   = 1.0;
+		//! With 'peerGround' too: a porch's roof - a flat part 1.5 m or more under the part it adjoins, 25 m2 or more and 1.5 m
+		//! wide, mostly outside that part's convex hull, the roof stepping by a metre or more along half their border - is a
+		//! building of its own (the shared way: PostTerra's note 12.2)
+		bool   splitPorches = false;
 		//! the ground height under each cell for splitPeers (the same grid as 'ground', which the small parts' test reads)
 		const std::vector<float>* peerGround = nullptr;
 		//! The ground height under each cell (the same grid as the occupancy, NaN = unknown), or null.
@@ -127,8 +131,9 @@ namespace BuildingOutlines
 		size_t wallEnclosed   = 0; //!< areas closed in by walls and filled as buildings
 		size_t necksSplit     = 0; //!< buildings split off where a narrow link joined them to another (Params::splitNecks)
 		size_t peersSplit     = 0; //!< attached blocks split off at their own roof level (Params::splitPeers)
+		size_t porchesSplit   = 0; //!< porch roofs split off from the building they stand before (Params::splitPorches)
 		//! Each step between two such blocks: their labels (as in the label grid returned) and their roof levels (grid units)
-		struct PeerStep { int lower = 0, upper = 0; double lowerLevel = 0.0, upperLevel = 0.0; };
+		struct PeerStep { int lower = 0, upper = 0; double lowerLevel = 0.0, upperLevel = 0.0; bool porch = false; }; //!< porch: the lower a porch's roof
 		std::vector<PeerStep> peerSteps;
 	};
 

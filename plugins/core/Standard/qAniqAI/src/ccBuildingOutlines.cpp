@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <numeric>
+#include <set>
 #include <utility>
 
 
@@ -2222,6 +2223,7 @@ std::vector<Ring> WallFaces( const Ring& wallsIn, const std::vector<FacePoint>& 
 		const int cols = std::max( 3, static_cast<int>( std::ceil( L / cellSize - 1e-9 ) ) );
 		if ( static_cast<long long>( cols ) * rows > 20000000LL ) continue;
 		std::vector<unsigned char> occ( static_cast<size_t>( cols ) * rows, 0 );
+		std::vector<double> highest( static_cast<size_t>( cols ), -1.0 ); // the highest point of each column
 		for ( const FacePoint& p : points )
 		{
 			const double px = p.x - A.x, py = p.y - A.y;
@@ -2230,9 +2232,28 @@ std::vector<Ring> WallFaces( const Ring& wallsIn, const std::vector<FacePoint>& 
 			const int cu = std::min( cols - 1, static_cast<int>( u / cellSize ) ), cv = static_cast<int>( p.h / cellSize );
 			if ( cv >= rows ) continue;
 			occ[static_cast<size_t>( cv ) * cols + cu] = 1;
+			highest[static_cast<size_t>( cu )] = std::max( highest[static_cast<size_t>( cu )], p.h );
 		}
 		Ring face = Silhouette( occ, cols, rows, cellSize, unit, closeMetres, true, true );
 		for ( Point& q : face ) q.x = std::min( q.x, L ); // the last column ends at the corner
+		// the skyline stands on the tops of the cells, up to a cell over the highest points (a flat roof 8.4 m up drawn at
+		// 8.7 m on 0.3 m cells: the shared test scan's flat roofs 0.17 to 0.30 m too high, R09): down by how far the cells'
+		// tops stand over the points in them, the middle of the columns'
+		{
+			std::vector<double> over;
+			for ( int cu = 0; cu < cols; ++cu )
+			{
+				const double h = highest[static_cast<size_t>( cu )];
+				if ( h < 0.0 ) continue;
+				over.push_back( ( std::floor( h / cellSize ) + 1.0 ) * cellSize - h );
+			}
+			if ( !over.empty() && face.size() >= 3 )
+			{
+				std::nth_element( over.begin(), over.begin() + static_cast<long>( over.size() / 2 ), over.end() );
+				const double down = over[over.size() / 2];
+				for ( Point& q : face ) if ( q.y > 0.0 ) q.y = std::max( 0.0, q.y - down );
+			}
+		}
 		faces[e] = face;
 	}
 	return faces;
@@ -3870,7 +3891,7 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 		// cells along a step, holding both levels and the wall) go to the big part that reaches them first. Two touching big
 		// parts are two buildings where their own levels (medians) stand peerStep or more apart and they are peers (see the
 		// Params). The cell to cell chain above runs through the cells along a step and joins such blocks at any step ----
-		if ( params.splitPeers && count > 0 && params.peerGround && params.peerGround->size() == mask.size() )
+		if ( ( params.splitPeers || params.splitPorches ) && count > 0 && params.peerGround && params.peerGround->size() == mask.size() )
 		{
 			const std::vector<float>& groundOf = *params.peerGround;
 			const float fine = static_cast<float>( std::max( 0.5 * metreUnits, 1.2 * cs ) );
@@ -3918,12 +3939,26 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 				return v[v.size() / 2];
 			};
 			std::vector<float>  level( static_cast<size_t>( subCount ) + 1 ), stand( static_cast<size_t>( subCount ) + 1 );
+			std::vector<float>  spreadOf( static_cast<size_t>( subCount ) + 1, std::numeric_limits<float>::quiet_NaN() ); // its middle half's heights
 			std::vector<size_t> area( static_cast<size_t>( subCount ) + 1, 0 );
-			for ( size_t s = 1; s <= static_cast<size_t>( subCount ); ++s ) { level[s] = median( levels[s] ); stand[s] = median( above[s] ); }
+			for ( size_t s = 1; s <= static_cast<size_t>( subCount ); ++s )
+			{
+				std::vector<float>& v = levels[s];
+				if ( v.size() >= 4 )
+				{
+					std::nth_element( v.begin(), v.begin() + static_cast<long>( v.size() / 4 ), v.end() );
+					const float lo = v[v.size() / 4];
+					std::nth_element( v.begin(), v.begin() + static_cast<long>( 3 * v.size() / 4 ), v.end() );
+					spreadOf[s] = v[3 * v.size() / 4] - lo;
+				}
+				level[s] = median( v );
+				stand[s] = median( above[s] );
+			}
 			for ( int o : own ) if ( o > 0 ) ++area[static_cast<size_t>( o )];
-			// the borders between big parts of one building
-			std::map<std::pair<int, int>, size_t> border;
+			// the borders between big parts of one building (and along how much of each the roof steps by a metre or more)
+			std::map<std::pair<int, int>, size_t> border, stepped;
 			std::vector<size_t> outside( static_cast<size_t>( subCount ) + 1, 0 ); // cell sides on the building's outside
+			std::vector<size_t> bordering( static_cast<size_t>( subCount ) + 1, 0 ); // cell sides on another part
 			for ( int y = 0; y < rows; ++y )
 				for ( int x = 0; x < cols; ++x )
 				{
@@ -3932,16 +3967,74 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 					outside[static_cast<size_t>( own[i] )] += ( x == 0 || !mask[i - 1] ) + ( x + 1 == cols || !mask[i + 1] ) + ( y == 0 || !mask[i - cols] )
 					                                          + ( y + 1 == rows || !mask[i + cols] );
 					for ( const size_t j : { x + 1 < cols ? i + 1 : i, y + 1 < rows ? i + cols : i } )
-						if ( j != i && own[j] != 0 && own[j] != own[i] && labels[j] == labels[i] ) ++border[{ std::min( own[i], own[j] ), std::max( own[i], own[j] ) }];
+						if ( j != i && own[j] != 0 && own[j] != own[i] && labels[j] == labels[i] )
+						{
+							const std::pair<int, int> key{ std::min( own[i], own[j] ), std::max( own[i], own[j] ) };
+							++border[key];
+							++bordering[static_cast<size_t>( own[i] )];
+							++bordering[static_cast<size_t>( own[j] )];
+							if ( !isNaN( height[i] ) && !isNaN( height[j] ) && std::fabs( height[i] - height[j] ) >= 1.0 * metreUnits ) ++stepped[key];
+						}
 				}
+			// a porch's roof (Params::splitPorches; the shared way, PostTerra's note 12.2): a flat part 1.5 m or more under
+			// the part it adjoins, 25 m2 or more and 1.5 m wide or more, mostly outside that part's convex hull, the roof
+			// stepping by a metre or more along half their border or more - a plate on its columns before the house (the
+			// shared test scan's porch house: a 3 m roof on four columns, one building with the house before)
+			auto hullOf = [&]( int part ) -> std::vector<std::pair<double, double>>
+			{
+				std::vector<std::pair<double, double>> p;
+				for ( size_t i = 0; i < own.size(); ++i )
+					if ( own[i] == part ) p.emplace_back( static_cast<double>( i % cols ), static_cast<double>( i / cols ) );
+				std::sort( p.begin(), p.end() );
+				p.erase( std::unique( p.begin(), p.end() ), p.end() );
+				if ( p.size() < 3 ) return p;
+				auto cross = []( const std::pair<double, double>& o, const std::pair<double, double>& a, const std::pair<double, double>& b )
+				{ return ( a.first - o.first ) * ( b.second - o.second ) - ( a.second - o.second ) * ( b.first - o.first ); };
+				std::vector<std::pair<double, double>> h( 2 * p.size() );
+				size_t k = 0;
+				for ( size_t i = 0; i < p.size(); ++i ) { while ( k >= 2 && cross( h[k - 2], h[k - 1], p[i] ) <= 0.0 ) --k; h[k++] = p[i]; }
+				for ( size_t i = p.size() - 1, t = k + 1; i-- > 0; ) { while ( k >= t && cross( h[k - 2], h[k - 1], p[i] ) <= 0.0 ) --k; h[k++] = p[i]; }
+				h.resize( k - 1 );
+				return h; // counter-clockwise
+			};
+			auto porchOf = [&]( size_t low, size_t high ) -> bool
+			{
+				if ( !params.splitPorches || isNaN( level[low] ) || isNaN( level[high] ) || isNaN( spreadOf[low] ) ) return false;
+				if ( level[high] - level[low] < 1.5 * metreUnits || area[high] < area[low] || spreadOf[low] > 0.3 * metreUnits ) return false;
+				const double cellM2 = ( cs / metreUnits ) * ( cs / metreUnits );
+				if ( area[low] * cellM2 < 25.0 ) return false;
+				const double perimeterM = ( outside[low] + bordering[low] ) * cs / metreUnits;
+				if ( perimeterM <= 0.0 || 2.0 * area[low] * cellM2 / perimeterM < 1.5 ) return false;
+				const std::pair<int, int> key{ static_cast<int>( std::min( low, high ) ), static_cast<int>( std::max( low, high ) ) };
+				const auto st = stepped.find( key );
+				if ( st == stepped.end() || 2 * st->second < border[key] ) return false;
+				const std::vector<std::pair<double, double>> hull = hullOf( static_cast<int>( high ) );
+				if ( hull.size() < 3 ) return false;
+				size_t out = 0;
+				for ( size_t i = 0; i < own.size(); ++i )
+				{
+					if ( own[i] != static_cast<int>( low ) ) continue;
+					const double px = static_cast<double>( i % cols ), py = static_cast<double>( i / cols );
+					bool inside = true;
+					for ( size_t e = 0; e < hull.size() && inside; ++e )
+					{
+						const auto& A = hull[e];
+						const auto& B = hull[( e + 1 ) % hull.size()];
+						inside = ( B.first - A.first ) * ( py - A.second ) - ( B.second - A.second ) * ( px - A.first ) >= -0.5;
+					}
+					if ( !inside ) ++out;
+				}
+				return 2 * out >= area[low];
+			};
 			std::vector<int> parent( static_cast<size_t>( subCount ) + 1 );
 			std::iota( parent.begin(), parent.end(), 0 );
 			const double step    = params.peerStep * metreUnits;
 			const size_t minWall = static_cast<size_t>( std::ceil( 3.0 * metreUnits / cs ) ); // a step along 3 m or more, not a corner
+			std::set<std::pair<int, int>> porchPairs;
 			for ( const auto& b : border )
 			{
 				const size_t a = static_cast<size_t>( b.first.first ), c = static_cast<size_t>( b.first.second );
-				bool apart = b.second >= minWall && !isNaN( level[a] ) && !isNaN( level[c] ) && std::fabs( level[a] - level[c] ) >= step;
+				bool apart = params.splitPeers && b.second >= minWall && !isNaN( level[a] ) && !isNaN( level[c] ) && std::fabs( level[a] - level[c] ) >= step;
 				if ( apart )
 				{
 					const float lo = std::min( stand[a], stand[c] ), hi = std::max( stand[a], stand[c] );
@@ -3952,10 +4045,13 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 					        // as the step between them
 					        && outside[a] >= b.second && outside[c] >= b.second;
 				}
-				if ( !apart ) parent[static_cast<size_t>( findRoot( parent, static_cast<int>( a ) ) )] = findRoot( parent, static_cast<int>( c ) );
+				const bool porch = !apart && b.second >= minWall && ( porchOf( a, c ) || porchOf( c, a ) );
+				if ( porch ) { ++stats.porchesSplit; porchPairs.insert( b.first ); }
+				if ( !apart && !porch ) parent[static_cast<size_t>( findRoot( parent, static_cast<int>( a ) ) )] = findRoot( parent, static_cast<int>( c ) );
 			}
 			// a building whose big parts stay in more than one group: each further group a building of its own
 			std::map<int, std::map<int, int>> groupLabel; // building -> group root -> new label
+			size_t newGroups = 0;
 			for ( size_t i = 0; i < own.size(); ++i )
 			{
 				if ( own[i] == 0 ) continue;
@@ -3965,9 +4061,10 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 				{
 					const bool first = groups.empty();
 					groups[root] = first ? labels[i] : ++count;
-					if ( !first ) ++stats.peersSplit;
+					if ( !first ) ++newGroups;
 				}
 			}
+			stats.peersSplit = newGroups > stats.porchesSplit ? newGroups - stats.porchesSplit : 0; // (the rest are porches)
 			// (the blocks split apart and their levels, for the edge fitting after: the higher one's edge is fitted to its own
 			// roof, not to the lower roof's points beside it)
 			std::vector<int> buildingOf( static_cast<size_t>( subCount ) + 1, 0 );
@@ -3985,6 +4082,7 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 				s.upper      = aLow ? lc : la;
 				s.lowerLevel = std::min( level[static_cast<size_t>( a )], level[static_cast<size_t>( c )] );
 				s.upperLevel = std::max( level[static_cast<size_t>( a )], level[static_cast<size_t>( c )] );
+				s.porch      = porchPairs.count( b.first ) > 0;
 				stats.peerSteps.push_back( s );
 			}
 			for ( size_t i = 0; i < own.size(); ++i )
