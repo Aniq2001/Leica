@@ -15,26 +15,22 @@ parallel = int(sys.argv[4]) if len(sys.argv) > 4 else 2
 hdir = os.path.abspath(sys.argv[5]) if len(sys.argv) > 5 else os.path.join(here, "h-sweep")
 os.makedirs(outdir, exist_ok=True)
 
+sys.path.insert(0, here)
+from harness_env import harness_command  # (the harness copy's own run.cmd, or a self-contained start: never the installed program)
+
 if which == "examples":
-    src = open(r"C:\cc-git\CloudCompare\plugins\core\Standard\qAniqAI\src\ccAniqAIDlg.cpp", encoding="utf-8").read()
+    src = open(os.path.join(here, "..", "..", "..", "src", "ccAniqAIDlg.cpp"), encoding="utf-8").read()  # (this source tree's)
     block = src[src.index('BUILTIN_TEACHING = R"TEACH(') + 27: src.index(')TEACH"')]
     requests = [l.split(" => ")[0].strip() for l in block.splitlines() if " => " in l]
 else:
     requests = [l.split("\t")[0].strip() for l in open(which, encoding="utf-8") if l.strip() and not l.startswith("#")]
 
-env = dict(os.environ)
-env["PATH"] = r"C:\CloudCompare\CloudCompare;C:\Qt\6.11.2\msvc2022_64\bin;" + env["PATH"]
-env["QT_PLUGIN_PATH"] = r"C:\Qt\6.11.2\msvc2022_64\plugins"
-env["LCM_PROMPT_SOURCE"] = "auto-test"  # counted apart from the prompts typed by hand (daily report)
-
-
 def run(k, request):
-    cmd = [os.path.join(hdir, "QANIQAI_HARNESS.exe"), "--dll", os.path.join(hdir, "QANIQAI_PLUGIN.dll"),
-           "--io", r"C:\CloudCompare\CloudCompare\plugins", "--open", scan, "--route", request, "--prompt", request,
-           "--prompt", "undo", "--tree"]
+    cmd, env = harness_command(hdir, "sweep", ["--open", scan, "--route", request, "--prompt", request, "--prompt", "undo", "--tree"])
+    env["LCM_PROMPT_SOURCE"] = "auto-test"  # counted apart from the prompts typed by hand (daily report)
     t0 = time.time()
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=1800)
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=1800, cwd=hdir)
         out, code = p.stdout + p.stderr, p.returncode
     except subprocess.TimeoutExpired as e:
         out, code = (e.stdout or "") if isinstance(e.stdout, str) else "", "TIMEOUT"

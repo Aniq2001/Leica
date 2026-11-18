@@ -29,10 +29,8 @@ JOBS = ["make a dtm", "classify ground vegetation and buildings", "separate grou
 if len(sys.argv) > 3:
     SCANS, JOBS = SCANS[:int(sys.argv[2])], JOBS[:int(sys.argv[3])]
 
-env = dict(os.environ)
-env["PATH"] = r"C:\CloudCompare\CloudCompare;C:\Qt\6.11.2\msvc2022_64\bin;" + env["PATH"]
-env["QT_PLUGIN_PATH"] = r"C:\Qt\6.11.2\msvc2022_64\plugins"
-env["LCM_PROMPT_SOURCE"] = "auto-test"  # counted apart from the prompts typed by hand (daily report)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from harness_env import harness_command  # (the harness copy's own run.cmd, or a self-contained start: never the installed program)
 lock = threading.Lock()
 results = os.path.join(out, "results.jsonl")
 done = set()
@@ -43,11 +41,11 @@ if os.path.exists(results):
 
 
 def harness(args, timeout):
-    cmd = [os.path.join(H, "QANIQAI_HARNESS.exe"), "--dll", os.path.join(H, "QANIQAI_PLUGIN.dll"),
-           "--io", r"C:\CloudCompare\CloudCompare\plugins"] + args
+    cmd, env = harness_command(H, "debug20", args)
+    env["LCM_PROMPT_SOURCE"] = "auto-test"  # counted apart from the prompts typed by hand (daily report)
     t0 = time.time()
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout, cwd=H)
         text, code = p.stdout + p.stderr, p.returncode
     except subprocess.TimeoutExpired as e:
         text = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
