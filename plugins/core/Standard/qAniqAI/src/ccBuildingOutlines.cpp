@@ -3864,6 +3864,132 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 		const bool groundGrid = params.ground && params.ground->size() == mask.size();
 		stats.merged   = mergeParts( labels, count, mask, cols, rows, minCells, thinCells, &height, 1.0 * metreUnits,
 		                             groundGrid ? params.ground : nullptr, 2.5 * metreUnits );
+
+		// ---- 2a. attached blocks at their own roof levels (Params::splitPeers): within each building its roof parts - cells
+		// chained within 'fine' of each other, so a pitched or hipped roof stays one part; the small parts between them (the
+		// cells along a step, holding both levels and the wall) go to the big part that reaches them first. Two touching big
+		// parts are two buildings where their own levels (medians) stand peerStep or more apart and they are peers (see the
+		// Params). The cell to cell chain above runs through the cells along a step and joins such blocks at any step ----
+		if ( params.splitPeers && count > 0 && params.peerGround && params.peerGround->size() == mask.size() )
+		{
+			const std::vector<float>& groundOf = *params.peerGround;
+			const float fine = static_cast<float>( std::max( 0.5 * metreUnits, 1.2 * cs ) );
+			std::vector<int> sub;
+			const int subCount = labelParts( mask, cols, rows, [&]( size_t a, size_t b )
+			{
+				return labels[a] == labels[b] && ( isNaN( height[a] ) || isNaN( height[b] ) || std::fabs( height[a] - height[b] ) <= fine );
+			}, sub );
+			std::vector<size_t> subCells( static_cast<size_t>( subCount ) + 1, 0 );
+			for ( int s : sub ) if ( s > 0 ) ++subCells[static_cast<size_t>( s )];
+			// each cell's big part: its own, or the first one to reach it through its building
+			std::vector<int>    own( sub.size(), 0 );
+			std::vector<size_t> frontier;
+			for ( size_t i = 0; i < sub.size(); ++i )
+				if ( sub[i] > 0 && subCells[static_cast<size_t>( sub[i] )] >= std::max<size_t>( minCells, 1 ) ) { own[i] = sub[i]; frontier.push_back( i ); }
+			std::vector<std::vector<float>> levels( static_cast<size_t>( subCount ) + 1 ), above( static_cast<size_t>( subCount ) + 1 );
+			for ( size_t i : frontier )
+			{
+				if ( isNaN( height[i] ) ) continue;
+				levels[static_cast<size_t>( own[i] )].push_back( height[i] );
+				if ( !isNaN( groundOf[i] ) ) above[static_cast<size_t>( own[i] )].push_back( height[i] - groundOf[i] );
+			}
+			while ( !frontier.empty() )
+			{
+				std::vector<size_t> next;
+				for ( size_t i : frontier )
+				{
+					const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+					const int nx[4] = { x - 1, x + 1, x, x }, ny[4] = { y, y, y - 1, y + 1 };
+					for ( int k = 0; k < 4; ++k )
+					{
+						if ( nx[k] < 0 || ny[k] < 0 || nx[k] >= cols || ny[k] >= rows ) continue;
+						const size_t j = static_cast<size_t>( ny[k] ) * cols + nx[k];
+						if ( own[j] != 0 || labels[j] != labels[i] || labels[j] == 0 ) continue;
+						own[j] = own[i];
+						next.push_back( j );
+					}
+				}
+				frontier.swap( next );
+			}
+			auto median = []( std::vector<float>& v ) -> float
+			{
+				if ( v.empty() ) return std::numeric_limits<float>::quiet_NaN();
+				std::nth_element( v.begin(), v.begin() + static_cast<long>( v.size() / 2 ), v.end() );
+				return v[v.size() / 2];
+			};
+			std::vector<float>  level( static_cast<size_t>( subCount ) + 1 ), stand( static_cast<size_t>( subCount ) + 1 );
+			std::vector<size_t> area( static_cast<size_t>( subCount ) + 1, 0 );
+			for ( size_t s = 1; s <= static_cast<size_t>( subCount ); ++s ) { level[s] = median( levels[s] ); stand[s] = median( above[s] ); }
+			for ( int o : own ) if ( o > 0 ) ++area[static_cast<size_t>( o )];
+			// the borders between big parts of one building
+			std::map<std::pair<int, int>, size_t> border;
+			std::vector<size_t> outside( static_cast<size_t>( subCount ) + 1, 0 ); // cell sides on the building's outside
+			for ( int y = 0; y < rows; ++y )
+				for ( int x = 0; x < cols; ++x )
+				{
+					const size_t i = static_cast<size_t>( y ) * cols + x;
+					if ( own[i] == 0 ) continue;
+					outside[static_cast<size_t>( own[i] )] += ( x == 0 || !mask[i - 1] ) + ( x + 1 == cols || !mask[i + 1] ) + ( y == 0 || !mask[i - cols] )
+					                                          + ( y + 1 == rows || !mask[i + cols] );
+					for ( const size_t j : { x + 1 < cols ? i + 1 : i, y + 1 < rows ? i + cols : i } )
+						if ( j != i && own[j] != 0 && own[j] != own[i] && labels[j] == labels[i] ) ++border[{ std::min( own[i], own[j] ), std::max( own[i], own[j] ) }];
+				}
+			std::vector<int> parent( static_cast<size_t>( subCount ) + 1 );
+			std::iota( parent.begin(), parent.end(), 0 );
+			const double step    = params.peerStep * metreUnits;
+			const size_t minWall = static_cast<size_t>( std::ceil( 3.0 * metreUnits / cs ) ); // a step along 3 m or more, not a corner
+			for ( const auto& b : border )
+			{
+				const size_t a = static_cast<size_t>( b.first.first ), c = static_cast<size_t>( b.first.second );
+				bool apart = b.second >= minWall && !isNaN( level[a] ) && !isNaN( level[c] ) && std::fabs( level[a] - level[c] ) >= step;
+				if ( apart )
+				{
+					const float lo = std::min( stand[a], stand[c] ), hi = std::max( stand[a], stand[c] );
+					apart = !isNaN( lo ) && !isNaN( hi ) && hi > 0.0f && lo >= 0.75f * hi
+					        && std::min( area[a], area[c] ) * 2 >= std::max( area[a], area[c] )
+					        // each a block on the building's outside, not a raised part within it (Pejabat Jabatan Muzium: an
+					        // inner roof split off, then taken for trees, left a courtyard): its outside edge at least as long
+					        // as the step between them
+					        && outside[a] >= b.second && outside[c] >= b.second;
+				}
+				if ( !apart ) parent[static_cast<size_t>( findRoot( parent, static_cast<int>( a ) ) )] = findRoot( parent, static_cast<int>( c ) );
+			}
+			// a building whose big parts stay in more than one group: each further group a building of its own
+			std::map<int, std::map<int, int>> groupLabel; // building -> group root -> new label
+			for ( size_t i = 0; i < own.size(); ++i )
+			{
+				if ( own[i] == 0 ) continue;
+				const int root = findRoot( parent, own[i] );
+				std::map<int, int>& groups = groupLabel[labels[i]];
+				if ( groups.find( root ) == groups.end() )
+				{
+					const bool first = groups.empty();
+					groups[root] = first ? labels[i] : ++count;
+					if ( !first ) ++stats.peersSplit;
+				}
+			}
+			// (the blocks split apart and their levels, for the edge fitting after: the higher one's edge is fitted to its own
+			// roof, not to the lower roof's points beside it)
+			std::vector<int> buildingOf( static_cast<size_t>( subCount ) + 1, 0 );
+			for ( size_t i = 0; i < own.size(); ++i )
+				if ( own[i] != 0 ) buildingOf[static_cast<size_t>( own[i] )] = labels[i];
+			for ( const auto& b : border )
+			{
+				const int a = b.first.first, c = b.first.second;
+				const int la = groupLabel[buildingOf[static_cast<size_t>( a )]][findRoot( parent, a )];
+				const int lc = groupLabel[buildingOf[static_cast<size_t>( c )]][findRoot( parent, c )];
+				if ( la == lc ) continue;
+				const bool aLow = level[static_cast<size_t>( a )] < level[static_cast<size_t>( c )];
+				Stats::PeerStep s;
+				s.lower      = aLow ? la : lc;
+				s.upper      = aLow ? lc : la;
+				s.lowerLevel = std::min( level[static_cast<size_t>( a )], level[static_cast<size_t>( c )] );
+				s.upperLevel = std::max( level[static_cast<size_t>( a )], level[static_cast<size_t>( c )] );
+				stats.peerSteps.push_back( s );
+			}
+			for ( size_t i = 0; i < own.size(); ++i )
+				if ( own[i] != 0 ) labels[i] = groupLabel[labels[i]][findRoot( parent, own[i] )];
+		}
 	}
 	else
 	{
@@ -4053,6 +4179,17 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 	for ( int& v : labels )
 	{
 		v = ( v != 0 ) ? renumber[v] : 0;
+	}
+	{
+		std::vector<Stats::PeerStep> steps;
+		for ( Stats::PeerStep s : stats.peerSteps )
+		{
+			if ( s.lower <= 0 || s.upper <= 0 || s.lower > count || s.upper > count ) continue;
+			s.lower = renumber[static_cast<size_t>( s.lower )];
+			s.upper = renumber[static_cast<size_t>( s.upper )];
+			if ( s.lower > 0 && s.upper > 0 ) steps.push_back( s );
+		}
+		stats.peerSteps.swap( steps );
 	}
 
 	// bounding box of each building, to trace it in a small window

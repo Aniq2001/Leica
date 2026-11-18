@@ -74,6 +74,14 @@ namespace BuildingOutlines
 		//! Buildings joined only by a link under 3 m wide (a covered walkway between two blocks) are split into one building
 		//! a block, wherever the 1.5 m within each one's edge taken away leaves two cores of 25 m2 or more
 		bool splitNecks = false;
+		//! With splitByHeight and 'peerGround': two touching roof parts of a building are two buildings where their own roof
+		//! levels (each part's median) stand peerStep metres or more apart and they are peers - the lower at least 75 % as high
+		//! above the ground as the higher, the smaller at least half the larger's area (attached blocks of a terrace) - not a
+		//! porch, an annex, a wing or a tower on its building
+		bool   splitPeers = false;
+		double peerStep   = 1.0;
+		//! the ground height under each cell for splitPeers (the same grid as 'ground', which the small parts' test reads)
+		const std::vector<float>* peerGround = nullptr;
 		//! The ground height under each cell (the same grid as the occupancy, NaN = unknown), or null.
 		//! With it, a small part lower than 2.5 m above the ground (a car, a bin, a bush) is not joined
 		//! to a much taller building it touches - it stays apart and is dropped as small - when splitting
@@ -118,6 +126,10 @@ namespace BuildingOutlines
 		size_t courtyards     = 0;
 		size_t wallEnclosed   = 0; //!< areas closed in by walls and filled as buildings
 		size_t necksSplit     = 0; //!< buildings split off where a narrow link joined them to another (Params::splitNecks)
+		size_t peersSplit     = 0; //!< attached blocks split off at their own roof level (Params::splitPeers)
+		//! Each step between two such blocks: their labels (as in the label grid returned) and their roof levels (grid units)
+		struct PeerStep { int lower = 0, upper = 0; double lowerLevel = 0.0, upperLevel = 0.0; };
+		std::vector<PeerStep> peerSteps;
 	};
 
 	//! Traces the footprints. 'topZ' (highest point per cell, NaN when empty) is only

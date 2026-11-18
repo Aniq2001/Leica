@@ -777,7 +777,9 @@ static const char* SYSTEM_PROMPT =
     "kept as courtyards.\n"
     "   split_by_height: true (the default) separates attached buildings, such as a row of shophouses or a "
     "tower on a podium, where the roof height changes by more than height_step metres (2.5). false keeps "
-    "touching buildings together as whole blocks.\n"
+    "touching buildings together as whole blocks. Attached blocks about as high and as big as each other (a row of "
+    "terrace blocks) are also two buildings where their own roofs stand 1 m or more apart; peer_split: false keeps them "
+    "together (\"keep the attached blocks together\"). A porch, an annex, a wing or a tower stays with its building.\n"
     "   square: true (the default) straightens the edges and squares the corners. false for curved or "
     "irregular buildings.\n"
     "   right_angles: true (the default) squares every building on its main direction: square corners, "
@@ -4106,6 +4108,10 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 		action["tree_test"] = true;
 	if ( buildingsOnly && wants( "\\bkeep (the )?(linked|joined|connected) (blocks?|buildings?)( together| as one)?\\b|\\b(don'?t|do not) split (the )?(linked|joined) (blocks?|buildings?)\\b" ) )
 		action["split_necks"] = false;
+	// (attached blocks of a terrace at their own roof levels, 18 Nov 2026: "keep the attached blocks together")
+	if ( buildingsOnly && wants( "\\bkeep (the )?(attached|adjoining|terrace|row of) (blocks?|buildings?|houses?|shophouses?)( together| as one)?\\b|"
+	                             "\\b(don'?t|do not) split (the )?(attached|adjoining|terrace) (blocks?|buildings?|houses?)\\b" ) )
+		action["peer_split"] = false;
 	if ( buildingsOnly && !atGround && wants( "\\b(at|on) the top of the roofs?\\b|\\bat the roof'?s? tops?\\b|\\bat the ridges?\\b" ) )
 		action["z"] = "top";
 	// "buildings 1.5 m or more high", "at least 4 m tall": how high a roof stands above the ground
@@ -27197,6 +27203,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	params.holeArea      = courtyardArea * scale * scale;
 	params.splitByHeight = split;
 	params.heightStep    = heightStep * scale;
+	// attached blocks of the same standing apart at a roof step of 1 m or more (Aniq's roof-level split, 18 Nov 2026: the
+	// shared test scan's B5 / B6, 1.5 m apart, were one building; "peer_split": false keeps them together)
+	params.splitPeers    = split && !footprints && action.value( "peer_split" ).toBool( true );
+	params.peerStep      = std::max( 0.3, action.value( "peer_step" ).toDouble( 1.0 ) );
 	params.simplify      = simplify * scale; // 0 = the default for the edge style
 	params.square        = square;
 	params.edges         = !footprints ? 0 : ( edgeStyle == "smooth" ? 2 : ( edgeStyle == "grid" ? 3 : 1 ) );
@@ -27219,7 +27229,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// the ground under each cell: with a min_height under 2.5 m (which lets cars in), a car or a bush against a
 	// wall stays out of the building. (A porch or carport under 2.5 m and under min_area is left out with them.)
 	std::vector<float> groundGrid;
-	if ( haveDtm && !groundless && !footprints && minHeight < 2.5 )
+	if ( haveDtm && !groundless && !footprints && ( minHeight < 2.5 || params.splitPeers ) )
 	{
 		groundGrid.assign( cells, NaN );
 		for ( int y = 0; y < rows; ++y )
@@ -27230,7 +27240,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				if ( g != DTM_NODATA ) groundGrid[static_cast<size_t>( y ) * cols + x] = static_cast<float>( g );
 			}
 		}
-		params.ground = &groundGrid;
+		if ( minHeight < 2.5 ) params.ground = &groundGrid;
+		if ( params.splitPeers ) params.peerGround = &groundGrid; // (the attached blocks' heights above the ground)
 	}
 	std::vector<int>          labels;
 	BuildingOutlines::Stats   stats;
@@ -28491,6 +28502,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				std::vector<float>().swap( groundIn[sl] );
 				std::vector<float>().swap( topIn[sl] );
 			}
+			// the higher of two attached blocks split at their roof step: its own roof only, not the lower roof's points
+			// along the step (B6 of the shared test scan took 0.2 m of B5's roof)
+			for ( const BuildingOutlines::Stats::PeerStep& s : stats.peerSteps )
+			{
+				if ( s.upper <= 0 || s.upper > maxLabel || slotOf[static_cast<size_t>( s.upper )] < 0 ) continue;
+				double& z = zMin[static_cast<size_t>( slotOf[static_cast<size_t>( s.upper )] )];
+				if ( z != std::numeric_limits<double>::max() ) z = std::max( z, 0.5 * ( s.lowerLevel + s.upperLevel ) );
+			}
 			// the cells of each building and those within a metre of them
 			std::vector<int> nearOf( cells, -1 );
 			for ( size_t c = 0; c < cells; ++c )
@@ -28506,7 +28525,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					for ( int x = 0; x < cols; ++x )
 					{
 						const size_t c = static_cast<size_t>( y ) * cols + x;
-						if ( nearOf[c] >= 0 ) continue;
+						// (never into another building's cells: the roof of an attached block beside it, not fitted itself, moved
+						// an edge onto it - the split blocks B5 / B6 of the shared test scan, 18 Nov 2026)
+						if ( nearOf[c] >= 0 || labels[c] > 0 ) continue;
 						const int nb[4] = { x > 0 ? nearOf[c - 1] : -1, x + 1 < cols ? nearOf[c + 1] : -1, y > 0 ? nearOf[c - cols] : -1, y + 1 < rows ? nearOf[c + cols] : -1 };
 						for ( int v : nb ) if ( v >= 0 ) { next[c] = v; break; }
 					}
@@ -30504,6 +30525,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			report << QStringLiteral( "  Split:           %1 building%2 joined to another only by a link under 3 m wide (a covered walkway) "
 			                          "drawn on %3 own (\"building outlines, keep linked blocks together\" keeps them as one)" )
 			              .arg( stats.necksSplit ).arg( stats.necksSplit == 1 ? "" : "s" ).arg( stats.necksSplit == 1 ? "its" : "their" );
+		}
+		if ( stats.peersSplit )
+		{
+			report << QStringLiteral( "  Split:           %1 attached block%2 drawn on %3 own: %4 own roof stands %5 m or more above or below its "
+			                          "neighbour's, which is about as high and as big (a row of terrace blocks; \"keep the attached blocks together\" "
+			                          "keeps them as one)" )
+			              .arg( stats.peersSplit ).arg( stats.peersSplit == 1 ? "" : "s" ).arg( stats.peersSplit == 1 ? "its" : "their" )
+			              .arg( stats.peersSplit == 1 ? "its" : "each one's" ).arg( params.peerStep );
 		}
 		{
 			size_t squaredCount = 0;
