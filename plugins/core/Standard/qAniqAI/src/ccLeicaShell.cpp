@@ -249,7 +249,6 @@ void LeicaShell::install()
 {
 	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
 	if ( !window || !window->menuBar() ) return; // (the test harness has no main window)
-	const AiTheme::Theme& t = AiTheme::Current();
 
 	// the everyday toolbar (shown in Simple)
 	m_essentials = buildEssentials();
@@ -285,14 +284,21 @@ void LeicaShell::install()
 	pair->addWidget( m_simpleButton );
 	pair->addWidget( m_expertButton );
 	row->addLayout( pair );
-	corner->setStyleSheet( QStringLiteral(
-	    "QLineEdit#LeicaToolSearch { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 2px 8px; }"
-	    "QLineEdit#LeicaToolSearch:focus { border-color: %4; }"
-	    "QPushButton { background: %5; color: %2; border: 1px solid %3; padding: 2px 12px; }"
-	    "QPushButton:checked { background: %4; color: %6; border-color: %4; }"
-	    "QPushButton#LeicaModeSimple { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }"
-	    "QPushButton#LeicaModeExpert { border-top-right-radius: 5px; border-bottom-right-radius: 5px; border-left: none; }" )
-	                          .arg( t.input, t.text, t.line, t.accent, t.cardAlt, t.onAccent ) );
+	// in the AI panel's theme, again each time it changes (not only at the next start)
+	const auto styleCorner = [corner]()
+	{
+		const AiTheme::Theme& now = AiTheme::Current();
+		corner->setStyleSheet( QStringLiteral(
+		    "QLineEdit#LeicaToolSearch { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 2px 8px; }"
+		    "QLineEdit#LeicaToolSearch:focus { border-color: %4; }"
+		    "QPushButton { background: %5; color: %2; border: 1px solid %3; padding: 2px 12px; }"
+		    "QPushButton:checked { background: %4; color: %6; border-color: %4; }"
+		    "QPushButton#LeicaModeSimple { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }"
+		    "QPushButton#LeicaModeExpert { border-top-right-radius: 5px; border-bottom-right-radius: 5px; border-left: none; }" )
+		                           .arg( now.input, now.text, now.line, now.accent, now.cardAlt, now.onAccent ) );
+	};
+	styleCorner();
+	AiTheme::WhenChanged( corner, styleCorner );
 	// (the 3D view's own buttons, when it already fills the window: kept, beside the switch - see eventFilter)
 	if ( QWidget* other = window->menuBar()->cornerWidget( Qt::TopRightCorner ) )
 	{

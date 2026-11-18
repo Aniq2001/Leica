@@ -10,6 +10,10 @@
 #include <QList>
 #include <QString>
 
+#include <functional>
+
+class QObject;
+
 //! The look of the AI panel (Settings > Style): its colours, font, corners and header. The step report and the panel
 //! itself take every colour from the current theme.
 namespace AiTheme
@@ -40,8 +44,13 @@ namespace AiTheme
 	const QList<Theme>& All();
 	//! The theme in use: LCM_THEME (for previews), else the settings, else Leica Dark
 	const Theme& Current();
-	//! Makes 'key' the theme in use (and remembers it in the settings when 'store')
+	//! Makes 'key' the theme in use (and remembers it in the settings when 'store'); everything that asked WhenChanged is
+	//! told when the theme in use changes
 	void SetCurrent( const QString& key, bool store = true );
+	//! 'call' runs each time another theme is put in use, for as long as 'receiver' lives: what is styled once (the menu
+	//! bar's search box and Simple / Expert switch) takes the new colours at once, not at the next start (18 Nov, Aniq:
+	//! the switch stayed green after the theme went back to Leica Dark)
+	void WhenChanged( QObject* receiver, std::function<void()> call );
 	//! The style sheet of the panel round the step report: header, buttons, the box to type in, scroll bars
 	QString PanelStyleSheet();
 

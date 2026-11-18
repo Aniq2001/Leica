@@ -7,6 +7,7 @@
 #include "ccAiTheme.h"
 
 #include <QColor>
+#include <QPointer>
 #include <QSettings>
 
 #include <algorithm>
@@ -77,16 +78,37 @@ namespace AiTheme
 		return All()[s_current];
 	}
 
+	//! Who wants to know when the theme changes (see WhenChanged)
+	static QList<QPair<QPointer<QObject>, std::function<void()>>>& listeners()
+	{
+		static QList<QPair<QPointer<QObject>, std::function<void()>>> list;
+		return list;
+	}
+
 	void SetCurrent( const QString& key, bool store )
 	{
 		const int i = indexOf( key );
 		if ( i < 0 ) return;
+		const bool changed = ( i != s_current );
 		s_current = i;
-		if ( !store ) return;
-		QSettings settings;
-		settings.beginGroup( "qAniqAI" );
-		settings.setValue( "theme", All()[i].key );
-		settings.endGroup();
+		if ( store )
+		{
+			QSettings settings;
+			settings.beginGroup( "qAniqAI" );
+			settings.setValue( "theme", All()[i].key );
+			settings.endGroup();
+		}
+		if ( !changed ) return;
+		QList<QPair<QPointer<QObject>, std::function<void()>>>& list = listeners();
+		list.erase( std::remove_if( list.begin(), list.end(), []( const QPair<QPointer<QObject>, std::function<void()>>& l ) { return l.first.isNull(); } ), list.end() );
+		const QList<QPair<QPointer<QObject>, std::function<void()>>> now = list; // (a call may add another)
+		for ( const auto& l : now )
+			if ( l.first && l.second ) l.second();
+	}
+
+	void WhenChanged( QObject* receiver, std::function<void()> call )
+	{
+		if ( receiver && call ) listeners().append( qMakePair( QPointer<QObject>( receiver ), std::move( call ) ) );
 	}
 
 	int QuickStyleCount()
