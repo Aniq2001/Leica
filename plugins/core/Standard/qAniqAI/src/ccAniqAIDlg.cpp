@@ -27265,6 +27265,22 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 	}
+	// the cells with something under their roof - a point from 1 m over the ground to half a metre under the cell's top (a
+	// wall, a column, a room seen through a window), for the porch guard: a porch's roof is open under its edges, but for
+	// its columns (the shared guard, 18 Nov 2026: the porch rule split annexes with walls off four of the 22 clips)
+	std::vector<unsigned char> underRoof;
+	if ( params.splitPorches && !groundGrid.empty() )
+	{
+		underRoof.assign( cells, 0 );
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			const size_t c = cellOf( P );
+			if ( std::isnan( topZ[c] ) || std::isnan( groundGrid[c] ) ) continue;
+			if ( P->z >= groundGrid[c] + 1.0 * scale && P->z <= topZ[c] - 0.5 * scale ) underRoof[c] = 1;
+		}
+		params.underRoof = &underRoof;
+	}
 	std::vector<BuildingOutlines::Building> buildings =
 	    BuildingOutlines::Extract( occupancy, topZ, cols, rows, originX, originY, params, labels, stats, groundSeen, tallAbove );
 	// LCM_OUTLINE_DEBUG: each building's outline after each step (real X Y), to see which step changed it
@@ -29485,7 +29501,115 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const double density = roofArea > 0.0 ? static_cast<double>( rp.size() ) / roofArea : 0.0; // points per square unit
 				const double roofCell = std::min( 1.0 * scale, std::max( 0.25 * scale, density > 0.0 ? std::sqrt( 4.0 / density ) : 1.0 * scale ) );
 				BuildingOutlines::RoofStats rs;
-				const std::vector<BuildingOutlines::RoofLine> roofLines = BuildingOutlines::RoofWireframe( rp, b.outer, scale, roofCell, &rs );
+				std::vector<BuildingOutlines::RoofLine> roofLines = BuildingOutlines::RoofWireframe( rp, b.outer, scale, roofCell, &rs );
+				// a level ridge where its two roof sides meet (the shared way, PostTerra's note 8a2): near each end of it (its
+				// first and last third), a straight line across it through the highest roof point of each 0.3 m square 0.3 to
+				// 3 m to either side, each side falling away by 0.15 or more within 12 cm; the end goes to where the two meet,
+				// when that is within 0.6 m (the porch house with its porch joined: its ridge stood 0.8 m off, turned 4.5 degrees)
+				for ( BuildingOutlines::RoofLine& rl : roofLines )
+				{
+					if ( outlineDebug ) fprintf( stderr, "RIDGE building %d: kind %d, path %zu, ends %.2f / %.2f\n", record.id, rl.kind, rl.path.size(), rl.z0 / scale, rl.z1 / scale );
+					if ( rl.kind != BuildingOutlines::RoofLine::Ridge || rl.path.size() > 6 || std::fabs( rl.z1 - rl.z0 ) > 0.3 * scale ) continue;
+					const double L = std::hypot( rl.x1 - rl.x0, rl.y1 - rl.y0 );
+					if ( L < 1.5 * scale ) continue;
+					const double ux = ( rl.x1 - rl.x0 ) / L, uy = ( rl.y1 - rl.y0 ) / L, nx = -uy, ny = ux;
+					double shift[2] = { 0.0, 0.0 }, height[2] = { 0.0, 0.0 };
+					bool fitted[2] = { false, false };
+					for ( int end = 0; end < 2; ++end )
+					{
+						const double u0 = end == 0 ? 0.0 : L * 2.0 / 3.0, u1 = end == 0 ? L / 3.0 : L;
+						std::map<std::pair<long, long>, CCVector3d> highest[2]; // per side: the highest point per 0.3 m square
+						for ( const BuildingOutlines::RoofPoint& p : rp )
+						{
+							const double u = ( p.x - rl.x0 ) * ux + ( p.y - rl.y0 ) * uy, d = ( p.x - rl.x0 ) * nx + ( p.y - rl.y0 ) * ny;
+							if ( u < u0 || u > u1 || std::fabs( d ) < 0.3 * scale || std::fabs( d ) > 3.0 * scale ) continue;
+							const std::pair<long, long> sq( std::lround( std::floor( p.x / ( 0.3 * scale ) ) ), std::lround( std::floor( p.y / ( 0.3 * scale ) ) ) );
+							auto& m = highest[d < 0.0 ? 0 : 1];
+							const auto it = m.find( sq );
+							if ( it == m.end() || p.z > it->second.z ) m[sq] = CCVector3d( u, d, p.z );
+						}
+						double a[2] = { 0.0, 0.0 }, s[2] = { 0.0, 0.0 }, rms[2] = { 0.0, 0.0 };
+						bool ok = true;
+						for ( int side = 0; side < 2 && ok; ++side )
+						{
+							// twice: the second time without the squares over max(12 cm, 2.5 x the first's middle residual) off
+							double cut = std::numeric_limits<double>::max();
+							for ( int pass = 0; pass < 2 && ok; ++pass )
+							{
+								double n = 0.0, sd = 0.0, sz = 0.0, sdd = 0.0, sdz = 0.0;
+								for ( const auto& e : highest[side] )
+								{
+									const double d = e.second.y, z = e.second.z;
+									if ( pass == 1 && std::fabs( z - ( a[side] + s[side] * d ) ) > cut ) continue;
+									n += 1.0; sd += d; sz += z; sdd += d * d; sdz += d * z;
+								}
+								const double det = n * sdd - sd * sd;
+								if ( n < 15.0 || det <= 0.0 ) { ok = false; break; }
+								s[side] = ( n * sdz - sd * sz ) / det;
+								a[side] = ( sz - s[side] * sd ) / n;
+								std::vector<float> res;
+								double r2 = 0.0, m = 0.0;
+								for ( const auto& e : highest[side] )
+								{
+									const double r = std::fabs( e.second.z - ( a[side] + s[side] * e.second.y ) );
+									if ( pass == 1 && r > cut ) continue;
+									res.push_back( static_cast<float>( r ) );
+									r2 += r * r;
+									m += 1.0;
+								}
+								rms[side] = std::sqrt( r2 / std::max( 1.0, m ) );
+								cut = std::max( 0.12 * scale, 2.5 * percentile( res, 0.5 ) );
+							}
+							ok = ok && rms[side] <= 0.12 * scale;
+						}
+						// (falling away on both sides: rising towards the ridge from the left, falling from it to the right)
+						if ( outlineDebug )
+							fprintf( stderr, "RIDGE building %d end %d: %zu / %zu squares, rise %.2f / %.2f, rms %.3f / %.3f, %s\n", record.id, end, highest[0].size(),
+							         highest[1].size(), s[0], s[1], rms[0] / scale, rms[1] / scale, ok ? "fitted" : "no fit" );
+						if ( !ok || s[0] < 0.15 || s[1] > -0.15 ) continue;
+						const double dStar = ( a[1] - a[0] ) / ( s[0] - s[1] );
+						if ( outlineDebug ) fprintf( stderr, "RIDGE building %d end %d: moved %.3f m\n", record.id, end, dStar / scale );
+						if ( std::fabs( dStar ) > 0.6 * scale ) continue;
+						shift[end]  = dStar;
+						height[end] = a[0] + s[0] * dStar;
+						fitted[end] = true;
+					}
+					if ( !fitted[0] && !fitted[1] ) continue;
+					// (an end not fitted moves as the other)
+					if ( !fitted[0] ) { shift[0] = shift[1]; height[0] = height[1]; }
+					if ( !fitted[1] ) { shift[1] = shift[0]; height[1] = height[0]; }
+					// the fits stand at the thirds' middles (L / 6 and 5 L / 6): carried out to the ends along the line through them
+					const double k0 = ( shift[1] - shift[0] ) / ( L * 2.0 / 3.0 );
+					const double e0 = shift[0] - k0 * L / 6.0, e1 = shift[1] + k0 * L / 6.0;
+					const double z = 0.5 * ( height[0] + height[1] );
+					const CCVector3d old0( rl.x0, rl.y0, rl.z0 ), old1( rl.x1, rl.y1, rl.z1 );
+					rl.x0 += e0 * nx; rl.y0 += e0 * ny; rl.z0 = z;
+					rl.x1 += e1 * nx; rl.y1 += e1 * ny; rl.z1 = z;
+					rl.path.clear();
+					// the hips and valleys that met the ridge's ends meet them where they are now
+					for ( BuildingOutlines::RoofLine& other : roofLines )
+					{
+						if ( &other == &rl ) continue;
+						bool moved = false;
+						for ( int which = 0; which < 2; ++which )
+						{
+							double& ox = which == 0 ? other.x0 : other.x1;
+							double& oy = which == 0 ? other.y0 : other.y1;
+							double& oz = which == 0 ? other.z0 : other.z1;
+							for ( int end = 0; end < 2; ++end )
+							{
+								const CCVector3d& was = end == 0 ? old0 : old1;
+								if ( std::hypot( ox - was.x, oy - was.y ) > 0.05 * scale || std::fabs( oz - was.z ) > 0.05 * scale ) continue;
+								ox = end == 0 ? rl.x0 : rl.x1;
+								oy = end == 0 ? rl.y0 : rl.y1;
+								oz = z;
+								moved = true;
+								break;
+							}
+						}
+						if ( moved ) other.path.clear();
+					}
+				}
 				roofPointsUsed += rp.size();
 				if ( !roofLines.empty() )
 				{
@@ -30126,7 +30250,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 			std::vector<BuildingOutlines::Column> found =
 			    BuildingOutlines::FindColumns( columnPointsOf[k], b.outer, bottomLocal.size() >= 3 ? &bottomLocal : nullptr, theta, cp );
-			// a stack seen from one face only with a wall running on from a side - points 0.7 to 2.8 m up on 70 % of the
+			// a stack with a wall running on from a side - points 0.7 to 2.8 m up on 70 % of the
 			// steps out to 1.5 m along the nearest wall, either way - is that wall's (the shared way's "alone", PostTerra's
 			// note 9.4: the porch house's posts flush with its walls were drawn as columns 5.8 m high, R11 18 Nov 2026)
 			size_t flushPosts = 0;
@@ -30142,7 +30266,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				for ( const BuildingOutlines::Column& col : found )
 				{
 					bool flush = false;
-					if ( col.oneSide && b.outer.size() >= 3 )
+					// (every stack, not only those seen from one face: a corner of the walls seen from both sides is the
+					// walls' too - the porch house with its porch joined, R11)
+					if ( b.outer.size() >= 3 )
 					{
 						// the nearest wall (an edge of the outline): its direction, and the column's place on it
 						double best = std::numeric_limits<double>::max(), tx = 1.0, ty = 0.0, ox = col.cx, oy = col.cy;

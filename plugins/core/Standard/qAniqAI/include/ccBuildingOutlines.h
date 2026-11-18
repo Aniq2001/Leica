@@ -84,6 +84,10 @@ namespace BuildingOutlines
 		//! wide, mostly outside that part's convex hull, the roof stepping by a metre or more along half their border - is a
 		//! building of its own (the shared way: PostTerra's note 12.2)
 		bool   splitPorches = false;
+		//! For splitPorches (the shared guard): per cell, whether something stands under its roof (a point from 1 m over the
+		//! ground to half a metre under the cell's top). A porch's roof is 20 m long at most and 2.3 m wide or more, open under
+		//! its outer edge along 60 % or more, with two columns or more under it; without this grid none is split off
+		const std::vector<unsigned char>* underRoof = nullptr;
 		//! the ground height under each cell for splitPeers (the same grid as 'ground', which the small parts' test reads)
 		const std::vector<float>* peerGround = nullptr;
 		//! The ground height under each cell (the same grid as the occupancy, NaN = unknown), or null.

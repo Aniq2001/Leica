@@ -4024,7 +4024,70 @@ std::vector<Building> Extract( const std::vector<unsigned char>& occupancy,
 					}
 					if ( !inside ) ++out;
 				}
-				return 2 * out >= area[low];
+				if ( 2 * out < area[low] ) return false;
+				// the shared guard (both apps, 18 Nov 2026: the rule alone split annexes with walls off four of Leica's 22
+				// clips, and PostTerra's long walkway canopies and eave strips): 20 m long at most and 2.3 m wide or more; its
+				// outer edge open underneath along 60 % or more (nothing from 1 m over the ground to under the roof); and two
+				// columns or more under it - small groups of cells with something under the roof, 1.6 m across at most
+				{
+					double sx = 0.0, sy = 0.0, n = 0.0;
+					for ( size_t i = 0; i < own.size(); ++i )
+						if ( own[i] == static_cast<int>( low ) ) { sx += static_cast<double>( i % cols ); sy += static_cast<double>( i / cols ); n += 1.0; }
+					if ( n < 3.0 ) return false;
+					const double mx = sx / n, my = sy / n;
+					double cxx = 0.0, cyy = 0.0, cxy = 0.0;
+					for ( size_t i = 0; i < own.size(); ++i )
+						if ( own[i] == static_cast<int>( low ) )
+						{
+							const double dx = static_cast<double>( i % cols ) - mx, dy = static_cast<double>( i / cols ) - my;
+							cxx += dx * dx; cyy += dy * dy; cxy += dx * dy;
+						}
+					const double angle = 0.5 * std::atan2( 2.0 * cxy, cxx - cyy ), ux = std::cos( angle ), uy = std::sin( angle );
+					double lo = 1e30, hi = -1e30;
+					for ( size_t i = 0; i < own.size(); ++i )
+						if ( own[i] == static_cast<int>( low ) )
+						{
+							const double t = ( static_cast<double>( i % cols ) - mx ) * ux + ( static_cast<double>( i / cols ) - my ) * uy;
+							lo = std::min( lo, t ); hi = std::max( hi, t );
+						}
+					const double lengthM = ( hi - lo + 1.0 ) * cs / metreUnits;
+					const double widthM  = area[low] * cellM2 / std::max( 1e-9, lengthM );
+					if ( lengthM > 20.0 || widthM < 2.3 ) return false;
+				}
+				if ( !params.underRoof || params.underRoof->size() != own.size() ) return false;
+				const std::vector<unsigned char>& under = *params.underRoof;
+				size_t rimCells = 0, openRim = 0;
+				for ( size_t i = 0; i < own.size(); ++i )
+				{
+					if ( own[i] != static_cast<int>( low ) ) continue;
+					const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+					const bool rim = x == 0 || y == 0 || x + 1 == cols || y + 1 == rows || !mask[i - 1] || !mask[i + 1] || !mask[i - cols] || !mask[i + cols];
+					if ( !rim ) continue;
+					++rimCells;
+					openRim += under[i] ? 0 : 1;
+				}
+				if ( rimCells == 0 || openRim * 10 < rimCells * 6 ) return false;
+				std::vector<int> group;
+				const int groups = labelParts( under, cols, rows, [&]( size_t a, size_t b ) { return own[a] == static_cast<int>( low ) && own[b] == static_cast<int>( low ); },
+				                               group );
+				std::vector<int> gx0( static_cast<size_t>( groups ) + 1, cols ), gx1( static_cast<size_t>( groups ) + 1, -1 ), gy0( gx0 ), gy1( gx1 );
+				std::vector<char> inPart( static_cast<size_t>( groups ) + 1, 0 );
+				for ( size_t i = 0; i < group.size(); ++i )
+				{
+					const int g = group[i];
+					if ( g <= 0 || own[i] != static_cast<int>( low ) ) continue;
+					inPart[static_cast<size_t>( g )] = 1;
+					const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+					gx0[static_cast<size_t>( g )] = std::min( gx0[static_cast<size_t>( g )], x ); gx1[static_cast<size_t>( g )] = std::max( gx1[static_cast<size_t>( g )], x );
+					gy0[static_cast<size_t>( g )] = std::min( gy0[static_cast<size_t>( g )], y ); gy1[static_cast<size_t>( g )] = std::max( gy1[static_cast<size_t>( g )], y );
+				}
+				int columns = 0;
+				const int maxCells = std::max( 1, static_cast<int>( std::ceil( 1.6 * metreUnits / cs ) ) );
+				for ( int g = 1; g <= groups; ++g )
+					if ( inPart[static_cast<size_t>( g )] && gx1[static_cast<size_t>( g )] - gx0[static_cast<size_t>( g )] < maxCells
+					     && gy1[static_cast<size_t>( g )] - gy0[static_cast<size_t>( g )] < maxCells )
+						++columns;
+				return columns >= 2;
 			};
 			std::vector<int> parent( static_cast<size_t>( subCount ) + 1 );
 			std::iota( parent.begin(), parent.end(), 0 );
