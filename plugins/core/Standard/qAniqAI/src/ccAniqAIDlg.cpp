@@ -1385,6 +1385,21 @@ namespace
 			return t;
 		}
 		if ( !reason.isEmpty() ) t.sharedNotes << QStringLiteral( "The shared AI folder is not used (%1): the copy built into Leica is (%2)." ).arg( reason, shared.versionLine );
+		// what of it this Leica can't use (a newer shared folder - a type it does not know -, or a setting it has no way to
+		// do), said once in plain words; the rest is used
+		{
+			QStringList items;
+			SharedAI::LeftOut( shared, &items );
+			const int n = static_cast<int>( items.size() ) + shared.badExamples;
+			if ( shared.badExamples ) items << QStringLiteral( "%1 example line%2" ).arg( shared.badExamples ).arg( shared.badExamples == 1 ? "" : "s" );
+			if ( n > 0 )
+			{
+				QStringList shown = items.mid( 0, 6 );
+				if ( items.size() > 6 ) shown << QStringLiteral( "and %1 more" ).arg( items.size() - 6 );
+				t.sharedNotes << QStringLiteral( "This Leica can't use %1 entr%2 of the shared AI script: %3. The rest of it is used." )
+				                     .arg( n ).arg( n == 1 ? "y" : "ies" ).arg( shown.join( QStringLiteral( ", " ) ) );
+			}
+		}
 		QStringList noRun;
 		const QList<SharedAI::LocalExample> local = SharedAI::LocalExamples( shared, &noRun );
 		QHash<QString, QString> sharedAnswer; // normalised request -> what the shared folder answers

@@ -425,8 +425,10 @@ Folder Load( const QString& dir )
 				if ( get( "meaning" ).isEmpty() ) f.errors << QStringLiteral( "%1: %2 has no meaning" ).arg( where, key );
 				if ( setting.isEmpty() )
 				{
-					if ( type != QLatin1String( "job" ) ) f.errors << QStringLiteral( "%1: a job row's type must be 'job'" ).arg( where );
 					Job j;
+					// (a type this Leica does not know - a newer shared folder: that job and its settings are left out and listed,
+					// the rest of the folder is used)
+					if ( type != QLatin1String( "job" ) ) j.problem = QStringLiteral( "its type '%1' is not one this Leica knows" ).arg( type );
 					j.name      = job;
 					j.meaning   = get( "meaning" );
 					j.leicaName = get( "leica_name" );
@@ -437,7 +439,7 @@ Folder Load( const QString& dir )
 					{
 						QJsonParseError error;
 						const QJsonDocument doc = QJsonDocument::fromJson( steps.toUtf8(), &error );
-						if ( error.error != QJsonParseError::NoError || !doc.isArray() ) j.problem = QStringLiteral( "its leica_steps are not a json list" );
+						if ( error.error != QJsonParseError::NoError || !doc.isArray() ) { if ( j.problem.isEmpty() ) j.problem = QStringLiteral( "its leica_steps are not a json list" ); }
 						else j.leicaSteps = doc.array();
 					}
 					jobAt.insert( job, static_cast<int>( f.jobs.size() ) );
@@ -447,8 +449,9 @@ Folder Load( const QString& dir )
 				{
 					if ( !jobAt.contains( job ) ) { f.errors << QStringLiteral( "%1: a setting before its job row (%2)" ).arg( where, job ); continue; }
 					static const QStringList types = { "number", "text", "boolean", "list", "list of 2 numbers", "result" };
-					if ( !types.contains( type ) ) f.errors << QStringLiteral( "%1: unknown type '%2'" ).arg( where, type );
 					Setting s;
+					// (a type this Leica does not know - a newer shared folder: that setting is left out and listed)
+					if ( !types.contains( type ) ) s.problem = QStringLiteral( "its type '%1' is not one this Leica knows" ).arg( type );
 					s.name         = setting;
 					s.type         = type;
 					s.unit         = get( "unit" );
@@ -463,6 +466,12 @@ Folder Load( const QString& dir )
 			// ---- the Leica columns against Leica's operations and their keys: a cell Leica cannot use is left out and listed ----
 			for ( Job& j : f.jobs )
 			{
+				if ( !j.problem.isEmpty() )
+				{
+					// (a row this Leica cannot read - its type: the job and its settings left out, said once)
+					f.warnings << QStringLiteral( "Jobs.csv row %1 (%2): %3 - the job and its settings are left out" ).arg( j.line ).arg( j.name, j.problem );
+					continue;
+				}
 				QString target;
 				if ( !j.leicaName.isEmpty() )
 				{
@@ -496,6 +505,11 @@ Folder Load( const QString& dir )
 				if ( j.leicaCant() && j.notes.isEmpty() ) f.warnings << QStringLiteral( "Jobs.csv row %1 (%2): Leica can't do it, and the notes don't say so" ).arg( j.line ).arg( j.name );
 				for ( Setting& s : j.settings )
 				{
+					if ( !s.problem.isEmpty() )
+					{
+						f.warnings << QStringLiteral( "Jobs.csv row %1 (%2): %3 - the setting is left out" ).arg( s.line ).arg( settingLabel( j, s ), s.problem );
+						continue;
+					}
 					if ( s.leicaCell.isEmpty() || s.type == QLatin1String( "result" ) ) continue;
 					const Cell c = parseCell( s.leicaCell );
 					if ( !c.ok ) s.problem = QStringLiteral( "the cell '%1' is not one setting" ).arg( s.leicaCell );
@@ -614,10 +628,39 @@ const Folder& Current( const QString& liveDir, bool enabled, QString* reason )
 	return none;
 }
 
+QString LeftOut( const Folder& f, QStringList* items )
+{
+	int jobs = 0, settings = 0;
+	for ( const Job& j : f.jobs )
+	{
+		if ( !j.problem.isEmpty() )
+		{
+			++jobs;
+			if ( items ) *items << QStringLiteral( "the job %1" ).arg( j.name );
+			continue;
+		}
+		for ( const Setting& s : j.settings )
+			if ( !s.problem.isEmpty() )
+			{
+				++settings;
+				if ( items ) *items << QStringLiteral( "%1's %2" ).arg( j.name, s.name );
+			}
+	}
+	QStringList parts;
+	if ( jobs ) parts << QStringLiteral( "%1 job%2" ).arg( jobs ).arg( jobs == 1 ? "" : "s" );
+	if ( settings ) parts << QStringLiteral( "%1 setting%2" ).arg( settings ).arg( settings == 1 ? "" : "s" );
+	if ( f.badExamples ) parts << QStringLiteral( "%1 example%2" ).arg( f.badExamples ).arg( f.badExamples == 1 ? "" : "s" );
+	return parts.join( QStringLiteral( ", " ) );
+}
+
 QString Status( const Folder& f, const QString& reason )
 {
 	if ( !f.ok ) return QStringLiteral( "AI script: Leica's own (%1)" ).arg( reason.isEmpty() ? f.errors.value( 0 ) : reason );
-	return QStringLiteral( "AI script v%1 (%2)" ).arg( f.version ).arg( f.source );
+	// (what this Leica leaves out of the folder, counted: "AI script v5 (shared; 2 jobs, 1 setting not in this build)", as
+	// PostTerra CloudMapper says it)
+	const QString left = LeftOut( f );
+	return left.isEmpty() ? QStringLiteral( "AI script v%1 (%2)" ).arg( f.version ).arg( f.source )
+	                      : QStringLiteral( "AI script v%1 (%2; %3 not in this build)" ).arg( f.version ).arg( f.source, left );
 }
 
 // ---------------------------------------------------------------------------
@@ -1449,6 +1492,62 @@ QString RunTests( const Folder& f, const QString& testsPath, const std::function
 			out << QStringLiteral( "PLANTED ASK '%1': %2 (folder %3, a local example: %4, for the AI only: %5, routed here: %6, in the AI's text: %7)" )
 			           .arg( plant, ok ? QStringLiteral( "PASS - runs no job" ) : QStringLiteral( "FAIL" ), g.ok ? "read" : "NOT READ", asLocal ? "YES" : "no",
 			                 noRun.contains( plant ) ? "yes" : "NO", routed.isEmpty() ? QStringLiteral( "nothing" ) : routed, told ? "yes" : "NO" );
+		}
+	}
+	// ---- planted rows in a test copy: a job and a setting of types this Leica does not know (a newer shared folder) and a
+	// "-{value:-}" cell. The folder is still used; only those two rows are left out (and counted in the status); the "-" cell's
+	// value runs with nothing sent and comes back as itself, another value is listed as one Leica can't take ----
+	{
+		QTemporaryDir copy;
+		bool planted = copy.isValid();
+		for ( const char* name : { "AI script.txt", "Jobs.csv", "Examples.txt" } )
+			planted = planted && QFile::copy( QDir( f.dir ).filePath( QString::fromLatin1( name ) ), QDir( copy.path() ).filePath( QString::fromLatin1( name ) ) );
+		if ( planted )
+		{
+			bool read = false;
+			const QString csv = readText( copy.path(), QStringLiteral( "Jobs.csv" ), &read );
+			const QList<QStringList> rows = read ? parseCsv( csv ) : QList<QStringList>();
+			const QStringList head = rows.value( 0 );
+			auto line = [&]( const QHash<QString, QString>& cells )
+			{
+				QStringList fields;
+				for ( const QString& name : head )
+				{
+					QString v = cells.value( name.trimmed() );
+					if ( v.contains( ',' ) || v.contains( '"' ) ) v = QLatin1Char( '"' ) + QString( v ).replace( QStringLiteral( "\"" ), QStringLiteral( "\"\"" ) ) + QLatin1Char( '"' );
+					fields << v;
+				}
+				return fields.join( ',' );
+			};
+			const QString extra = QStringLiteral( "\n%1\n%2\n%3\n" )
+			                          .arg( line( { { "shared_job", "planted_job" }, { "type", "workflow" }, { "meaning", "a planted job of a type this Leica does not know" } } ),
+			                                line( { { "shared_job", "building_outline_3d" }, { "shared_setting", "planted_colour" }, { "type", "colour" },
+			                                        { "meaning", "a planted setting of a type this Leica does not know" } } ),
+			                                line( { { "shared_job", "building_outline_3d" }, { "shared_setting", "planted_which" }, { "type", "text" },
+			                                        { "allowed values", "all|one" }, { "meaning", "a planted setting Leica does anyway at all" }, { "leica_setting", "-{all:-}" } } ) );
+			QFile jobs( QDir( copy.path() ).filePath( QStringLiteral( "Jobs.csv" ) ) );
+			jobs.setPermissions( QFileDevice::ReadOwner | QFileDevice::WriteOwner );
+			planted = !head.isEmpty() && jobs.open( QIODevice::Append ) && jobs.write( extra.toUtf8() ) > 0;
+			jobs.close();
+		}
+		if ( !planted ) { ++fail; out << QStringLiteral( "PLANTED ROWS: the test copy could not be made" ); }
+		else
+		{
+			const Folder g = Load( copy.path() );
+			QStringList items;
+			const QString left = LeftOut( g, &items );
+			const bool rowsOut = items.contains( QStringLiteral( "the job planted_job" ) ) && items.contains( QStringLiteral( "building_outline_3d's planted_colour" ) );
+			const QJsonObject all{ { "job", "building_outline_3d" }, { "planted_which", "all" } };
+			const Leica asAll = ToLeica( g, all ), asOne = ToLeica( g, QJsonObject{ { "job", "building_outline_3d" }, { "planted_which", "one" } } );
+			const bool allRuns = asAll.cant.isEmpty() && asAll.dropped.isEmpty() && !asAll.actions.isEmpty() && !asAll.actions.first().contains( "-" )
+			                     && Compare( g, all, FromLeica( g, asAll.actions ) ).isEmpty();
+			const bool oneListed = !asOne.dropped.isEmpty();
+			const bool ok = g.ok && rowsOut && allRuns && oneListed && Status( g, QString() ).contains( QStringLiteral( "not in this build" ) );
+			if ( !ok ) ++fail;
+			out << QStringLiteral( "PLANTED ROWS (a job and a setting of unknown types, a \"-{all:-}\" cell): %1 (folder %2, left out: %3, status \"%4\", "
+			                       "\"all\" runs with nothing sent: %5, \"one\" listed: %6)" )
+			           .arg( ok ? QStringLiteral( "PASS" ) : QStringLiteral( "FAIL" ), g.ok ? QStringLiteral( "used" ) : QStringLiteral( "NOT USED - " ) + g.errors.value( 0 ), left,
+			                 Status( g, QString() ), allRuns ? QStringLiteral( "yes" ) : QStringLiteral( "NO" ), oneListed ? QStringLiteral( "yes" ) : QStringLiteral( "NO" ) );
 		}
 	}
 	out << ( fail ? QStringLiteral( "FAILED %1" ).arg( fail ) : QStringLiteral( "PASSED" ) );

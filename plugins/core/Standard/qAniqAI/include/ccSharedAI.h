@@ -110,8 +110,13 @@ namespace SharedAI
 	//! ('stripped': how many notes needed it)
 	QString TextForAi( const Folder& f, int* stripped = nullptr );
 
-	//! "AI script v3 (shared)", "AI script v3 (built in)", "AI script: Leica's own (<reason>)"
+	//! "AI script v4 (shared)", "AI script v4 (built in)", "AI script v5 (shared; 2 jobs, 1 setting not in this build)",
+	//! "AI script: Leica's own (<reason>)"
 	QString Status( const Folder& f, const QString& reason );
+
+	//! What this Leica leaves out of the folder - jobs and settings it cannot read (a type it does not know, a cell it cannot
+	//! use) and bad example lines - counted ("2 jobs, 1 setting"; empty: nothing), and in 'items' each one by name
+	QString LeftOut( const Folder& f, QStringList* items = nullptr );
 
 	//! A note without what looks like a code reference ("file.cpp:123", "commit ...", a 7-40 character hex hash)
 	QString StripCodeRefs( const QString& note, bool* stripped = nullptr );

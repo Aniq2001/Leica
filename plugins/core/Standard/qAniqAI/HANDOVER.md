@@ -126,6 +126,10 @@ choices: "Yes, build it"; "Shared files win" over his AI teaching.txt; "Yes, bui
   one part, add_shapes' part keys (shape -> type, size_m -> size, radius_m -> radius, height_m -> height, centre_m ->
   pos), cloud_attribute's command line (its reference left out); every value Leica can't take listed, defaults too;
   "-{value:-}" cells (VERSION 5): nothing sent, the mapped values are what Leica does anyway.
+- 18 Nov: a Jobs.csv row of a type Leica does not know leaves out that row only (a job with its settings), listed; the
+  structural faults still stop the folder. `SharedAI::LeftOut` counts what is left out for the status line ("AI script
+  v4 (shared; 1 setting not in this build)") and the panel's one-time note ("This Leica can't use 1 entry of the shared
+  AI script: ... The rest of it is used."); --shared-tests plants such rows in a test copy ("PLANTED ROWS").
 
 ## 10 Nov 2026: 3D Tiles (for Skyline TerraExplorer, "3DML") and Cesium - point clouds and 3D models saved
 
