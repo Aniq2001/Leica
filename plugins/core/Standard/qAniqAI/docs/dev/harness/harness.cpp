@@ -45,9 +45,9 @@
 //                             (docs/dev/tests/make_replies.py writes it from a short script) - nothing is ever sent
 //   --clean-reply <text|@f>   an AI reply as the user would read it, without the model's leaked reasoning ("CLEAN REPLY")
 //   --clean-user <text|@f>    (before --clean-reply) what the user typed: a Chinese block before an English answer is reasoning
-//   --shared-folder <dir>     the shared AI folder to use (a test copy; default the plugin's: Documents\Leica Cloud Mapper\Shared
+//   --shared-folder <dir>     the shared AI folder of this run (a test copy; default the plugin's: Documents\Leica Cloud Mapper\Shared
 //                             AI when it is there, else the copy built in); the plugin's line "AI SCRIPT ..." says which
-//   --no-shared-ai            Leica's own AI script only (the shared folder switched off, as in Settings)
+//   --no-shared-ai            Leica's own AI script only in this run (the shared folder switched off, as in Settings)
 //   --shared-tests <tsv>      the shared AI folder's tests (its Tests.tsv): each request routed here, Leica's answer turned back
 //                             into shared json and compared; every example there and back; a planted ASK example; exit code 1
 //                             when one fails
@@ -522,7 +522,11 @@ int main( int argc, char** argv )
 			qputenv( "LCM_HARNESS_REQUEST_FILE", QDir( dir ).filePath( QStringLiteral( "request.*.json" ) ).toLocal8Bit() );
 		}
 		// the shared AI folder: --shared-folder <dir> (a test copy), --no-shared-ai (Leica's own script only; else the plugin's
-		// default: Documents\Leica Cloud Mapper\Shared AI when it is there, or the copy built in)
+		// default: Documents\Leica Cloud Mapper\Shared AI when it is there, or the copy built in). Neither is left from an
+		// earlier run: with --shared-settings both stayed in the registry, and a later run without them had that run's test
+		// folder, or no shared AI (18 Nov 2026, release 1 review)
+		settings.remove( "AI/sharedFolder" );
+		settings.remove( "AI/sharedEnabled" );
 		for ( int i = 1; i < argc; ++i )
 		{
 			if ( QString( argv[i] ) == "--shared-folder" && i + 1 < argc )
