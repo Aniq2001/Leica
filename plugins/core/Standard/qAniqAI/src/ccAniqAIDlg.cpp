@@ -725,16 +725,16 @@ static const char* SYSTEM_PROMPT =
     "29874 Timbalai RSO Sarawak LSD; 4742 GDM2000 and 4326 WGS 84 latitude / longitude. "
     "With no footprint yet it makes one first (footprint_lines). Use it for \"polygon\", \"make the footprint polygons\", "
     "\"i want polygons not polylines\", \"save the footprint as a shapefile\", \"footprint shp for QGIS\".\n"
-    "{\"operation\": \"building_outlines\", \"mode\": \"footprints\", \"cell_size\": 1.0}\n"
+    "{\"operation\": \"building_outlines\", \"mode\": \"buildings\"}\n"
     "   Traces outlines from above. Two modes:\n"
-    "   mode \"buildings\" (use it for building outlines, building footprints, the buildings, roofs, or clean "
+    "   mode \"buildings\" (use it for footprint, footprints, building outlines, building footprints, the buildings, roofs, or clean "
     "building polygons for CAD or GIS): only the buildings, trees and clutter left out. Each building gets a "
     "green squared outline (square corners or 45 degree chamfers on the building's main direction) named with "
     "its area and height, with the true edge as scanned underneath as a white smooth line, plus the building "
     "points with a Building ID field. Buildings scanned only from outside (ground or mobile scans: walls, no "
     "roof, nothing inside) are found by filling the area their walls close in.\n"
-    "   mode \"footprints\" (the default when the user says footprint of everything, or footprints without "
-    "mentioning buildings): an outline around everything that stands above the ground - buildings, walls, "
+    "   mode \"footprints\" (only when the user says footprint of everything, trees too, all shapes or the whole site; "
+    "\"footprint\" alone is mode buildings): an outline around everything that stands above the ground - buildings, walls, "
     "trees - on a grid of cell_size metres (0 by default: from the point density, 0.5 m at the finest), drawn "
     "in white over the cloud as footprint 1, 2, 3... in a \"Footprints [step 1]\" group, then the view goes to "
     "the top; one line each: buildings with square corners, trees and the rest as traced. Thin strips (kerbs, "
@@ -1074,7 +1074,7 @@ dsm to dtm building => {"operation": "dsm_to_dtm", "scene": "building"}
 dsm to dtm mobile lidar => {"operation": "dsm_to_dtm", "scene": "mobile"}
 filter the scalar field between 10 and 20 => {"operation": "filter_by_value", "field": "active", "min": 10, "max": 20}
 filter intensity above 100 => {"operation": "filter_by_value", "field": "Intensity", "min": 100}
-get the footprints => {"operation": "building_outlines", "mode": "footprints"}
+get the footprints => {"operation": "building_outlines", "mode": "buildings"}
 footprint of everything with smooth lines => {"operation": "building_outlines", "mode": "footprints", "edges": "smooth"}
 the lines are broken, join them => {"operation": "building_outlines", "mode": "footprints", "join_gaps": 4, "min_area": 8}
 outline bangunan => {"operation": "building_outlines", "mode": "buildings"}
@@ -4010,14 +4010,22 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 		if ( epsg.hasMatch() )
 			action["epsg"] = epsg.captured( 1 ).isEmpty() ? ( epsg.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + epsg.captured( 2 ).toInt() : epsg.captured( 1 ).toInt();
 	}
-	// "building outlines", "buildings only", "without trees": the tidy building mode. "footprints" on
-	// its own (or "footprints of everything") is the outline around everything above the ground.
-	const bool everything    = !fullWanted && wants( "\\b(everything|all shapes|all objects|trees too|with (the )?trees|whole site|the site)\\b" );
+	// "building outlines", "buildings only", "without trees" - and "footprint" or "footprints" alone (the owner, 17 Nov 2026:
+	// one meaning in Leica and PostTerra, fix list item 14; before, it was the outline around everything): the tidy building
+	// mode. "Footprints of everything", "trees too", "the whole site" - or the thin strips kept, which only that outline draws
+	// ("footprints, keep the thin strips", "with the kerbs and fences"): the outline around everything above the ground
+	const bool everything    = !fullWanted && wants( "\\b(everything|all shapes|all objects|trees too|with (the )?trees|whole site|the site)\\b|"
+	                                                 "\\b(keep|include|show|draw|list|with) (the |all )?(thin strips?|strips?|kerbs?|curbs?|hedges?)\\b" );
 	const bool buildingsOnly = wants( "\\b(buildings? only|only (the )?buildings?|roofs? only|only (the )?roofs?|without (the )?trees|no trees)\\b" )
-	                           || ( ( building.match( prompt ).hasMatch() || contourOutlines || atGround || allSides || roofLinesAsked ) && !everything );
+	                           || ( ( building.match( prompt ).hasMatch() || contourOutlines || atGround || allSides || roofLinesAsked
+	                                  || footprintWord.match( prompt ).hasMatch() ) && !everything );
 	if ( buildingsOnly )
 	{
 		action["mode"] = "buildings";
+	}
+	else if ( everything )
+	{
+		action["mode"] = "footprints"; // (said, not left to the job's default: the shared AI script's everything_footprints)
 	}
 	if ( allSides && buildingsOnly )
 	{
@@ -6143,7 +6151,8 @@ static QJsonObject batchStepFrom( const QString& prompt )
 	else if ( wants( "\\b(outlines?|footprints?|segmented contours?|building contours?|layout plans?|windows|doors)\\b" ) )
 	{
 		step["operation"] = "building_outlines";
-		step["mode"]      = wants( "\\bfootprints?\\b" ) && !wants( "\\bbuildings?\\b" ) ? "footprints" : "buildings";
+		// ("footprints" alone is the buildings, as everywhere since 17 Nov 2026; everything only when it is said)
+		step["mode"]      = wants( "\\b(everything|all shapes|all objects|trees too|with (the )?trees|whole site)\\b" ) ? "footprints" : "buildings";
 		if ( wants( "\\b(windows|doors|all sides|every side|elevations)\\b" ) )
 		{
 			step["all_sides"] = true;
@@ -29360,11 +29369,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		delete vehicleGroup;
 		delete thinGroup;
 		error = footprints
-		      ? QStringLiteral( "Found %1 shape%2, all thin strips (kerbs, fences, low walls, under 1.5 m wide). Ask \"footprints, keep "
-		                        "the thin strips\" to draw them." ).arg( thinCount ).arg( thinCount == 1 ? "" : "s" )
+		      ? QStringLiteral( "Found %1 shape%2, all thin strips (kerbs, fences, low walls, under 1.5 m wide). Ask \"footprints of "
+		                        "everything, keep the thin strips\" to draw them." ).arg( thinCount ).arg( thinCount == 1 ? "" : "s" )
 		      : irregularCount
 		      ? QStringLiteral( "No building found: the %1 shape%2 standing above the ground %3 not have a building's square corners and "
-		                        "flat or evenly sloped roof - %4, most likely. \"Get the footprints\" outlines everything that stands up, "
+		                        "flat or evenly sloped roof - %4, most likely. \"Footprints of everything\" outlines everything that stands up, "
 		                        "trees too; \"building outlines, keep irregular shapes\" lists %5 anyway." )
 		            .arg( irregularCount ).arg( irregularCount == 1 ? "" : "s" ).arg( irregularCount == 1 ? "does" : "do" )
 		            .arg( irregularCount == 1 ? "a tree or a group of trees" : "trees" ).arg( irregularCount == 1 ? "it as a building" : "them as buildings" )

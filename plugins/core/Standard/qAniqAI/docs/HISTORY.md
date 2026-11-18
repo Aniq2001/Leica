@@ -2745,3 +2745,7 @@ The shared AI script names the ground of a volume as the user says it ("stockpil
 ### Sections on the DTM made before (Claude Code, 18 Nov 2026, branch leica-ai)
 
 "Make a DTM, then sections" (the shared AI script's two steps; a 0.5 m DTM in both apps) cut the sections on a ground model the sections job made again. Now `opSections` takes the DTM made before as its ground model: the one named by "surface", a DTM selected with the line, else the newest DTM made from the scan that the line lies on; the scan's points still give the levels ("levels": "dtm" takes the DTM's own heights); with no DTM, as before. R06 (shared result test, scorer 1.1): on the 0.5 m DTM the same five shares as round 1 (0.973 / 0.940 / 0.980 / 0.977 / 0.940); with the DTM's own heights 0.957 / 0.960 / 0.957 / 0.960 / 0.957.
+
+### "Footprint" alone is the buildings (Claude Code, 18 Nov 2026, branch leica-ai)
+
+The owner's one meaning for the shared AI script (fix list item 14): "footprint" or "footprints" on its own now gives the building outlines (mode buildings), as in PostTerra CloudMapper; the outline around everything only for "footprints of everything", "trees too", "all shapes", "the whole site" (mode footprints, now said in the action). The recogniser, the folder's batch steps, the AI's instructions, the built-in example "get the footprints" and two hints in the outline report follow it; the job's own default (no mode) is unchanged. The eval set's "get the footprints" expects the buildings now.

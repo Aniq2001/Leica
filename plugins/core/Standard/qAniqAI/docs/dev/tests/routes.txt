@@ -12,6 +12,13 @@ outline buildings save dxf	building_outlines
 make building footprints	building_outlines
 building footprint	building_outlines
 footprint of the buildings and save as dxf	building_outlines
+# "footprint" alone is the buildings, as in PostTerra CloudMapper (the owner, 17 Nov 2026); everything only when said
+footprint	building_outlines{mode=buildings}
+footprints	building_outlines{mode=buildings}
+get the footprints	building_outlines{mode=buildings}
+do the footprint	building_outlines{mode=buildings}
+footprint of everything, trees too	building_outlines{mode=footprints}
+footprints of the whole site	building_outlines{mode=footprints}
 outline the building with windows	building_outlines{windows=true}
 show me the windows and doors	building_outlines{windows=true}
 facade outline	building_outlines{all_sides=true,windows=true}
