@@ -55,7 +55,8 @@
 //                             sets LCM_PROMPT_LOG=off, so test runs add nothing to the prompts-a-day count)
 //   --shared-settings         the harness's settings in the registry, shared by every run (default: each run its own INI file
 //                             in a new folder in the temp folder, so two runs at once cannot change each other's key; the
-//                             folder is deleted when the run ends)
+//                             folder is deleted when the run ends, and the next run deletes those of runs that crashed or
+//                             were killed)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
 //   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
@@ -376,6 +377,58 @@ static ccHObject* findByName( ccHObject* root, const QString& text, bool cloudsO
 	return found;
 }
 
+//! The run's own settings folder (see main: it holds the AI key the run was given, Leica's own with --key-from-app), deleted
+//! however main ends: at its normal end just before its _exit, and by this one's destructor on an early "return" (5: the
+//! plugin not loaded, 6: no prompt box)
+struct RunSettingsFolder
+{
+	QString dir;
+	void remove()
+	{
+		if ( !dir.isEmpty() ) QDir( dir ).removeRecursively();
+		dir.clear();
+	}
+	~RunSettingsFolder() { remove(); }
+};
+
+//! The settings folders left by runs that crashed or were killed (nothing of theirs ran at the end), deleted with the key in
+//! them. Each is named <date>-<time>-<process number>; it goes when that process has ended, or when the process with that
+//! number now was started after the folder was made (another program got the number). A folder of a run still going is kept,
+//! and so is one whose process this user may not look at
+static void removeLeftSettingsFolders( const QString& root )
+{
+#ifdef _WIN32
+	static const QRegularExpression folderName( QStringLiteral( "^(\\d{8}-\\d{6})-(\\d+)$" ) );
+	for ( const QString& name : QDir( root ).entryList( QDir::Dirs | QDir::NoDotAndDotDot ) )
+	{
+		const QRegularExpressionMatch m = folderName.match( name );
+		if ( !m.hasMatch() ) continue;
+		const DWORD pid = m.captured( 2 ).toULong();
+		if ( pid == GetCurrentProcessId() ) continue;
+		const QDateTime made = QDateTime::fromString( m.captured( 1 ), QStringLiteral( "yyyyMMdd-HHmmss" ) );
+		bool gone = false;
+		if ( HANDLE process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid ) )
+		{
+			FILETIME created, exited, kernel, user;
+			if ( WaitForSingleObject( process, 0 ) == WAIT_OBJECT_0 ) gone = true; // (ended; a handle to it is still open somewhere)
+			else if ( made.isValid() && GetProcessTimes( process, &created, &exited, &kernel, &user ) )
+			{
+				const qint64 ms = static_cast<qint64>( ( static_cast<quint64>( created.dwHighDateTime ) << 32 | created.dwLowDateTime ) / 10000 ) - 11644473600000LL;
+				gone = QDateTime::fromMSecsSinceEpoch( ms ) > made.addSecs( 60 ); // (a run makes its folder a second or so after it starts)
+			}
+			CloseHandle( process );
+		}
+		else
+		{
+			gone = GetLastError() == ERROR_INVALID_PARAMETER; // (no process has that number)
+		}
+		if ( gone ) QDir( QDir( root ).filePath( name ) ).removeRecursively();
+	}
+#else
+	Q_UNUSED( root );
+#endif
+}
+
 int main( int argc, char** argv )
 {
 	// started without run_harness.cmd's environment, Qt finds no platform plugin and puts a message box on the screen of whoever
@@ -388,16 +441,18 @@ int main( int argc, char** argv )
 	bool gui = false;
 	for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--gui" ) gui = true;
 	if ( !gui && qEnvironmentVariableIsEmpty( "QT_QPA_PLATFORM" ) ) qputenv( "QT_QPA_PLATFORM", "offscreen" );
+	RunSettingsFolder runSettings; // (before the application: let go last)
 	QApplication app( argc, argv );
 	QCoreApplication::setOrganizationName( "LCM harness" ); // its own settings: no Gemini key, nothing of the user's
 	QCoreApplication::setApplicationName( "qAniqAI harness" );
 	// ... and each run its own (an INI file in a folder of its own), unless --shared-settings: all runs shared one registry
 	// key, and with two harness runs at once (this PC's jobs run theirs side by side) one run's "no key" reached the other's
 	// panel between its settings being written and read - 3 of 662 routes with a key went the no-key way once (16 Nov 2026).
-	// That folder is deleted at the end of the run: it holds the AI key the run was given, Leica's own with --key-from-app
-	// (and its Tripo key with --tripo-from-app), and nothing deleted it (18 Nov 2026, release 1 review: 384 folders were left)
-	QString runSettingsDir;
+	// That folder is deleted when the run ends, however it ends: it holds the AI key the run was given, Leica's own with
+	// --key-from-app (and its Tripo key with --tripo-from-app), and nothing deleted it (18 Nov 2026, release 1 review: 384
+	// folders were left); the folders of runs that crashed or were killed are deleted by the next run
 	{
+		removeLeftSettingsFolders( QDir( QDir::tempPath() ).filePath( QStringLiteral( "LCM harness settings" ) ) );
 		bool shared = false;
 		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--shared-settings" ) shared = true;
 		if ( !shared )
@@ -407,7 +462,7 @@ int main( int argc, char** argv )
 			QDir().mkpath( dir );
 			QSettings::setDefaultFormat( QSettings::IniFormat );
 			QSettings::setPath( QSettings::IniFormat, QSettings::UserScope, dir );
-			runSettingsDir = dir;
+			runSettings.dir = dir;
 		}
 	}
 	{
@@ -1585,8 +1640,9 @@ int main( int argc, char** argv )
 		say( QStringLiteral( "UNKNOWN ARGUMENT %1" ).arg( arg ) );
 		status = 1;
 	}
-	// this run's own settings folder (see above) deleted, the key in it too (nothing writes settings after this: _exit below)
-	if ( !runSettingsDir.isEmpty() ) QDir( runSettingsDir ).removeRecursively();
+	// this run's own settings folder (see above) deleted, the key in it too (nothing writes settings after this: _exit below,
+	// which skips runSettings' destructor)
+	runSettings.remove();
 	fflush( stdout );
 	// leave without tearing down the plugin and the clouds (fast, and no shutdown order to get right)
 	_exit( status );
