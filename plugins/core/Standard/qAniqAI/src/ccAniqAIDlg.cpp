@@ -426,9 +426,9 @@ static const char* SYSTEM_PROMPT =
     "buildings and vegetation from the ground, or for contour lines of the ground. Not for a "
     "\"segmented contour\" or \"building contour\", which is building_outlines.\n"
     "{\"operation\": \"ground_vegetation\"}\n"
-    "   The CloudMapper tutorial workflow on any LAS / LAZ in one go: ground points / off-ground points (the file's ground "
-    "class, or CSF), DTM_1m and DTM_5m, then CSF again on the off-ground points (off-ground points, ground points = the "
-    "low ones, in blue) and the 1 m DTM as a point per cell \"ground points.raster(1)\". Shown as in the video: show "
+    "   The CloudMapper tutorial workflow on any LAS / LAZ in one go: <cloud>.ground / <cloud>.off_ground (the file's ground "
+    "class, or CSF), DTM_1m and DTM_5m, then CSF again on the off-ground points (<cloud>.off_ground, <cloud>.ground = the "
+    "low ones, in blue) and the 1 m DTM as a point per cell \"<cloud>.DTM\". Shown as in the video: show "
     "trees (default: the trees coloured by height, green low > yellow > red high, on the DTM grid in dark points), dtm "
     "(the DTM grid coloured by height), dtm_plain (the DTM grid in dark points), low (trees + the blue low points), all; "
     "perspective iso view on white fading to black (tutorial_background false keeps the background). colour_by height_above_ground colours "
@@ -875,8 +875,9 @@ static const char* SYSTEM_PROMPT =
     "\"Filter the scalar field\" with no name means the field shown now: field \"active\". \"Filter intensity "
     "above 100\" is {\"field\": \"Intensity\", \"min\": 100}; below 50 is max 50.\n"
     "{\"operation\": \"ground_filter\", \"cloth_resolution\": 2.0, \"class_threshold\": 0.5, \"rigidness\": 2}\n"
-    "   Runs CSF (Cloth Simulation Filter) on the selected cloud and splits it into \"Ground points\" and "
-    "\"Off-ground points\" (buildings, trees, cars). rigidness: 1 steep slope, 2 relief, 3 flat or urban. "
+    "   Runs CSF (Cloth Simulation Filter) on the selected cloud and splits it into \"<cloud>.ground\" (shown) and "
+    "\"<cloud>.off_ground\" (hidden: buildings, trees, cars); the surface clean (cloth 0.5, threshold 0.25) names them "
+    "\"<cloud>.cleaned\" and \"<cloud>.noise\". rigidness: 1 steep slope, 2 relief, 3 flat or urban. "
     "\"export_cloth\": true also adds the cloth mesh. For clean the noise for the surface, clean the road, keep only the "
     "ground or the road surface: cloth_resolution 0.5 and class_threshold 0.25 (plain clean noise is clean_noise).\n"
     "{\"operation\": \"classify\"}\n"
@@ -17125,6 +17126,23 @@ static void markForLas14IfNeeded( ccHObject* entity, const QString& path )
 	}
 }
 
+//! The file a save of the AI's own (the save job, a job's save_as) suggests: "<name> (2).<ext>", "(3)"... when a file of
+//! that name is there already - the AI never replaces one by default (the shared rule, PostTerra's, 18 Nov 2026); picking
+//! it in the save window still replaces it, after Windows asks. "overwrite": true suggests the name as it is
+static QString freeSavePath( const QString& path, bool overwrite = false )
+{
+	if ( overwrite || !QFileInfo::exists( path ) ) return path;
+	const QFileInfo info( path );
+	const QString   stem = info.completeBaseName(), ext = info.suffix();
+	for ( int k = 2; k < 10000; ++k )
+	{
+		const QString next = QDir( info.absolutePath() ).filePath( ext.isEmpty() ? QStringLiteral( "%1 (%2)" ).arg( stem ).arg( k )
+		                                                                         : QStringLiteral( "%1 (%2).%3" ).arg( stem ).arg( k ).arg( ext ) );
+		if ( !QFileInfo::exists( next ) ) return next;
+	}
+	return path;
+}
+
 //! Saves one entity in the given format (las, laz, e57...), asking where to put it.
 static bool saveOneEntity( QWidget* parent, ccHObject* entity, const QString& format,
                            const QString& suggestedName, QString& savedPath, QString& error )
@@ -17169,7 +17187,7 @@ static bool saveOneEntity( QWidget* parent, ccHObject* entity, const QString& fo
 	const bool    tiles3d = chosen && chosen->getFileFilters( false ).join( ";" ).contains( QLatin1String( "3D Tiles" ) ); // (its folder is "*.json")
 	const QString path    = QFileDialog::getSaveFileName( parent,
 	                                                   QStringLiteral( "Save %1 as %2" ).arg( suggestedName, tiles3d ? QStringLiteral( "3D Tiles" ) : format.toUpper() ),
-	                                                   lastDir + "/" + suggestedName + "." + format,
+	                                                   freeSavePath( lastDir + "/" + suggestedName + "." + format ),
 	                                                   chosen ? chosen->getFileFilters( false ).join( ";;" ) : QStringLiteral( "Wavefront OBJ (*.obj)" ) );
 	if ( path.isEmpty() )
 	{
@@ -17506,7 +17524,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		settings.beginGroup( "qAniqAI" );
 		const QString lastDir = settings.value( "dtmDir", QString() ).toString();
 		const QString base = safeFileName( cloud->getName() );
-		const QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save \"%1\"" ).arg( cloud->getName() ), lastDir + "/" + base + "." + format,
+		const QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save \"%1\"" ).arg( cloud->getName() ),
+		                                                   freeSavePath( lastDir + "/" + base + "." + format, action.value( "overwrite" ).toBool( false ) ),
 		                                                   format == "tif" ? QStringLiteral( "GeoTIFF (*.tif *.tiff)" ) : QStringLiteral( "Arc ASCII grid (*.asc)" ) );
 		if ( path.isEmpty() ) { settings.endGroup(); error = "Save cancelled."; return false; }
 		settings.setValue( "dtmDir", QFileInfo( path ).absolutePath() );
@@ -17915,6 +17934,13 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			if ( contourStep > 0.0 ) result.points->setMetaData( "LCM.dtmContours", contourStep );
 			if ( cloud->hasMetaData( "LCM.epsg" ) ) result.points->setMetaData( "LCM.epsg", cloud->getMetaData( "LCM.epsg" ) );
 		}
+		// (the shared result names, PostTerra's, 18 Nov 2026: "<cloud>.DTM" - with its cell when several are made - and its
+		// surface "<cloud>.DTM_mesh"; were "DTM <cell> m" and "DTM <cell> m (surface)". The level's group keeps its name)
+		{
+			const QString cellPart = cellSizes.size() > 1 ? QStringLiteral( " (%1 m)" ).arg( size ) : QString();
+			if ( result.points ) result.points->setName( cloud->getName() + QStringLiteral( ".DTM" ) + cellPart );
+			if ( result.surface ) result.surface->setName( cloud->getName() + QStringLiteral( ".DTM_mesh" ) + cellPart );
+		}
 		level->addChild( result.points );
 		if ( result.surface )
 		{
@@ -18137,7 +18163,10 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	}
 
 	// ---- 4. into the DB tree ----
-	groundCloud->setName( "Ground points" );
+	// (the shared result names, PostTerra's, 18 Nov 2026: "<cloud>.ground", "<cloud>.off_ground" and the DTM's own grid
+	// "<cloud>.DTM"; were "Ground points" / "ground points", "Off-ground points" / "off-ground points" and "ground points.
+	// raster(<cell>)". The video's group "off-ground points_csf" keeps its name, and its off-ground points stay shown)
+	groundCloud->setName( cloud->getName() + QStringLiteral( ".ground" ) );
 	groundCloud->copyGlobalShiftAndScale( *cloud );
 	groundCloud->setEnabled( false );
 	const unsigned groundCount = groundCloud->size();
@@ -18151,7 +18180,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	if ( videoLook )
 	{
 		csfGroup = new ccHObject( QStringLiteral( "off-ground points_csf" ) );
-		offGroundCloud->setName( "off-ground points" );
+		offGroundCloud->setName( cloud->getName() + QStringLiteral( ".off_ground" ) );
 		offGroundCloud->copyGlobalShiftAndScale( *cloud );
 		if ( addHeightColours( offGroundCloud, QStringLiteral( "Coord. Z" ), [&]( const CCVector3* P ) -> double { return offGroundCloud->toGlobal3d( *P ).z; }, false ) )
 		{
@@ -18160,7 +18189,6 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		}
 		offGroundCloud->setPointSize( 2 );
 		csfGroup->addChild( offGroundCloud );
-		groundCloud->setName( "ground points" );
 		if ( groundCloud->resizeTheRGBTable( false ) )
 		{
 			for ( unsigned i = 0; i < groundCloud->size(); ++i ) groundCloud->setPointColor( i, ccColor::Rgb( 0, 0, 220 ) );
@@ -18172,7 +18200,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		ccPointCloud* gridCloud = results.front().points->cloneThis( nullptr, true );
 		if ( gridCloud )
 		{
-			gridCloud->setName( QStringLiteral( "ground points.raster(%1)" ).arg( results.front().cellSize ) );
+			gridCloud->setName( cloud->getName() + QStringLiteral( ".DTM" ) );
+			gridCloud->setMetaData( "LCM.dtmCopy", true ); // (the DTM's coloured copy in the video's group, told apart from the DTM by this)
 			gridCloud->copyGlobalShiftAndScale( *cloud );
 			while ( gridCloud->getNumberOfScalarFields() ) gridCloud->deleteScalarField( 0 );
 			addHeightColours( gridCloud, QStringLiteral( "Coord. Z" ), [&]( const CCVector3* P ) -> double { return gridCloud->toGlobal3d( *P ).z; }, false );
@@ -18188,7 +18217,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		group->addChild( groundCloud );
 		if ( offGroundCloud )
 		{
-			offGroundCloud->setName( "Off-ground points" );
+			offGroundCloud->setName( cloud->getName() + QStringLiteral( ".off_ground" ) );
 			offGroundCloud->copyGlobalShiftAndScale( *cloud );
 			offGroundCloud->setEnabled( false );
 			group->addChild( offGroundCloud );
@@ -18260,7 +18289,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				settings.beginGroup( "qAniqAI" );
 				const QString lastDir = settings.value( "dtmDir", QString() ).toString();
 				const QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the %1 m DTM's contour lines as DXF" ).arg( result.cellSize / unitScale ),
-				                                                   lastDir + "/" + base + "_contours.dxf", "AutoCAD DXF (*.dxf)" );
+				                                                   freeSavePath( lastDir + "/" + base + "_contours.dxf", action.value( "overwrite" ).toBool( false ) ),
+				                                                   "AutoCAD DXF (*.dxf)" );
 				if ( path.isEmpty() ) s_saveCancelled = true;
 				else
 				{
@@ -18285,7 +18315,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				settings.beginGroup( "qAniqAI" );
 				const QString lastDir = settings.value( "dtmDir", QString() ).toString();
 				const QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the %1 m DTM's contour lines for Google Earth" ).arg( result.cellSize / unitScale ),
-				                                                   lastDir + "/" + base + "_contours." + saveAs,
+				                                                   freeSavePath( lastDir + "/" + base + "_contours." + saveAs, action.value( "overwrite" ).toBool( false ) ),
 				                                                   saveAs == "kml" ? QStringLiteral( "Google Earth KML (*.kml)" ) : QStringLiteral( "Google Earth KMZ (*.kmz)" ) );
 				if ( path.isEmpty() ) s_saveCancelled = true;
 				else
@@ -18335,7 +18365,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 					QString path = QFileDialog::getSaveFileName( this,
 					                                             wantGdb ? QStringLiteral( "Save the %1 m DTM's surface for ArcGIS Pro" ).arg( result.cellSize / unitScale )
 					                                                     : QStringLiteral( "Save the %1 m DTM's surface for Google Earth" ).arg( result.cellSize / unitScale ),
-					                                             lastDir + "/" + base + "_surface." + ( wantGdb ? "gdb" : "kmz" ),
+					                                             freeSavePath( lastDir + "/" + base + "_surface." + ( wantGdb ? "gdb" : "kmz" ), action.value( "overwrite" ).toBool( false ) ),
 					                                             wantGdb ? QStringLiteral( "Esri File Geodatabase (*.gdb)" ) : QStringLiteral( "Google Earth KMZ (*.kmz)" ) );
 					if ( path.isEmpty() ) s_saveCancelled = true;
 					else
@@ -18370,7 +18400,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				const QString lastDir = settings.value( "dtmDir", QString() ).toString();
 				const QString path = QFileDialog::getSaveFileName( this,
 				                                                   QStringLiteral( "Save the %1 m DTM grid" ).arg( result.cellSize ),
-				                                                   lastDir + "/" + base + ".asc",
+				                                                   freeSavePath( lastDir + "/" + base + ".asc", action.value( "overwrite" ).toBool( false ) ),
 				                                                   "Arc ASCII grid (*.asc)" );
 				if ( path.isEmpty() ) s_saveCancelled = true;
 				if ( !path.isEmpty() )
@@ -18396,7 +18426,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				settings.beginGroup( "qAniqAI" );
 				const QString lastDir = settings.value( "dtmDir", QString() ).toString();
 				const QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the %1 m DTM as GeoTIFF" ).arg( result.cellSize / unitScale ),
-				                                                   lastDir + "/" + base + ".tif", "GeoTIFF (*.tif *.tiff)" );
+				                                                   freeSavePath( lastDir + "/" + base + ".tif", action.value( "overwrite" ).toBool( false ) ), "GeoTIFF (*.tif *.tiff)" );
 				if ( path.isEmpty() ) s_saveCancelled = true;
 				else
 				{
@@ -18500,7 +18530,7 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		              .arg( extra.isEmpty() ? QString() : QStringLiteral( "; " ) + extra.join( ", " ) )
 		              .arg( rasterInput ? QStringLiteral( "; from the DSM raster's own %1 m cells" ).arg( rasterCell ) : QString() );
 		report << filterLines;
-		report << QStringLiteral( "  Ground points:   the points within %1 m of the DTM (\"Ground points\" in the tree); CSF is not used" )
+		report << QStringLiteral( "  Ground points:   the points within %1 m of the DTM (\".ground\" in the tree); CSF is not used" )
 		              .arg( filterSettings.elevationThreshold );
 	}
 	else if ( classGround > 0 )
@@ -18554,8 +18584,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	              .arg( useFilter ? QStringLiteral( "; \"Taken out\" (hidden: red what the terrain filter removed, orange bumps, blue pits)%1" )
 	                                    .arg( dsmLevel ? QStringLiteral( " and the clean DSM (hidden)" ) : QString() )
 	                              : QString() )
-	              .arg( csfGroup ? QStringLiteral( "\"off-ground points_csf\" (off-ground points coloured by height, ground points in blue, the DTM as a point per cell)" )
-	                             : QStringLiteral( "Ground points, Off-ground points" ) );
+	              .arg( csfGroup ? QStringLiteral( "\"off-ground points_csf\" (%1.off_ground coloured by height, %1.ground in blue, %1.DTM: the DTM as a point per cell)" ).arg( cloud->getName() )
+	                             : QStringLiteral( "%1.ground, %1.off_ground (hidden)" ).arg( cloud->getName() ) );
 	if ( heightsAdded )
 	{
 		report << QStringLiteral( "\"Height above ground\" added to the original cloud as a scalar field "
@@ -21777,7 +21807,12 @@ ccHObject::Container ccAniqAIDlg::newestResultsFor( const QString& format ) cons
 		}
 		if ( shown.size() > 1 ) // (a ground filter: the ground, as its own "and save as" takes)
 			for ( ccHObject* c : shown )
-				if ( c->getName().startsWith( QLatin1String( "Ground" ) ) ) { shown.assign( 1, c ); break; }
+				if ( c->getName().startsWith( QLatin1String( "Ground" ) ) || c->getName().endsWith( QLatin1String( ".ground" ) )
+				     || c->getName().endsWith( QLatin1String( ".cleaned" ) ) || c->getName().endsWith( QLatin1String( ".surface" ) ) )
+				{
+					shown.assign( 1, c );
+					break;
+				}
 		if ( shown.size() == 1 ) out.push_back( shown.front() );
 		else if ( shown.empty() && hidden.size() == 1 ) out.push_back( hidden.front() ); // (a raster: its cloud under the surface)
 	}
@@ -22001,6 +22036,13 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 			baseName.chop( known.size() + 1 );
 			break;
 		}
+		// ... and a result's shared name "tile.las.without_trees" is "tile.without_trees", as PostTerra saves it (18 Nov 2026)
+		const int inside = baseName.indexOf( "." + known + ".", 0, Qt::CaseInsensitive );
+		if ( inside > 0 )
+		{
+			baseName.remove( inside, known.size() + 1 );
+			break;
+		}
 	}
 	baseName.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
 	if ( baseName.trimmed().isEmpty() )
@@ -22009,11 +22051,15 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	}
 
 	QString selectedFilter = chosenFileFilter;
+	const QString plainPath = lastDir + "/" + baseName + "." + format;
+	const QString suggested = freeSavePath( plainPath, action.value( "overwrite" ).toBool( false ) );
 	QString path = QFileDialog::getSaveFileName( this,
 	                                             QStringLiteral( "Save as %1" ).arg( shownFormat ),
-	                                             lastDir + "/" + baseName + "." + format,
+	                                             suggested,
 	                                             chosen->getFileFilters( false ).join( ";;" ),
 	                                             &selectedFilter );
+	// (saved under the free name the window suggested: the reply says the file there was not replaced)
+	const bool notReplaced = suggested != plainPath && !path.isEmpty() && QFileInfo( path ).fileName() == QFileInfo( suggested ).fileName();
 	if ( path.isEmpty() )
 	{
 		settings.endGroup();
@@ -22127,7 +22173,10 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	                                                      : QStringLiteral( "\"%1\"" ).arg( entities.front()->getName() ) ),
 	                      newest.empty() ? QString() : QStringLiteral( " (what the last job made)" ),
 	                      shownFormat,
-	                      QDir::toNativeSeparators( path ),
+	                      QDir::toNativeSeparators( path )
+	                          + ( notReplaced ? QStringLiteral( "\n  (\"%1\" was there already and was not replaced; ask with \"overwrite\" to replace it)" )
+	                                                .arg( QFileInfo( plainPath ).fileName() )
+	                                          : QString() ),
 	                      stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) + stlNote ) );
 	return true;
 }
@@ -23597,7 +23646,7 @@ static bool writeModelForArcGis( QWidget* parent, ccGenericMesh* mesh, const ccH
 	settings.beginGroup( "qAniqAI" );
 	const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 	QString chosen = QFileDialog::getSaveFileName( parent, QStringLiteral( "Save the textured 3D model for an ArcGIS Pro GDB" ),
-	                                               lastDir + "/" + baseName + ".gdb", QStringLiteral( "Esri File Geodatabase (*.gdb)" ) );
+	                                               lastDir + "/" + baseName + ".gdb", QStringLiteral( "Esri File Geodatabase (*.gdb)" ) ); // (a GDB is never renamed: its feature classes are replaced)
 	if ( chosen.isEmpty() )
 	{
 		s_saveCancelled = true;
@@ -30706,7 +30755,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const QString title = ( formats.size() == 1 )
 		                          ? QStringLiteral( "Save the building outlines as %1" ).arg( firstFormat.toUpper() )
 		                          : QStringLiteral( "Save the building outlines (%1 files, same name)" ).arg( formats.join( ", " ).toUpper() );
-		const QString chosen = QFileDialog::getSaveFileName( this, title, lastDir + "/" + baseName + "." + firstFormat,
+		const QString chosen = QFileDialog::getSaveFileName( this, title, freeSavePath( lastDir + "/" + baseName + "." + firstFormat, action.value( "overwrite" ).toBool( false ) ),
 		                                                     filterFor( firstFormat ) );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
 		if ( !chosen.isEmpty() )
@@ -31880,16 +31929,36 @@ bool ccAniqAIDlg::opGroundFilter( ccPointCloud* cloud, const QJsonObject& action
 	ccHObject* group = new ccHObject( cloud->getName() + QStringLiteral( " - ground and off-ground" ) );
 	const unsigned groundCount    = ground ? ground->size() : 0;
 	const unsigned offGroundCount = offGround ? offGround->size() : 0;
+	// the shared result names (PostTerra's, 18 Nov 2026; were "Ground points" and "Off-ground points", both shown):
+	// "<cloud>.ground" shown and "<cloud>.off_ground" hidden. The surface clean (this filter with its 0.5 m cloth and
+	// 0.25 m threshold: "clean the noise for the surface") names them "<cloud>.cleaned" and "<cloud>.noise" (hidden) -
+	// "<cloud>.surface" when a "<cloud>.cleaned" is in the tree already, as PostTerra does
+	const bool surfaceClean = std::fabs( params.cloth_resolution - 0.5 ) < 1e-9 && std::fabs( params.class_threshold - 0.25 ) < 1e-9;
+	QString keptName = cloud->getName() + QStringLiteral( ".ground" ), removedName = cloud->getName() + QStringLiteral( ".off_ground" );
+	if ( surfaceClean )
+	{
+		keptName    = cloud->getName() + QStringLiteral( ".cleaned" );
+		removedName = cloud->getName() + QStringLiteral( ".noise" );
+		if ( m_app && m_app->dbRootObject() )
+		{
+			ccHObject::Container all;
+			m_app->dbRootObject()->filterChildren( all, true, CC_TYPES::POINT_CLOUD, true );
+			for ( ccHObject* o : all )
+				if ( o->getName().compare( keptName, Qt::CaseInsensitive ) == 0 ) { keptName = cloud->getName() + QStringLiteral( ".surface" ); break; }
+		}
+	}
 	if ( ground )
 	{
-		ground->setName( "Ground points" );
+		ground->setName( keptName );
 		ground->copyGlobalShiftAndScale( *cloud );
+		ground->setEnabled( true ); // (shown also when the cloud it came from was hidden: a copy keeps that)
 		group->addChild( ground );
 	}
 	if ( offGround )
 	{
-		offGround->setName( "Off-ground points" );
+		offGround->setName( removedName );
 		offGround->copyGlobalShiftAndScale( *cloud );
+		offGround->setEnabled( false );
 		group->addChild( offGround );
 	}
 	if ( cloth )
@@ -31911,14 +31980,15 @@ bool ccAniqAIDlg::opGroundFilter( ccPointCloud* cloud, const QJsonObject& action
 	const QLocale english( QLocale::English );
 	const double total = std::max( 1u, groundCount + offGroundCount );
 	showReport( QStringLiteral( "Ground filter (CSF) on \"%1\": cloth %2 m, threshold %3 m, rigidness %4 (%5)\n"
-	                            "  Ground points:     %6 (%7%)\n"
-	                            "  Off-ground points: %8 (%9%) - buildings, trees, cars...\n"
+	                            "  Ground points:     %6 (%7%), \"%10\"\n"
+	                            "  Off-ground points: %8 (%9%) - buildings, trees, cars... - \"%11\", hidden\n"
 	                            "Both are in the tree; the original cloud is hidden." )
 	                .arg( cloud->getName() )
 	                .arg( params.cloth_resolution ).arg( params.class_threshold ).arg( rigidness )
 	                .arg( rigidness == 1 ? "steep slope" : ( rigidness == 2 ? "relief" : "flat" ) )
 	                .arg( english.toString( groundCount ) ).arg( 100.0 * groundCount / total, 0, 'f', 1 )
-	                .arg( english.toString( offGroundCount ) ).arg( 100.0 * offGroundCount / total, 0, 'f', 1 ) );
+	                .arg( english.toString( offGroundCount ) ).arg( 100.0 * offGroundCount / total, 0, 'f', 1 )
+	                .arg( keptName, removedName ) );
 	return true;
 }
 
@@ -34232,11 +34302,13 @@ bool ccAniqAIDlg::opCleanNoise( ccPointCloud* cloud, const QJsonObject& action, 
 			error = "Not enough memory to make the cleaned cloud.";
 			return false;
 		}
-		cleanCloud->setName( cloud->getName() + QStringLiteral( " - cleaned" ) );
+		// (the shared result names, PostTerra's: "<cloud>.cleaned", and the noise - which PostTerra does not keep -
+		// "<cloud>.noise", its name for the points a surface clean takes out; were " - cleaned" and "Noise (N points)")
+		cleanCloud->setName( cloud->getName() + QStringLiteral( ".cleaned" ) );
 		cleanCloud->copyGlobalShiftAndScale( *cloud );
 		cleanCloud->showColors( cloud->colorsShown() );
 		cleanCloud->showSF( cloud->sfShown() );
-		noiseCloud->setName( QStringLiteral( "Noise (%1 points)" ).arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( total ) ) ) );
+		noiseCloud->setName( cloud->getName() + QStringLiteral( ".noise" ) );
 		noiseCloud->copyGlobalShiftAndScale( *cloud );
 		noiseCloud->setTempColor( ccColor::Rgb( 255, 0, 255 ) );
 		noiseCloud->setPointSize( 4 );
@@ -34947,7 +35019,7 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 			error = "Not enough memory to make the result.";
 			return false;
 		}
-		cloud->setName( originalName + QStringLiteral( " without trees" ) );
+		cloud->setName( originalName + QStringLiteral( ".without_trees" ) ); // (the shared result names, PostTerra's: 18 Nov 2026)
 		restCloud = cloud; // stays where it is in the DB tree
 		InPlaceSplit split; // (a batch's clouds are its own and go with it: nothing to undo there)
 		split.targetID   = m_batchOutputFolder.isEmpty() ? cloud->getUniqueID() : 0;
@@ -34983,7 +35055,7 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 			return false;
 		}
 	}
-	treeCloud->setName( QStringLiteral( "Trees (%1)" ).arg( QLocale( QLocale::English ).toString( static_cast<qulonglong>( treeCount ) ) ) );
+	treeCloud->setName( originalName + QStringLiteral( ".trees" ) ); // (was "Trees (N)": the shared names; the report gives the count)
 	treeCloud->copyGlobalShiftAndScale( *cloud );
 	treeCloud->showColors( cloud->colorsShown() );
 	treeCloud->showSF( cloud->sfShown() );
@@ -35000,7 +35072,7 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 	{
 		if ( restCloud )
 		{
-			restCloud->setName( originalName + QStringLiteral( " without trees" ) );
+			restCloud->setName( originalName + QStringLiteral( ".without_trees" ) );
 			restCloud->copyGlobalShiftAndScale( *cloud );
 			restCloud->showColors( cloud->colorsShown() );
 			restCloud->showSF( cloud->sfShown() );
@@ -35049,7 +35121,7 @@ bool ccAniqAIDlg::opFilterTrees( ccPointCloud* cloud, const QJsonObject& action,
 		              .arg( english.toString( static_cast<qulonglong>( byFile ) ) );
 	}
 	report << QString();
-	const QString restName = originalName + QStringLiteral( " without trees" );
+	const QString restName = originalName + QStringLiteral( ".without_trees" );
 	if ( inPlace )
 	{
 		report << QStringLiteral( "To save memory the trees were moved out of the cloud itself (%1): \"%2\" is now the cloud without "
@@ -38823,7 +38895,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 		const QString first   = formats.front();
 		const QString chosen  = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the floor plan as %1" ).arg( formats.join( " + " ).toUpper() ),
-		                                                      lastDir + "/" + baseName + "." + first,
+		                                                      freeSavePath( lastDir + "/" + baseName + "." + first, action.value( "overwrite" ).toBool( false ) ),
 		                                                      first == "dxf" ? QStringLiteral( "AutoCAD DXF (*.dxf)" )
 		                                                      : first == "pdf" ? QStringLiteral( "PDF - the A3 sheet (*.pdf)" ) : QStringLiteral( "CSV table (*.csv)" ) );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
@@ -39448,7 +39520,7 @@ bool ccAniqAIDlg::opFootprintPolygons( const QJsonObject& action, QString& error
 		QSettings settings;
 		settings.beginGroup( "qAniqAI" );
 		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
-		const QString chosen  = QFileDialog::getSaveFileName( this, what, lastDir + "/" + suggested, filter );
+		const QString chosen  = QFileDialog::getSaveFileName( this, what, freeSavePath( lastDir + "/" + suggested, action.value( "overwrite" ).toBool( false ) ), filter );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
 		else settings.setValue( "saveDir", QFileInfo( chosen ).absolutePath() );
 		settings.endGroup();
@@ -39990,7 +40062,7 @@ bool ccAniqAIDlg::opPolylinesToPolygons( const QJsonObject& action, QString& err
 		QSettings settings;
 		settings.beginGroup( "qAniqAI" );
 		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
-		const QString chosen  = QFileDialog::getSaveFileName( this, what, lastDir + "/" + suggested, filter );
+		const QString chosen  = QFileDialog::getSaveFileName( this, what, freeSavePath( lastDir + "/" + suggested, action.value( "overwrite" ).toBool( false ) ), filter );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
 		else settings.setValue( "saveDir", QFileInfo( chosen ).absolutePath() );
 		settings.endGroup();
@@ -40113,7 +40185,7 @@ bool ccAniqAIDlg::opFootprintLines( ccPointCloud* cloud, const QJsonObject& acti
 		QSettings settings;
 		settings.beginGroup( "qAniqAI" );
 		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
-		const QString chosen  = QFileDialog::getSaveFileName( this, what, lastDir + "/" + suggested, filter );
+		const QString chosen  = QFileDialog::getSaveFileName( this, what, freeSavePath( lastDir + "/" + suggested, action.value( "overwrite" ).toBool( false ) ), filter );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
 		else settings.setValue( "saveDir", QFileInfo( chosen ).absolutePath() );
 		settings.endGroup();
@@ -42834,7 +42906,8 @@ bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )
 		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 		const QString first   = formats.front();
 		const QString chosen  = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the changes as %1" ).arg( formats.join( " + " ).toUpper() ),
-		                                                      lastDir + "/" + safeFileName( after->getName() + "_changes" ) + "." + first,
+		                                                      freeSavePath( lastDir + "/" + safeFileName( after->getName() + "_changes" ) + "." + first,
+		                                                                    action.value( "overwrite" ).toBool( false ) ),
 		                                                      first == "dxf" ? QStringLiteral( "AutoCAD DXF (*.dxf)" ) : QStringLiteral( "CSV table (*.csv)" ) );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
 		if ( !chosen.isEmpty() )
@@ -43762,8 +43835,12 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 		{
 			if ( !saveClouds || !c || c->size() == 0 ) return;
 			if ( std::find( superseded.begin(), superseded.end(), c ) != superseded.end() ) return;
-			// "tile - tile - cleaned without trees" -> "tile - cleaned without trees"
-			while ( what.startsWith( job.name ) ) what = what.mid( job.name.size() ).remove( QRegularExpression( "^[\\s-]+" ) );
+			// "tile - tile - cleaned without trees" -> "tile - cleaned without trees"; the shared names (18 Nov 2026):
+			// "tile.las.cleaned.without_trees" -> "cleaned.without_trees"
+			while ( what.startsWith( job.name ) )
+				what = what.mid( job.name.size() )
+				           .remove( QRegularExpression( "^[\\s.-]+" ) )
+				           .remove( QRegularExpression( "^(?:las|laz|e57|ply|bin|xyz|txt|pts|ptx|pcd|sbf)\\.(?=.)", QRegularExpression::CaseInsensitiveOption ) );
 			// "Trees (18,960)" counts the whole tile with its overlap; the file holds the tile's own part
 			what.remove( QRegularExpression( "\\s*\\((?:\\d{1,3}(?:,\\d{3})+|\\d{4,}|\\d+ points?)\\)$" ) ); // not a class number: "Ground (2)"
 			if ( what.isEmpty() ) what = QStringLiteral( "result" );
@@ -45212,7 +45289,7 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 		const QString stem = safeFileName( ( alignments.size() == 1 ? alignments.front()->getName() : cloud->getName() ) + "_sections" );
 		const QString first = saveAs.contains( "dxf" ) ? QStringLiteral( "dxf" ) : saveAs.contains( "pdf" ) ? QStringLiteral( "pdf" ) : QStringLiteral( "csv" );
 		QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the sections (%1)" ).arg( saveAs.join( ", " ).toUpper() ),
-		                                             lastDir + "/" + stem + "." + first,
+		                                             freeSavePath( lastDir + "/" + stem + "." + first, action.value( "overwrite" ).toBool( false ) ),
 		                                             QStringLiteral( "%1 (*.%2)" ).arg( first.toUpper(), first ) );
 		if ( !path.isEmpty() )
 		{
@@ -45448,7 +45525,9 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 	// the edit goes to the DTM itself (DTM_1m), and only the copy is hidden afterwards - hiding the group round the copy
 	// hid the user's 12 million coloured tree points
 	ccPointCloud* shownCopy = nullptr;
-	if ( dtm->getName().startsWith( QStringLiteral( "ground points.raster(" ) ) )
+	// (the copy: "LCM.dtmCopy" since the shared names, 18 Nov 2026 - it is "<cloud>.DTM" like the DTM - or its old name)
+	auto isDtmCopy = []( const ccHObject* o ) { return o->getMetaData( "LCM.dtmCopy" ).toBool() || o->getName().startsWith( QStringLiteral( "ground points.raster(" ) ); };
+	if ( isDtmCopy( dtm ) )
 	{
 		ccHObject* top = dtm->getParent() ? dtm->getParent()->getParent() : nullptr;
 		if ( top )
@@ -45457,7 +45536,7 @@ bool ccAniqAIDlg::opEditDtm( const QJsonObject& action, QString& error )
 			top->filterChildren( inGroup, true, CC_TYPES::POINT_CLOUD, true );
 			for ( ccHObject* o : inGroup )
 			{
-				if ( o == dtm || !isDtm( o ) || o->getName().startsWith( QStringLiteral( "ground points.raster(" ) ) ) continue;
+				if ( o == dtm || !isDtm( o ) || isDtmCopy( o ) ) continue;
 				if ( std::fabs( o->getMetaData( "LCM.dtmCell" ).toDouble() - dtm->getMetaData( "LCM.dtmCell" ).toDouble() ) > 1e-9 ) continue;
 				shownCopy = dtm;
 				dtm = static_cast<ccPointCloud*>( o );
@@ -45770,9 +45849,12 @@ static ccPointCloud* applyGroundVegetationLook( ccHObject* group, QString show, 
 		ccHObject* o = csfGroup->getChild( c );
 		if ( !o->isA( CC_TYPES::POINT_CLOUD ) ) continue;
 		ccPointCloud* pc = static_cast<ccPointCloud*>( o );
-		if ( o->getName() == QStringLiteral( "off-ground points" ) ) veg = pc;
-		else if ( o->getName() == QStringLiteral( "ground points" ) ) low = pc;
-		else if ( o->getName().startsWith( QStringLiteral( "ground points.raster(" ) ) ) grid = pc;
+		// (the shared names since 18 Nov 2026 - "<cloud>.off_ground", "<cloud>.ground" and the DTM's copy "<cloud>.DTM" -,
+		// and the earlier ones of a project saved before)
+		const QString& n = o->getName();
+		if ( n == QStringLiteral( "off-ground points" ) || n.endsWith( QStringLiteral( ".off_ground" ) ) ) veg = pc;
+		else if ( n == QStringLiteral( "ground points" ) || n.endsWith( QStringLiteral( ".ground" ) ) ) low = pc;
+		else if ( n.startsWith( QStringLiteral( "ground points.raster(" ) ) || o->getMetaData( "LCM.dtmCopy" ).toBool() ) grid = pc;
 	}
 	if ( !veg ) return nullptr;
 	show = show.toLower().trimmed();
@@ -45884,9 +45966,10 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 		error = "Almost everything is ground - there is no vegetation or anything standing on it to show.";
 		return false;
 	}
-	ground->setName( "ground points" );
+	// (the shared result names, 18 Nov 2026: "<cloud>.ground" and "<cloud>.off_ground", as a DTM's - its views find them so)
+	ground->setName( cloud->getName() + QStringLiteral( ".ground" ) );
 	ground->copyGlobalShiftAndScale( *cloud );
-	offGround->setName( "off-ground points" );
+	offGround->setName( cloud->getName() + QStringLiteral( ".off_ground" ) );
 	offGround->copyGlobalShiftAndScale( *cloud );
 
 	ccHObject* group = new ccHObject( cloud->getName() + QStringLiteral( " - ground and vegetation" ) );
@@ -45962,7 +46045,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 	ccHObject* csfGroup = new ccHObject( QStringLiteral( "off-ground points_csf" ) );
 	if ( low )
 	{
-		low->setName( "ground points" );
+		low->setName( cloud->getName() + QStringLiteral( ".ground" ) ); // (the shared names; was "ground points", as the first CSF's ground)
 		low->copyGlobalShiftAndScale( *cloud );
 		// blue, as in the tutorial
 		if ( low->resizeTheRGBTable( false ) )
@@ -45976,7 +46059,7 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 		low->setVisible( true );
 		csfGroup->addChild( low );
 	}
-	veg->setName( "off-ground points" );
+	veg->setName( cloud->getName() + QStringLiteral( ".off_ground" ) );
 	veg->copyGlobalShiftAndScale( *cloud );
 	// coloured by height (Coord. Z) with the video's green > yellow > red - or by the height above the ground
 	// (DTM_1m) when asked: on sloping ground the trees then all read the same whatever the slope
@@ -46006,7 +46089,8 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 		gridCloud = finestPoints->cloneThis( nullptr, true );
 		if ( gridCloud )
 		{
-			gridCloud->setName( QStringLiteral( "ground points.raster(%1)" ).arg( finestSize ) );
+			gridCloud->setName( cloud->getName() + QStringLiteral( ".DTM" ) );
+			gridCloud->setMetaData( "LCM.dtmCopy", true ); // (the DTM's coloured copy: edit_dtm and the views tell it apart by this)
 			gridCloud->copyGlobalShiftAndScale( *cloud );
 			while ( gridCloud->getNumberOfScalarFields() ) gridCloud->deleteScalarField( 0 );
 			addHeightColours( gridCloud, QStringLiteral( "Coord. Z" ), [&]( const CCVector3* P ) -> double { return gridCloud->toGlobal3d( *P ).z; }, false );
@@ -46087,9 +46171,9 @@ bool ccAniqAIDlg::opGroundVegetation( ccPointCloud* cloud, const QJsonObject& ac
 	              .arg( english.toString( low ? low->size() : 0u ) ).arg( english.toString( veg->size() ) )
 	              .arg( counted ? QStringLiteral( "; it stands up to %1 m above the ground (%2 m on average)" ).arg( tallest, 0, 'f', 1 ).arg( sumH / counted, 0, 'f', 1 ) : QString() )
 	              .arg( byHeight ? QStringLiteral( "the height above the ground (DTM_1m)" ) : QStringLiteral( "elevation (Coord. Z)" ) );
-	report << QStringLiteral( "In the tree: \"%1\" - ground points, DTM_1m and DTM_5m (point per cell + surface), off-ground points (hidden), and "
-	                          "\"off-ground points_csf\": off-ground points, ground points and %3 (the 1 m DTM as a point per cell).%2" )
-	              .arg( group->getName(), looks, gridCloud ? QStringLiteral( "\"%1\"" ).arg( gridCloud->getName() ) : QStringLiteral( "(no DTM grid)" ) );
+	report << QStringLiteral( "In the tree: \"%1\" - %4.ground, DTM_1m and DTM_5m (point per cell + surface), %4.off_ground (hidden), and "
+	                          "\"off-ground points_csf\": %4.off_ground, %4.ground (the low ones) and %3 (the 1 m DTM as a point per cell).%2" )
+	              .arg( group->getName(), looks, gridCloud ? QStringLiteral( "\"%1\"" ).arg( gridCloud->getName() ) : QStringLiteral( "(no DTM grid)" ), cloud->getName() );
 	report << QStringLiteral( "Shown: %1. Other views: \"show the dtm coloured by height\", \"show the dtm in black\", \"show the trees on the dtm\", "
 	                          "\"show the blue low points\", \"show everything\". To do it again on another cloud: select it and type \"separate ground and trees\"." ).arg( shownText );
 	showReport( report.join( "\n" ) );
