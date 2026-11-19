@@ -163,7 +163,9 @@ static QString mimeOf( const QByteArray& picture )
 QString Effort()
 {
 	QSettings settings;
-	const QString e = settings.value( "qAniqAI/aiEffort", "auto" ).toString().trimmed().toLower();
+	// (never chosen: Max, as PostTerra CloudMapper's shared High - Aniq: "High, like Anthony", 18 Nov 2026; was Auto. A level
+	// picked in the panel's Effort menu is saved and stays)
+	const QString e = settings.value( "qAniqAI/aiEffort", "max" ).toString().trimmed().toLower();
 	return ( e == "low" || e == "medium" || e == "high" || e == "max" ) ? e : QStringLiteral( "auto" );
 }
 
