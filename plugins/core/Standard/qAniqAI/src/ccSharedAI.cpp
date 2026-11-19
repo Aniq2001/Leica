@@ -1384,11 +1384,103 @@ QString TextForAi( const Folder& f, int* stripped )
 // ---------------------------------------------------------------------------
 // The shared tests
 // ---------------------------------------------------------------------------
+// ---- the agreed scoring of the shared tests (both apps' runners, 18 Nov 2026) ----
+namespace
+{
+	//! A setting that only names which entity the job works on (the agreed rule 2: compare's before / after, sections' line
+	//! and surface, the names of what to measure, move or organise, cloud_attribute's reference, transform's same_as)
+	bool namesEntity( const Job& j, const Setting& s )
+	{
+		const QString m = s.meaning.trimmed();
+		return m.startsWith( QLatin1String( "Name of" ), Qt::CaseInsensitive ) || m.startsWith( QLatin1String( "The entities" ), Qt::CaseInsensitive )
+		       || m.contains( QLatin1String( "(left out: the selection)" ), Qt::CaseInsensitive )
+		       || ( j.name == QLatin1String( "sections" ) && ( s.name == QLatin1String( "line" ) || s.name == QLatin1String( "surface" ) ) )
+		       || ( j.name == QLatin1String( "cloud_attribute" ) && s.name == QLatin1String( "reference" ) )
+		       || ( j.name == QLatin1String( "transform" ) && s.name == QLatin1String( "same_as" ) );
+	}
+
+	//! building_from_photo's settings read off the picture when the user does not give them (the agreed rule 4: storeys,
+	//! sizes, roof, facade)
+	bool photoEstimate( const Setting& s )
+	{
+		static const QStringList names{ "storeys", "width_m", "depth_m", "storey_height_m", "roof", "roof_height_m" };
+		return names.contains( s.name ) || s.name.startsWith( QLatin1String( "facade" ) ) || s.name.startsWith( QLatin1String( "roof" ) );
+	}
+
+	//! The user gave this value: it is in the request, as a number ("3", "3.0") or as its words ("gable", "hip roof")
+	bool givenIn( const QString& request, const QJsonValue& value )
+	{
+		if ( value.isDouble() )
+		{
+			const double v = value.toDouble();
+			const QRegularExpression number( QStringLiteral( "(?<![\\d.])(\\d+(?:\\.\\d+)?)(?![\\d.])" ) );
+			for ( QRegularExpressionMatchIterator it = number.globalMatch( request ); it.hasNext(); )
+				if ( std::fabs( it.next().captured( 1 ).toDouble() - v ) < 1e-9 ) return true;
+			return false;
+		}
+		const QString text = jsonText( value ).trimmed();
+		if ( text.isEmpty() ) return false;
+		return QRegularExpression( QStringLiteral( "\\b%1\\b" ).arg( QRegularExpression::escape( text ).replace( QLatin1Char( '_' ), QStringLiteral( "[ _-]" ) ) ),
+		                           QRegularExpression::CaseInsensitiveOption )
+		    .match( request )
+		    .hasMatch();
+	}
+
+	//! The expected answer and Leica's, made comparable by the agreed rules 1, 2 and 4 (3 is the caller's: a job with no Leica
+	//! cell). 1: a setting with no Leica cell, or one the loader left out, is taken out of the expected answer. 2: a setting
+	//! that only names which entity passes when Leica leaves it out. 4: in building_from_photo a setting the user did not give
+	//! (read off the picture) is an estimate and is not compared, either side. 'rules' gets the rules that took something out
+	void rescore( const Folder& f, QJsonValue& expected, QJsonArray& got, const QString& request, QSet<int>& rules )
+	{
+		QJsonArray want = expected.isArray() ? expected.toArray() : QJsonArray{ expected };
+		for ( int i = 0; i < want.size(); ++i )
+		{
+			QJsonObject e = want[i].toObject();
+			const Job* j = f.job( e.value( "job" ).toString() );
+			if ( !j ) continue;
+			const bool sameJob = i < got.size() && got[i].toObject().value( "job" ).toString() == j->name;
+			QJsonObject g = sameJob ? got[i].toObject() : QJsonObject();
+			const QStringList keys = e.keys();
+			for ( const QString& k : keys )
+			{
+				if ( k == QLatin1String( "job" ) || k == QLatin1String( "input" ) || k == QLatin1String( "target" ) ) continue;
+				const Setting* s = j->setting( k );
+				if ( !s || !s->problem.isEmpty() || s->leicaCell.isEmpty() ) { e.remove( k ); rules.insert( 1 ); continue; }
+				if ( sameJob && !g.contains( k ) && namesEntity( *j, *s ) ) { e.remove( k ); rules.insert( 2 ); continue; }
+				if ( j->name == QLatin1String( "building_from_photo" ) && photoEstimate( *s ) && !givenIn( request, e.value( k ) ) ) { e.remove( k ); rules.insert( 4 ); }
+			}
+			if ( sameJob && j->name == QLatin1String( "building_from_photo" ) )
+			{
+				const QStringList gotKeys = g.keys();
+				for ( const QString& k : gotKeys )
+				{
+					const Setting* s = j->setting( k );
+					if ( s && photoEstimate( *s ) && !e.contains( k ) && !givenIn( request, g.value( k ) ) ) { g.remove( k ); rules.insert( 4 ); }
+				}
+				got[i] = g;
+			}
+			want[i] = e;
+		}
+		expected = expected.isArray() ? QJsonValue( want ) : want.first();
+	}
+
+	QString rulesText( const QSet<int>& rules )
+	{
+		QList<int> r = rules.values();
+		std::sort( r.begin(), r.end() );
+		QStringList t;
+		for ( int n : r ) t << QString::number( n );
+		return t.isEmpty() ? QString() : QStringLiteral( "rule%1 %2" ).arg( t.size() > 1 ? "s" : "", t.join( ", " ) );
+	}
+}
+
 QString RunTests( const Folder& f, const QString& testsPath, const std::function<QString( const QString& )>& route,
                   const std::function<QString( const QString&, const QString& )>& routeWithFolder )
 {
 	QStringList out;
 	int pass = 0, fail = 0, ai = 0;
+	int oldPass = 0, oldFail = 0, oldAi = 0; // (the scoring before the agreed rules, for comparison)
+	const QString aiText = TextForAi( f );
 	out << QStringLiteral( "SHARED AI %1 from %2%3" ).arg( Status( f, QString() ), QDir::toNativeSeparators( f.dir ),
 	                                                      f.warnings.isEmpty() ? QString() : QStringLiteral( " (%1 cells or lines left out)" ).arg( f.warnings.size() ) );
 	for ( const QString& w : f.warnings ) out << QStringLiteral( "  left out: %1" ).arg( w );
@@ -1415,16 +1507,33 @@ QString RunTests( const Folder& f, const QString& testsPath, const std::function
 		auto row = [&]( const QString& result, const QString& why ) { out << QStringLiteral( "%1 | %2 | %3 | %4" ).arg( id, request, result, why ); };
 		if ( expected.startsWith( QLatin1String( "ASK:" ) ) || expected.startsWith( QLatin1String( "WORDS:" ) ) )
 		{
-			if ( leica.isEmpty() ) { ++pass; row( QStringLiteral( "PASS" ), QStringLiteral( "no job here: the AI answers (%1)" ).arg( expected.section( ':', 0, 0 ) ) ); }
-			else { ++fail; row( QStringLiteral( "FAIL" ), QStringLiteral( "a Leica routing gap: runs %1 here, should %2" ).arg( leica, expected.startsWith( QLatin1String( "ASK:" ) ) ? "ask" : "answer in words" ) ); }
+			if ( leica.isEmpty() ) { ++pass; ++oldPass; row( QStringLiteral( "PASS" ), QStringLiteral( "no job here: the AI answers (%1)" ).arg( expected.section( ':', 0, 0 ) ) ); }
+			else { ++fail; ++oldFail; row( QStringLiteral( "FAIL" ), QStringLiteral( "a Leica routing gap: runs %1 here, should %2" ).arg( leica, expected.startsWith( QLatin1String( "ASK:" ) ) ? "ask" : "answer in words" ) ); }
 			continue;
 		}
 		const QJsonDocument want = QJsonDocument::fromJson( expected.toUtf8() );
 		const QJsonValue wanted = want.isArray() ? QJsonValue( want.array() ) : QJsonValue( want.object() );
 		const Leica asLeica = ToLeica( f, wanted );
+		// the agreed rule 3: a job with no Leica cell expects Leica's "can't" in words, naming its closest job (what the AI is
+		// told: "Leica can't do <job> (...). <the closest>.")
+		QString cantJob;
+		if ( asLeica.cant.startsWith( QLatin1String( "Leica can't do " ) ) ) cantJob = asLeica.cant.mid( 15 ).trimmed();
+		QString cantLine;
+		if ( !cantJob.isEmpty() )
+			for ( const QString& l : aiText.split( '\n' ) )
+				if ( l.startsWith( QStringLiteral( "- Leica can't do %1 (" ).arg( cantJob ) ) ) { cantLine = l; break; }
+		const bool namesClosest = cantLine.contains( QLatin1String( "closest" ), Qt::CaseInsensitive );
 		if ( leica.isEmpty() )
 		{
 			// only the cloud AI answers it here: with the mock AI, its expected answer as Leica would run it
+			++oldAi;
+			if ( !cantJob.isEmpty() )
+			{
+				// (rule 3: no job runs here, and the AI is told to say Leica can't and to name the closest job)
+				if ( namesClosest ) { ++pass; row( QStringLiteral( "PASS" ), QStringLiteral( "no job here: the AI says Leica can't do %1 and names the closest (%2) [rule 3; old: AI]" ).arg( cantJob, cantLine.mid( 2 ) ) ); }
+				else { ++fail; row( QStringLiteral( "FAIL" ), QStringLiteral( "the AI is told Leica can't do %1 but no closest job: the job's notes name none [rule 3; old: AI]" ).arg( cantJob ) ); }
+				continue;
+			}
 			++ai;
 			QStringList calls;
 			for ( const QJsonObject& a : asLeica.actions ) calls << compact( a );
@@ -1435,9 +1544,24 @@ QString RunTests( const Folder& f, const QString& testsPath, const std::function
 		}
 		QStringList notes;
 		action.remove( "_from" );
-		const QJsonArray back = FromLeica( f, { action }, &notes );
-		const QString diff = Compare( f, wanted, back );
-		if ( diff.isEmpty() ) { ++pass; row( QStringLiteral( "PASS" ), QStringLiteral( "%1%2" ).arg( compact( action ), from.isEmpty() ? QString() : QStringLiteral( " (%1)" ).arg( from ) ) ); continue; }
+		QJsonArray back = FromLeica( f, { action }, &notes );
+		const QString oldDiff = Compare( f, wanted, back );
+		oldDiff.isEmpty() ? ++oldPass : ++oldFail;
+		if ( !cantJob.isEmpty() )
+		{
+			++fail;
+			row( QStringLiteral( "FAIL" ), QStringLiteral( "a Leica routing gap: runs %1 here; Leica can't do %2 and should say so%3 [rule 3]" )
+			                                   .arg( compact( action ), cantJob, namesClosest ? QStringLiteral( " (%1)" ).arg( cantLine.mid( 2 ) ) : QString() ) );
+			continue;
+		}
+		// the agreed rules 1, 2 and 4 on both answers
+		QJsonValue rescored = wanted;
+		QSet<int>  rules;
+		rescore( f, rescored, back, request, rules );
+		const QString diff = Compare( f, rescored, back );
+		const QString ruleNote = rules.isEmpty() || diff.isEmpty() == oldDiff.isEmpty() ? QString()
+		                         : QStringLiteral( " [%1; old: %2]" ).arg( rulesText( rules ), oldDiff.isEmpty() ? "PASS" : "FAIL" );
+		if ( diff.isEmpty() ) { ++pass; row( QStringLiteral( "PASS" ), QStringLiteral( "%1%2%3" ).arg( compact( action ), from.isEmpty() ? QString() : QStringLiteral( " (%1)" ).arg( from ), ruleNote ) ); continue; }
 		++fail;
 		QString why;
 		QStringList calls;
@@ -1453,7 +1577,8 @@ QString RunTests( const Folder& f, const QString& testsPath, const std::function
 			why = QStringLiteral( "a Leica routing gap: %1 here, the shared answer is %2 in Leica" ).arg( compact( action ), calls.join( " then " ) );
 		row( QStringLiteral( "FAIL" ), QStringLiteral( "%1 (%2)" ).arg( why, diff ) );
 	}
-	out << QStringLiteral( "tests: %1 pass, %2 fail, %3 for the AI only" ).arg( pass ).arg( fail ).arg( ai );
+	out << QStringLiteral( "tests: %1 pass, %2 fail, %3 for the AI only (the agreed scoring: rules 1-4)" ).arg( pass ).arg( fail ).arg( ai );
+	out << QStringLiteral( "old scoring: %1 pass, %2 fail, %3 for the AI only" ).arg( oldPass ).arg( oldFail ).arg( oldAi );
 	// ---- every example: shared -> Leica -> shared ----
 	int same = 0, cant = 0, differ = 0;
 	out << QStringLiteral( "ROUND TRIP of the examples (shared -> Leica -> shared)" );
