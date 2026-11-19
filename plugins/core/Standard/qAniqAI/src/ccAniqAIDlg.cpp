@@ -3779,7 +3779,17 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 	// taken name says to ask so, and nothing took the word: every retry added a "(3)", "(4)"... (the release check of 19 Nov 2026)
 	static const QRegularExpression overwrite( "\\boverwrit(?:e|es|ing|ten)\\b|\\breplac(?:e|ing)\\s+(?:it|that|them|the\\s+(?:old\\s+|existing\\s+)?(?:one|file|files|copy))\\b",
 	                                           QRegularExpression::CaseInsensitiveOption );
-	if ( overwrite.match( prompt ).hasMatch() ) action["overwrite"] = true;
+	// ... but not when it is said not to: "don't overwrite the old one", "without overwriting", "do not replace the file", "so
+	// it doesn't overwrite my scan", "keep the old file" - the save then goes beside it as "(2)" (each of those replaced the
+	// file: the release check of 19 Nov 2026, round 2)
+	// (the request's spelling check makes "doesn't" "does't": both taken)
+	static const QRegularExpression negated( "\\b(?:don.?t|do\\s+not|doesn?.?t|does\\s+not|won.?t|will\\s+not|not|never|without|no)\\b[^,.;:!?]{0,24}$",
+	                                         QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression keepOld( "\\bkeep\\s+(?:the\\s+|my\\s+|its\\s+)?(?:old|original|existing|first)\\b", QRegularExpression::CaseInsensitiveOption );
+	bool replaceAsked = false;
+	for ( QRegularExpressionMatchIterator it = overwrite.globalMatch( prompt ); it.hasNext() && !replaceAsked; )
+		replaceAsked = !negated.match( prompt.left( it.next().capturedStart() ) ).hasMatch();
+	if ( replaceAsked && !keepOld.match( prompt ).hasMatch() ) action["overwrite"] = true;
 	return action;
 }
 
@@ -4195,7 +4205,14 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 	{
 		action["fit_walls"] = false;
 	}
-	if ( wants( "\\b(whole blocks?|as blocks?|merged?|together|don'?t split|do not split|without splitting)\\b" ) )
+	// (not the words of "keep the attached blocks together": they keep the attached blocks only - they turned off the 2.5 m height
+	// split for the whole scan too, round 2 of the release check of 19 Nov 2026)
+	static const QRegularExpression attachedTogether( "\\bkeep (the )?(attached|adjoining|terrace|row of) (blocks?|buildings?|houses?|shophouses?)( together| as one)?\\b|"
+	                                                  "\\b(don'?t|do not) split (the )?(attached|adjoining|terrace) (blocks?|buildings?|houses?)\\b",
+	                                                  QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression together( "\\b(whole blocks?|as blocks?|merged?|together|don'?t split|do not split|without splitting)\\b",
+	                                          QRegularExpression::CaseInsensitiveOption );
+	if ( together.match( buildingsOnly ? QString( prompt ).remove( attachedTogether ) : QString( prompt ) ).hasMatch() )
 	{
 		action["split_by_height"] = false; // (footprints too: "footprints, don't split by height")
 	}
@@ -5682,7 +5699,10 @@ static bool dtmMeshAsked( const QString& prompt )
 	static const QRegularExpression mesh( "\\b(mesh|tin|triangulated|surface model|3d (?:model|surface|terrain)|obj|ply|stl|glb|gltf|fbx"
 	                                      "|(?:dtm|dem|terrain|ground) surfaces?|surfaces? of the (?:dtm|dem|terrain|ground))\\b",
 	                                      QRegularExpression::CaseInsensitiveOption );
-	return mesh.match( prompt ).hasMatch();
+	// ("make the contours of the terrain surface": the ground's contour lines, not a mesh - round 2 of the release check)
+	static const QRegularExpression contoursOf( "\\bcontours?(?:\\s+lines?)?\\s+(?:of|on|for)\\s+(?:the\\s+|this\\s+|a\\s+)?(?:dtm|dem|terrain|ground)\\s+surfaces?\\b",
+	                                            QRegularExpression::CaseInsensitiveOption );
+	return mesh.match( QString( prompt ).remove( contoursOf ) ).hasMatch();
 }
 
 //! Recognises the DSM to DTM filter of the photogrammetry suites: "dsm to dtm like pci", "dtm filter object size 100
@@ -9808,6 +9828,10 @@ static QStringList saveFormatsIn( const QJsonObject& action ); // with the footp
 static QString prjTextOf( const ccHObject* entity, int epsg, ccMainAppInterface* app ); // with the shapefile code further down
 static bool writePrjText( const QString& beside, const QString& prj ); // with the DXF writers further down
 static bool isAnywayRequest( const QString& text ); // with the building from photos further down
+// the last building outline job's buildings, kept for a save of them right after it (with the outline job further down)
+static bool saveKeptOutlines( QWidget* parent, ccMainAppInterface* app, const QList<unsigned>& newest, const QString& format, const QJsonObject& action,
+                              bool& handled, QString& report, QString& error );
+static void forgetKeptOutlines( const QList<unsigned>& newest );
 
 //! The jobs whose results are made from the selected cloud (the same-scan rule in runPending). Not the ones that
 //! make something new (build, create_box...), work on a mesh (sample_points), only change the view or the
@@ -10479,6 +10503,7 @@ void ccAniqAIDlg::runPending()
 	{
 		static const QStringList keepNewest = { "save", "convert", "display", "view", "zoom", "undo", "redo" };
 		if ( !keepNewest.contains( action.value( "operation" ).toString() ) ) m_newestResults = stepResults;
+		forgetKeptOutlines( m_newestResults ); // (the outlines' buildings, kept while they are what the last job made)
 	}
 	if ( !m_queuedRequests.isEmpty() )
 	{
@@ -17552,10 +17577,13 @@ static QString freeSavePath( const QString& path, bool overwrite = false, const 
 	const QFileInfo info( path );
 	const QString   stem = info.completeBaseName(), ext = info.suffix();
 	const QDir      dir( info.absolutePath() );
+	// (an entry that starts with "_" is the end of a file's name: the sections' CSVs are "<name>_cross_sections.csv" and
+	// "<name>_long_section.csv", never "<name>.csv" - round 2 of the release check)
 	auto othersTaken = [&]( const QString& name )
 	{
 		for ( const QString& other : alsoWritten )
-			if ( !other.isEmpty() && other.compare( ext, Qt::CaseInsensitive ) != 0 && QFileInfo::exists( dir.filePath( name + QLatin1Char( '.' ) + other ) ) )
+			if ( !other.isEmpty() && other.compare( ext, Qt::CaseInsensitive ) != 0
+			     && QFileInfo::exists( dir.filePath( other.startsWith( QLatin1Char( '_' ) ) ? QString( name + other ) : QString( name + QLatin1Char( '.' ) + other ) ) ) )
 				return true;
 		return false;
 	};
@@ -18033,9 +18061,10 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		{
 			const QString f = v.toString().trimmed().toLower().remove( '.' );
 			// (a GDB takes the surface as a 3D model, never points; a KMZ takes it when there are no contour lines: as GDB / KMZ
-			// the DTM wrote nothing and said nothing without it - the release check of 19 Nov 2026)
+			// the DTM wrote nothing and said nothing without it - the release check of 19 Nov 2026. A KMZ with its contour lines
+			// - every metre unless asked otherwise - saves only them: no surface made for it, round 2)
 			meshFile = meshFile || f == "obj" || f == "ply" || f == "stl" || f == "glb" || f == "gltf" || f == "fbx" || f == "off" || f == "gdb"
-			           || f == "kmz" || f == "kml";
+			           || ( ( f == "kmz" || f == "kml" ) && contourStep <= 0.0 );
 		}
 	}
 	const bool   wantSurface  = action.value( "surface" ).toBool( meshFile );
@@ -18793,8 +18822,10 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 			// ... the DTM's surface as a 3D model in its colours, when the KMZ has no contour lines to take (flat ground, or
 			// none asked for) or a GDB is asked for (it takes no points): "save it as kmz" after a DTM saved nothing, and as
 			// GDB its points were refused (30 Oct 2026)
+			// (KML as KMZ: a KML holds no 3D model, so the surface goes in a KMZ - as KML it made the surface, saved nothing and
+			// said nothing: the release check of 19 Nov 2026, round 2)
 			const bool noContours = index >= contourGroups.size() || !contourGroups[index];
-			if ( result.surface && ( ( saveAs == "kmz" && noContours ) || wantGdb ) )
+			if ( result.surface && ( ( wantKmz && noContours ) || wantGdb ) )
 			{
 				const QString heavy = tooHeavyFor( result.surface, wantGdb ? "GDB" : "KMZ" );
 				if ( !heavy.isEmpty() ) surfaceProblem = heavy;
@@ -18825,16 +18856,32 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 						if ( ok )
 							savedFiles << QDir::toNativeSeparators( path )
 							                  + ( wantGdb ? QStringLiteral( " - the DTM's surface for ArcGIS Pro, layers %1" ).arg( layers.join( ", " ) )
-							                              : QStringLiteral( " - the DTM's surface for Google Earth%1: %2" )
-							                                    .arg( contourStep > 0.0 ? QStringLiteral( " (no contour lines to save)" ) : QString(), notes.join( "; " ) ) );
+							                              : QStringLiteral( " - the DTM's surface for Google Earth%1%3: %2" )
+							                                    .arg( contourStep > 0.0 ? QStringLiteral( " (no contour lines to save)" ) : QString(), notes.join( "; " ),
+							                                          saveAs == "kml" ? QStringLiteral( " (a KMZ: a KML holds no 3D model)" ) : QString() ) );
 						else
 							surfaceProblem = writeError;
 					}
 					settings.endGroup();
 				}
 			}
-			else if ( ( saveAs == "kmz" && noContours ) || wantGdb ) // (said, not left out: the save wrote nothing)
-				surfaceProblem = QStringLiteral( "it could not be made from this DTM, so nothing was saved as %1" ).arg( wantGdb ? "GDB" : "KMZ" );
+			else if ( ( wantKmz && noContours ) || wantGdb ) // (said, not left out: the save wrote nothing)
+			{
+				// why: the surface turned off ("surface": false - the AI's own example sends it), no contour lines where they were
+				// asked for (flat ground: the surface is made for a KMZ only without them), or it could not be made (round 2)
+				const QString file = wantGdb ? QStringLiteral( "GDB" ) : saveAs.toUpper();
+				if ( action.contains( "surface" ) && !wantSurface )
+					surfaceProblem = wantGdb ? QStringLiteral( "the surface was turned off (\"surface\": false), and a GDB takes the DTM only as its surface, so nothing was "
+					                                           "saved as GDB. Ask again with the surface: \"make a dtm surface and save it as gdb\"" )
+					                         : QStringLiteral( "the surface was turned off (\"surface\": false), and there are no contour lines to save instead, so nothing "
+					                                           "was saved as %1. Ask again with the surface: \"make a dtm surface and save it as kmz\"" ).arg( file );
+				else if ( !result.surface && !wantSurface && contourStep > 0.0 )
+					surfaceProblem = QStringLiteral( "no contour lines came out every %1 m (the ground is flatter than that), so nothing was saved as %2. Ask for closer "
+					                                 "contours (\"contours every 0.5 m\"), or for the surface: \"make a dtm surface and save it as kmz\"" )
+					                     .arg( contourStep ).arg( file );
+				else
+					surfaceProblem = QStringLiteral( "it could not be made from this DTM, so nothing was saved as %1" ).arg( file );
+			}
 
 			if ( wantAsc )
 			{
@@ -22449,6 +22496,22 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		return false;
 	}
 
+	// ---- the building outlines the last job made, as SHP / DXF / GDB / KMZ ("save the footprints for GIS" right after them, the
+	// shared AI script's save of the newest result - T43): written as the job's own save writes them - the shapefile with its
+	// areas and heights, its .prj and the courtyards as holes. Through the program's own writer the shapefile had one column, no
+	// .prj and no courtyard, and the reply counted 19 entities for a file of 6 (the release check of 19 Nov 2026, round 2) ----
+	if ( !newest.empty() )
+	{
+		bool    handled = false;
+		QString report;
+		const bool ok = saveKeptOutlines( this, m_app, m_newestResults, format, action, handled, report, error );
+		if ( handled )
+		{
+			if ( ok ) showReport( report );
+			return ok;
+		}
+	}
+
 	// ---- a colour-index footprint as SHP / GeoJSON for GIS: its polygons, with their areas and heights - what "save the
 	// footprint as a shapefile" makes (footprint_polygons); the shared AI script's "save the footprints for GIS" is a save
 	// of the newest result (T43 of the shared tests, 19 Nov 2026) ----
@@ -22635,6 +22698,8 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	}
 	settings.setValue( "saveDir", QFileInfo( path ).absolutePath() );
 	settings.endGroup();
+	// (a file replaced because "overwrite" was asked: the reply says so - it said nothing)
+	const bool replacedAsAsked = action.value( "overwrite" ).toBool( false ) && QFileInfo::exists( path );
 
 	// ---- save (several entities go in a temporary group that does not own them) ----
 	ccHObject group( "Selection" );
@@ -22759,7 +22824,8 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	                      QDir::toNativeSeparators( path )
 	                          + ( notReplaced ? QStringLiteral( "\n  (\"%1\" was there already and was not replaced; ask with \"overwrite\" to replace it)" )
 	                                                .arg( QFileInfo( plainPath ).fileName() )
-	                                          : QString() ),
+	                              : replacedAsAsked ? QStringLiteral( "\n  (the file of that name that was there was replaced, as asked)" )
+	                                                : QString() ),
 	                      stlNote.isEmpty() ? QString() : QStringLiteral( "\n" ) + stlNote ) );
 	return true;
 }
@@ -26881,6 +26947,217 @@ static bool vegetationByClassifier( ccPointCloud* cloud, ccMainAppInterface* app
 
 static void fitView( ccMainAppInterface* app, double margin ); // (with the display operation)
 
+//! Step 9 of the building outlines: their files, one name for every format asked ("the outlines as SHP and DXF"), asked once in
+//! the save window. 'savedRecords': the buildings shown; 'records': every one, for the columns' own shapefile. Also the save of
+//! the outlines right after the job (saveKeptOutlines: "save the footprints for GIS"). 'cancelled': the save window was cancelled
+static void saveOutlineFiles( QWidget* parent, ccMainAppInterface* app, const ccPointCloud* cloud, const QStringList& formats, bool footprints,
+                              const std::vector<OutlineRecord>& savedRecords, const std::vector<OutlineRecord>& records, bool withColumns,
+                              const QJsonObject& action, QStringList& savedFiles, QString& gdbProblem, QString& kmzProblem, bool& cancelled )
+{
+	if ( formats.isEmpty() || !cloud ) return;
+	const QString firstFormat = formats.front();
+	auto filterFor = []( const QString& format )
+	{
+		if ( format == "dxf" )     return QStringLiteral( "AutoCAD DXF (*.dxf)" );
+		if ( format == "shp" )     return QStringLiteral( "ESRI Shapefile (*.shp)" );
+		if ( format == "gdb" )     return QStringLiteral( "Esri File Geodatabase (*.gdb)" );
+		if ( format == "kmz" )     return QStringLiteral( "Google Earth KMZ (*.kmz)" );
+		if ( format == "kml" )     return QStringLiteral( "Google Earth KML (*.kml)" );
+		if ( format == "ifc" )     return QStringLiteral( "IFC - BIM for architects (*.ifc)" );
+		if ( format == "geojson" ) return QStringLiteral( "GeoJSON (*.geojson)" );
+		return QStringLiteral( "CSV table (*.csv)" );
+	};
+	QString scanName = cloud->getName(); // "kch_cbd_1.las" -> kch_cbd_1_buildings.gdb, not kch_cbd_1.las_buildings.gdb
+	for ( const QString& known : knownFileFormats() )
+	{
+		if ( scanName.endsWith( "." + known, Qt::CaseInsensitive ) )
+		{
+			scanName.chop( known.size() + 1 );
+			break;
+		}
+	}
+	QString baseName = scanName + ( footprints ? "_footprints" : "_buildings" );
+	baseName.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
+
+	QSettings settings;
+	settings.beginGroup( "qAniqAI" );
+	const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
+	const QString title = ( formats.size() == 1 )
+	                          ? QStringLiteral( "Save the building outlines as %1" ).arg( firstFormat.toUpper() )
+	                          : QStringLiteral( "Save the building outlines (%1 files, same name)" ).arg( formats.join( ", " ).toUpper() );
+	const QString chosen = QFileDialog::getSaveFileName( parent, title, freeSavePath( lastDir + "/" + baseName + "." + firstFormat, action.value( "overwrite" ).toBool( false ), formats ),
+	                                                     filterFor( firstFormat ) );
+	if ( chosen.isEmpty() ) cancelled = true;
+	if ( !chosen.isEmpty() )
+	{
+		settings.setValue( "saveDir", QFileInfo( chosen ).absolutePath() );
+		const QString stem = QFileInfo( chosen ).path() + "/" + QFileInfo( chosen ).completeBaseName();
+		// where on Earth, for the .prj beside the DXF and the shapefile (ArcGIS Pro places them by it)
+		const QString prj = prjTextOf( cloud, action.value( "epsg" ).toInt( 0 ), app );
+		for ( const QString& format : formats )
+		{
+			const QString path = stem + "." + format;
+			QString writeError;
+			bool ok = false;
+			if      ( format == "dxf" )     ok = writeOutlinesDxf( path, savedRecords,
+			                                                       footprints ? QStringLiteral( "FOOTPRINTS" ) : QStringLiteral( "BUILDINGS" ),
+			                                                       footprints ? QStringLiteral( "FOOTPRINTS_SQUARED" ) : QStringLiteral( "TRUE_EDGES" ),
+			                                                       writeError, prj );
+			else if ( format == "shp" )
+			{
+				ok = writeOutlinesShp( path, savedRecords, writeError );
+				if ( ok ) writePrjText( path, prj );
+			}
+			else if ( format == "geojson" )
+			{
+				QString placed;
+				ok = writeOutlinesGeoJson( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), &placed, writeError );
+				if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - " ) + placed;
+			}
+			else if ( format == "gdb" )
+			{
+				QStringList layers, notes;
+				ok = writeOutlinesGdb( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, layers, notes, writeError );
+				if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - Esri File Geodatabase for ArcGIS Pro: layers %1; %2" )
+				                                                               .arg( layers.join( ", " ), notes.join( "; " ) );
+				else      gdbProblem = writeError;
+			}
+			else if ( format == "kmz" || format == "kml" )
+			{
+				QStringList notes;
+				ok = writeOutlinesKmz( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
+				if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - for Google Earth: %1" ).arg( notes.join( "; " ) );
+				else      kmzProblem = writeError;
+			}
+			else if ( format == "ifc" )
+			{
+				QStringList notes;
+				ok = writeOutlinesIfc( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
+				if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - IFC (BIM) for architects: %1" ).arg( notes.join( "; " ) );
+			}
+			else                            ok = writeOutlinesCsv( path, savedRecords, writeError );
+			if ( ok && format != "gdb" && format != "kmz" && format != "kml" && format != "geojson" && format != "ifc" )
+			{
+				const bool withPrj = ( format == "dxf" || format == "shp" ) && !prj.isEmpty();
+				savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? ( withPrj ? QStringLiteral( " (+ .shx, .dbf, .prj)" ) : QStringLiteral( " (+ .shx, .dbf)" ) )
+				                                                 : withPrj ? QStringLiteral( " (+ .prj: where it is on the map, for ArcGIS Pro)" ) : QString() );
+			}
+			if ( ok && format == "shp" && withColumns )
+			{
+				// the columns in a shapefile of their own (a polygon each; ID = the building's)
+				std::vector<OutlineRecord> columnRecords;
+				for ( const OutlineRecord& record : records )
+				{
+					for ( const BuildingOutlines::Ring& column : record.columns )
+					{
+						OutlineRecord c;
+						c.id    = record.id;
+						c.rings = { column };
+						c.area  = std::fabs( BuildingOutlines::SignedArea( column ) );
+						for ( size_t q = 0; q < column.size(); ++q )
+							c.perimeter += std::hypot( column[( q + 1 ) % column.size()].x - column[q].x, column[( q + 1 ) % column.size()].y - column[q].y );
+						c.baseZ = c.roofZ = record.baseZ;
+						columnRecords.push_back( c );
+					}
+				}
+				const QString columnsPath = stem + "_columns.shp";
+				QString columnsError;
+				if ( writeOutlinesShp( columnsPath, columnRecords, columnsError ) ) savedFiles << QDir::toNativeSeparators( columnsPath ) + QStringLiteral( " (+ .shx, .dbf: the columns)" );
+				else if ( app ) app->dispToConsole( columnsError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
+			}
+			else if ( !ok && !writeError.isEmpty() && app )
+			{
+				// (only a save that failed: an empty error here popped up an empty "Error" box after every good save)
+				app->dispToConsole( writeError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
+			}
+		}
+	}
+	settings.endGroup();
+}
+
+namespace
+{
+	//! The buildings of the last building outline job, kept while its outlines are what the last job made: "save the footprints
+	//! for GIS" right after it (the shared AI script's save of the newest result, T43), "now save it as shp", writes them as the
+	//! job's own save does (saveOutlineFiles). Let go when another job makes something (forgetKeptOutlines)
+	struct KeptOutlines
+	{
+		unsigned    group = 0;          //!< the job's group in the tree
+		unsigned    cloud = 0;          //!< the scan they were traced on
+		bool        footprints = false;
+		bool        withColumns = false;
+		bool        trussOnly = false;  //!< only the buildings with a roof truss are shown and saved ('truss')
+		QJsonObject action;             //!< the job's own (its "epsg")
+		std::vector<OutlineRecord> records, truss;
+		std::vector<unsigned> lines;    //!< the tree's outline of each building saved, and whether it was shown after the job
+		std::vector<char>     shown;
+		const std::vector<OutlineRecord>& saved() const { return trussOnly ? truss : records; }
+	};
+	KeptOutlines s_keptOutlines;
+}
+
+static void forgetKeptOutlines( const QList<unsigned>& newest )
+{
+	if ( s_keptOutlines.group != 0 && !newest.contains( s_keptOutlines.group ) ) s_keptOutlines = KeptOutlines();
+}
+
+static bool saveKeptOutlines( QWidget* parent, ccMainAppInterface* app, const QList<unsigned>& newest, const QString& format, const QJsonObject& action,
+                              bool& handled, QString& report, QString& error )
+{
+	handled = false;
+	static const QStringList outlineFiles = { "shp", "dxf", "gdb", "kmz", "kml" };
+	const KeptOutlines& kept = s_keptOutlines;
+	if ( !outlineFiles.contains( format ) || kept.group == 0 || !newest.contains( kept.group ) || !app || !app->dbRootObject() ) return false;
+	ccHObject* root = app->dbRootObject();
+	const ccPointCloud* cloud = dynamic_cast<const ccPointCloud*>( root->find( kept.cloud ) );
+	if ( !cloud || !root->find( kept.group ) ) return false;
+	// the buildings as the tree has them now: one deleted, or hidden since the job, is left out (as the program's own save
+	// leaves its lines out)
+	const std::vector<OutlineRecord>& saved = kept.saved();
+	std::vector<OutlineRecord> left;
+	bool changed = false;
+	for ( size_t k = 0; k < saved.size(); ++k )
+	{
+		const ccHObject* line = k < kept.lines.size() && kept.lines[k] ? root->find( kept.lines[k] ) : nullptr;
+		const bool gone = !line || ( k < kept.shown.size() && kept.shown[k] && !line->isBranchEnabled() );
+		if ( gone ) { changed = true; continue; }
+		left.push_back( saved[k] );
+	}
+	if ( changed && left.empty() ) return false;
+	handled = true;
+	QJsonObject options{ { "overwrite", action.value( "overwrite" ).toBool( false ) } };
+	if ( action.contains( "epsg" ) ) options["epsg"] = action.value( "epsg" );
+	else if ( kept.action.contains( "epsg" ) ) options["epsg"] = kept.action.value( "epsg" );
+	QStringList savedFiles;
+	QString     gdbProblem, kmzProblem;
+	bool        cancelled = false;
+	const std::vector<OutlineRecord>& written = changed ? left : saved;
+	saveOutlineFiles( parent, app, cloud, QStringList{ format }, kept.footprints, written, kept.records, kept.withColumns, options, savedFiles, gdbProblem,
+	                  kmzProblem, cancelled );
+	if ( cancelled )
+	{
+		error = "Save cancelled.";
+		return false;
+	}
+	if ( savedFiles.isEmpty() )
+	{
+		error = !gdbProblem.isEmpty() ? QStringLiteral( "Not saved as GDB: %1" ).arg( gdbProblem )
+		      : !kmzProblem.isEmpty() ? QStringLiteral( "Not saved as %1: %2" ).arg( format.toUpper(), kmzProblem )
+		                              : QStringLiteral( "The building outlines could not be saved as %1 (the console says why)." ).arg( format.toUpper() );
+		return false;
+	}
+	QStringList lines;
+	lines << QStringLiteral( "Saved the %1 (what the last job made), %2 %3, as %4:" )
+	             .arg( kept.footprints ? QStringLiteral( "footprints" ) : QStringLiteral( "building outlines" ) )
+	             .arg( written.size() )
+	             .arg( kept.footprints ? ( written.size() == 1 ? QStringLiteral( "footprint" ) : QStringLiteral( "footprints" ) )
+	                                   : ( written.size() == 1 ? QStringLiteral( "building" ) : QStringLiteral( "buildings" ) ) )
+	             .arg( format.toUpper() );
+	for ( const QString& file : savedFiles ) lines << QStringLiteral( "  " ) + file;
+	report = lines.join( '\n' );
+	return true;
+}
+
 bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& action, QString& error )
 {
 	s_refinedCloth = s_refineSkipped = 0.0; // a finer cloth only reported when this run used one (it carried over from an earlier run)
@@ -29398,10 +29675,17 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const bool rim = x == 0 || y == 0 || x + 1 == cols || y + 1 == rows || labels[c - 1] != l || labels[c + 1] != l || labels[c - cols] != l
 				                 || labels[c + cols] != l;
 				if ( rim ) rimSamples[l].push_back( topZ[c] );
-				// how steeply the roof rises from cell to cell (a pitched roof: a third or more; a flat one: its noise)
+				// how steeply the roof rises from cell to cell (a pitched roof: a third or more; a flat one: its noise) - one sample a
+				// cell, the steeper of the rises to the next cell along the row and up the column: as two samples, on a gable square
+				// to the grid half of them ran along its ridge (about 0) and the middle of them sat between the two halves - a 20 x 10 m
+				// gable rising 0.6 a cell was measured at 0.14 and drawn as a flat roof (the release check of 19 Nov 2026, round 2)
 				if ( !rim && ( ( x + y ) & 1 ) == 0 ) // (every other cell: enough, and half the memory)
+				{
+					float steepest = -1.0f;
 					for ( const size_t nb : { c + 1, c + cols } )
-						if ( labels[nb] == l && !std::isnan( topZ[nb] ) ) slopeSamples[l].push_back( std::fabs( topZ[nb] - topZ[c] ) / static_cast<float>( csLocal ) );
+						if ( labels[nb] == l && !std::isnan( topZ[nb] ) ) steepest = std::max( steepest, std::fabs( topZ[nb] - topZ[c] ) / static_cast<float>( csLocal ) );
+					if ( steepest >= 0.0f ) slopeSamples[l].push_back( steepest );
+				}
 			}
 			if ( haveDtm )
 			{
@@ -30351,16 +30635,31 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				if ( sc >= 3 && sr >= 3 )
 				{
 					std::vector<unsigned char> inside( static_cast<size_t>( sc ) * sr, 0 ), occ( inside.size(), 0 );
+					// the blocks attached to it that were split off at their own roof level (C9, attached terrace blocks): along the
+					// wall they share it is not shrunk - a party wall is never scanned at its base, so each block's bottom stopped 1 m
+					// short of it there and the shared wall got two side views 1.5-2 m apart, both inside the blocks (the shared test
+					// scan's B5 / B6: the release check of 19 Nov 2026, round 2)
+					std::vector<int> peersOf;
+					for ( const BuildingOutlines::Stats::PeerStep& s : stats.peerSteps )
+					{
+						if ( s.porch ) continue;
+						if ( s.lower == b.label && s.upper > 0 ) peersOf.push_back( s.upper );
+						else if ( s.upper == b.label && s.lower > 0 ) peersOf.push_back( s.lower );
+					}
+					std::vector<unsigned char> peer( peersOf.empty() ? 0 : inside.size(), 0 );
 					for ( int y = 0; y < sr; ++y )
 					{
 						for ( int x = 0; x < sc; ++x )
 						{
 							const size_t c = static_cast<size_t>( cy0 + y ) * cols + ( cx0 + x );
+							if ( !peer.empty() && labels[c] != b.label && std::find( peersOf.begin(), peersOf.end(), labels[c] ) != peersOf.end() )
+								peer[static_cast<size_t>( y ) * sc + x] = 1;
 							if ( labels[c] != b.label ) continue;
 							inside[static_cast<size_t>( y ) * sc + x] = 1;
 							if ( band[c] ) occ[static_cast<size_t>( y ) * sc + x] = 1;
 						}
 					}
+					auto outside = [&]( size_t c ) { return !inside[c] && ( peer.empty() || !peer[c] ); };
 					const int shrink = std::max( 1, static_cast<int>( std::lround( 1.0 * scale / csLocal ) ) );
 					for ( int pass = 0; pass < shrink; ++pass )
 					{
@@ -30372,7 +30671,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 								const size_t c = static_cast<size_t>( y ) * sc + x;
 								if ( !inside[c] ) continue;
 								const bool edge = x == 0 || y == 0 || x == sc - 1 || y == sr - 1
-								                  || !inside[c - 1] || !inside[c + 1] || !inside[c - sc] || !inside[c + sc];
+								                  || outside( c - 1 ) || outside( c + 1 ) || outside( c - sc ) || outside( c + sc );
 								if ( edge ) e[c] = 0;
 							}
 						}
@@ -30433,6 +30732,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					{
 						if ( bb.outer.size() >= 3 && ( !best || bb.area > best->area ) ) best = &bb;
 					}
+					if ( outlineDebug )
+						fprintf( stderr, "BOTTOM building %d: %zu part(s) traced, the largest %.1f m2 (the top %.1f m2), %zu attached block(s) not shrunk against\n",
+						         record.id, bottoms.size(), best ? best->area / ( scale * scale ) : 0.0, b.area / ( scale * scale ), peersOf.size() );
 					if ( best && best->area >= 0.5 * b.area && best->area <= 1.1 * b.area )
 					{
 						bottomRing = best->outer;
@@ -31447,124 +31749,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	QString     kmzProblem; // why the KMZ was not written (the scan does not say where it is...)
 	if ( !formats.isEmpty() )
 	{
-		const QString firstFormat = formats.front();
-		auto filterFor = []( const QString& format )
-		{
-			if ( format == "dxf" )     return QStringLiteral( "AutoCAD DXF (*.dxf)" );
-			if ( format == "shp" )     return QStringLiteral( "ESRI Shapefile (*.shp)" );
-			if ( format == "gdb" )     return QStringLiteral( "Esri File Geodatabase (*.gdb)" );
-			if ( format == "kmz" )     return QStringLiteral( "Google Earth KMZ (*.kmz)" );
-			if ( format == "kml" )     return QStringLiteral( "Google Earth KML (*.kml)" );
-			if ( format == "ifc" )     return QStringLiteral( "IFC - BIM for architects (*.ifc)" );
-			if ( format == "geojson" ) return QStringLiteral( "GeoJSON (*.geojson)" );
-			return QStringLiteral( "CSV table (*.csv)" );
-		};
-		QString scanName = cloud->getName(); // "kch_cbd_1.las" -> kch_cbd_1_buildings.gdb, not kch_cbd_1.las_buildings.gdb
-		for ( const QString& known : knownFileFormats() )
-		{
-			if ( scanName.endsWith( "." + known, Qt::CaseInsensitive ) )
-			{
-				scanName.chop( known.size() + 1 );
-				break;
-			}
-		}
-		QString baseName = scanName + ( footprints ? "_footprints" : "_buildings" );
-		baseName.replace( QRegularExpression( "[\\\\/:*?\"<>|]" ), "_" );
-
-		QSettings settings;
-		settings.beginGroup( "qAniqAI" );
-		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
-		const QString title = ( formats.size() == 1 )
-		                          ? QStringLiteral( "Save the building outlines as %1" ).arg( firstFormat.toUpper() )
-		                          : QStringLiteral( "Save the building outlines (%1 files, same name)" ).arg( formats.join( ", " ).toUpper() );
-		const QString chosen = QFileDialog::getSaveFileName( this, title, freeSavePath( lastDir + "/" + baseName + "." + firstFormat, action.value( "overwrite" ).toBool( false ), formats ),
-		                                                     filterFor( firstFormat ) );
-		if ( chosen.isEmpty() ) s_saveCancelled = true;
-		if ( !chosen.isEmpty() )
-		{
-			settings.setValue( "saveDir", QFileInfo( chosen ).absolutePath() );
-			const QString stem = QFileInfo( chosen ).path() + "/" + QFileInfo( chosen ).completeBaseName();
-			// where on Earth, for the .prj beside the DXF and the shapefile (ArcGIS Pro places them by it)
-			const QString prj = prjTextOf( cloud, action.value( "epsg" ).toInt( 0 ), m_app );
-			for ( const QString& format : formats )
-			{
-				const QString path = stem + "." + format;
-				QString writeError;
-				bool ok = false;
-				if      ( format == "dxf" )     ok = writeOutlinesDxf( path, savedRecords,
-				                                                       footprints ? QStringLiteral( "FOOTPRINTS" ) : QStringLiteral( "BUILDINGS" ),
-				                                                       footprints ? QStringLiteral( "FOOTPRINTS_SQUARED" ) : QStringLiteral( "TRUE_EDGES" ),
-				                                                       writeError, prj );
-				else if ( format == "shp" )
-				{
-					ok = writeOutlinesShp( path, savedRecords, writeError );
-					if ( ok ) writePrjText( path, prj );
-				}
-				else if ( format == "geojson" )
-				{
-					QString placed;
-					ok = writeOutlinesGeoJson( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), &placed, writeError );
-					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - " ) + placed;
-				}
-				else if ( format == "gdb" )
-				{
-					QStringList layers, notes;
-					ok = writeOutlinesGdb( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, layers, notes, writeError );
-					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - Esri File Geodatabase for ArcGIS Pro: layers %1; %2" )
-					                                                               .arg( layers.join( ", " ), notes.join( "; " ) );
-					else      gdbProblem = writeError;
-				}
-				else if ( format == "kmz" || format == "kml" )
-				{
-					QStringList notes;
-					ok = writeOutlinesKmz( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
-					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - for Google Earth: %1" ).arg( notes.join( "; " ) );
-					else      kmzProblem = writeError;
-				}
-				else if ( format == "ifc" )
-				{
-					QStringList notes;
-					ok = writeOutlinesIfc( path, savedRecords, cloud, action.value( "epsg" ).toInt( 0 ), footprints, notes, writeError );
-					if ( ok ) savedFiles << QDir::toNativeSeparators( path ) + QStringLiteral( " - IFC (BIM) for architects: %1" ).arg( notes.join( "; " ) );
-				}
-				else                            ok = writeOutlinesCsv( path, savedRecords, writeError );
-				if ( ok && format != "gdb" && format != "kmz" && format != "kml" && format != "geojson" && format != "ifc" )
-				{
-					const bool withPrj = ( format == "dxf" || format == "shp" ) && !prj.isEmpty();
-					savedFiles << QDir::toNativeSeparators( path ) + ( format == "shp" ? ( withPrj ? QStringLiteral( " (+ .shx, .dbf, .prj)" ) : QStringLiteral( " (+ .shx, .dbf)" ) )
-					                                                 : withPrj ? QStringLiteral( " (+ .prj: where it is on the map, for ArcGIS Pro)" ) : QString() );
-				}
-				if ( ok && format == "shp" && columnsFound > 0 )
-				{
-					// the columns in a shapefile of their own (a polygon each; ID = the building's)
-					std::vector<OutlineRecord> columnRecords;
-					for ( const OutlineRecord& record : records )
-					{
-						for ( const BuildingOutlines::Ring& column : record.columns )
-						{
-							OutlineRecord c;
-							c.id    = record.id;
-							c.rings = { column };
-							c.area  = std::fabs( BuildingOutlines::SignedArea( column ) );
-							for ( size_t q = 0; q < column.size(); ++q )
-								c.perimeter += std::hypot( column[( q + 1 ) % column.size()].x - column[q].x, column[( q + 1 ) % column.size()].y - column[q].y );
-							c.baseZ = c.roofZ = record.baseZ;
-							columnRecords.push_back( c );
-						}
-					}
-					const QString columnsPath = stem + "_columns.shp";
-					QString columnsError;
-					if ( writeOutlinesShp( columnsPath, columnRecords, columnsError ) ) savedFiles << QDir::toNativeSeparators( columnsPath ) + QStringLiteral( " (+ .shx, .dbf: the columns)" );
-					else m_app->dispToConsole( columnsError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
-				}
-				else if ( !ok && !writeError.isEmpty() )
-				{
-					// (only a save that failed: an empty error here popped up an empty "Error" box after every good save)
-					m_app->dispToConsole( writeError, ccMainAppInterface::ERR_CONSOLE_MESSAGE );
-				}
-			}
-		}
-		settings.endGroup();
+		bool cancelled = false;
+		saveOutlineFiles( this, m_app, cloud, formats, footprints, savedRecords, records, columnsFound > 0, action, savedFiles, gdbProblem, kmzProblem, cancelled );
+		if ( cancelled ) s_saveCancelled = true;
 	}
 
 	// ---- 10. report ----
@@ -32014,6 +32201,27 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		report << QStringLiteral( "Grid of this run (for checking): %1" ).arg( gridFile );
 	}
 	showReport( report.join( "\n" ) );
+
+	// the buildings kept for a save of them right after this job ("save the footprints for GIS": saveKeptOutlines) - handed
+	// over, not copied (the job is done with them)
+	{
+		KeptOutlines kept;
+		kept.group       = group->getUniqueID();
+		kept.cloud       = cloud->getUniqueID();
+		kept.footprints  = footprints;
+		kept.withColumns = columnsFound > 0;
+		kept.trussOnly   = flatRoofs > 0;
+		kept.action      = action;
+		for ( size_t k = 0; k < records.size() && k < lineOf.size(); ++k )
+		{
+			if ( flatRoofs > 0 && !withTruss[k] ) continue;
+			kept.lines.push_back( lineOf[k] ? lineOf[k]->getUniqueID() : 0 );
+			kept.shown.push_back( lineOf[k] && lineOf[k]->isBranchEnabled() ? 1 : 0 );
+		}
+		kept.records = std::move( records );
+		kept.truss   = std::move( trussRecords );
+		s_keptOutlines = std::move( kept );
+	}
 	return true;
 }
 
@@ -46161,8 +46369,11 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 		const QString stem = safeFileName( ( alignments.size() == 1 ? alignments.front()->getName() : cloud->getName() ) + "_sections" );
 		const QString first = saveAs.contains( "dxf" ) ? QStringLiteral( "dxf" ) : saveAs.contains( "pdf" ) ? QStringLiteral( "pdf" ) : QStringLiteral( "csv" );
+		// (the files it writes: the CSVs under names of their own)
+		QStringList written = saveAs;
+		if ( written.removeAll( QStringLiteral( "csv" ) ) > 0 ) written << QStringLiteral( "_cross_sections.csv" ) << QStringLiteral( "_long_section.csv" );
 		QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the sections (%1)" ).arg( saveAs.join( ", " ).toUpper() ),
-		                                             freeSavePath( lastDir + "/" + stem + "." + first, action.value( "overwrite" ).toBool( false ), saveAs ),
+		                                             freeSavePath( lastDir + "/" + stem + "." + first, action.value( "overwrite" ).toBool( false ), written ),
 		                                             QStringLiteral( "%1 (*.%2)" ).arg( first.toUpper(), first ) );
 		if ( !path.isEmpty() )
 		{
