@@ -21819,6 +21819,35 @@ ccHObject::Container ccAniqAIDlg::newestResultsFor( const QString& format ) cons
 	return out;
 }
 
+//! The closest types the shared AI script names for the file types only one app writes, from its save job's format row
+//! (VERSION 5, its meaning: "... the other app says it can't and names its closest type (ifc: dxf, shp or gdb; 3dtiles or 3tz:
+//! 3dml for a mesh, or slpk; geojson: shp; 3dml: 3dtiles)"): each type, its closest in order ("3dml for a mesh" keeps its
+//! condition). The same list built in when the folder in use has no such row (switched off, an older VERSION)
+static QMap<QString, QStringList> closestTypes()
+{
+	QString cell;
+	{
+		QString reason;
+		const SharedAI::Folder& f = sharedFolder( &reason );
+		if ( f.ok )
+			if ( const SharedAI::Job* j = f.job( QStringLiteral( "save" ) ) )
+				if ( const SharedAI::Setting* s = j->setting( QStringLiteral( "format" ) ) ) cell = s->meaning;
+	}
+	QString list = QRegularExpression( QStringLiteral( "closest type \\(([^)]*)\\)" ), QRegularExpression::CaseInsensitiveOption ).match( cell ).captured( 1 );
+	if ( list.trimmed().isEmpty() ) list = QStringLiteral( "ifc: dxf, shp or gdb; 3dtiles or 3tz: 3dml for a mesh, or slpk; geojson: shp; 3dml: 3dtiles" );
+	QMap<QString, QStringList> out;
+	for ( const QString& entry : list.split( ';' ) )
+	{
+		if ( !entry.contains( ':' ) ) continue;
+		QStringList types;
+		for ( const QString& v : entry.section( ':', 1 ).split( QRegularExpression( QStringLiteral( ",\\s*(?:or\\s+)?|\\s+or\\s+" ) ), Qt::SkipEmptyParts ) )
+			if ( !v.trimmed().isEmpty() ) types << v.trimmed();
+		for ( const QString& k : entry.section( ':', 0, 0 ).split( QRegularExpression( QStringLiteral( "\\s+or\\s+|,\\s*" ) ), Qt::SkipEmptyParts ) )
+			out[k.trimmed().toLower()] = types;
+	}
+	return out;
+}
+
 bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 {
 	if ( !m_app )
@@ -21829,6 +21858,11 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 
 	QString format = action.value( "format" ).toString().trimmed().toLower();
 	format.remove( '.' );
+	// "3dml" (Skyline's own format, which Leica cannot write): 3D Tiles, which TerraExplorer turns into its 3DML layer - as
+	// "save it as 3dml" typed has done since 10 Nov (the shared AI script's save job passes the word as it is)
+	const bool for3dml = format == QLatin1String( "3dml" );
+	if ( for3dml ) format = QStringLiteral( "3dtiles" );
+	const QString askedFormat = format; // (before 3D Tiles becomes its filter's "json")
 	// target "newest" ("now save it as las" after a job; the shared AI script's save of the newest result): what the last
 	// job made - only when it was the last job and nothing else was picked since (then the selection, as before)
 	const bool newestAsked = action.value( "target" ).toString() == QLatin1String( "newest" ) && !m_newestResults.isEmpty()
@@ -22009,8 +22043,23 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	{
 		possible.removeDuplicates();
 		possible.sort();
-		error = QStringLiteral( "The selection cannot be saved as %1. Formats that work for it: %2" )
-		            .arg( shownFormat, possible.join( ", " ) );
+		// a file type only one of the two apps writes: the closest type both name first - the first of the shared list that
+		// Leica writes for this selection (Aniq: "Yes, closest first", 18 Nov 2026). A type that does not fit the selection
+		// (a polygon as LAS) has none: the formats that work, as before
+		QString closest;
+		for ( const QString& candidate : closestTypes().value( for3dml ? QStringLiteral( "3dml" ) : askedFormat ) )
+		{
+			QString type = candidate.section( ' ', 0, 0 ).toLower();
+			const bool meshOnly = candidate.contains( QLatin1String( "mesh" ), Qt::CaseInsensitive );
+			if ( meshOnly && !meshIn( entities ) ) continue;
+			const bool writes = type == QLatin1String( "3dtiles" ) ? possible.contains( QStringLiteral( "3tz" ) ) : possible.contains( type );
+			if ( !writes ) continue;
+			closest = type == QLatin1String( "3dtiles" ) ? QStringLiteral( "3D Tiles" ) : type.toUpper();
+			break;
+		}
+		error = QStringLiteral( "The selection cannot be saved as %1.%2 Formats that work for it: %3" )
+		            .arg( for3dml ? QStringLiteral( "3DML" ) : shownFormat, closest.isEmpty() ? QString() : QStringLiteral( " The closest: %1." ).arg( closest ),
+		                  possible.join( ", " ) );
 		return false;
 	}
 
@@ -22118,7 +22167,7 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		// (3D Tiles: heights above sea level - "sea" - or GNSS heights above the ellipsoid; else from the coordinate system)
 		const QString heights = action.value( "heights" ).toString().toLower();
 		TilesFilter::s_heights = heights.startsWith( QLatin1String( "sea" ) ) || heights == QLatin1String( "msl" ) ? 1 : heights.startsWith( QLatin1String( "ellips" ) ) ? 2 : 0;
-		TilesFilter::s_for3dml = action.value( "for" ).toString().compare( QLatin1String( "3dml" ), Qt::CaseInsensitive ) == 0;
+		TilesFilter::s_for3dml = for3dml || action.value( "for" ).toString().compare( QLatin1String( "3dml" ), Qt::CaseInsensitive ) == 0;
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
