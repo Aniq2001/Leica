@@ -74,6 +74,26 @@ for line in out.splitlines():
         cols = line[6:].split("\t")
         got[cols[0].strip()] = cols[1].strip() if len(cols) > 1 else "MISSING"
 
+def split_keys(body):
+    """'k=v,k2=["a","b"]' -> ['k=v', 'k2=["a","b"]']: a comma inside [], {} or quotes is part of its value (a list value was
+    cut at its commas - the release check of 19 Nov 2026)"""
+    parts, cur, depth, quoted = [], "", 0, False
+    for ch in body:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted and ch in "[{":
+            depth += 1
+        elif not quoted and ch in "]}":
+            depth -= 1
+        if ch == "," and depth == 0 and not quoted:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    return parts
+
+
 def keys_match(js, exp):
     """'op{k=v,...}': the action has each key at that json value (=-: not there); else True"""
     if "{" not in exp or not js.startswith("{"):
@@ -82,7 +102,7 @@ def keys_match(js, exp):
         action = json.loads(js)
     except ValueError:
         return False
-    for pair in exp[exp.index("{") + 1:exp.rindex("}")].split(","):
+    for pair in split_keys(exp[exp.index("{") + 1:exp.rindex("}")]):
         k, _, v = pair.partition("=")
         k, v = k.strip(), v.strip()
         if v == "-":

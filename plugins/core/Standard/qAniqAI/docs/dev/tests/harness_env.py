@@ -19,7 +19,8 @@ def harness_command(hdir, tool, args):
     os.makedirs(os.path.dirname(env["LCM_HARNESS_REQUEST_FILE"]), exist_ok=True)
     run_cmd = os.path.join(hdir, "run.cmd")
     if os.path.isfile(run_cmd):
-        if "cloudcompare\\cloudcompare" in open(run_cmd, encoding="utf-8", errors="replace").read().lower():
+        # (with either slash: "C:/CloudCompare/CloudCompare" passed - the release check of 19 Nov 2026)
+        if "cloudcompare\\cloudcompare" in open(run_cmd, encoding="utf-8", errors="replace").read().lower().replace("/", "\\"):
             sys.exit("refused: %s starts the harness with the installed program's files" % run_cmd)
         return ["cmd", "/c", run_cmd] + list(args), env
     io = os.path.join(hdir, "io")

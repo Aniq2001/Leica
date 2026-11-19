@@ -3775,6 +3775,11 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 		action["epsg"] = em.captured( 1 ).isEmpty() ? ( em.captured( 3 ).toLower() == "s" ? 32700 : 32600 ) + em.captured( 2 ).toInt() : em.captured( 1 ).toInt();
 	else if ( const int named = malaysiaCrsIn( prompt ) ) // ("peninsula rso", "brso", "cassini selangor")
 		action["epsg"] = named;
+	// "save it as las and overwrite", "..., replace the file": a file of that name is replaced - the reply of a save into a
+	// taken name says to ask so, and nothing took the word: every retry added a "(3)", "(4)"... (the release check of 19 Nov 2026)
+	static const QRegularExpression overwrite( "\\boverwrit(?:e|es|ing|ten)\\b|\\breplac(?:e|ing)\\s+(?:it|that|them|the\\s+(?:old\\s+|existing\\s+)?(?:one|file|files|copy))\\b",
+	                                           QRegularExpression::CaseInsensitiveOption );
+	if ( overwrite.match( prompt ).hasMatch() ) action["overwrite"] = true;
 	return action;
 }
 
@@ -5673,7 +5678,9 @@ static QJsonObject localOpenRasterAction( const QString& prompt )
 //! surface unless asked, 18 Nov 2026)
 static bool dtmMeshAsked( const QString& prompt )
 {
-	static const QRegularExpression mesh( "\\b(mesh|tin|triangulated|surface model|3d (?:model|surface|terrain)|obj|ply|stl|glb|gltf|fbx)\\b",
+	// ("make a dtm surface", "the dtm and the terrain surface": the surface named - the release check of 19 Nov 2026)
+	static const QRegularExpression mesh( "\\b(mesh|tin|triangulated|surface model|3d (?:model|surface|terrain)|obj|ply|stl|glb|gltf|fbx"
+	                                      "|(?:dtm|dem|terrain|ground) surfaces?|surfaces? of the (?:dtm|dem|terrain|ground))\\b",
 	                                      QRegularExpression::CaseInsensitiveOption );
 	return mesh.match( prompt ).hasMatch();
 }
@@ -10410,7 +10417,13 @@ void ccAniqAIDlg::runPending()
 					if ( visible && !( parent && ( parent->isKindOf( CC_TYPES::MESH ) || parent->isKindOf( CC_TYPES::POLY_LINE ) ) ) ) shown.push_back( c );
 				}
 			}
-			if ( shown.size() == 1 )
+			// (not a ground filter's "<cloud>.ground": a part of the scan, not the scan in its place. Since its off-ground points
+			// are hidden (the shared names, 18 Nov 2026) it was selected, and "make the building outlines" after it ran on the
+			// ground alone and found nothing - the release check of 19 Nov 2026. The scan stays selected, as before)
+			const ccHObject* shownParent = shown.size() == 1 ? shown.front()->getParent() : nullptr;
+			const bool groundPart = shownParent && shown.front()->getName().endsWith( QLatin1String( ".ground" ) )
+			                        && shownParent->getName().endsWith( QLatin1String( " - ground and off-ground" ) );
+			if ( shown.size() == 1 && !groundPart )
 			{
 				m_app->setSelectedInDB( target, false );
 				m_app->setSelectedInDB( shown.front(), true );
@@ -10893,7 +10906,24 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	                                            QRegularExpression::CaseInsensitiveOption );
 	const bool namesOutlineJob = outlineJob.match( request ).hasMatch() && !startsWithSave.match( request ).hasMatch();
 	if ( local.isEmpty() ) local = localConvertAction( request, savableFormats() );
-	if ( local.isEmpty() ) local = localSaveResultAction( request ); // "save the footprints for GIS": the newest result
+	if ( local.isEmpty() )
+	{
+		// "save the footprints for GIS": the newest result - when the last job made building outlines or footprints (T43: right
+		// after them), or with no cloud to trace them on. On a scan with none made yet the request goes on to the matchers
+		// below, as before: the outlines are made with that save (a fresh scan was saved as a 6.7 MB point shapefile - the
+		// release check of 19 Nov 2026)
+		const QJsonObject saveResult = localSaveResultAction( request );
+		bool outlinesMade = false;
+		if ( !saveResult.isEmpty() && m_app && m_app->dbRootObject() )
+			for ( unsigned id : m_newestResults )
+				if ( const ccHObject* top = m_app->dbRootObject()->find( id ) )
+				{
+					const QString n = top->getName();
+					outlinesMade = outlinesMade || n.endsWith( QLatin1String( " - Building outlines" ) ) || n.startsWith( QLatin1String( "Footprints [" ) )
+					               || n.startsWith( QLatin1String( "Footprint lines - " ) );
+				}
+		if ( !saveResult.isEmpty() && ( outlinesMade || !firstSelectedCloud() ) ) local = saveResult;
+	}
 	if ( local.isEmpty() && !saveOfAJob && !namesOutlineJob ) local = localSaveAction( request, savableFormats() );
 	if ( local.isEmpty() ) local = localDisplayAction( request );
 	if ( local.isEmpty() ) local = localOutlineAction( request, noKey );
@@ -17512,17 +17542,29 @@ static void markForLas14IfNeeded( ccHObject* entity, const QString& path )
 
 //! The file a save of the AI's own (the save job, a job's save_as) suggests: "<name> (2).<ext>", "(3)"... when a file of
 //! that name is there already - the AI never replaces one by default (the shared rule, PostTerra's, 18 Nov 2026); picking
-//! it in the save window still replaces it, after Windows asks. "overwrite": true suggests the name as it is
-static QString freeSavePath( const QString& path, bool overwrite = false )
+//! it in the save window still replaces it, after Windows asks. "overwrite": true suggests the name as it is.
+//! alsoWritten: the other file types a save of several files with one name writes beside it ("the outlines as SHP and DXF"):
+//! a name is taken when any of them is there (only the first was checked, so a DXF of that name was replaced without a word -
+//! the release check of 19 Nov 2026)
+static QString freeSavePath( const QString& path, bool overwrite = false, const QStringList& alsoWritten = QStringList() )
 {
-	if ( overwrite || !QFileInfo::exists( path ) ) return path;
+	if ( overwrite ) return path;
 	const QFileInfo info( path );
 	const QString   stem = info.completeBaseName(), ext = info.suffix();
+	const QDir      dir( info.absolutePath() );
+	auto othersTaken = [&]( const QString& name )
+	{
+		for ( const QString& other : alsoWritten )
+			if ( !other.isEmpty() && other.compare( ext, Qt::CaseInsensitive ) != 0 && QFileInfo::exists( dir.filePath( name + QLatin1Char( '.' ) + other ) ) )
+				return true;
+		return false;
+	};
+	if ( !QFileInfo::exists( path ) && !othersTaken( stem ) ) return path;
 	for ( int k = 2; k < 10000; ++k )
 	{
-		const QString next = QDir( info.absolutePath() ).filePath( ext.isEmpty() ? QStringLiteral( "%1 (%2)" ).arg( stem ).arg( k )
-		                                                                         : QStringLiteral( "%1 (%2).%3" ).arg( stem ).arg( k ).arg( ext ) );
-		if ( !QFileInfo::exists( next ) ) return next;
+		const QString name = QStringLiteral( "%1 (%2)" ).arg( stem ).arg( k );
+		const QString next = dir.filePath( ext.isEmpty() ? name : QStringLiteral( "%1.%2" ).arg( name, ext ) );
+		if ( !QFileInfo::exists( next ) && !othersTaken( name ) ) return next;
 	}
 	return path;
 }
@@ -17990,7 +18032,10 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		for ( const QJsonValue& v : sv.isArray() ? sv.toArray() : QJsonArray{ sv } )
 		{
 			const QString f = v.toString().trimmed().toLower().remove( '.' );
-			meshFile = meshFile || f == "obj" || f == "ply" || f == "stl" || f == "glb" || f == "gltf" || f == "fbx" || f == "off";
+			// (a GDB takes the surface as a 3D model, never points; a KMZ takes it when there are no contour lines: as GDB / KMZ
+			// the DTM wrote nothing and said nothing without it - the release check of 19 Nov 2026)
+			meshFile = meshFile || f == "obj" || f == "ply" || f == "stl" || f == "glb" || f == "gltf" || f == "fbx" || f == "off" || f == "gdb"
+			           || f == "kmz" || f == "kml";
 		}
 	}
 	const bool   wantSurface  = action.value( "surface" ).toBool( meshFile );
@@ -18788,6 +18833,8 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 					settings.endGroup();
 				}
 			}
+			else if ( ( saveAs == "kmz" && noContours ) || wantGdb ) // (said, not left out: the save wrote nothing)
+				surfaceProblem = QStringLiteral( "it could not be made from this DTM, so nothing was saved as %1" ).arg( wantGdb ? "GDB" : "KMZ" );
 
 			if ( wantAsc )
 			{
@@ -22228,16 +22275,42 @@ ccHObject::Container ccAniqAIDlg::newestResultsFor( const QString& format ) cons
 			if ( underShape( c ) ) continue;
 			( c->isBranchEnabled() ? shown : hidden ).push_back( c );
 		}
-		if ( shown.size() > 1 ) // (a ground filter: the ground, as its own "and save as" takes)
+		// (several shown: the one the job selected, when it is one of them - "separate ground and trees" selects its trees coloured
+		// by height, and its second CSF's low points, "<cloud>.ground" as well, were saved as its ground - the release check of
+		// 19 Nov 2026)
+		if ( shown.size() > 1 )
+		{
+			const ccHObject::Container selected = m_app->getSelectedEntities();
 			for ( ccHObject* c : shown )
-				if ( c->getName().startsWith( QLatin1String( "Ground" ) ) || c->getName().endsWith( QLatin1String( ".ground" ) )
-				     || c->getName().endsWith( QLatin1String( ".cleaned" ) ) || c->getName().endsWith( QLatin1String( ".surface" ) ) )
+				if ( std::find( selected.begin(), selected.end(), c ) != selected.end() )
+				{
+					shown.assign( 1, c );
+					break;
+				}
+		}
+		// (a ground filter: the ground, as its own "and save as" takes - by the shared names only: classify's "Ground (2)" is one
+		// class of the classified scan, which is what its "save it as las" keeps, as before - the release check of 19 Nov 2026)
+		if ( shown.size() > 1 )
+			for ( ccHObject* c : shown )
+				if ( c->getName().endsWith( QLatin1String( ".ground" ) ) || c->getName().endsWith( QLatin1String( ".cleaned" ) )
+				     || c->getName().endsWith( QLatin1String( ".surface" ) ) )
 				{
 					shown.assign( 1, c );
 					break;
 				}
 		if ( shown.size() == 1 ) out.push_back( shown.front() );
-		else if ( shown.empty() && hidden.size() == 1 ) out.push_back( hidden.front() ); // (a raster: its cloud under the surface)
+		else if ( shown.empty() && hidden.size() == 1 )
+		{
+			// a raster: its cloud under the surface it shows. A result that shows nothing is not what the job made to keep - the
+			// trees moved out of the scan in place (the scan itself is the cloud without trees), the stray points set aside -:
+			// the selection, as before (the release check of 19 Nov 2026: "save it as las" saved the removed trees)
+			ccHObject::Container meshes;
+			if ( top->isKindOf( CC_TYPES::MESH ) ) meshes.push_back( top );
+			top->filterChildren( meshes, true, CC_TYPES::MESH, true );
+			bool surfaceShown = false;
+			for ( const ccHObject* m : meshes ) surfaceShown = surfaceShown || m->isBranchEnabled();
+			if ( surfaceShown ) out.push_back( hidden.front() );
+		}
 	}
 	return out;
 }
@@ -22614,10 +22687,20 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
 #ifdef CC_SHP_SUPPORT
 	// a shapefile of closed lines (building outlines, footprints) for GIS: polygons, not lines - as the shared AI script's save
-	// of the footprints (T43); File > Save keeps the program's own choice
+	// of the footprints (T43); File > Save keeps the program's own choice. Only the outlines' and footprints' lines: contour or
+	// section lines keep the program's own choice, as before (all closed, they were written as polygons - the release check of
+	// 19 Nov 2026)
 	ShpFilter* shpFilter = dynamic_cast<ShpFilter*>( chosen.data() );
 	const bool shpPolygonsBefore = shpFilter && shpFilter->areClosedPolylinesAsPolygons();
-	if ( shpFilter ) shpFilter->treatClosedPolylinesAsPolygons( true );
+	bool outlineLines = false;
+	for ( const ccHObject* e : entities )
+		for ( const ccHObject* o = e; o && !outlineLines; o = o->getParent() )
+		{
+			const QString n = o->getName();
+			outlineLines = n.endsWith( QLatin1String( " - Building outlines" ) ) || n.startsWith( QLatin1String( "Footprints [" ) )
+			               || n.startsWith( QLatin1String( "Footprint lines - " ) );
+		}
+	if ( shpFilter && outlineLines ) shpFilter->treatClosedPolylinesAsPolygons( true );
 #endif
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
 #ifdef CC_SHP_SUPPORT
@@ -31394,7 +31477,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const QString title = ( formats.size() == 1 )
 		                          ? QStringLiteral( "Save the building outlines as %1" ).arg( firstFormat.toUpper() )
 		                          : QStringLiteral( "Save the building outlines (%1 files, same name)" ).arg( formats.join( ", " ).toUpper() );
-		const QString chosen = QFileDialog::getSaveFileName( this, title, freeSavePath( lastDir + "/" + baseName + "." + firstFormat, action.value( "overwrite" ).toBool( false ) ),
+		const QString chosen = QFileDialog::getSaveFileName( this, title, freeSavePath( lastDir + "/" + baseName + "." + firstFormat, action.value( "overwrite" ).toBool( false ), formats ),
 		                                                     filterFor( firstFormat ) );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
 		if ( !chosen.isEmpty() )
@@ -39668,7 +39751,7 @@ bool ccAniqAIDlg::opFloorPlan( ccPointCloud* cloud, const QJsonObject& action, Q
 		const QString lastDir = settings.value( "saveDir", QDir::homePath() ).toString();
 		const QString first   = formats.front();
 		const QString chosen  = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the floor plan as %1" ).arg( formats.join( " + " ).toUpper() ),
-		                                                      freeSavePath( lastDir + "/" + baseName + "." + first, action.value( "overwrite" ).toBool( false ) ),
+		                                                      freeSavePath( lastDir + "/" + baseName + "." + first, action.value( "overwrite" ).toBool( false ), formats ),
 		                                                      first == "dxf" ? QStringLiteral( "AutoCAD DXF (*.dxf)" )
 		                                                      : first == "pdf" ? QStringLiteral( "PDF - the A3 sheet (*.pdf)" ) : QStringLiteral( "CSV table (*.csv)" ) );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
@@ -43681,7 +43764,7 @@ bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )
 		const QString first   = formats.front();
 		const QString chosen  = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the changes as %1" ).arg( formats.join( " + " ).toUpper() ),
 		                                                      freeSavePath( lastDir + "/" + safeFileName( after->getName() + "_changes" ) + "." + first,
-		                                                                    action.value( "overwrite" ).toBool( false ) ),
+		                                                                    action.value( "overwrite" ).toBool( false ), formats ),
 		                                                      first == "dxf" ? QStringLiteral( "AutoCAD DXF (*.dxf)" ) : QStringLiteral( "CSV table (*.csv)" ) );
 		if ( chosen.isEmpty() ) s_saveCancelled = true;
 		if ( !chosen.isEmpty() )
@@ -46079,7 +46162,7 @@ bool ccAniqAIDlg::opSections( const QJsonObject& action, QString& error )
 		const QString stem = safeFileName( ( alignments.size() == 1 ? alignments.front()->getName() : cloud->getName() ) + "_sections" );
 		const QString first = saveAs.contains( "dxf" ) ? QStringLiteral( "dxf" ) : saveAs.contains( "pdf" ) ? QStringLiteral( "pdf" ) : QStringLiteral( "csv" );
 		QString path = QFileDialog::getSaveFileName( this, QStringLiteral( "Save the sections (%1)" ).arg( saveAs.join( ", " ).toUpper() ),
-		                                             freeSavePath( lastDir + "/" + stem + "." + first, action.value( "overwrite" ).toBool( false ) ),
+		                                             freeSavePath( lastDir + "/" + stem + "." + first, action.value( "overwrite" ).toBool( false ), saveAs ),
 		                                             QStringLiteral( "%1 (*.%2)" ).arg( first.toUpper(), first ) );
 		if ( !path.isEmpty() )
 		{

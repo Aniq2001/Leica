@@ -722,8 +722,10 @@ cut a slice	slice
 save the model as shp	save
 save the 3d model as a shapefile, epsg 32649	save
 save the footprint as a shapefile	footprint_polygons
-save the footprints for GIS	save{format=shp,target=newest}
-export the buildings for arcgis	save{format=gdb,target=newest}
+# "save the footprints for GIS" right after the outlines or footprints is a save of them (T43 of the shared tests; this check
+# opens a scan and makes nothing first): on a scan with none made yet the outlines are made with that save, as before (19 Nov 2026)
+save the footprints for GIS	building_outlines{save_as=["shp"]}
+export the buildings for arcgis	GEMINI
 make this model light3er	optimize_model
 make this model ligther	optimize_model
 turn on tripo	tripo_switch
