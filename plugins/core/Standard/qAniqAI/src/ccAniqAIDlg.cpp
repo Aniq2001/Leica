@@ -142,6 +142,9 @@
 
 //qCC_io
 #include <FileIOFilter.h>
+#ifdef CC_SHP_SUPPORT
+#include <ShpFilter.h>
+#endif
 #include <BinFilter.h>
 
 //qCC_db
@@ -10479,6 +10482,24 @@ static QJsonObject localCasualAction( const QString& prompt )
 
 static ccGenericMesh* meshIn( const ccHObject::Container& selection );
 
+//! "save the footprints for GIS", "export the buildings for qgis": the footprints or outlines already made, saved for that
+//! program (a save of the newest result, as the shared AI script's - T43 of the shared tests, 19 Nov 2026), not made again.
+//! A format named ("as a shapefile", "as kmz") is the other matchers' (footprint_polygons, the save); a job named with it
+//! ("save the footprints of the buildings ... and the dtm") is not this
+static QJsonObject localSaveResultAction( const QString& prompt )
+{
+	static const QRegularExpression rx( "^\\s*(?:please\\s+|tolong\\s+)?(?:save|export|simpan)\\s+(?:the\\s+|my\\s+|these\\s+|those\\s+|all\\s+the\\s+)?"
+	                                    "(?:building\\s+)?(?:footprints?|outlines?|buildings?|bangunan)\\s+(?:for|untuk|to)\\s+(?:the\\s+)?"
+	                                    "(gis|qgis|arc\\s?gis(?:\\s+pro)?|google\\s+earth|auto\\s?cad|cad)\\s*[.!]?\\s*$",
+	                                    QRegularExpression::CaseInsensitiveOption );
+	const QRegularExpressionMatch m = rx.match( prompt );
+	if ( !m.hasMatch() ) return QJsonObject();
+	const QString app = m.captured( 1 ).toLower().remove( ' ' );
+	const QString format = app == "gis" || app == "qgis" ? QStringLiteral( "shp" ) : app.startsWith( "arcgis" ) ? QStringLiteral( "gdb" )
+	                     : app == "googleearth" ? QStringLiteral( "kmz" ) : QStringLiteral( "dxf" );
+	return QJsonObject{ { "operation", "save" }, { "format", format }, { "target", "newest" } };
+}
+
 QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 {
 	// the polite words round a request are not part of it: "please remove the trees for me", "can you make a dtm?",
@@ -10588,6 +10609,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	                                            QRegularExpression::CaseInsensitiveOption );
 	const bool namesOutlineJob = outlineJob.match( request ).hasMatch() && !startsWithSave.match( request ).hasMatch();
 	if ( local.isEmpty() ) local = localConvertAction( request, savableFormats() );
+	if ( local.isEmpty() ) local = localSaveResultAction( request ); // "save the footprints for GIS": the newest result
 	if ( local.isEmpty() && !saveOfAJob && !namesOutlineJob ) local = localSaveAction( request, savableFormats() );
 	if ( local.isEmpty() ) local = localDisplayAction( request );
 	if ( local.isEmpty() ) local = localOutlineAction( request, noKey );
@@ -21997,6 +22019,23 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		return false;
 	}
 
+	// ---- a colour-index footprint as SHP / GeoJSON for GIS: its polygons, with their areas and heights - what "save the
+	// footprint as a shapefile" makes (footprint_polygons); the shared AI script's "save the footprints for GIS" is a save
+	// of the newest result (T43 of the shared tests, 19 Nov 2026) ----
+	if ( ( format == "shp" || format == "geojson" ) && !saveAll )
+	{
+		bool footprint = false;
+		for ( ccHObject* e : entities )
+			for ( const ccHObject* o = e; o && !footprint; o = o->getParent() )
+				footprint = o->getName().startsWith( QStringLiteral( "Footprint lines - " ) );
+		if ( footprint )
+		{
+			QJsonObject polygons{ { "operation", "footprint_polygons" }, { "save_as", format } };
+			if ( action.contains( "epsg" ) ) polygons["epsg"] = action.value( "epsg" );
+			return opFootprintPolygons( polygons, error );
+		}
+	}
+
 	// ---- a 3D model as KMZ / GDB: in the Map check tab first, the folder and name chosen there, its Save writes the
 	// files (once - "instead saving twice", 30 Oct 2026); where the tab cannot open, saved here as before ----
 	if ( ( format == "kmz" || format == "gdb" ) && !saveAll )
@@ -22215,7 +22254,17 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 		parameters.alwaysDisplaySaveDialog = false;
 	}
 	s_saveFromAssistant = true; // (a refusal is said here, in the chat)
+#ifdef CC_SHP_SUPPORT
+	// a shapefile of closed lines (building outlines, footprints) for GIS: polygons, not lines - as the shared AI script's save
+	// of the footprints (T43); File > Save keeps the program's own choice
+	ShpFilter* shpFilter = dynamic_cast<ShpFilter*>( chosen.data() );
+	const bool shpPolygonsBefore = shpFilter && shpFilter->areClosedPolylinesAsPolygons();
+	if ( shpFilter ) shpFilter->treatClosedPolylinesAsPolygons( true );
+#endif
 	const CC_FILE_ERROR result = FileIOFilter::SaveToFile( toSave, path, parameters, chosen );
+#ifdef CC_SHP_SUPPORT
+	if ( shpFilter ) shpFilter->treatClosedPolylinesAsPolygons( shpPolygonsBefore );
+#endif
 	s_saveFromAssistant = false;
 	if ( format == "glb" ) GlbFilter::s_maxPoints = 20000000;
 	KmzFilter::s_epsg = GdbFilter::s_epsg = ShpModelFilter::s_epsg = IfcFilter::s_epsg = SlpkFilter::s_epsg = TilesFilter::s_epsg = 0;
