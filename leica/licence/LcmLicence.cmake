@@ -6,7 +6,8 @@
 # Included by qCC (the application) and LcmAiSources.cmake (the AI plugins).
 # (before the guard: each folder that includes this file needs it)
 set( LCM_LICENCE_DIR ${CMAKE_CURRENT_LIST_DIR} )
-# The version each edition shows (the owners, 17 Nov 2026): the developer edition 2.15, the user edition stays 2.14.
+# The version each edition shows (the owners: 2.15 on 17 Nov 2026, 2.16 on 19 Nov 2026): the developer edition 2.16, the
+# user edition stays 2.14.
 # The one place it is written: qCC's project() line, the window title and the "Created by" line of the files the
 # program writes (qCC/ccApplication.cpp), and the IFC files' header (the AI plugins' ccIfcWriter.cpp) take it from here
 # (the About box shows no version and the exe has no version resource; each setup's version is in its .iss). Before the
@@ -14,7 +15,7 @@ set( LCM_LICENCE_DIR ${CMAKE_CURRENT_LIST_DIR} )
 if( LCM_EDITION STREQUAL "user" )
 	set( LCM_VERSION "2.14" )
 else()
-	set( LCM_VERSION "2.15" )
+	set( LCM_VERSION "2.16" )
 endif()
 include_guard( GLOBAL )
 

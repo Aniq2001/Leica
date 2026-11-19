@@ -96,7 +96,7 @@ function( lcm_add_ai_sources target )
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
 	lcm_embed_shared_ai( ${target} )
-	# the edition's version (LCM_VERSION, LcmLicence.cmake: the developer edition 2.15, the user edition 2.14), written in
+	# the edition's version (LCM_VERSION, LcmLicence.cmake: the developer edition 2.16, the user edition 2.14), written in
 	# the header of the IFC files
 	set_source_files_properties( ${LCM_AI_DIR}/src/ccIfcWriter.cpp PROPERTIES COMPILE_DEFINITIONS "LCM_VERSION=\"${LCM_VERSION}\"" )
 

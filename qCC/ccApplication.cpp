@@ -88,7 +88,7 @@ QString ccApplication::GetMinCCVersionForFileVersion(short fileVersion)
 	return s_fileVersionToCCVersion.getMinCCVersion(fileVersion);
 }
 
-// LCM_VERSION: the edition's version ("2.15" the developer edition, "2.14" the user edition), given to this file by
+// LCM_VERSION: the edition's version ("2.16" the developer edition, "2.14" the user edition), given to this file by
 // qCC/CMakeLists.txt from leica/licence/LcmLicence.cmake - shown in the window title and written in the "Created by"
 // line of the files the program saves (the About box shows no version)
 ccApplication::ccApplication(int& argc, char** argv, bool isCommandLine)

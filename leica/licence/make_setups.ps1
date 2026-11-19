@@ -2,9 +2,10 @@
 #   USER edition      - needs the ROCKEY4ND licence dongle, closes at once when it is unplugged, no Tripo in the AI
 #                       build_user -> C:\CloudCompare\UserEdition\CloudCompare -> LeicaCloudMapper-2.14-User-Setup.exe
 #   DEVELOPER edition - no dongle, everything (Tripo too); the developer's own, never given to anyone
-#                       build -> C:\CloudCompare\CloudCompare -> LeicaCloudMapper-2.15-Developer-Setup.exe
-# The developer edition is 2.15 and the user edition stays 2.14 (17 Nov 2026): the program shows the version of its
-# edition (LCM_VERSION in LcmLicence.cmake), and each setup's name comes from MyAppVersion in its .iss in C:\Leica Installer.
+#                       build -> C:\CloudCompare\CloudCompare -> LeicaCloudMapper-2.16-Developer-Setup.exe
+# The developer edition is 2.16 (19 Nov 2026; 2.15 from 17 Nov) and the user edition stays 2.14: the program shows the
+# version of its edition (LCM_VERSION in LcmLicence.cmake), and each setup's name comes from MyAppVersion in its .iss in
+# C:\Leica Installer.
 # Both land in C:\installer-output. The user setup that is there is kept first, as
 # "LeicaCloudMapper-2.14-User-Setup (<the day it was made>).exe": the new one has its name and would replace it.
 # Close Leica Cloud Mapper first (the install replaces its files).

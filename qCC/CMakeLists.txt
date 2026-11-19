@@ -1,4 +1,4 @@
-# The version is the edition's (LCM_VERSION, leica/licence/LcmLicence.cmake: the developer edition 2.15, the user
+# The version is the edition's (LCM_VERSION, leica/licence/LcmLicence.cmake: the developer edition 2.16, the user
 # edition 2.14). ccApplication.cpp gets it too, for the window title and the "Created by" line of the files it writes
 include( ${CMAKE_SOURCE_DIR}/leica/licence/LcmLicence.cmake )
 project( LeicaCloudMapper VERSION ${LCM_VERSION}.0 )
