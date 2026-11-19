@@ -950,7 +950,9 @@ static const char* SYSTEM_PROMPT =
     "   Runs a Leica Cloud Mapper command-line sequence on the selected clouds or meshes, in order, and loads the "
     "results back into the tree. This is how you script anything the other operations do not cover. The "
     "application opens the selection and saves the results itself, so never use -O, -SILENT, -LOG_FILE, "
-    "-COMMAND_FILE, the FILE option of -SAVE_CLOUDS, or any file path. Commands, with their exact syntax:\n"
+    "-COMMAND_FILE, the FILE option of -SAVE_CLOUDS, or any file path. \"reference\": the name of the cloud or model the "
+    "selected cloud is compared with (taken second; a model is measured with -C2M_DIST): {\"operation\": \"command_line\", "
+    "\"commands\": \"-C2C_DIST\", \"reference\": \"design_model\"}. Commands, with their exact syntax:\n"
     "   -SET_ACTIVE_SF {name or index} then -FILTER_SF {min} {max} (MIN and MAX may be used as values)\n"
     "   -CSF [-SCENES SLOPE|RELIEF|FLAT] [-CLOTH_RESOLUTION r] [-CLASS_THRESHOLD t] [-MAX_ITERATION n] "
     "[-PROC_SLOPE]; each cloud is replaced by NAME_ground_points and NAME_offground_points\n"
@@ -9649,6 +9651,17 @@ void ccAniqAIDlg::runPending()
 	const QJsonObject action = m_pendingAction;
 	m_pendingAction = QJsonObject();
 	m_runButton->hide();
+	// the shared AI script's undo / redo jobs (as the AI answers them; "undo that" typed is taken before the AI): the panel's own
+	// Undo / Redo - "undo" was "not something I can do yet" here (T30, T124 of the shared tests, 19 Nov 2026)
+	{
+		const QString pendingOp = action.value( "operation" ).toString();
+		if ( pendingOp == QLatin1String( "undo" ) || pendingOp == QLatin1String( "redo" ) )
+		{
+			if ( pendingOp == QLatin1String( "undo" ) ) onUndo();
+			else onRedo();
+			return;
+		}
+	}
 	// what is selected once the job is done, however it ends: a save asked for after it, of something picked since,
 	// saves that (see the follow-ups in onAsk)
 	struct SelectionAfterJob
@@ -32211,6 +32224,48 @@ bool ccAniqAIDlg::opCommandLine( const QJsonObject& action, QString& error )
 		{
 			inputs.push_back( cloud );
 		}
+	}
+	// "reference" (the shared AI script's cloud_attribute distances: "compare the scan to the design model"): what the scan is
+	// compared with, by its name (with or without its file ending) - taken second, the scan first (the other cloud selected,
+	// else the largest); a model (a mesh) is measured with -C2M_DIST, CloudCompare's -C2C_DIST being cloud to cloud
+	const QString referenceName = action.value( "reference" ).toString().trimmed();
+	if ( !referenceName.isEmpty() )
+	{
+		ccHObject* reference = nullptr;
+		ccHObject::Container all;
+		if ( m_app->dbRootObject() ) m_app->dbRootObject()->filterChildren( all, true, CC_TYPES::OBJECT, false );
+		for ( ccHObject* e : all )
+			if ( !reference && ( e->isA( CC_TYPES::POINT_CLOUD ) || ( e->isKindOf( CC_TYPES::MESH ) && !e->isA( CC_TYPES::SUB_MESH ) ) )
+			     && sameCloudName( e->getName(), referenceName ) )
+				reference = e;
+		if ( !reference )
+		{
+			error = QStringLiteral( "No cloud or model named \"%1\" to compare with." ).arg( referenceName );
+			return false;
+		}
+		ccHObject::Container ordered;
+		for ( ccHObject* e : inputs )
+			if ( e != reference && e->isA( CC_TYPES::POINT_CLOUD ) ) { ordered.push_back( e ); break; }
+		if ( ordered.empty() )
+		{
+			ccHObject::Container clouds;
+			m_app->dbRootObject()->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+			ccPointCloud* largest = nullptr;
+			for ( ccHObject* c : clouds )
+				if ( c != reference && !( c->getParent() && c->getParent()->isKindOf( CC_TYPES::MESH ) ) && ( !largest || static_cast<ccPointCloud*>( c )->size() > largest->size() ) )
+					largest = static_cast<ccPointCloud*>( c );
+			if ( largest ) ordered.push_back( largest );
+		}
+		if ( ordered.empty() )
+		{
+			error = QStringLiteral( "Select the cloud to compare with \"%1\" first." ).arg( reference->getName() );
+			return false;
+		}
+		ordered.push_back( reference );
+		inputs = ordered;
+		if ( reference->isKindOf( CC_TYPES::MESH ) )
+			for ( QString& t : tokens )
+				if ( t.compare( QLatin1String( "-C2C_DIST" ), Qt::CaseInsensitive ) == 0 ) t = QStringLiteral( "-C2M_DIST" );
 	}
 	if ( inputs.empty() )
 	{

@@ -50,6 +50,14 @@ def main():
             o.setdefault("items", OrderedDict()).setdefault(key, [])
             if item not in o["items"][key]:
                 o["items"][key].append(item)
+    # Undo and Redo: operations of the panel that read no keys (the table lists the jobs' keys), for the shared undo / redo jobs
+    # (the VERSION 5 trial's rows 320-321, T30 and T124; 19 Nov 2026)
+    for op in ("undo", "redo"):
+        ops.setdefault(op, {"aliases": set(), "edition": {"both"}, "keys": OrderedDict()})
+    # command_line's "reference": what the selected cloud is compared with, taken second (the shared cloud_attribute's
+    # reference; a model measured with -C2M_DIST), 19 Nov 2026
+    if "command_line" in ops:
+        ops["command_line"]["keys"].setdefault("reference", "text")
     lines = ["# Leica's operations and the keys each one reads (made by docs/dev/tests/make_leica_jobs.py from the verified table of keys,",
              "# 16 Nov 2026, commit cd71194a): operation <TAB> aliases <TAB> edition <TAB> key:type,..."]
     for op, o in ops.items():

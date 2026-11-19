@@ -19,7 +19,7 @@ building_outlines	footprints	both	3d:bool,all_sides:bool,both_lines:bool,buildin
 display		both	background:any,field:text,gradient:bool,point_size:number,projection:text,show:text,view:text,zoom:text
 filter_by_value		both	field:text,max:number,min:number,mode:text,name:text,save_as:any,value:number,values:list
 ground_filter		both	class_threshold:number,cloth_resolution:number,export_cloth:bool,iterations:number,keep_strays:bool,rigidness:number,save_as:any,scene:text,slope_smoothing:bool
-command_line		both	commands:any
+command_line		both	commands:any,reference:text
 classify	classification	both	building_min_height:number,class_threshold:number,cloth_resolution:number,fill_insides:number,ground_threshold:number,keep_classes:list,keep_strays:bool,low_point_depth:number,low_vegetation_max:number,max_roughness:number,medium_vegetation_max:number,min_area:number,min_building_area:number,min_height:number,others:text,rigidness:number,save_as:text,scene:text,source:text,split:bool,steep:bool,tidy_trees:bool,use_colour:bool,use_returns:bool,vegetation_heights:list
 set_class	reclassify	both	all:bool,box:list,class:any,field:text,from:any,inside:any,max:number,max_height:number,max_z:number,min:number,min_height:number,min_z:number,outside:bool,save_as:any,to:any
 clean_noise	noise	both	keep_strays:bool,knn:number,low_depth:number,max_group:number,max_height:number,method:any,min_neighbours:number,min_points:number,mode:text,radius:number,save_as:any,sigma:number,sor_neighbours:number
@@ -53,3 +53,5 @@ open_raster	import_raster,load_dsm,load_raster,open_dsm,open_geotiff	both	file:t
 sections	cross_section,cross_sections,long_section,profile,profiles	both	at_vertices:bool,cloth_resolution:number,cross_sections:bool,cross_vertical_scale:number,each_side:number,half_width:number,interval:number,label_step:number,long_section:bool,long_step:number,long_top:bool,long_vertical_scale:number,save_as:any,source:text,start_chainage:number,step:number,thickness:number,top:bool,top_height:number,vertical_scale:number,width:number
 convert	convert_files	both	format:text,max_points:number,output_folder:text,overwrite:bool,recursive:bool,source:text
 batch		both	cloud_format:text,combine:bool,coordinate_system:any,crs:any,epsg:any,format:text,keep_strays:bool,overlap:number,projection:any,run:text,save_clouds:bool,source:text,step:any,steps:list,tile_size:number,tiles:bool
+undo		both	
+redo		both	
