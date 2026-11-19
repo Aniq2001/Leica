@@ -265,6 +265,12 @@ namespace
 	{
 		static const QList<std::pair<std::pair<QString, QString>, QJsonValue>> defaults = {
 			{ { QStringLiteral( "compare" ), QStringLiteral( "align" ) }, QJsonValue( true ) }, // (opCompare: align unless false)
+			// (Aniq's yes of 18 Nov 2026, as the shared steps: the smallest building 15 m2, a DTM without its surface unless asked,
+			// a building from fewer than four photos built at once with Leica's own engine - Tripo only when switched on with its key)
+			{ { QStringLiteral( "building_outlines" ), QStringLiteral( "min_area" ) }, QJsonValue( 15 ) },
+			{ { QStringLiteral( "dsm_to_dtm" ), QStringLiteral( "surface" ) }, QJsonValue( false ) },
+			{ { QStringLiteral( "building_from_photo" ), QStringLiteral( "anyway" ) }, QJsonValue( true ) },
+			{ { QStringLiteral( "building_from_photo" ), QStringLiteral( "engine" ) }, QJsonValue( QStringLiteral( "leica" ) ) },
 		};
 		for ( const auto& d : defaults )
 			if ( d.first.first == op && d.first.second == key ) return jsonText( d.second ).compare( jsonText( value ), Qt::CaseInsensitive ) == 0;

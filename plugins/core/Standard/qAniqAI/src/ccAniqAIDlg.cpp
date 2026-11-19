@@ -327,7 +327,8 @@ static const char* SYSTEM_PROMPT =
     "scan and keeps within a few millimetres of it: screened Poisson reconstruction at the scan's own point "
     "spacing, trimmed back to where the scan has points, coloured from the scan, and checked against it (the "
     "report says how closely it follows the scan). Use it for \"make a 3D model\", \"mesh this\", \"turn the "
-    "LAS into a model\", \"surface from the points\", \"more accurate / more detailed model\" (detail high). "
+    "LAS into a model\", \"surface from the points\", \"more accurate / more detailed model\" (detail high); "
+    "\"realistic\", \"photo-real\", \"reality mesh\" is detail high, \"light\" / \"lighter\" detail low. "
     "detail: \"low\" (fast, lighter), \"medium\" (the default: as fine as the scan allows, flat evenly "
     "coloured parts then made lighter) or \"high\" (the same surface with every triangle kept - the "
     "finest colours; slower and heavier, up to about 15 million triangles). smooth: true takes the scanner's noise out of flat walls "
@@ -357,12 +358,12 @@ static const char* SYSTEM_PROMPT =
     "{\"operation\": \"dsm_to_dtm\", \"cell_size\": 1.0, \"cell_sizes\": [1.0, 5.0], "
     "\"cloth_resolution\": 1.0, \"class_threshold\": 0.5, \"rigidness\": 2, \"statistic\": \"robust\", "
     "\"fill_mode\": \"interpolate\", \"max_edge\": 0, \"fill_distance\": 30, \"despike\": true, "
-    "\"smooth\": 0, \"contour_interval\": 0, \"height_above_ground\": false, \"surface\": true, "
+    "\"smooth\": 0, \"contour_interval\": 0, \"height_above_ground\": false, \"surface\": false, "
     "\"save_as\": \"none\"}\n"
     "   Turns the selected cloud (a DSM: ground plus buildings and trees) into a DTM (bare earth), "
     "the same way as the DSM to DTM and Rasterize tools: CSF cloth simulation separates the ground, "
     "then the ground is gridded and the gaps are interpolated. The output is a DTM point cloud (a "
-    "point per cell, ready to save as LAS) plus a surface.\n"
+    "point per cell, ready to save as LAS), and a surface when asked (surface).\n"
     "   cell_size: DTM grid spacing in metres. cell_sizes: a list, to get several grids from one "
     "run, e.g. [1, 5] for a 1 m and a 5 m DTM. Leave cell_sizes out for a single grid.\n"
     "   cloth_resolution: CSF cloth grid size in metres (0.5 to 2 is usual). Leave it out to "
@@ -396,7 +397,9 @@ static const char* SYSTEM_PROMPT =
     "thicker and red, as an index contour.\n"
     "   height_above_ground: true adds a \"Height above ground\" scalar field to the original "
     "cloud - tree and building heights above the DTM (an nDSM).\n"
-    "   surface: false builds only the DTM points, without the surface. Leave it true normally.\n"
+    "   surface: true also builds the DTM's surface (a mesh) - only when the user asks for a terrain mesh, a TIN, a 3D "
+    "model of the terrain or a model file (obj, ply, glb, stl); left out, the DTM is its points (contours, terrain maps, "
+    "sections, volumes and edits need no surface).\n"
     "   save_as: \"las\" (or \"laz\", \"e57\") saves each DTM as a point cloud file, \"asc\" saves "
     "an Arc ASCII grid, \"both\" saves the grid and the LAS. The user picks the folder. Leave it "
     "out to save nothing.\n"
@@ -531,7 +534,8 @@ static const char* SYSTEM_PROMPT =
     "for photo / picture / image to 3D, to a model, to LAS or to a point cloud, and \"make a 3D model of this building\" "
     "with a photo attached. A model of a SCAN is make_model. For an accurate model it needs FOUR photos - the front, the "
     "back, the left and the right side (each wall gets its own photo; the width is read off the front, the depth off the "
-    "sides): with fewer it asks for the others (\"anyway\": true builds from what there is, the rest drawn as guesses). A "
+    "sides): with fewer it builds at once from what there is, the walls it has no photo of drawn as guesses and named in "
+    "its answer (\"anyway\": false asks for the other photos first). A "
     "picture made with generate_picture shows one side: the picture model draws the other three from it first. The sizes "
     "are estimates. Curved roofs (waves, domes, umbrellas, shells) follow the building's outline in each photo."
 #if LCM_WITH_TRIPO
@@ -772,7 +776,7 @@ static const char* SYSTEM_PROMPT =
     "   building_class: the class number for buildings, 6 by default.\n"
     "   min_height: how high (m) above the ground a roof must be, 2.5 by default. 3.5 leaves out buses and lorries.\n"
     "   cell_size: grid size in metres. 0 (the default) picks it from the point density.\n"
-    "   min_area: the smallest building kept, in square metres, 20 by default.\n"
+    "   min_area: the smallest building kept, in square metres, 15 by default.\n"
     "   courtyard_area: holes smaller than this (square metres, 25 by default) are filled; larger ones are "
     "kept as courtyards.\n"
     "   split_by_height: true (the default) separates attached buildings, such as a row of shophouses or a "
@@ -964,7 +968,8 @@ static const char* SYSTEM_PROMPT =
     "   -SS RANDOM {count} | -SS SPATIAL {step} | -SS OCTREE {level}\n"
     "   -SOR {neighbours} {sigma}; -NOISE KNN {k} REL {sigma} (or RADIUS {r} ABS {d})\n"
     "   -OCTREE_NORMALS {radius}; -CURV MEAN|GAUSS {radius}; -ROUGH {radius}; -DENSITY {radius}\n"
-    "   -EXTRACT_CC {octree level 1-21} {minimum points}\n"
+    "   -EXTRACT_CC {octree level 1-21} {minimum points} (to separate the detached pieces, the objects, of a cloud: "
+    "-EXTRACT_CC 9 100 - pieces closer than 1/512 of the cloud's largest side stay together, 100 points at least)\n"
     "   -C2C_DIST [-SPLIT_XYZ] [-MAX_DIST {d}] (the first cloud is compared with the second); -C2M_DIST "
     "(a cloud against a mesh)\n"
     "   -DELAUNAY [-AA | -BEST_FIT] [-MAX_EDGE_LENGTH {l}]\n"
@@ -4210,7 +4215,7 @@ static QJsonObject localOutlineAction( const QString& prompt, bool noApiKey )
 		action["min_area"]  = 8;
 	}
 	// "building outlines of 10 m2 or more", "small buildings too", "include the sheds": the smallest one kept
-	// (20 m2 for buildings, 5 m2 for footprints)
+	// (15 m2 for buildings, 10 m2 for footprints)
 	static const QRegularExpression areaFrom( "\\b(\\d+(?:\\.\\d+)?)\\s*(?:m2|m\\x{b2}|sq(?:uare)?\\.?\\s*m(?:etres?|eters?)?)\\s*"
 	                                          "(?:or\\s+(?:more|bigger|larger|above)|and\\s+(?:up|above|over|bigger|larger))\\b"
 	                                          "|\\b(?:min(?:imum)?\\s*(?:area|size)|at\\s+least|bigger\\s+than|larger\\s+than)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:m2|m\\x{b2}|sq)",
@@ -4944,7 +4949,9 @@ static QJsonObject localModelAction( const QString& prompt )
 	auto wants = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
 	QJsonObject action;
 	action["operation"] = "make_model";
-	action["detail"]    = wants( "\\b(high|fine|finest|detailed|more detail|full detail|best|accurate|perfect|precise)\\b" ) ? "high"
+	// ("realistic", "photo-real", "reality mesh": the detailed model, as the shared AI script's building_model style
+	// detailed - Aniq's yes of 18 Nov 2026; "light" / "lighter" the light one)
+	action["detail"]    = wants( "\\b(high|fine|finest|detailed|more detail|full detail|best|accurate|perfect|precise|realistic|photo[- ]?real(?:istic)?|reality ?mesh|life[- ]?like)\\b" ) ? "high"
 	                    : wants( "\\b(low|fast|quick|draft|light|lighter)\\b" )                                              ? "low"
 	                                                                                                                         : "medium";
 	if ( wants( "\\b(smooth|smoother|clean|cleaner|less rough|less bumpy|not bumpy|no ripples?)\\b" ) ) action["smooth"] = true;
@@ -5610,6 +5617,15 @@ static QJsonObject localOpenRasterAction( const QString& prompt )
 	return action;
 }
 
+//! A DTM's surface asked for: "dtm mesh", "a tin of the ground", "3d model of the terrain", "dtm as obj" (the DTM has no
+//! surface unless asked, 18 Nov 2026)
+static bool dtmMeshAsked( const QString& prompt )
+{
+	static const QRegularExpression mesh( "\\b(mesh|tin|triangulated|surface model|3d (?:model|surface|terrain)|obj|ply|stl|glb|gltf|fbx)\\b",
+	                                      QRegularExpression::CaseInsensitiveOption );
+	return mesh.match( prompt ).hasMatch();
+}
+
 //! Recognises the DSM to DTM filter of the photogrammetry suites: "dsm to dtm like pci", "dtm filter object size 100
 //! gradient 35", "dsm2dtm flat terrain bump 7 5", "dtm hilly median 9 clamp 15 10", "dsm to dtm like the video"
 static QJsonObject localDsmFilterAction( const QString& prompt )
@@ -5628,6 +5644,7 @@ static QJsonObject localDsmFilterAction( const QString& prompt )
 	if ( rx( "\\b(outlines?|footprints?|volume|hillshade|classif|noise|segmented)\\b" ).hasMatch() ) return QJsonObject();
 	QJsonObject action;
 	action["operation"] = "dsm_to_dtm";
+	if ( dtmMeshAsked( prompt ) ) action["surface"] = true;
 	if ( filterWords ) action["method"] = "filter";
 	QRegularExpressionMatch m = rx( "\\bobject ?size\\s*(?:of|=|:)?\\s*(\\d+(?:\\.\\d+)?)" );
 	if ( m.hasMatch() ) action["object_size"] = m.captured( 1 ).toDouble();
@@ -5693,6 +5710,7 @@ static QJsonObject localDtmSceneAction( const QString& prompt )
 	auto wants = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
 	QJsonObject action;
 	action["operation"] = "dsm_to_dtm";
+	if ( dtmMeshAsked( prompt ) ) action["surface"] = true;
 	// the numbers it may carry: a contour interval and a cell size; anything else is for Gemini
 	QString rest = prompt;
 	// "dtm 1 m and 5 m": a DTM at each size (the second used to be dropped)
@@ -11909,7 +11927,7 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		}
 		steps << QStringLiteral( "- %1 grid; buildings under %2 %3 ignored" )
 		             .arg( cell > 0.0 ? QStringLiteral( "%1 m" ).arg( cell ) : QStringLiteral( "automatic" ) )
-		             .arg( action.value( "min_area" ).toDouble( 20.0 ) ).arg( m2 );
+		             .arg( action.value( "min_area" ).toDouble( 15.0 ) ).arg( m2 );
 		steps << ( action.value( "split_by_height" ).toBool( true )
 		               ? QStringLiteral( "- attached buildings split where the roof steps by more than %1 m" )
 		                     .arg( action.value( "height_step" ).toDouble( 2.5 ) )
@@ -17610,7 +17628,19 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	const bool   contoursDxf  = contourFile == "dxf" || contourFile == "kmz" || contourFile == "kml";
 	const double contourStep  = action.value( "contour_interval" ).toDouble( contoursDxf ? 1.0 : 0.0 );
 	const bool   wantHeights  = action.value( "height_above_ground" ).toBool( false );
-	const bool   wantSurface  = action.value( "surface" ).toBool( true );
+	// the DTM's surface (a mesh) only when asked for - a terrain mesh, a TIN, a 3D model of the terrain - or for a model file
+	// (Aniq's yes of 18 Nov 2026, the shared AI script's dtm: surface false). The jobs after a DTM read its grid, not its mesh
+	// (contours, the terrain maps, sections, edit_dtm, volume)
+	bool meshFile = false;
+	{
+		const QJsonValue sv = action.value( "save_as" );
+		for ( const QJsonValue& v : sv.isArray() ? sv.toArray() : QJsonArray{ sv } )
+		{
+			const QString f = v.toString().trimmed().toLower().remove( '.' );
+			meshFile = meshFile || f == "obj" || f == "ply" || f == "stl" || f == "glb" || f == "gltf" || f == "fbx" || f == "off";
+		}
+	}
+	const bool   wantSurface  = action.value( "surface" ).toBool( meshFile );
 	const bool   cleanEdges   = action.value( "clean_edges" ).toBool( true );
 	const QString fillMode    = action.value( "fill_mode" ).toString( "interpolate" ).toLower();
 	const bool   interpolate  = ( fillMode != "smart" && fillMode != "grow" );
@@ -18592,13 +18622,14 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		                          "\"show the dtm in black\", \"show the dtm coloured by height\", \"show everything\"; \"background default\" puts the "
 		                          "Leica red back." ).arg( videoShown.isEmpty() ? QStringLiteral( "the DTM" ) : videoShown );
 	report << QStringLiteral( "In the tree: %4, and %1 DTM%2 "
-	                          "(a point per cell, plus a surface)%3" )
+	                          "(a point per cell%5)%3" )
 	              .arg( results.size() ).arg( results.size() > 1 ? "s" : "" )
 	              .arg( useFilter ? QStringLiteral( "; \"Taken out\" (hidden: red what the terrain filter removed, orange bumps, blue pits)%1" )
 	                                    .arg( dsmLevel ? QStringLiteral( " and the clean DSM (hidden)" ) : QString() )
 	                              : QString() )
 	              .arg( csfGroup ? QStringLiteral( "\"off-ground points_csf\" (%1.off_ground coloured by height, %1.ground in blue, %1.DTM: the DTM as a point per cell)" ).arg( cloud->getName() )
-	                             : QStringLiteral( "%1.ground, %1.off_ground (hidden)" ).arg( cloud->getName() ) );
+	                             : QStringLiteral( "%1.ground, %1.off_ground (hidden)" ).arg( cloud->getName() ) )
+	              .arg( wantSurface ? QStringLiteral( ", plus a surface" ) : QString() );
 	if ( heightsAdded )
 	{
 		report << QStringLiteral( "\"Height above ground\" added to the original cloud as a scalar field "
@@ -26389,8 +26420,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// 0 = from the point density (footprints: half a metre at the finest - on a 1 m grid kch_cbd_1's buildings, trees and
 	// parked cars ran together into one footprint of 28,000 m2)
 	double        cellSize      = action.value( "cell_size" ).toDouble( 0.0 );
-	// (footprints: 10 m2 - from 5, the parked cars, bins and bushes came out as specks all over kch_cbd_1, 26 Oct)
-	const double  minArea       = action.value( "min_area" ).toDouble( footprints ? 10.0 : 20.0 );
+	// (footprints: 10 m2 - from 5, the parked cars, bins and bushes came out as specks all over kch_cbd_1, 26 Oct; buildings:
+	// 15 m2, as the shared AI script's building_footprints - was 20, Aniq's yes of 18 Nov 2026)
+	const double  minArea       = action.value( "min_area" ).toDouble( footprints ? 10.0 : 15.0 );
 	// breaks in walls and outlines up to this many metres are closed (the scanner misses bits
 	// behind trees, cars and people). Footprints: 2 m by default; buildings: one cell.
 	const double  joinGaps      = std::max( 0.0, std::min( 20.0, action.value( "join_gaps" ).toDouble( footprints ? 1.0 : 0.5 ) ) );
@@ -47929,7 +47961,9 @@ bool ccAniqAIDlg::askForBuildingSides( const QJsonObject& action )
 {
 	const QString op = action.value( "operation" ).toString();
 	if ( op != "building_from_photo" && op != "photo_to_3d" && op != "image_to_3d" && op != "model_from_photo" && op != "make_building" ) return false;
-	if ( action.value( "anyway" ).toBool() ) return false;
+	// fewer than four photos: built at once, the walls with no photo drawn as guesses and named in the answer - "anyway": false
+	// asks for the others first (Aniq's yes of 18 Nov 2026, as the shared AI script's building_from_photo; before, it asked)
+	if ( action.value( "anyway" ).toBool( true ) ) return false;
 	const QString from = action.value( "photo" ).toString().trimmed().toLower();
 	QList<QByteArray> photos;
 	if ( from.startsWith( "collect" ) ) photos = m_buildingPhotos;
