@@ -30,8 +30,12 @@
 //                             coordinates and pictures ("HASH MESH"; its vertices are a cloud of their own)
 //   --fields <text>           each cloud whose name contains <text>: how each field is shown, which --hash leaves out - its
 //                             min / max, displayed and saturation ranges, colour scale, steps and flags, and its histogram
-//   --octree <text>           each cloud whose name contains <text>: its octree or none (points, hashes of the cell codes and
-//                             of the points' order, how it is shown, its entry's unique ID and place under the cloud)
+//   --octree <text>           each cloud whose name contains <text>: its octrees or none, a line for each entry (points, hashes of
+//                             the cell codes and of the points' order, how many points share a cell, its box and its points'
+//                             box, its smallest cell, how it is shown, the entry's unique ID and place under the cloud)
+//   --octree-compute <text> <default | cell size>  an octree for each cloud whose name contains <text>, as a pick computes
+//                             one or as Edit > Octree > Compute with "Cell size at max level" (not an Undo step)
+//   --scale <text> <factor>   each cloud whose name contains <text> scaled about 0 0 0, as the feet-to-metres step does
 //   --gui                     use the normal window system (default: offscreen)
 //   --with-key                recognise requests as the app does with an AI key (a stand-in key: nothing is sent - each request
 //                             the panel would send is written to a file instead and printed as "REQUEST written, not sent")
@@ -41,18 +45,20 @@
 //                             (docs/dev/tests/make_replies.py writes it from a short script) - nothing is ever sent
 //   --clean-reply <text|@f>   an AI reply as the user would read it, without the model's leaked reasoning ("CLEAN REPLY")
 //   --clean-user <text|@f>    (before --clean-reply) what the user typed: a Chinese block before an English answer is reasoning
-//   --shared-folder <dir>     the shared AI folder to use (a test copy; default the plugin's: Documents\Leica Cloud Mapper\Shared
+//   --shared-folder <dir>     the shared AI folder of this run (a test copy; default the plugin's: Documents\Leica Cloud Mapper\Shared
 //                             AI when it is there, else the copy built in); the plugin's line "AI SCRIPT ..." says which. A
 //                             folder that is not there tests the copy built in ("AI script vN (built in)")
-//   --no-shared-ai            Leica's own AI script only (the shared AI script switched off, as in Settings: not the copy
-//                             built in either)
+//   --no-shared-ai            Leica's own AI script only in this run (the shared AI script switched off, as in Settings: not
+//                             the copy built in either)
 //   --shared-tests <tsv>      the shared AI folder's tests (its Tests.tsv): each request routed here, Leica's answer turned back
 //                             into shared json and compared; every example there and back; a planted ASK example; exit code 1
 //                             when one fails
 //   --log-prompts             count the requests typed in Documents\Leica Cloud Mapper\AI prompts.csv (default: not - the harness
 //                             sets LCM_PROMPT_LOG=off, so test runs add nothing to the prompts-a-day count)
 //   --shared-settings         the harness's settings in the registry, shared by every run (default: each run its own INI file
-//                             in a new folder in the temp folder, so two runs at once cannot change each other's key)
+//                             in a new folder in the temp folder, so two runs at once cannot change each other's key; the
+//                             folder is deleted when the run ends, and the next run deletes those of runs that crashed or
+//                             were killed)
 //   --provider <ai>           the AI chosen in Settings: gemini (default), openai or claude (the request file shows its shape)
 //   --save-dir <folder>       answer save dialogs and folder pickers with this folder (default: Cancel)
 //   --grab-panel <png> [style] a picture of the assistant panel as it is ("steps" or "classic": shown that way)
@@ -373,6 +379,64 @@ static ccHObject* findByName( ccHObject* root, const QString& text, bool cloudsO
 	return found;
 }
 
+//! The run's own settings folder (see main: it holds the AI key the run was given, Leica's own with --key-from-app), deleted
+//! however main ends: at its normal end just before its _exit, and by this one's destructor on an early "return" (5: the
+//! plugin not loaded, 6: no prompt box)
+struct RunSettingsFolder
+{
+	QString dir;
+	void remove()
+	{
+		if ( !dir.isEmpty() ) QDir( dir ).removeRecursively();
+		dir.clear();
+	}
+	~RunSettingsFolder() { remove(); }
+};
+
+//! The settings folders left by runs that crashed or were killed (nothing of theirs ran at the end), deleted with the key in
+//! them. Each is named <date>-<time>-<process number>; it goes when that process has ended, or when the process with that
+//! number now was started after the folder was made (another program got the number), or when the folder was made before the
+//! PC last started and its number now belongs to a process this user may not look at (a Windows service). A folder of a run
+//! still going is kept, and so is one of this start of the PC whose number such a process has
+static void removeLeftSettingsFolders( const QString& root )
+{
+#ifdef _WIN32
+	static const QRegularExpression folderName( QStringLiteral( "^(\\d{8}-\\d{6})-(\\d+)$" ) );
+	const QDateTime pcStarted = QDateTime::currentDateTime().addMSecs( -static_cast<qint64>( GetTickCount64() ) );
+	for ( const QString& name : QDir( root ).entryList( QDir::Dirs | QDir::NoDotAndDotDot ) )
+	{
+		const QRegularExpressionMatch m = folderName.match( name );
+		if ( !m.hasMatch() ) continue;
+		const DWORD pid = m.captured( 2 ).toULong();
+		if ( pid == GetCurrentProcessId() ) continue;
+		const QDateTime made = QDateTime::fromString( m.captured( 1 ), QStringLiteral( "yyyyMMdd-HHmmss" ) );
+		bool gone = false;
+		if ( HANDLE process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid ) )
+		{
+			FILETIME created, exited, kernel, user;
+			if ( WaitForSingleObject( process, 0 ) == WAIT_OBJECT_0 ) gone = true; // (ended; a handle to it is still open somewhere)
+			else if ( made.isValid() && GetProcessTimes( process, &created, &exited, &kernel, &user ) )
+			{
+				const qint64 ms = static_cast<qint64>( ( static_cast<quint64>( created.dwHighDateTime ) << 32 | created.dwLowDateTime ) / 10000 ) - 11644473600000LL;
+				gone = QDateTime::fromMSecsSinceEpoch( ms ) > made.addSecs( 60 ); // (a run makes its folder a second or so after it starts)
+			}
+			CloseHandle( process );
+		}
+		else
+		{
+			// no process has that number; or one this user may not look at has it, while the folder is older than the PC's last
+			// start, so its run has ended (18 Nov 2026: the 9 folders left in the temp folder from 17 Nov, before the restart, were
+			// kept, their numbers now Windows services')
+			const DWORD why = GetLastError();
+			gone = why == ERROR_INVALID_PARAMETER || ( why == ERROR_ACCESS_DENIED && made.isValid() && made < pcStarted );
+		}
+		if ( gone ) QDir( QDir( root ).filePath( name ) ).removeRecursively();
+	}
+#else
+	Q_UNUSED( root );
+#endif
+}
+
 int main( int argc, char** argv )
 {
 	// started without run_harness.cmd's environment, Qt finds no platform plugin and puts a message box on the screen of whoever
@@ -385,13 +449,18 @@ int main( int argc, char** argv )
 	bool gui = false;
 	for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--gui" ) gui = true;
 	if ( !gui && qEnvironmentVariableIsEmpty( "QT_QPA_PLATFORM" ) ) qputenv( "QT_QPA_PLATFORM", "offscreen" );
+	RunSettingsFolder runSettings; // (before the application: let go last)
 	QApplication app( argc, argv );
 	QCoreApplication::setOrganizationName( "LCM harness" ); // its own settings: no Gemini key, nothing of the user's
 	QCoreApplication::setApplicationName( "qAniqAI harness" );
 	// ... and each run its own (an INI file in a folder of its own), unless --shared-settings: all runs shared one registry
 	// key, and with two harness runs at once (this PC's jobs run theirs side by side) one run's "no key" reached the other's
-	// panel between its settings being written and read - 3 of 662 routes with a key went the no-key way once (16 Nov 2026)
+	// panel between its settings being written and read - 3 of 662 routes with a key went the no-key way once (16 Nov 2026).
+	// That folder is deleted when the run ends, however it ends: it holds the AI key the run was given, Leica's own with
+	// --key-from-app (and its Tripo key with --tripo-from-app), and nothing deleted it (18 Nov 2026, release 1 review: 384
+	// folders were left); the folders of runs that crashed or were killed are deleted by the next run
 	{
+		removeLeftSettingsFolders( QDir( QDir::tempPath() ).filePath( QStringLiteral( "LCM harness settings" ) ) );
 		bool shared = false;
 		for ( int i = 1; i < argc; ++i ) if ( QString( argv[i] ) == "--shared-settings" ) shared = true;
 		if ( !shared )
@@ -401,6 +470,7 @@ int main( int argc, char** argv )
 			QDir().mkpath( dir );
 			QSettings::setDefaultFormat( QSettings::IniFormat );
 			QSettings::setPath( QSettings::IniFormat, QSettings::UserScope, dir );
+			runSettings.dir = dir;
 		}
 	}
 	{
@@ -460,7 +530,11 @@ int main( int argc, char** argv )
 			qputenv( "LCM_HARNESS_REQUEST_FILE", QDir( dir ).filePath( QStringLiteral( "request.*.json" ) ).toLocal8Bit() );
 		}
 		// the shared AI folder: --shared-folder <dir> (a test copy), --no-shared-ai (Leica's own script only; else the plugin's
-		// default: Documents\Leica Cloud Mapper\Shared AI when it is there, or the copy built in)
+		// default: Documents\Leica Cloud Mapper\Shared AI when it is there, or the copy built in). Neither is left from an
+		// earlier run: with --shared-settings both stayed in the registry, and a later run without them had that run's test
+		// folder, or no shared AI (18 Nov 2026, release 1 review)
+		settings.remove( "AI/sharedFolder" );
+		settings.remove( "AI/sharedEnabled" );
 		for ( int i = 1; i < argc; ++i )
 		{
 			if ( QString( argv[i] ) == "--shared-folder" && i + 1 < argc )
@@ -1423,27 +1497,85 @@ int main( int argc, char** argv )
 			{
 				if ( o->isA( CC_TYPES::POINT_CLOUD ) && o->getName().contains( text, Qt::CaseInsensitive ) )
 				{
-					ccPointCloud*          c     = static_cast<ccPointCloud*>( o );
-					ccOctreeProxy*         proxy = c->getOctreeProxy();
-					const ccOctree::Shared tree  = c->getOctree();
-					if ( !proxy || !tree ) say( QStringLiteral( "OCTREE %1: none%2" ).arg( c->getName(), proxy ? QStringLiteral( " (an entry with no octree)" ) : QString() ) );
-					else
+					// every octree entry under the cloud, one line each (17 Nov 2026: a cloud can hold two), with the octree's box,
+					// the box of its points, its smallest cell and how many points share their smallest cell with the one before
+					ccPointCloud* c = static_cast<ccPointCloud*>( o );
+					auto vec = []( const CCVector3& v ) { return QStringLiteral( "%1 %2 %3" ).arg( v.x, 0, 'g', 9 ).arg( v.y, 0, 'g', 9 ).arg( v.z, 0, 'g', 9 ); };
+					int entries = 0;
+					for ( unsigned k = 0; k < c->getChildrenNumber(); ++k )
 					{
+						if ( !c->getChild( k )->isA( CC_TYPES::POINT_OCTREE ) ) continue;
+						++entries;
+						ccOctreeProxy*         proxy = static_cast<ccOctreeProxy*>( c->getChild( k ) );
+						const ccOctree::Shared tree  = proxy->getOctree();
+						const QString entry = QStringLiteral( "entry \"%1\" id %2, child %3 of %4, %5%6" )
+						                          .arg( proxy->getName() ).arg( proxy->getUniqueID() ).arg( k ).arg( c->getChildrenNumber() )
+						                          .arg( proxy->isEnabled() ? QStringLiteral( "enabled" ) : QStringLiteral( "disabled" ) )
+						                          .arg( proxy->isVisible() ? QStringLiteral( ", visible" ) : QString() );
+						if ( !tree ) { say( QStringLiteral( "OCTREE %1: no octree; %2" ).arg( c->getName(), entry ) ); continue; }
 						quint64 codes = 1469598103934665603ULL, order = 1469598103934665603ULL;
-						for ( const CCCoreLib::DgmOctree::IndexAndCode& ic : tree->pointsAndTheirCellCodes() )
+						size_t  shared = 0;
+						const CCCoreLib::DgmOctree::cellsContainer& cells = tree->pointsAndTheirCellCodes();
+						for ( size_t j = 0; j < cells.size(); ++j )
 						{
-							codes = fnv( &ic.theCode, sizeof( ic.theCode ), codes );
-							order = fnv( &ic.theIndex, sizeof( ic.theIndex ), order );
+							codes = fnv( &cells[j].theCode, sizeof( cells[j].theCode ), codes );
+							order = fnv( &cells[j].theIndex, sizeof( cells[j].theIndex ), order );
+							if ( j > 0 && cells[j].theCode == cells[j - 1].theCode ) ++shared;
 						}
-						say( QStringLiteral( "OCTREE %1: %2 points, codes %3, order %4, shown level %5 mode %6; entry \"%7\" id %8, child %9 of %10, %11%12" )
-						         .arg( c->getName() ).arg( tree->getNumberOfProjectedPoints() ).arg( hex( codes ) ).arg( hex( order ) )
-						         .arg( tree->getDisplayedLevel() ).arg( static_cast<int>( tree->getDisplayMode() ) ).arg( proxy->getName() )
-						         .arg( proxy->getUniqueID() ).arg( c->getChildIndex( proxy ) ).arg( c->getChildrenNumber() )
-						         .arg( proxy->isEnabled() ? QStringLiteral( "enabled" ) : QStringLiteral( "disabled" ) )
-						         .arg( proxy->isVisible() ? QStringLiteral( ", visible" ) : QString() ) );
+						const ccBBox points = tree->getPointsBB();
+						say( QStringLiteral( "OCTREE %1: %2 points, codes %3, order %4, %5 sharing a cell; box %6 / %7, points %8 / %9, cell %10; "
+						                     "shown level %11 mode %12; %13" )
+						         .arg( c->getName() ).arg( tree->getNumberOfProjectedPoints() ).arg( hex( codes ) ).arg( hex( order ) ).arg( shared )
+						         .arg( vec( tree->getOctreeMins() ), vec( tree->getOctreeMaxs() ), vec( points.minCorner() ), vec( points.maxCorner() ) )
+						         .arg( tree->getCellSize( CCCoreLib::DgmOctree::MAX_OCTREE_LEVEL ), 0, 'g', 9 )
+						         .arg( tree->getDisplayedLevel() ).arg( static_cast<int>( tree->getDisplayMode() ) ).arg( entry ) );
 					}
+					if ( entries == 0 ) say( QStringLiteral( "OCTREE %1: none" ).arg( c->getName() ) );
 				}
 				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+			};
+			walk( stub.root );
+			continue;
+		}
+		if ( arg == "--octree-compute" || arg == "--scale" )
+		{
+			// --octree-compute <text> <default | cell size>: an octree for each cloud whose name has <text>, as a pick computes one
+			// ("default": computeOctree - it replaces the cloud's first octree entry, if any, and adds its own) or as Edit > Octree
+			// > Compute's "Cell size at max level" does (ccEntityAction: a box of 2^21 cells of that size round the cloud's centre).
+			// --scale <text> <factor>: the clouds scaled as Leica's feet-to-metres step does (ccPointCloud::scale about 0 0 0: an
+			// octree's box multiplied, its cells kept). Neither is an Undo step. 17 Nov 2026: octrees a Delete must not let go
+			const QString text = next(), how = next();
+			std::function<void( ccHObject* )> walk = [&]( ccHObject* o )
+			{
+				for ( unsigned k = 0; k < o->getChildrenNumber(); ++k ) walk( o->getChild( k ) );
+				if ( !o->isA( CC_TYPES::POINT_CLOUD ) || !o->getName().contains( text, Qt::CaseInsensitive ) ) return;
+				ccPointCloud* c = static_cast<ccPointCloud*>( o );
+				if ( arg == "--scale" )
+				{
+					const PointCoordinateType f = static_cast<PointCoordinateType>( how.toDouble() );
+					c->scale( f, f, f, CCVector3( 0, 0, 0 ) );
+					say( QStringLiteral( "SCALED %1 by %2" ).arg( c->getName() ).arg( f, 0, 'g', 9 ) );
+					return;
+				}
+				if ( how == "default" )
+				{
+					const ccOctree::Shared tree = c->computeOctree( nullptr );
+					say( QStringLiteral( "OCTREE COMPUTED %1: default, %2 points" ).arg( c->getName() ).arg( tree ? tree->getNumberOfProjectedPoints() : 0u ) );
+					return;
+				}
+				const double              cellSize = how.toDouble();
+				const PointCoordinateType half     = static_cast<PointCoordinateType>( cellSize * ( 1 << ccOctree::MAX_OCTREE_LEVEL ) / 2.0 );
+				const ccBBox              own      = c->getOwnBB();
+				const CCVector3           centre   = own.getCenter();
+				c->deleteOctree();
+				ccOctree::Shared tree( new ccOctree( c ) );
+				if ( tree->build( centre - CCVector3( half, half, half ), centre + CCVector3( half, half, half ), nullptr, nullptr, nullptr ) > 0 )
+				{
+					ccOctreeProxy* proxy = new ccOctreeProxy( tree );
+					proxy->setDisplay( c->getDisplay() );
+					c->addChild( proxy );
+				}
+				say( QStringLiteral( "OCTREE COMPUTED %1: cell size %2, %3 points" ).arg( c->getName() ).arg( cellSize, 0, 'g', 9 ).arg( tree->getNumberOfProjectedPoints() ) );
 			};
 			walk( stub.root );
 			continue;
@@ -1520,6 +1652,9 @@ int main( int argc, char** argv )
 		say( QStringLiteral( "UNKNOWN ARGUMENT %1" ).arg( arg ) );
 		status = 1;
 	}
+	// this run's own settings folder (see above) deleted, the key in it too (nothing writes settings after this: _exit below,
+	// which skips runSettings' destructor)
+	runSettings.remove();
 	fflush( stdout );
 	// leave without tearing down the plugin and the clouds (fast, and no shutdown order to get right)
 	_exit( status );

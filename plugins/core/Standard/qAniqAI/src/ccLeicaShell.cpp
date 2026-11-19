@@ -38,12 +38,17 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPolygonF>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QStatusBar>
+#include <QStyleFactory>
+#include <QStyleOptionComplex>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -63,6 +68,81 @@ namespace
 		if ( !o ) return false;
 		const char* cls = o->metaObject()->className();
 		return qstrcmp( cls, "ccGLWindow" ) == 0 || qstrcmp( cls, "ccGLWindowStereo" ) == 0;
+	}
+
+	//! The 3D view's own minimise / restore / close buttons (in the menu bar's corner while the view fills the window),
+	//! drawn in the menu bar's own text colour: Qt draws them dark grey on the dark theme, as if they were switched off,
+	//! and no style sheet reaches them (18 Nov, Aniq's screenshot). The close button turns red under the mouse.
+	class ViewButtonsStyle : public QProxyStyle
+	{
+	public:
+		ViewButtonsStyle() : QProxyStyle( QStyleFactory::create( QStringLiteral( "Fusion" ) ) ) {}
+
+		void drawComplexControl( ComplexControl control, const QStyleOptionComplex* option, QPainter* painter, const QWidget* widget ) const override
+		{
+			if ( control != CC_MdiControls || !option || !painter )
+			{
+				QProxyStyle::drawComplexControl( control, option, painter, widget );
+				return;
+			}
+			const QColor text = option->palette.color( QPalette::Active, QPalette::WindowText );
+			painter->save();
+			painter->setRenderHint( QPainter::Antialiasing );
+			for ( SubControl button : { SC_MdiMinButton, SC_MdiNormalButton, SC_MdiCloseButton } )
+			{
+				if ( !( option->subControls & button ) ) continue;
+				const QRectF box   = QRectF( subControlRect( CC_MdiControls, option, button, widget ) ).adjusted( 1, 1, -1, -1 );
+				const bool   hot   = ( option->activeSubControls & button ) && ( option->state & ( State_MouseOver | State_Sunken ) );
+				const bool   close = ( button == SC_MdiCloseButton );
+				if ( hot )
+				{
+					QColor fill = close ? QColor( 0xc4, 0x2b, 0x1c ) : text;
+					if ( !close ) fill.setAlpha( ( option->state & State_Sunken ) ? 70 : 40 );
+					else if ( option->state & State_Sunken ) fill = fill.darker( 120 );
+					painter->setPen( Qt::NoPen );
+					painter->setBrush( fill );
+					painter->drawRoundedRect( box, 4, 4 );
+				}
+				QPen pen( hot && close ? QColor( Qt::white ) : text, 1.3 );
+				pen.setCapStyle( Qt::FlatCap );
+				pen.setJoinStyle( Qt::MiterJoin );
+				painter->setPen( pen );
+				painter->setBrush( Qt::NoBrush );
+				const QPointF c = box.center();
+				const qreal   h = std::max<qreal>( 3.0, std::min( box.width(), box.height() ) * 0.24 ); // half the mark's size
+				if ( button == SC_MdiMinButton )
+				{
+					painter->drawLine( QPointF( c.x() - h, c.y() + 0.5 ), QPointF( c.x() + h, c.y() + 0.5 ) );
+				}
+				else if ( button == SC_MdiNormalButton ) // two windows, one behind the other
+				{
+					const qreal s = h * 1.5, o = h * 0.5;
+					painter->drawRect( QRectF( c.x() - h, c.y() - h + o, s, s ) );
+					painter->drawPolyline( QPolygonF( { QPointF( c.x() - h + o, c.y() - h + o ), QPointF( c.x() - h + o, c.y() - h ), QPointF( c.x() + h, c.y() - h ),
+					                                    QPointF( c.x() + h, c.y() + h - o ), QPointF( c.x() - h + s, c.y() + h - o ) } ) );
+				}
+				else
+				{
+					painter->drawLine( QPointF( c.x() - h, c.y() - h ), QPointF( c.x() + h, c.y() + h ) );
+					painter->drawLine( QPointF( c.x() + h, c.y() - h ), QPointF( c.x() - h, c.y() + h ) );
+				}
+			}
+			painter->restore();
+		}
+	};
+
+	//! The view's buttons, taken into the menu bar's corner, drawn readable (one style for the whole run: it outlives every widget)
+	void dressViewButtons( QWidget* buttons )
+	{
+		if ( !buttons || buttons->property( "leicaViewButtons" ).toBool() ) return;
+		static QPointer<ViewButtonsStyle> style;
+		if ( !style )
+		{
+			style = new ViewButtonsStyle;
+			style->setParent( qApp );
+		}
+		buttons->setStyle( style );
+		buttons->setProperty( "leicaViewButtons", true );
 	}
 
 	//! A menu entry's text as a tool's name: no "&", no "..."
@@ -169,7 +249,6 @@ void LeicaShell::install()
 {
 	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
 	if ( !window || !window->menuBar() ) return; // (the test harness has no main window)
-	const AiTheme::Theme& t = AiTheme::Current();
 
 	// the everyday toolbar (shown in Simple)
 	m_essentials = buildEssentials();
@@ -205,18 +284,26 @@ void LeicaShell::install()
 	pair->addWidget( m_simpleButton );
 	pair->addWidget( m_expertButton );
 	row->addLayout( pair );
-	corner->setStyleSheet( QStringLiteral(
-	    "QLineEdit#LeicaToolSearch { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 2px 8px; }"
-	    "QLineEdit#LeicaToolSearch:focus { border-color: %4; }"
-	    "QPushButton { background: %5; color: %2; border: 1px solid %3; padding: 2px 12px; }"
-	    "QPushButton:checked { background: %4; color: %6; border-color: %4; }"
-	    "QPushButton#LeicaModeSimple { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }"
-	    "QPushButton#LeicaModeExpert { border-top-right-radius: 5px; border-bottom-right-radius: 5px; border-left: none; }" )
-	                          .arg( t.input, t.text, t.line, t.accent, t.cardAlt, t.onAccent ) );
+	// in the AI panel's theme, again each time it changes (not only at the next start)
+	const auto styleCorner = [corner]()
+	{
+		const AiTheme::Theme& now = AiTheme::Current();
+		corner->setStyleSheet( QStringLiteral(
+		    "QLineEdit#LeicaToolSearch { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 2px 8px; }"
+		    "QLineEdit#LeicaToolSearch:focus { border-color: %4; }"
+		    "QPushButton { background: %5; color: %2; border: 1px solid %3; padding: 2px 12px; }"
+		    "QPushButton:checked { background: %4; color: %6; border-color: %4; }"
+		    "QPushButton#LeicaModeSimple { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }"
+		    "QPushButton#LeicaModeExpert { border-top-right-radius: 5px; border-bottom-right-radius: 5px; border-left: none; }" )
+		                           .arg( now.input, now.text, now.line, now.accent, now.cardAlt, now.onAccent ) );
+	};
+	styleCorner();
+	AiTheme::WhenChanged( corner, styleCorner );
 	// (the 3D view's own buttons, when it already fills the window: kept, beside the switch - see eventFilter)
 	if ( QWidget* other = window->menuBar()->cornerWidget( Qt::TopRightCorner ) )
 	{
 		row->addWidget( other );
+		dressViewButtons( other );
 		other->show();
 	}
 	window->menuBar()->setCornerWidget( corner, Qt::TopRightCorner );
@@ -492,6 +579,7 @@ bool LeicaShell::eventFilter( QObject* watched, QEvent* event )
 			if ( other )
 			{
 				m_cornerRow->addWidget( other ); // (the view's own code takes them back out when it stops filling the window)
+				dressViewButtons( other );
 				other->show();
 			}
 			bar->setCornerWidget( m_corner, Qt::TopRightCorner );

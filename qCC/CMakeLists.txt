@@ -1,4 +1,8 @@
-project( LeicaCloudMapper VERSION 2.14.0 )
+# The version is the edition's (LCM_VERSION, leica/licence/LcmLicence.cmake: the developer edition 2.15, the user
+# edition 2.14). ccApplication.cpp gets it too, for the window title and the "Created by" line of the files it writes
+include( ${CMAKE_SOURCE_DIR}/leica/licence/LcmLicence.cmake )
+project( LeicaCloudMapper VERSION ${LCM_VERSION}.0 )
+set_source_files_properties( ccApplication.cpp PROPERTIES COMPILE_DEFINITIONS "LCM_VERSION=\"${LCM_VERSION}\"" )
 
 include( CMakePolicies NO_POLICY_SCOPE )
 

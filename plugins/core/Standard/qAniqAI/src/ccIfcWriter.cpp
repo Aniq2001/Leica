@@ -540,8 +540,10 @@ bool Write( const QString& path, const QString& title, const std::vector<GdbWrit
 		return false;
 	}
 	QByteArray head( "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\n" );
+	// (LCM_VERSION: the edition's version - "2.15" the developer edition, "2.14" the user edition - given to this file by
+	// LcmAiSources.cmake from leica/licence/LcmLicence.cmake)
 	head += "FILE_NAME(" + text( QFileInfo( path ).fileName() ) + "," + text( QDateTime::currentDateTime().toString( Qt::ISODate ) )
-	        + ",('Leica Cloud Mapper'),('Philoentree IT Digital Sdn. Bhd.'),'Leica Cloud Mapper 2.14','Leica Cloud Mapper','');\n";
+	        + ",('Leica Cloud Mapper'),('Philoentree IT Digital Sdn. Bhd.'),'Leica Cloud Mapper " LCM_VERSION "','Leica Cloud Mapper','');\n";
 	head += "FILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n";
 	const bool ok = file.write( head ) == head.size() && file.write( s.body ) == s.body.size() && file.write( "ENDSEC;\nEND-ISO-10303-21;\n" ) > 0;
 	file.close();
