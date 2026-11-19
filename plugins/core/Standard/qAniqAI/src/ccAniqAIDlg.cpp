@@ -22396,6 +22396,7 @@ namespace
 		bool    alsoOnGround      = false; // written a second time at ground level (baseZ)
 		BuildingOutlines::Ring bottom;     // the outline where the walls stand (all sides), instead of a copy of the top
 		std::vector<std::vector<CCVector3d>> sides; // a side view on every wall, 3D (all sides)
+		std::vector<std::vector<CCVector3d>> sidesOpen; // pieces of side views whose upright by a column is the column's (open lines)
 		std::vector<std::vector<CCVector3d>> roofLines; // the roof truss: ridges, hips and valleys, 3D
 		std::vector<std::vector<CCVector3d>> roofSteps; // the steps of a flat roof (where one part stands higher), 3D
 		QColor roofColour = QColor( 255, 220, 0 );      // the roof truss's colour (the steps take the outline's)
@@ -23242,7 +23243,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			for ( const BuildingOutlines::Point& p : column ) box.add( p.x, p.y, record.baseZ );
 		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l )
 			for ( const BuildingOutlines::Point& p : record.levelRings[l] ) box.add( p.x, p.y, record.floors[l] );
-		for ( const std::vector<std::vector<CCVector3d>>* set : { &record.columns3d, &record.sides, &record.windows, &record.doors, &record.roofLines, &record.roofSteps } )
+		for ( const std::vector<std::vector<CCVector3d>>* set : { &record.columns3d, &record.sides, &record.sidesOpen, &record.windows, &record.doors, &record.roofLines, &record.roofSteps } )
 			for ( const std::vector<CCVector3d>& line : *set )
 				for ( const CCVector3d& p : line ) box.add( p );
 		for ( const CCVector3d& p : record.frame ) box.add( p );
@@ -23370,7 +23371,8 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			}
 			put( 0, "SEQEND" ); put( 8, levelLayer );
 		}
-		for ( const std::vector<CCVector3d>& side : record.sides )     put3d( side, mainLayer + "_SIDES" );
+		for ( const std::vector<CCVector3d>& side : record.sides )     if ( side.size() >= 2 ) put3d( side, mainLayer + "_SIDES" );
+		for ( const std::vector<CCVector3d>& side : record.sidesOpen ) putOpen3d( side, mainLayer + "_SIDES" );
 		for ( const std::vector<CCVector3d>& window : record.windows ) put3d( window, mainLayer + "_WINDOWS" );
 		for ( const std::vector<CCVector3d>& door : record.doors )     put3d( door, mainLayer + "_DOORS" );
 		for ( int set = 0; set < 2; ++set )
@@ -29391,7 +29393,18 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 
 	// ---- 8b. all sides: the bottom where the walls stand, and a side view on every wall ----
-	size_t bottomsFromWalls = 0;
+	size_t bottomsFromWalls = 0, bottomSidesSnapped = 0, bottomsSnapped = 0, uprightsByColumns = 0;
+	double bottomSnapSum = 0.0;
+	// each building's side views as drawn (for the columns, found later: an upright by a column is the column's)
+	struct DrawnFace
+	{
+		ccPolyline*            line = nullptr;
+		size_t                 side = 0;      // its place in the record's sides
+		BuildingOutlines::Ring uv;            // along the wall, height above the base (grid units)
+		double                 ax = 0.0, ay = 0.0, ex = 1.0, ey = 0.0, length = 0.0, base = 0.0;
+		QString                name;
+	};
+	std::vector<std::vector<DrawnFace>> facesOf;
 	size_t roofRidges = 0, roofHips = 0, roofValleys = 0, roofSteps = 0, roofLineBuildings = 0, roofPointsUsed = 0;
 	// the roof lines come with all sides, or alone ("the roof truss", "roof lines": the outlines and the roofs' lines, no
 	// side views)
@@ -29442,11 +29455,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		// vegetation classes, and nothing green (a bush or a tree against the wall)
 		const bool sideColours = hasScanColours( cloud );
 		// a building fitted to its walls (6e) also takes every point from 1 to 2.8 m up, for its ground-floor walls
-		// (its candidate points start 2.5 m above the ground model)
+		// (its candidate points start 2.5 m above the ground model); the others too, for the edge snap of their bottoms
+		// (8b, below: from 1.9 m up)
 		std::vector<std::vector<unsigned>> lowPointsOf( n );
 		std::vector<std::vector<unsigned>> roofPointsOf( n ); // the roof's points, for its ridges, hips, valleys and steps
 		std::vector<unsigned char> wantLow( n, 0 );
-		for ( size_t k = 0; k < n; ++k ) wantLow[k] = wallsSnapped( buildingOf[k]->label ) ? 1 : 0;
+		const bool bottomSnap = action.value( "edge_snap" ).toBool( true );
+		for ( size_t k = 0; k < n; ++k ) wantLow[k] = ( bottomSnap || wallsSnapped( buildingOf[k]->label ) ) ? 1 : 0;
 		for ( unsigned i = 0; i < count; ++i )
 		{
 			const CCVector3* P = cloud->getPoint( i );
@@ -29832,6 +29847,40 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						++bottomsFromWalls;
 					}
 				}
+				// the edge snap both apps share (PostTerra's 3D method 8b, 18 Nov 2026): traced on the cells, each straight
+				// side of the bottom lies up to a cell off its wall (on the shared test's porch house 0.35 m inside it, so the
+				// side views' uprights at its corners stood 0.46 m from the house's corners and were taken for 2 pillars). Each
+				// side 2 m or longer on the bottom's main directions goes onto the 2 % outermost of the wall's own points near
+				// it (1.9 to 2.8 m up, over the cars; within 1.5 m inside to 1 m outside, along half the side or more) when
+				// that is 5 cm to 0.6 m away; the corners on it move with it. Oblique sides stay; the columns, found from the
+				// points, do not move. A wall's 2 % is taken step by step along it, and the side goes where most steps put it:
+				// taken over the whole side, the piers in front of the Sarawak Tourism Board's set-back ground floor pulled its
+				// bottom out 0.49 m, and 8 stacks behind its walls were then taken for columns
+				if ( bottomSnap && record.bottomFromWalls && !lowPointsOf[k].empty() )
+				{
+					std::vector<BuildingOutlines::Point> wall;
+					const size_t stride = std::max<size_t>( 1, ( lowPointsOf[k].size() + 999999 ) / 1000000 ); // (a million at most)
+					for ( size_t j = 0; j < lowPointsOf[k].size(); j += stride )
+					{
+						const CCVector3* P = cloud->getPoint( lowPointsOf[k][j] );
+						if ( P->z - baseOf[k] >= 1.9 * scale ) wall.push_back( { P->x, P->y } );
+					}
+					std::vector<double> snapMoves;
+					const size_t sides = BuildingOutlines::EdgeSnap( bottomRing, wall, scale, 1.5, 1.0, 0.05, 0.6, 2.0, &snapMoves, true );
+					if ( sides > 0 )
+					{
+						bottomSidesSnapped += sides;
+						++bottomsSnapped;
+						for ( double v : snapMoves ) bottomSnapSum += std::fabs( v );
+					}
+					if ( outlineDebug )
+					{
+						fprintf( stderr, "EDGESNAP building %d: %zu side(s) moved (%zu wall points):", record.id, sides, wall.size() );
+						for ( double v : snapMoves ) fprintf( stderr, " %.3f", v );
+						fprintf( stderr, "\n" );
+					}
+				}
+				std::vector<unsigned>().swap( lowPointsOf[k] );
 			}
 			{
 				BuildingOutlines::Ring g;
@@ -29920,11 +29969,18 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					record.sides.push_back( global );
 					// the wall faces the way its outward normal points (the ring is counter-clockwise)
 					const QString facing = compassName( ey, -ex );
-					ccPolyline* sideLine = polyline3d( local, cloud,
-					                                   QStringLiteral( "Building %1 wall %2 side view (%3, %4 m)" )
-					                                       .arg( record.id ).arg( ++faceNumber ).arg( facing ).arg( wallLength / scale, 0, 'f', 1 ),
-					                                   yellow, lineWidth );
-					if ( sideLine ) lineOf[k]->addChild( sideLine );
+					const QString sideName = QStringLiteral( "Building %1 wall %2 side view (%3, %4 m)" )
+					                             .arg( record.id ).arg( ++faceNumber ).arg( facing ).arg( wallLength / scale, 0, 'f', 1 );
+					ccPolyline* sideLine = polyline3d( local, cloud, sideName, yellow, lineWidth );
+					if ( sideLine )
+					{
+						lineOf[k]->addChild( sideLine );
+						if ( facesOf.size() < records.size() ) facesOf.resize( records.size() );
+						DrawnFace f;
+						f.line = sideLine; f.side = record.sides.size() - 1; f.uv = face; f.ax = A.x; f.ay = A.y; f.ex = ex; f.ey = ey;
+						f.length = wallLength; f.base = baseOf[k]; f.name = sideName;
+						facesOf[k].push_back( f );
+					}
 				}
 			}
 		}
@@ -30362,6 +30418,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			           { return std::atan2( a.cy - b.outer.front().y, a.cx - b.outer.front().x ) < std::atan2( c.cy - b.outer.front().y, c.cx - b.outer.front().x ); } );
 			ccHObject* columnGroup = new ccHObject( "columns" );
 			int number = 0;
+			std::vector<const BuildingOutlines::Ring*> drawnColumns;
 			for ( const BuildingOutlines::Column& col : found )
 			{
 				// one face seen, at a corner of the building's walls: that corner, not a column standing on its own (the
@@ -30393,6 +30450,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				line->setMetaData( "dxf_layer", footprints ? QStringLiteral( "FOOTPRINTS_COLUMNS" ) : QStringLiteral( "BUILDINGS_COLUMNS" ) );
 				line->setMetaData( "Height (m)", columnHeight );
 				columnGroup->addChild( line );
+				drawnColumns.push_back( &col.outline );
 				BuildingOutlines::Ring global;
 				for ( const BuildingOutlines::Point& q : col.outline )
 				{
@@ -30407,6 +30465,77 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				++columnsFound;
 				columnsRound   += col.round ? 1 : 0;
 				columnsOneSide += col.oneSide ? 1 : 0;
+			}
+			// a side view's upright at a corner within 0.75 m of a column drawn there is the column's, not drawn twice (the
+			// shared way's "none within 0.75 m of one drawn", PostTerra's note 10.2): the porch house with its porch joined -
+			// its walls' ends on their own faces (the edge snap, 8b) - had an upright by its first column standing to the
+			// porch roof's edge, over the column's top (R11, 18 Nov 2026). The face is drawn on without it, as open lines
+			if ( !drawnColumns.empty() && k < facesOf.size() )
+			{
+				auto nearColumn = [&]( double x, double y )
+				{
+					for ( const BuildingOutlines::Ring* ring : drawnColumns )
+					{
+						bool inside = false;
+						double best = std::numeric_limits<double>::max();
+						for ( size_t a = 0, c = ring->size() - 1; a < ring->size(); c = a++ )
+						{
+							const BuildingOutlines::Point& p = ( *ring )[a];
+							const BuildingOutlines::Point& q = ( *ring )[c];
+							if ( ( p.y > y ) != ( q.y > y ) && x < ( q.x - p.x ) * ( y - p.y ) / ( q.y - p.y ) + p.x ) inside = !inside;
+							const double dx = q.x - p.x, dy = q.y - p.y, len2 = dx * dx + dy * dy;
+							const double t = len2 > 0.0 ? std::max( 0.0, std::min( 1.0, ( ( x - p.x ) * dx + ( y - p.y ) * dy ) / len2 ) ) : 0.0;
+							best = std::min( best, std::hypot( x - p.x - t * dx, y - p.y - t * dy ) );
+						}
+						if ( inside || best <= 0.75 * scale ) return true;
+					}
+					return false;
+				};
+				for ( DrawnFace& f : facesOf[k] )
+				{
+					const bool dropStart = nearColumn( f.ax, f.ay ), dropEnd = nearColumn( f.ax + f.length * f.ex, f.ay + f.length * f.ey );
+					const size_t m = f.uv.size();
+					if ( ( !dropStart && !dropEnd ) || m < 3 || !f.line ) continue;
+					const double eps = 0.02 * scale;
+					std::vector<char> cut( m, 0 ); // edge i runs from vertex i to vertex i + 1
+					size_t cuts = 0;
+					for ( size_t i = 0; i < m; ++i )
+					{
+						const BuildingOutlines::Point& p = f.uv[i];
+						const BuildingOutlines::Point& q = f.uv[( i + 1 ) % m];
+						const bool atStart = p.x <= eps && q.x <= eps, atEnd = p.x >= f.length - eps && q.x >= f.length - eps;
+						if ( ( dropStart && atStart ) || ( dropEnd && atEnd ) ) { cut[i] = 1; ++cuts; }
+					}
+					if ( cuts == 0 || cuts == m ) continue;
+					size_t first = 0;
+					while ( !cut[first] ) ++first;
+					std::vector<std::vector<CCVector3d>> pieces;
+					std::vector<CCVector3d> piece;
+					for ( size_t t = 1; t <= m; ++t )
+					{
+						const size_t i = ( first + t ) % m;
+						piece.emplace_back( f.ax + f.uv[i].x * f.ex, f.ay + f.uv[i].x * f.ey, f.base + f.uv[i].y );
+						if ( cut[i] )
+						{
+							if ( piece.size() >= 2 ) pieces.push_back( piece );
+							piece.clear();
+						}
+					}
+					if ( pieces.empty() ) continue;
+					lineOf[k]->removeChild( f.line ); // (deleted with its vertices)
+					f.line = nullptr;
+					record.sides[f.side].clear();
+					for ( const std::vector<CCVector3d>& p : pieces )
+					{
+						ccPolyline* open = polyline3d( p, cloud, f.name, ccColor::Rgb( 255, 220, 0 ), lineWidth, false ); // (the side views' yellow)
+						if ( open ) lineOf[k]->addChild( open );
+						std::vector<CCVector3d> global;
+						global.reserve( p.size() );
+						for ( const CCVector3d& L : p ) global.push_back( cloud->toGlobal3d( L ) );
+						record.sidesOpen.push_back( global );
+					}
+					uprightsByColumns += ( dropStart ? 1 : 0 ) + ( dropEnd ? 1 : 0 );
+				}
 			}
 			if ( columnGroup->getChildrenNumber() == 0 ) { delete columnGroup; continue; }
 			columnGroup->setName( QStringLiteral( "Building %1 columns in front (%2)" ).arg( record.id ).arg( columnGroup->getChildrenNumber() ) );
@@ -31091,6 +31220,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                          "on that wall - the roof line on top, a straight ground line below, plants left out. In a DXF "
 				                          "they go on the BUILDINGS_ON_GROUND and BUILDINGS_SIDES layers (SHP and GeoJSON only take the top)." )
 				              .arg( bottomsFromWalls ).arg( records.size() );
+				if ( bottomSidesSnapped > 0 )
+					report << QStringLiteral( "  Edge snap:       %1 side%2 of %3 bottom%4 moved onto the walls' outer face (%5 m on average)" )
+					              .arg( bottomSidesSnapped ).arg( bottomSidesSnapped > 1 ? "s" : "" ).arg( bottomsSnapped ).arg( bottomsSnapped > 1 ? "s" : "" )
+					              .arg( bottomSnapSum / static_cast<double>( bottomSidesSnapped ), 0, 'f', 2 );
 			}
 			if ( wantRoofLines )
 			{
@@ -31127,9 +31260,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                      .arg( columnsRound ? QStringLiteral( "; %1 round (poles)" ).arg( columnsRound ) : QString() )
 				                      .arg( QStringLiteral( "%1%2" )
 				                                .arg( columnsOneSide ? QStringLiteral( "; %1 seen on one face only, drawn square" ).arg( columnsOneSide ) : QString() )
-				                                .arg( columnsAtCorners ? QStringLiteral( "; %1 left out at the corners of the walls or flush with them (one face seen: part of the wall)" )
-				                                                             .arg( columnsAtCorners )
-				                                                       : QString() ) )
+				                                .arg( QStringLiteral( "%1%2" )
+				                                          .arg( columnsAtCorners ? QStringLiteral( "; %1 left out at the corners of the walls or flush with them (one face seen: part of the wall)" )
+				                                                                       .arg( columnsAtCorners )
+				                                                                 : QString() )
+				                                          .arg( uprightsByColumns ? QStringLiteral( "; %1 side-view upright%2 by a column left to the column" )
+				                                                                        .arg( uprightsByColumns ).arg( uprightsByColumns == 1 ? "" : "s" )
+				                                                                  : QString() ) ) )
 				                : QStringLiteral( "  Columns:         none seen in front of the buildings (a scan from the air does not see under the eaves; "
 				                                  "a street scan needs the columns' faces from the ground up, not hidden behind cars)" ) );
 			}

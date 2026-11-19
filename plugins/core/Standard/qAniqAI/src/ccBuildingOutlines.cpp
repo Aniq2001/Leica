@@ -5882,6 +5882,126 @@ Ring TraceEdge( const std::vector<Point>& pts, double unit, double tolerance )
 	return ring;
 }
 
+// ---- the edge snap both apps share (PostTerra's 3D method 8b, 18 Nov 2026) ----
+
+size_t EdgeSnap( Ring& ring, const std::vector<Point>& points, double unit, double inside, double outside, double minMove,
+                 double maxMove, double minSide, std::vector<double>* moves, bool stepwise )
+{
+	if ( moves ) moves->clear();
+	const size_t n = ring.size();
+	if ( n < 4 || points.size() < 30 || unit <= 0.0 ) return 0;
+	const double area0 = SignedArea( ring );
+	if ( area0 == 0.0 ) return 0;
+	const double sign = area0 > 0.0 ? 1.0 : -1.0; // counter-clockwise: outwards is right of each edge
+	const double tol = 3.0 * PI / 180.0;
+	const double theta = mainDirection( ring );
+	std::vector<double> ang( n );
+	for ( size_t i = 0; i < n; ++i )
+		ang[i] = std::atan2( ring[( i + 1 ) % n].y - ring[i].y, ring[( i + 1 ) % n].x - ring[i].x );
+	auto sameWay = [&]( double a, double b ) { return std::fabs( std::remainder( a - b, 2.0 * PI ) ) <= tol; };
+	auto onAxes = [&]( double a ) { const double d = std::fabs( std::remainder( a - theta, PI / 2.0 ) ); return d <= tol; };
+
+	// the straight sides: runs of edges the same way, from an edge that turns from the one before
+	size_t start = n;
+	for ( size_t i = 0; i < n; ++i )
+		if ( !sameWay( ang[( i + n - 1 ) % n], ang[i] ) ) { start = i; break; }
+	if ( start == n ) return 0;
+	struct Side
+	{
+		size_t first = 0, count = 0;      // its edges first .. first + count - 1, its vertices first .. first + count (mod n)
+		double ax = 0.0, ay = 0.0, ex = 1.0, ey = 0.0, nx = 0.0, ny = -1.0, length = 0.0, shift = 0.0;
+	};
+	std::vector<Side> moved;
+	std::vector<double> ds;
+	for ( size_t k = 0; k < n; )
+	{
+		const size_t first = ( start + k ) % n;
+		size_t count = 1;
+		while ( k + count < n && sameWay( ang[first], ang[( first + count ) % n] ) ) ++count;
+		k += count;
+		const Point& A = ring[first];
+		const Point& B = ring[( first + count ) % n];
+		const double length = std::hypot( B.x - A.x, B.y - A.y );
+		if ( length < minSide * unit ) continue;
+		Side s;
+		s.first = first; s.count = count; s.ax = A.x; s.ay = A.y; s.length = length;
+		s.ex = ( B.x - A.x ) / length; s.ey = ( B.y - A.y ) / length;
+		s.nx = sign * s.ey; s.ny = -sign * s.ex;
+		if ( !onAxes( std::atan2( s.ey, s.ex ) ) ) continue; // an oblique side stays
+		bool straight = true;
+		for ( size_t j = 1; j < count && straight; ++j )
+		{
+			const Point& V = ring[( first + j ) % n];
+			straight = std::fabs( ( V.x - A.x ) * s.nx + ( V.y - A.y ) * s.ny ) <= 0.1 * unit;
+		}
+		if ( !straight ) continue;
+		// the points near it, 0.5 m from its ends; 30 or more, along half its length or more (half-metre steps)
+		const double u0 = 0.5 * unit, u1 = length - 0.5 * unit, binSize = 0.5 * unit;
+		if ( u1 <= u0 ) continue;
+		std::vector<std::vector<double>> bins( static_cast<size_t>( ( u1 - u0 ) / binSize ) + 1 );
+		ds.clear();
+		for ( const Point& p : points )
+		{
+			const double px = p.x - A.x, py = p.y - A.y;
+			const double u = px * s.ex + py * s.ey;
+			if ( u < u0 || u > u1 ) continue;
+			const double d = px * s.nx + py * s.ny;
+			if ( d < -inside * unit || d > outside * unit ) continue;
+			ds.push_back( d );
+			bins[std::min( bins.size() - 1, static_cast<size_t>( ( u - u0 ) / binSize ) )].push_back( d );
+		}
+		size_t covered = 0;
+		for ( const std::vector<double>& b : bins ) covered += b.empty() ? 0 : 1;
+		if ( ds.size() < 30 || static_cast<double>( covered ) * binSize < 0.5 * ( u1 - u0 ) ) continue;
+		auto outermost = []( std::vector<double>& v )
+		{
+			const size_t q = static_cast<size_t>( std::floor( 0.98 * static_cast<double>( v.size() - 1 ) ) );
+			std::nth_element( v.begin(), v.begin() + static_cast<std::ptrdiff_t>( q ), v.end() );
+			return v[q];
+		};
+		double shift = 0.0;
+		if ( !stepwise )
+			shift = outermost( ds ); // the 2 % outermost of them
+		else
+		{
+			// a wall: the 2 % outermost in each half-metre step along it, and the side where most steps put it - a wall runs
+			// all along, a column, a post or a car in front of it only here and there
+			std::vector<double> steps;
+			for ( std::vector<double>& b : bins )
+				if ( b.size() >= 3 ) steps.push_back( outermost( b ) );
+			if ( static_cast<double>( steps.size() ) * binSize < 0.5 * ( u1 - u0 ) ) continue;
+			std::nth_element( steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>( steps.size() / 2 ), steps.end() );
+			shift = steps[steps.size() / 2];
+		}
+		if ( std::fabs( shift ) < minMove * unit || std::fabs( shift ) > maxMove * unit ) continue;
+		s.shift = shift;
+		moved.push_back( s );
+	}
+	if ( moved.empty() ) return 0;
+
+	// everything on a moved side's line moves with it: its own vertices, and any other within 0.05 m of it along it
+	Ring out = ring;
+	const double onLine = 0.05 * unit;
+	for ( const Side& s : moved )
+	{
+		for ( size_t v = 0; v < n; ++v )
+		{
+			const bool own = ( v + n - s.first ) % n <= s.count;
+			const double px = ring[v].x - s.ax, py = ring[v].y - s.ay;
+			const double u = px * s.ex + py * s.ey, d = px * s.nx + py * s.ny;
+			if ( !own && ( std::fabs( d ) > onLine || u < -onLine || u > s.length + onLine ) ) continue;
+			out[v].x += s.shift * s.nx;
+			out[v].y += s.shift * s.ny;
+		}
+	}
+	const double area1 = SignedArea( out );
+	if ( area1 * area0 <= 0.0 || std::fabs( area1 - area0 ) > 0.25 * std::fabs( area0 ) || selfIntersects( out ) ) return 0;
+	ring.swap( out );
+	if ( moves )
+		for ( const Side& s : moved ) moves->push_back( s.shift / unit );
+	return moved.size();
+}
+
 // ---- filling a polygon with triangles (ear clipping, holes bridged into the outer ring) ----
 
 namespace

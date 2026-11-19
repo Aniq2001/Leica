@@ -328,6 +328,22 @@ namespace BuildingOutlines
 	                    double minEdge = 1.5, double maxTurn = 8.0, std::vector<double>* moves = nullptr, bool reshape = true,
 	                    bool outermost = false, double edgeSpacing = 0.0 );
 
+	//! The edge snap both apps share (PostTerra's 3D method 8b, 18 Nov 2026). Each straight side of 'ring' - a run of edges
+	//! within 3 degrees of one direction and on one line (within 0.1 m), 'minSide' metres or longer, on the outline's main
+	//! directions within 3 degrees (square to its neighbours; an oblique side stays) - moves onto the 2 % outermost of
+	//! 'points' near it, in or out, when that is 'minMove' to 'maxMove' metres away: the points from 'inside' metres inside
+	//! it to 'outside' metres outside, 0.5 m from its ends, 30 or more along half its length or more. Every vertex on that
+	//! side's line (within 0.05 m, along it) moves with it - a corner of two moved sides takes both moves, a corner of a
+	//! moved side and an oblique one the moved side's. x, y in grid units ('unit' per metre); the ring may run either way
+	//! round. Returns how many sides moved (0 leaves 'ring' as it was, also when the result would cross itself or change
+	//! the area by more than a quarter); 'moves' (optional) gets each moved side's shift in metres (+ = outwards).
+	//! 'stepwise' (a wall's points, not a roof's): the 2 % outermost in each half-metre step along the side, and the side
+	//! goes where most steps put it (the median), so a column, a post or a car in front of the wall here and there does not
+	//! pull it out; half the side's steps (3 points or more each) are needed.
+	size_t EdgeSnap( Ring& ring, const std::vector<Point>& points, double unit, double inside = 1.5, double outside = 1.0,
+	                 double minMove = 0.05, double maxMove = 0.6, double minSide = 2.0, std::vector<double>* moves = nullptr,
+	                 bool stepwise = false );
+
 	//! One point near a wall: u = along the wall from its start, d = signed distance from the
 	//! outline edge (positive = outwards), h = height above the wall's base, all in grid units;
 	//! bright = 0..255 (NaN = unknown)
