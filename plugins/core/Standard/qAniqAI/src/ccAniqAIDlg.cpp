@@ -3635,6 +3635,22 @@ static QJsonObject localConvertAction( const QString& prompt, const QStringList&
 	return action;
 }
 
+//! True when the text before a word says not to do it, in the same clause: "don't / do not / isn't / shouldn't / mustn't /
+//! wouldn't / cannot / never / without / no / nothing / avoid / prevent / instead of / rather than ..." up to 30 characters
+//! before it. The clause ends at , . ; : ! ? and at "so" / "just" / "but" ("I don't need the old one so overwrite it"), and
+//! with andEndsClause also at "and" / "with" / "plus" / "then" / "also" ("a dtm without trees and with the surface").
+//! (the request's spelling check turns "doesn't" / "shouldn't" / "mustn't" into "does't" / "should't" / "must't": taken)
+static bool negatedBefore( const QString& before, bool andEndsClause )
+{
+	static const QString words = QStringLiteral( "\\b(?:(?:do|does|did|is|are|was|were|has|have|had|should|would|could|must|need|ca|wo|ai)(?:n[^\\w\\s]?t|[^\\w\\s]t)"
+	                                             "|cannot|not|never|without|no|nothing|none|neither|nor|avoid(?:ing)?|prevent(?:ing)?|instead\\s+of|rather\\s+than"
+	                                             "|skip(?:ping)?|except)\\b" );
+	static const QRegularExpression negation( words + QStringLiteral( "(?:(?!\\b(?:so|just|but)\\b)[^,.;:!?]){0,30}$" ), QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression negationAnd( words + QStringLiteral( "(?:(?!\\b(?:so|just|but|and|with|plus|then|also)\\b)[^,.;:!?]){0,30}$" ),
+	                                             QRegularExpression::CaseInsensitiveOption );
+	return ( andEndsClause ? negationAnd : negation ).match( before ).hasMatch();
+}
+
 //! Recognises "save / export ... as <format>" directly, so saving never depends on the model
 static QJsonObject localSaveAction( const QString& prompt, const QStringList& formats )
 {
@@ -3782,14 +3798,25 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 	// ... but not when it is said not to: "don't overwrite the old one", "without overwriting", "do not replace the file", "so
 	// it doesn't overwrite my scan", "keep the old file" - the save then goes beside it as "(2)" (each of those replaced the
 	// file: the release check of 19 Nov 2026, round 2)
-	// (the request's spelling check makes "doesn't" "does't": both taken)
-	static const QRegularExpression negated( "\\b(?:don.?t|do\\s+not|doesn?.?t|does\\s+not|won.?t|will\\s+not|not|never|without|no)\\b[^,.;:!?]{0,24}$",
-	                                         QRegularExpression::CaseInsensitiveOption );
+	// ... nor in other words: "instead of overwriting", "rather than overwrite", "avoid / prevent overwriting", "so the old file
+	// isn't / shouldn't / cannot be overwritten", "mustn't overwrite", "I wouldn't want to overwrite", "nothing should be
+	// overwritten", and after the word "overwrite nothing", "overwriting is not allowed" (12 of 21 such requests replaced the
+	// file and said "replaced, as asked": round 3). "I don't need the old one so overwrite it" and "no need to keep the old
+	// one, overwrite it" overwrite (they went beside it as "(2)")
+	static const QRegularExpression negatedAfter( "^(?:(?!\\b(?:so|just|but)\\b)[^,.;:!?]){0,30}?\\b(?:nothing|none|not|never|"
+	                                              "(?:is|are|was|were|should|would|could|must|ca|wo)(?:n[^\\w\\s]?t|[^\\w\\s]t)|cannot|forbidden|prohibited)\\b",
+	                                              QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression keepOld( "\\bkeep\\s+(?:the\\s+|my\\s+|its\\s+)?(?:old|original|existing|first)\\b", QRegularExpression::CaseInsensitiveOption );
 	bool replaceAsked = false;
 	for ( QRegularExpressionMatchIterator it = overwrite.globalMatch( prompt ); it.hasNext() && !replaceAsked; )
-		replaceAsked = !negated.match( prompt.left( it.next().capturedStart() ) ).hasMatch();
-	if ( replaceAsked && !keepOld.match( prompt ).hasMatch() ) action["overwrite"] = true;
+	{
+		const QRegularExpressionMatch m = it.next();
+		replaceAsked = !negatedBefore( prompt.left( m.capturedStart() ), false ) && !negatedAfter.match( prompt.mid( m.capturedEnd() ) ).hasMatch();
+	}
+	bool keepAsked = false;
+	for ( QRegularExpressionMatchIterator it = keepOld.globalMatch( prompt ); it.hasNext() && !keepAsked; )
+		keepAsked = !negatedBefore( prompt.left( it.next().capturedStart() ), false );
+	if ( replaceAsked && !keepAsked ) action["overwrite"] = true;
 	return action;
 }
 
@@ -5695,14 +5722,25 @@ static QJsonObject localOpenRasterAction( const QString& prompt )
 //! surface unless asked, 18 Nov 2026)
 static bool dtmMeshAsked( const QString& prompt )
 {
-	// ("make a dtm surface", "the dtm and the terrain surface": the surface named - the release check of 19 Nov 2026)
-	static const QRegularExpression mesh( "\\b(mesh|tin|triangulated|surface model|3d (?:model|surface|terrain)|obj|ply|stl|glb|gltf|fbx"
-	                                      "|(?:dtm|dem|terrain|ground) surfaces?|surfaces? of the (?:dtm|dem|terrain|ground))\\b",
+	// ("make a dtm surface", "the dtm and the terrain surface": the surface named - the release check of 19 Nov 2026; and in
+	// a DTM request the word alone: "make a dtm with the surface", "and its surface", "I need the surface too", "dtm for
+	// google earth with the surface" made none - round 3)
+	static const QRegularExpression mesh( "\\b(mesh|tin|triangulated|surface model|3d (?:model|surface|terrain)|obj|ply|stl|glb|gltf|fbx|surfaces?)\\b",
 	                                      QRegularExpression::CaseInsensitiveOption );
-	// ("make the contours of the terrain surface": the ground's contour lines, not a mesh - round 2 of the release check)
-	static const QRegularExpression contoursOf( "\\bcontours?(?:\\s+lines?)?\\s+(?:of|on|for)\\s+(?:the\\s+|this\\s+|a\\s+)?(?:dtm|dem|terrain|ground)\\s+surfaces?\\b",
+	// ("make the contours of the terrain surface", "contours every 1 m on the surface": the ground's contour lines, not a mesh -
+	// round 2 of the release check)
+	static const QRegularExpression contoursOf( "\\bcontours?(?:\\s+lines?)?\\b[^,.;:!?]{0,40}?\\b(?:of|on|for|over|across)\\s+(?:the\\s+|this\\s+|a\\s+|its\\s+)?"
+	                                            "(?:(?:dtm|dem|terrain|ground)(?:'s)?\\s+)?surfaces?\\b",
 	                                            QRegularExpression::CaseInsensitiveOption );
-	return mesh.match( QString( prompt ).remove( contoursOf ) ).hasMatch();
+	// ... nor when said not to: "a dtm without the surface", "no mesh", "I don't need the surface", "the surface is not needed"
+	static const QRegularExpression notAfter( "^\\s*(?:is\\s+not|isn[^\\w\\s]?t|is[^\\w\\s]t|not)\\b", QRegularExpression::CaseInsensitiveOption );
+	const QString text = QString( prompt ).remove( contoursOf );
+	for ( QRegularExpressionMatchIterator it = mesh.globalMatch( text ); it.hasNext(); )
+	{
+		const QRegularExpressionMatch m = it.next();
+		if ( !negatedBefore( text.left( m.capturedStart() ), true ) && !notAfter.match( text.mid( m.capturedEnd() ) ).hasMatch() ) return true;
+	}
+	return false;
 }
 
 //! Recognises the DSM to DTM filter of the photogrammetry suites: "dsm to dtm like pci", "dtm filter object size 100
@@ -10688,6 +10726,10 @@ static QString fixTypos( const QString& typed, QStringList* fixed = nullptr )
 		const QString w = m->captured( 1 ).toLower();
 		// (a word spelled right is not a slip: "original" is not "origin", "isolate" not "isolated", "build" not "built")
 		if ( known.contains( w ) || SpellCheck::IsEnglishWord( w ) ) continue;
+		// (nor a "n't" typed without its apostrophe: "shouldnt" became "should", and "save it as las, the old file shouldnt be
+		// overwritten" replaced the file - the release check of 20 Nov 2026, round 3)
+		static const QRegularExpression contraction( "^(?:do|does|did|is|are|was|were|has|have|had|should|would|could|must|need|might)nt$" );
+		if ( contraction.match( w ).hasMatch() ) continue;
 		const int limit = w.size() >= 8 ? 2 : 1;
 		QString best;
 		int bestDistance = limit + 1, ties = 0;
@@ -18439,6 +18481,30 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 				reportLines << QStringLiteral( "  %1 m DTM: no contours (%2)" )
 				                   .arg( size )
 				                   .arg( note.isEmpty() ? QStringLiteral( "nothing to draw" ) : note );
+				// a KMZ / KML of the contour lines every metre (none asked for) on ground flatter than that: the DTM's surface for
+				// it instead, made now - as 2.15 and 2.16 before round 2 saved it ("dtm for google earth" on flat ground saved
+				// nothing: the release check of 20 Nov 2026, round 3). Not when the surface was turned off
+				if ( !result.surface && ( contourFile == "kmz" || contourFile == "kml" ) && !action.contains( "contour_interval" )
+				     && action.value( "surface" ).toBool( true ) )
+				{
+					DtmGrid flat;
+					flat.cols = result.cols; flat.rows = result.rows; flat.originX = result.originX; flat.originY = result.originY;
+					flat.cellSize = result.cellSize;
+					flat.heights.swap( result.heights ); // (the grid lent, not copied)
+					QString flatError;
+					const bool made = gridEntities( flat, result.cellSize, cloud, true, QStringLiteral( "DTM %1 m" ).arg( size ), flatError );
+					result.heights.swap( flat.heights );
+					if ( made )
+					{
+						delete flat.points; // (the DTM's own points are result.points)
+						if ( flat.surface )
+						{
+							result.surface = flat.surface;
+							result.surface->setName( cloud->getName() + QStringLiteral( ".DTM_mesh" ) + ( cellSizes.size() > 1 ? QStringLiteral( " (%1 m)" ).arg( size ) : QString() ) );
+							level->addChild( result.surface );
+						}
+					}
+				}
 			}
 		}
 
@@ -19074,6 +19140,10 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 		                          "buildings\" (what stands on the ground coloured by height, the ground in blue), \"show the trees on the dtm\", "
 		                          "\"show the dtm in black\", \"show the dtm coloured by height\", \"show everything\"; \"background default\" puts the "
 		                          "Leica red back." ).arg( videoShown.isEmpty() ? QStringLiteral( "the DTM" ) : videoShown );
+	// (the surface as made: asked for, or for a flat KMZ - round 3 of the release check; and how to ask for it when none was
+	// made: "make a dtm with the surface" made none and said nothing)
+	bool anySurface = false;
+	for ( const DtmGrid& r : results ) anySurface = anySurface || r.surface;
 	report << QStringLiteral( "In the tree: %4, and %1 DTM%2 "
 	                          "(a point per cell%5)%3" )
 	              .arg( results.size() ).arg( results.size() > 1 ? "s" : "" )
@@ -19082,7 +19152,10 @@ bool ccAniqAIDlg::opDsmToDtm( ccPointCloud* cloud, const QJsonObject& action, QS
 	                              : QString() )
 	              .arg( csfGroup ? QStringLiteral( "\"off-ground points_csf\" (%1.off_ground coloured by height, %1.ground in blue, %1.DTM: the DTM as a point per cell)" ).arg( cloud->getName() )
 	                             : QStringLiteral( "%1.ground, %1.off_ground (hidden)" ).arg( cloud->getName() ) )
-	              .arg( wantSurface ? QStringLiteral( ", plus a surface" ) : QString() );
+	              .arg( anySurface ? QStringLiteral( ", plus a surface" ) : QString() );
+	if ( !anySurface && surfaceProblem.isEmpty() ) // (a GDB / KMZ without it says why below, and how to ask)
+		report << ( wantSurface ? QStringLiteral( "The surface (a mesh of the DTM) could not be made from this DTM." )
+		                        : QStringLiteral( "No surface (a mesh of the DTM) was made: ask \"make a dtm with the surface\" for one." ) );
 	if ( heightsAdded )
 	{
 		report << QStringLiteral( "\"Height above ground\" added to the original cloud as a scalar field "
