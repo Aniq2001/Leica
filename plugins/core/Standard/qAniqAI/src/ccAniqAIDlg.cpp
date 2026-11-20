@@ -33338,8 +33338,13 @@ static ccColorScale::Shared lasClassScale()
 		for ( int c = 0; c < classes; ++c )
 		{
 			const QColor colour = lasClassColour( c );
-			const double from   = static_cast<double>( c ) / classes;
-			const double to     = static_cast<double>( c + 1 ) / classes;
+			// each class's band from c - 0.8 to c + 0.2 in class units (the scale runs from -0.5 to 255.5): the view's look-up with
+			// 256 steps (and the colour-ramp shader's table) takes class c from the scale's table entry just below c / 256, so with
+			// bands from c / 256 to (c + 1) / 256 every class but 0 was shown in the colour of the class below it - a building (6) in
+			// high vegetation's green, the ground (2) in unclassified grey - since 14 Oct 2026; the class maps call lasClassColour
+			// and were right. PostTerra's fix; Aniq's yes for 2.16 of 20 Nov 2026
+			const double from   = ( c - 0.3 ) / classes;
+			const double to     = ( c + 0.7 ) / classes;
 			scale->insert( ccColorScaleElement( c == 0 ? 0.0 : from + 1e-4, colour ), false );
 			scale->insert( ccColorScaleElement( c == classes - 1 ? 1.0 : to - 1e-4, colour ), false );
 		}
