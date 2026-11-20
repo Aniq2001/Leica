@@ -3635,20 +3635,43 @@ static QJsonObject localConvertAction( const QString& prompt, const QStringList&
 	return action;
 }
 
-//! True when the text before a word says not to do it, in the same clause: "don't / do not / isn't / shouldn't / mustn't /
-//! wouldn't / cannot / never / without / no / nothing / avoid / prevent / instead of / rather than ..." up to 30 characters
-//! before it. The clause ends at , . ; : ! ? and at "so" / "just" / "but" ("I don't need the old one so overwrite it"), and
-//! with andEndsClause also at "and" / "with" / "plus" / "then" / "also" ("a dtm without trees and with the surface").
-//! (the request's spelling check turns "doesn't" / "shouldn't" / "mustn't" into "does't" / "should't" / "must't": taken)
-static bool negatedBefore( const QString& before, bool andEndsClause )
+//! True when the text before a word says not to do it, in the same clause:
+//! - a verb's "not": "don't / do not / donot / dun / isn't / shouldn't / mustn't / wouldn't / cannot / never / avoid /
+//!   prevent / refrain from / stop / quit / be careful / afraid of", the Malay "jangan / jgn / tak / tidak", up to 60
+//!   characters before it ("I do not want the program to go ahead and simply overwrite the old file"). The clause ends at
+//!   , . ; : ! ? and at "so" / "just" / "but" ("I don't need the old one so overwrite it"), but not right after the "not"
+//!   ("don't just overwrite", "not so it overwrites"); a "not" right before a comma reaches past it ("never, ever
+//!   overwrite", "do not, I repeat, overwrite");
+//! - a noun's: "without / no / nothing / none / neither / nor / instead of / rather than / skip / except", the Malay "tanpa",
+//!   up to 30 characters before it, its clause ending also at "and" / "with" / "plus" / "then" / "also" ("save it as las
+//!   without the colours and overwrite the file", "a dtm without trees and with the surface").
+//! With onlyFiller, only the words that stand between a "not" and the thing it is about may come between them ("without
+//! the surface", "I don't need a mesh"): "a dtm without trees as a mesh" is not "without a mesh". (the request's spelling
+//! check turns "doesn't" / "shouldn't" / "mustn't" into "does't" / "should't" / "must't": taken. 335248a3 ended the clause
+//! at a "just" right after the "not" and no longer took "donot": "don't just overwrite" replaced the file - the release
+//! check of 20 Nov 2026, round 4)
+static bool negatedBefore( const QString& before, bool onlyFiller )
 {
-	static const QString words = QStringLiteral( "\\b(?:(?:do|does|did|is|are|was|were|has|have|had|should|would|could|must|need|ca|wo|ai)(?:n[^\\w\\s]?t|[^\\w\\s]t)"
-	                                             "|cannot|not|never|without|no|nothing|none|neither|nor|avoid(?:ing)?|prevent(?:ing)?|instead\\s+of|rather\\s+than"
-	                                             "|skip(?:ping)?|except)\\b" );
-	static const QRegularExpression negation( words + QStringLiteral( "(?:(?!\\b(?:so|just|but)\\b)[^,.;:!?]){0,30}$" ), QRegularExpression::CaseInsensitiveOption );
-	static const QRegularExpression negationAnd( words + QStringLiteral( "(?:(?!\\b(?:so|just|but|and|with|plus|then|also)\\b)[^,.;:!?]){0,30}$" ),
-	                                             QRegularExpression::CaseInsensitiveOption );
-	return ( andEndsClause ? negationAnd : negation ).match( before ).hasMatch();
+	static const QString pureNot = QStringLiteral( "(?:(?:do|does|did|is|are|was|were|has|have|had|should|would|could|must|need|ca|wo|ai)(?:n[^\\w\\s]?t|[^\\w\\s]t)"
+	                                               "|donot|dun|cannot|not|never|jangan|jgn|tak|tidak)" );
+	static const QString verb = QStringLiteral( "\\b(?:%1|avoid(?:ing)?|prevent(?:ing)?|refrain(?:ing)?(?:\\s+from)?|stop(?:ping)?|quit|careful|afraid)\\b" ).arg( pureNot );
+	static const QString noun = QStringLiteral( "\\b(?:without|tanpa|no|nothing|none|neither|nor|instead\\s+of|rather\\s+than|skip(?:ping)?|except)\\b" );
+	static const QRegularExpression verbNegation( verb + QStringLiteral( "(?:\\s+(?:just|so|simply|ever|even|really|please)\\b)*"
+	                                                                     "(?:(?!\\b(?:so|just|but)\\b)[^,.;:!?]){0,60}$" ),
+	                                              QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression notThenComma( QStringLiteral( "\\b%1\\s*,(?:(?!\\b(?:so|just|but)\\b)[^.;:!?]){0,40}$" ).arg( pureNot ),
+	                                              QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression nounNegation( noun + QStringLiteral( "(?:(?!\\b(?:so|just|but|and|with|plus|then|also)\\b)[^,.;:!?]){0,30}$" ),
+	                                              QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression filler( QStringLiteral( "(?:%1|%2)(?:\\s+(?:a|an|the|any|its|it's|my|our|your|this|that|these|those|one|single|separate|extra"
+	                                                        "|additional|more|other|need|needs|needed|want|wants|wanted|make|makes|making|made|create|creating|build|building"
+	                                                        "|generate|generating|have|having|get|getting|add|adding|include|including|give|giving|show|showing|produce"
+	                                                        "|producing|output|keep|do|to|be|is|there|me|us|you|i|we|it|for|of|with|also|too|please|pls|really|even|ever"
+	                                                        "|just|so|actually|bother|bothering|require|required|at|all|and|or|nor|either|(?:dtm|dem|terrain|ground)(?:'s)?"
+	                                                        "|3d|tin|mesh|meshes|surface|surfaces|model|triangulated)\\b)*\\s*$" ).arg( verb, noun ),
+	                                       QRegularExpression::CaseInsensitiveOption );
+	if ( onlyFiller ) return filler.match( before ).hasMatch();
+	return verbNegation.match( before ).hasMatch() || notThenComma.match( before ).hasMatch() || nounNegation.match( before ).hasMatch();
 }
 
 //! Recognises "save / export ... as <format>" directly, so saving never depends on the model
@@ -3803,20 +3826,32 @@ static QJsonObject localSaveAction( const QString& prompt, const QStringList& fo
 	// overwritten", and after the word "overwrite nothing", "overwriting is not allowed" (12 of 21 such requests replaced the
 	// file and said "replaced, as asked": round 3). "I don't need the old one so overwrite it" and "no need to keep the old
 	// one, overwrite it" overwrite (they went beside it as "(2)")
-	static const QRegularExpression negatedAfter( "^(?:(?!\\b(?:so|just|but)\\b)[^,.;:!?]){0,30}?\\b(?:nothing|none|not|never|"
-	                                              "(?:is|are|was|were|should|would|could|must|ca|wo)(?:n[^\\w\\s]?t|[^\\w\\s]t)|cannot|forbidden|prohibited)\\b",
+	// ... nor when any mention of it says not to: "don't overwrite the old one, overwriting it would lose my edits" (the
+	// second mention replaced the file), nor with "make sure overwriting doesn't happen", "overwriting the old one is a no",
+	// "overwriting is a bad idea", "overwrite: no" (round 4). "Overwrite the old file and don't make a copy", "overwrite the
+	// file as I don't want two", "it's not a problem to overwrite", "without the colours and overwrite the file" overwrite
+	static const QRegularExpression negatedAfter( "^(?:(?!\\b(?:so|just|but|and|as|because|since|then|if)\\b)[^,.;:!?]){0,30}?\\b(?:nothing|none|not|never|"
+	                                              "(?:do|does|did|is|are|was|were|should|would|could|must|ca|wo)(?:n[^\\w\\s]?t|[^\\w\\s]t)|cannot|forbidden|prohibited"
+	                                              "|a\\s+no|(?:a\\s+)?bad\\s+idea|dangerous|risky)\\b"
+	                                              "|^\\s*[:=]\\s*(?:no|false|off|0)\\b",
 	                                              QRegularExpression::CaseInsensitiveOption );
 	static const QRegularExpression keepOld( "\\bkeep\\s+(?:the\\s+|my\\s+|its\\s+)?(?:old|original|existing|first)\\b", QRegularExpression::CaseInsensitiveOption );
-	bool replaceAsked = false;
-	for ( QRegularExpressionMatchIterator it = overwrite.globalMatch( prompt ); it.hasNext() && !replaceAsked; )
+	// (the ways of saying "that's fine" are not a "not")
+	static const QRegularExpression fine( "\\b(?:no\\s+problems?|not\\s+a\\s+problem|no\\s+worries|not\\s+to\\s+worry|no\\s+issues?|not\\s+an\\s+issue|never\\s*mind"
+	                                      "|(?:don[^\\w\\s]?t|do[^\\w\\s]t|do\\s+not)\\s+(?:worry|mind)|(?:doesn[^\\w\\s]?t|does[^\\w\\s]t|does\\s+not)\\s+matter)\\b",
+	                                      QRegularExpression::CaseInsensitiveOption );
+	const QString said = QString( prompt ).replace( fine, QStringLiteral( "ok" ) );
+	bool replaceAsked = false, replaceRefused = false;
+	for ( QRegularExpressionMatchIterator it = overwrite.globalMatch( said ); it.hasNext(); )
 	{
 		const QRegularExpressionMatch m = it.next();
-		replaceAsked = !negatedBefore( prompt.left( m.capturedStart() ), false ) && !negatedAfter.match( prompt.mid( m.capturedEnd() ) ).hasMatch();
+		if ( negatedBefore( said.left( m.capturedStart() ), false ) || negatedAfter.match( said.mid( m.capturedEnd() ) ).hasMatch() ) replaceRefused = true;
+		else replaceAsked = true;
 	}
 	bool keepAsked = false;
-	for ( QRegularExpressionMatchIterator it = keepOld.globalMatch( prompt ); it.hasNext() && !keepAsked; )
-		keepAsked = !negatedBefore( prompt.left( it.next().capturedStart() ), false );
-	if ( replaceAsked && !keepAsked ) action["overwrite"] = true;
+	for ( QRegularExpressionMatchIterator it = keepOld.globalMatch( said ); it.hasNext() && !keepAsked; )
+		keepAsked = !negatedBefore( said.left( it.next().capturedStart() ), false );
+	if ( replaceAsked && !replaceRefused && !keepAsked ) action["overwrite"] = true;
 	return action;
 }
 
@@ -5732,8 +5767,14 @@ static bool dtmMeshAsked( const QString& prompt )
 	static const QRegularExpression contoursOf( "\\bcontours?(?:\\s+lines?)?\\b[^,.;:!?]{0,40}?\\b(?:of|on|for|over|across)\\s+(?:the\\s+|this\\s+|a\\s+|its\\s+)?"
 	                                            "(?:(?:dtm|dem|terrain|ground)(?:'s)?\\s+)?surfaces?\\b",
 	                                            QRegularExpression::CaseInsensitiveOption );
-	// ... nor when said not to: "a dtm without the surface", "no mesh", "I don't need the surface", "the surface is not needed"
-	static const QRegularExpression notAfter( "^\\s*(?:is\\s+not|isn[^\\w\\s]?t|is[^\\w\\s]t|not)\\b", QRegularExpression::CaseInsensitiveOption );
+	// ... nor when said not to: "a dtm without the surface", "no mesh", "I don't need the surface", "the surface is not needed",
+	// "surface not needed" - the "not" about the surface itself: "make a dtm without trees as a mesh", "as a tin not a grid",
+	// "I don't want contours I want a dtm surface" and "don't forget the surface" ask for it (round 3 took the "not" of the
+	// trees, the grid or the contours for the surface's: 2.15 made a surface for every DTM - the release check of 20 Nov 2026,
+	// round 4)
+	static const QRegularExpression notAfter( "^\\s*(?:(?:is|are|was|were)\\s+not\\b|(?:is|are|was|were)(?:n[^\\w\\s]?t|[^\\w\\s]t)\\b"
+	                                          "|not\\b(?=\\s*(?:$|[,.;:!?)]|(?:needed|required|wanted|necessary|please|pls|thanks|now|today|yet|for\\s+now|this\\s+time)\\b)))",
+	                                          QRegularExpression::CaseInsensitiveOption );
 	const QString text = QString( prompt ).remove( contoursOf );
 	for ( QRegularExpressionMatchIterator it = mesh.globalMatch( text ); it.hasNext(); )
 	{
@@ -29724,7 +29765,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	std::vector<std::vector<float>> edgeSamples( labelCount + 1 ); // the tops of the cells along the roof's edge
 	std::vector<std::vector<float>> rimSamples( labelCount + 1 );  // ... of its outermost cells only (the eaves of a pitched roof)
 	std::vector<std::vector<float>> slopeSamples( labelCount + 1 ); // the roof's rise from a cell to the next (pitched or flat)
+	std::vector<std::vector<float>> slopeFarSamples( labelCount + 1 ); // ... and over a metre, where a flat roof's noise is no rise
 	const int edgeReach = std::max( 1, static_cast<int>( std::lround( 1.0 * scale / csLocal ) ) );
+	const int riseReach = std::max( 2, edgeReach );
 	std::vector<std::vector<float>> groundSamples( labelCount + 1 );
 	for ( int y = 0; y < rows; ++y )
 	{
@@ -29758,6 +29801,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					for ( const size_t nb : { c + 1, c + cols } )
 						if ( labels[nb] == l && !std::isnan( topZ[nb] ) ) steepest = std::max( steepest, std::fabs( topZ[nb] - topZ[c] ) / static_cast<float>( csLocal ) );
 					if ( steepest >= 0.0f ) slopeSamples[l].push_back( steepest );
+					// (the same over a metre: 3.5 to 5 cm of noise on a flat roof rose 0.15 to 0.26 from a 25 cm cell to the next, and
+					// a flat roof with a top floor or a plant room on part of it was then drawn at its edge - round 4 of the release check)
+					float steepestFar = -1.0f;
+					if ( x + riseReach < cols && labels[c + riseReach] == l && !std::isnan( topZ[c + riseReach] ) )
+						steepestFar = std::fabs( topZ[c + riseReach] - topZ[c] ) / static_cast<float>( riseReach * csLocal );
+					const size_t up = c + static_cast<size_t>( riseReach ) * cols;
+					if ( y + riseReach < rows && labels[up] == l && !std::isnan( topZ[up] ) )
+						steepestFar = std::max( steepestFar, std::fabs( topZ[up] - topZ[c] ) / static_cast<float>( riseReach * csLocal ) );
+					if ( steepestFar >= 0.0f ) slopeFarSamples[l].push_back( steepestFar );
 				}
 			}
 			if ( haveDtm )
@@ -29804,6 +29856,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// common height ----
 	std::vector<char>   pitchedLabel( static_cast<size_t>( labelCount ) + 1, 0 );
 	std::vector<double> rimLevelOf( static_cast<size_t>( labelCount ) + 1, std::numeric_limits<double>::quiet_NaN() );
+	std::vector<double> riseFarOf( static_cast<size_t>( labelCount ) + 1, std::numeric_limits<double>::quiet_NaN() );
 	for ( int l = 1; l <= labelCount; ++l )
 	{
 		std::vector<float>& rim = rimSamples[static_cast<size_t>( l )];
@@ -29811,6 +29864,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const double q25 = percentile( roofSamples[static_cast<size_t>( l )], 0.25 ), q75 = percentile( roofSamples[static_cast<size_t>( l )], 0.75 );
 		const double rise = percentile( slopeSamples[static_cast<size_t>( l )], 0.5 );
 		std::vector<float>().swap( slopeSamples[static_cast<size_t>( l )] );
+		riseFarOf[static_cast<size_t>( l )] = percentile( slopeFarSamples[static_cast<size_t>( l )], 0.5 );
+		std::vector<float>().swap( slopeFarSamples[static_cast<size_t>( l )] );
 		// the outermost cells' most common height (10 cm steps; a gable's ends rise from it, and the cells half off the roof
 		// hold lower wall tops), then the middle of those within 15 cm of it
 		const double binSize = 0.1 * scale;
@@ -30195,7 +30250,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					}
 				}
 			}
-			if ( !std::isfinite( eave ) && rimLevelOf[static_cast<size_t>( l )] >= eaveLocal - 1.0 * scale ) eave = rimLevelOf[static_cast<size_t>( l )];
+			// (the outermost cells' height only when the roof rises over a metre as well, not by its noise from cell to cell: a flat
+			// roof with a top floor or a plant room on a quarter to three quarters of it, 3.5 cm rough, came out "pitched" with no
+			// eave edge, and its 3D frame and side views stopped at its edge, under the top floor - round 4 of the release check)
+			if ( !std::isfinite( eave ) && rimLevelOf[static_cast<size_t>( l )] >= eaveLocal - 1.0 * scale )
+			{
+				if ( !( riseFarOf[static_cast<size_t>( l )] < 0.15 ) ) eave = rimLevelOf[static_cast<size_t>( l )];
+				else if ( outlineDebug ) fprintf( stderr, "RIMFALLBACK label %d: no eave edge, and over a metre the roof rises %.2f: flat\n", l, riseFarOf[static_cast<size_t>( l )] );
+			}
 			if ( outlineDebug ) fprintf( stderr, "EAVES label %d: the band's middle %.2f, the eaves %.2f\n", l, eaveLocal / scale, eave / scale );
 			if ( std::isfinite( eave ) && eave < eaveLocal && eave > baseLocal )
 			{
@@ -30849,6 +30911,116 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					}
 				}
 				std::vector<unsigned>().swap( lowPointsOf[k] );
+				// (C9) along a wall shared with an attached block, the bottom stops at that block's top: not shrunk there, on a
+				// terrace of pitched-roof houses it ran 0.6-0.8 m into the neighbour (the closing of the traced cells sticks to the
+				// edge of the grid round them), so two buildings' bottoms overlapped and each shared wall had two side views 0.6-0.8
+				// m apart, one inside the neighbour (round 4 of the release check; round 2 measured flat terraces only)
+				std::vector<int> attached;
+				for ( const BuildingOutlines::Stats::PeerStep& s : stats.peerSteps )
+				{
+					if ( s.porch ) continue;
+					if ( s.lower == b.label && s.upper > 0 ) attached.push_back( s.upper );
+					else if ( s.upper == b.label && s.lower > 0 ) attached.push_back( s.lower );
+				}
+				size_t cut = 0;
+				for ( size_t j = 0; j < buildingOf.size() && !attached.empty() && record.bottomFromWalls; ++j )
+				{
+					const BuildingOutlines::Ring& top = buildingOf[j]->outer; // (an attached block's top)
+					if ( j == k || top.size() < 3 || bottomRing.size() < 3
+					     || std::find( attached.begin(), attached.end(), buildingOf[j]->label ) == attached.end() )
+						continue;
+					const double turn = BuildingOutlines::SignedArea( top ) >= 0.0 ? 1.0 : -1.0; // (inwards: left of a counter-clockwise edge)
+					for ( size_t e = 0; e < top.size(); ++e )
+					{
+						const BuildingOutlines::Point& A = top[e];
+						const BuildingOutlines::Point& B = top[( e + 1 ) % top.size()];
+						const double L = std::hypot( B.x - A.x, B.y - A.y );
+						if ( L < 2.0 * scale ) continue;
+						const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L, nx = -ey * turn, ny = ex * turn;
+						// its edge along this building: this building's cells half a metre outside it, along most of it
+						int samples = 0, onThis = 0;
+						for ( double u = 0.5 * scale; u <= L - 0.5 * scale; u += 0.5 * scale )
+						{
+							const double px = A.x + ex * u - nx * 0.5 * scale, py = A.y + ey * u - ny * 0.5 * scale;
+							const int cx = static_cast<int>( std::floor( ( px - originX ) / csLocal ) ), cy = static_cast<int>( std::floor( ( py - originY ) / csLocal ) );
+							if ( cx < 0 || cy < 0 || cx >= cols || cy >= rows ) continue;
+							++samples;
+							if ( labels[static_cast<size_t>( cy ) * cols + cx] == b.label ) ++onThis;
+						}
+						if ( samples == 0 || 2 * onThis < samples ) continue;
+						// the bottom's corners past that edge into the block, all along it (an L-shaped bottom's other wing is not cut)
+						bool past = false, along = true;
+						for ( const BuildingOutlines::Point& p : bottomRing )
+						{
+							const double d = ( p.x - A.x ) * nx + ( p.y - A.y ) * ny, u = ( p.x - A.x ) * ex + ( p.y - A.y ) * ey;
+							if ( d > 0.01 * scale )
+							{
+								past  = true;
+								along = along && u >= -1.0 * scale && u <= L + 1.0 * scale;
+							}
+						}
+						if ( !past || !along ) continue;
+						BuildingOutlines::Ring kept;
+						std::vector<char> onCut; // (a corner the cut made)
+						for ( size_t i = 0; i < bottomRing.size(); ++i )
+						{
+							const BuildingOutlines::Point& P = bottomRing[i];
+							const BuildingOutlines::Point& Q = bottomRing[( i + 1 ) % bottomRing.size()];
+							const double dp = ( P.x - A.x ) * nx + ( P.y - A.y ) * ny, dq = ( Q.x - A.x ) * nx + ( Q.y - A.y ) * ny;
+							if ( dp <= 0.0 )
+							{
+								kept.push_back( P );
+								onCut.push_back( 0 );
+							}
+							if ( ( dp <= 0.0 ) != ( dq <= 0.0 ) )
+							{
+								const double t = dp / ( dp - dq );
+								kept.push_back( { P.x + t * ( Q.x - P.x ), P.y + t * ( Q.y - P.y ) } );
+								onCut.push_back( 1 );
+							}
+						}
+						BuildingOutlines::Ring ring; // (no corner twice where the cut ends on one)
+						std::vector<char> made;
+						for ( size_t i = 0; i < kept.size(); ++i )
+						{
+							if ( !ring.empty() && std::hypot( kept[i].x - ring.back().x, kept[i].y - ring.back().y ) <= 0.01 * scale )
+							{
+								made.back() = made.back() && onCut[i];
+								continue;
+							}
+							ring.push_back( kept[i] );
+							made.push_back( onCut[i] );
+						}
+						while ( ring.size() > 1 && std::hypot( ring.front().x - ring.back().x, ring.front().y - ring.back().y ) <= 0.01 * scale )
+						{
+							made.front() = made.front() && made.back();
+							ring.pop_back();
+							made.pop_back();
+						}
+						// (nor a bend of under 10 degrees where the cut crossed a side at a slant: one more side view on that wall)
+						for ( size_t i = 0; ring.size() > 3 && i < ring.size(); )
+						{
+							const BuildingOutlines::Point& P = ring[( i + ring.size() - 1 ) % ring.size()];
+							const BuildingOutlines::Point& Q = ring[i];
+							const BuildingOutlines::Point& R = ring[( i + 1 ) % ring.size()];
+							const double ax = Q.x - P.x, ay = Q.y - P.y, bx = R.x - Q.x, by = R.y - Q.y;
+							const double dot = ax * bx + ay * by, cross = ax * by - ay * bx;
+							if ( made[i] && dot > 0.0 && std::fabs( cross ) <= 0.1763 * dot ) // (tan 10 degrees)
+							{
+								ring.erase( ring.begin() + static_cast<std::ptrdiff_t>( i ) );
+								made.erase( made.begin() + static_cast<std::ptrdiff_t>( i ) );
+							}
+							else
+								++i;
+						}
+						if ( ring.size() >= 3 && std::fabs( BuildingOutlines::SignedArea( ring ) ) >= 0.5 * std::fabs( BuildingOutlines::SignedArea( bottomRing ) ) )
+						{
+							bottomRing.swap( ring );
+							++cut;
+						}
+					}
+				}
+				if ( outlineDebug && cut ) fprintf( stderr, "BOTTOM building %d: cut back to %zu edge(s) of an attached block's top\n", record.id, cut );
 			}
 			{
 				BuildingOutlines::Ring g;
