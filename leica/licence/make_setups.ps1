@@ -35,6 +35,12 @@ if ( -not $SkipBuild ) {
 	}
 }
 
+# Leica's own AI rules in Python (ai\leica_ai_script.py: the build makes the AI's instructions from it), a copy for reading
+# beside the developer edition's exe (Aniq, 21 Nov 2026) - never in the user edition: it holds the developer-only Tripo text
+New-Item -ItemType Directory -Force "$dev\ai" | Out-Null
+Copy-Item "$src\plugins\core\Standard\qAniqAI\ai\leica_ai_script.py" "$dev\ai\leica_ai_script.py" -Force
+if ( Test-Path "$user\ai" ) { throw "the user edition has an ai folder: the AI rules with the Tripo text must not ship in it" }
+
 # the install must be the build (a copy came out cut short once, 23 Oct)
 $pairs = @(
 	@( "$src\build\qCC\Release\LeicaCloudMapper.exe", "$dev\LeicaCloudMapper.exe" ),
