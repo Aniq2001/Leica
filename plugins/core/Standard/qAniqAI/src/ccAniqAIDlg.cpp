@@ -22190,6 +22190,8 @@ namespace
 		std::vector<std::vector<CCVector3d>> columns3d;  // the same in 3D: ground ring, top ring and the edges between (real X Y Z)
 		std::vector<CCVector3d> frame;                   // the building in 3D: its outline from the ground up to the roof edge, with
 		                                                 // the edge at each corner (one open line, real X Y Z)
+		std::vector<std::vector<CCVector3d>> towers;     // its towers over the main roof: each body from the ground to its top,
+		                                                 // and a spire's edges up to its tip (open lines, real X Y Z)
 		// its floors (levels): the height of each floor (real Z, lowest first) and, where they were seen in the scan, each
 		// level's outline at its floor (real X Y; an empty ring where none was drawn)
 		int    storeys    = 0;     // 0: not looked for
@@ -22412,6 +22414,233 @@ static BuildingOutlines::Ring startAtCorner( const BuildingOutlines::Ring& ring,
 	for ( size_t i = 0; i < n; ++i ) turned.push_back( ring[( s + i ) % n] );
 	for ( size_t& c : corners ) c = ( c + n - s ) % n;
 	return turned;
+}
+
+//! A tower standing over a building's main roof (a church's bell tower, a clock tower), local coordinates
+struct TowerFound
+{
+	BuildingOutlines::Ring ring;           // its body's outline: the smallest box round its cells (4 corners)
+	double                 bodyTop = 0.0;  // where its body ends (the belfry's top), local Z
+	double                 bodyFoot = 0.0; // where it stands: the ground, or the roof round it (an upper part), local Z
+	bool                   spire   = false; // a spire or pointed roof rises from that top to 'apex'
+	CCVector3d             apex;           // its highest point
+	double                 area    = 0.0;  // its body's area (m2)
+};
+
+//! The towers among a building's points (PostTerra's rule 3.4, "a tower stays apart however small", shared since 21 Nov
+//! 2026): 0.5 m cells whose highest point stands max(6 m, ...) over the building's main roof (the 75th percentile of its
+//! roof tops), 6 m2 and 1.5 m wide at least and at most a quarter of the building. Each tower's body: its cells over the
+//! building's highest roofs (95th percentile + 1 m, at least the main roof + 3 m), boxed (the smallest rectangle round
+//! them); its top where its cells thin to under 60 % of the body; a spire when its highest point stands 2 m or more over
+//! that top. Plants (green points) are left out. St Peter's church, 21 Nov 2026: its two west towers were merged into
+//! the nave as "rooftop parts" and drawn as nothing ("fix these AI that can detect the tower on this las file").
+static std::vector<TowerFound> findTowers( ccPointCloud* cloud, const std::vector<unsigned>& points, double z0, double scale, bool colours,
+                                           const std::vector<const BuildingOutlines::Ring*>& others )
+{
+	std::vector<TowerFound> towers;
+	if ( !cloud || points.size() < 1000 || scale <= 0.0 ) return towers;
+	const double cs = 0.5 * scale;
+	auto plant = [&]( unsigned i )
+	{
+		if ( !colours ) return false;
+		const ccColor::Rgba& c = cloud->getPointColor( i );
+		const float r = c.r, g = c.g, b = c.b;
+		return ( 2.0f * g - r - b ) / ( r + g + b + 1.0f ) > 0.08f;
+	};
+	double minX = std::numeric_limits<double>::max(), minY = minX, maxX = -minX, maxY = -minX;
+	for ( unsigned i : points )
+	{
+		const CCVector3* P = cloud->getPoint( i );
+		minX = std::min<double>( minX, P->x ); maxX = std::max<double>( maxX, P->x );
+		minY = std::min<double>( minY, P->y ); maxY = std::max<double>( maxY, P->y );
+	}
+	const int cols = static_cast<int>( ( maxX - minX ) / cs ) + 1, rows = static_cast<int>( ( maxY - minY ) / cs ) + 1;
+	if ( cols <= 0 || rows <= 0 || static_cast<double>( cols ) * rows > 4.0e6 ) return towers;
+	const size_t cells = static_cast<size_t>( cols ) * rows;
+	std::vector<double>   top( cells, -std::numeric_limits<double>::max() );
+	std::vector<unsigned> topOf( cells, 0 );
+	for ( unsigned i : points )
+	{
+		if ( plant( i ) ) continue;
+		const CCVector3* P = cloud->getPoint( i );
+		const int    x = std::min( cols - 1, static_cast<int>( ( P->x - minX ) / cs ) ), y = std::min( rows - 1, static_cast<int>( ( P->y - minY ) / cs ) );
+		const size_t c = static_cast<size_t>( y ) * cols + x;
+		if ( P->z > top[c] ) { top[c] = P->z; topOf[c] = i; }
+	}
+	// heights over the ground (m), roof cells 2.5 m up
+	std::vector<double> h( cells, -1.0 ), roofH;
+	for ( size_t c = 0; c < cells; ++c )
+	{
+		if ( top[c] <= -std::numeric_limits<double>::max() / 2 ) continue;
+		h[c] = ( top[c] - z0 ) / scale;
+		if ( h[c] > 2.5 ) roofH.push_back( h[c] );
+	}
+	if ( roofH.size() < 40 ) return towers;
+	std::sort( roofH.begin(), roofH.end() );
+	const double mainRoof = roofH[roofH.size() * 3 / 4], high = roofH[roofH.size() * 95 / 100];
+	const double coreAbove = mainRoof + 6.0;
+	const double bodyAbove = std::min( coreAbove, std::max( mainRoof + 3.0, high + 1.0 ) );
+	const bool   debug     = qEnvironmentVariableIsSet( "LCM_OUTLINE_DEBUG" );
+	if ( debug )
+		fprintf( stderr, "TOWERS %zu points, %zu roof cells of %d x %d, main roof %.1f m, high %.1f m, core from %.1f m, body from %.1f m, top %.1f m\n",
+		         points.size(), roofH.size(), cols, rows, mainRoof, high, coreAbove, bodyAbove, roofH.back() );
+	const double cellArea = 0.25; // m2
+	const size_t buildingCells = roofH.size();
+	// the cores: 8-connected cells standing coreAbove or more
+	std::vector<int> label( cells, 0 );
+	int labels = 0;
+	for ( size_t c0 = 0; c0 < cells; ++c0 )
+	{
+		if ( h[c0] < coreAbove || label[c0] ) continue;
+		++labels;
+		std::vector<size_t> core{ c0 };
+		label[c0] = labels;
+		for ( size_t q = 0; q < core.size(); ++q )
+		{
+			const int x = static_cast<int>( core[q] % cols ), y = static_cast<int>( core[q] / cols );
+			for ( int dy = -1; dy <= 1; ++dy )
+				for ( int dx = -1; dx <= 1; ++dx )
+				{
+					const int nx = x + dx, ny = y + dy;
+					if ( nx < 0 || ny < 0 || nx >= cols || ny >= rows ) continue;
+					const size_t nc = static_cast<size_t>( ny ) * cols + nx;
+					if ( !label[nc] && h[nc] >= coreAbove ) { label[nc] = labels; core.push_back( nc ); }
+				}
+		}
+		int cx0 = cols, cx1 = -1, cy0 = rows, cy1 = -1;
+		for ( size_t c : core )
+		{
+			const int x = static_cast<int>( c % cols ), y = static_cast<int>( c / cols );
+			cx0 = std::min( cx0, x ); cx1 = std::max( cx1, x ); cy0 = std::min( cy0, y ); cy1 = std::max( cy1, y );
+		}
+		const double coreArea = core.size() * cellArea;
+		if ( debug && coreArea >= 2.0 )
+			fprintf( stderr, "TOWERS core %.1f m2, %.1f x %.1f m (%zu of %zu cells)\n", coreArea, ( cx1 - cx0 + 1 ) * 0.5, ( cy1 - cy0 + 1 ) * 0.5, core.size(), buildingCells );
+		if ( coreArea < 6.0 || ( cx1 - cx0 + 1 ) * 0.5 < 1.5 || ( cy1 - cy0 + 1 ) * 0.5 < 1.5 || core.size() * 4 > buildingCells ) continue;
+		// compact, as a tower is: at most 2.5 times as long as it is wide (a strip along a taller neighbour's wall is not one:
+		// DUN Kuching's hall wall, 9.5 x 3 m, by the small building beside it)
+		{
+			const double a = ( cx1 - cx0 + 1 ) * 0.5, b = ( cy1 - cy0 + 1 ) * 0.5;
+			if ( std::max( a, b ) > 2.5 * std::min( a, b ) )
+			{
+				if ( debug ) fprintf( stderr, "TOWERS core left out: %.1f x %.1f m, not compact\n", a, b );
+				continue;
+			}
+		}
+		// not a neighbour's: the cells 6 m round the outline also hold the other buildings' walls and roofs (DUN Kuching: the
+		// hall's 29 m wall stood as a "tower" of the small building beside it). Half of it inside another building's outline:
+		// that building's, not this one's. (Inside no outline is fine: St Peter's west towers stand half outside the nave's.)
+		{
+			size_t inOther = 0;
+			for ( size_t c : core )
+			{
+				const double px = minX + ( c % cols + 0.5 ) * cs, py = minY + ( c / cols + 0.5 ) * cs;
+				for ( const BuildingOutlines::Ring* r : others )
+				{
+					if ( !r || r->size() < 3 ) continue;
+					const BuildingOutlines::Ring& o = *r;
+					bool in = false;
+					for ( size_t i = 0, j = o.size() - 1; i < o.size(); j = i++ )
+						if ( ( o[i].y > py ) != ( o[j].y > py ) && px < ( o[j].x - o[i].x ) * ( py - o[i].y ) / ( o[j].y - o[i].y ) + o[i].x ) in = !in;
+					if ( in ) { ++inOther; break; }
+				}
+			}
+			if ( inOther * 2 >= core.size() )
+			{
+				if ( debug ) fprintf( stderr, "TOWERS core left out: %zu of its %zu cells inside another building's outline\n", inOther, core.size() );
+				continue;
+			}
+		}
+		// its body: the cells over bodyAbove joined to the core, within 3 m of it
+		const int reach = 6; // cells (3 m)
+		std::vector<unsigned char> in( cells, 0 );
+		std::vector<size_t> body = core;
+		for ( size_t c : core ) in[c] = 1;
+		for ( size_t q = 0; q < body.size(); ++q )
+		{
+			const int x = static_cast<int>( body[q] % cols ), y = static_cast<int>( body[q] / cols );
+			for ( int dy = -1; dy <= 1; ++dy )
+				for ( int dx = -1; dx <= 1; ++dx )
+				{
+					const int nx = x + dx, ny = y + dy;
+					if ( nx < std::max( 0, cx0 - reach ) || ny < std::max( 0, cy0 - reach ) || nx > std::min( cols - 1, cx1 + reach ) || ny > std::min( rows - 1, cy1 + reach ) ) continue;
+					const size_t nc = static_cast<size_t>( ny ) * cols + nx;
+					if ( !in[nc] && h[nc] >= bodyAbove ) { in[nc] = 1; body.push_back( nc ); }
+				}
+		}
+		if ( body.size() * 4 > buildingCells ) continue; // most of the building: its main body, not a tower
+		// the smallest box round the body's cells (1 degree steps), a half cell out on every side
+		std::vector<std::pair<double, double>> centre;
+		centre.reserve( body.size() );
+		for ( size_t c : body ) centre.emplace_back( minX + ( c % cols + 0.5 ) * cs, minY + ( c / cols + 0.5 ) * cs );
+		double best = std::numeric_limits<double>::max(), bestA = 0.0, bu0 = 0, bu1 = 0, bv0 = 0, bv1 = 0;
+		for ( int deg = 0; deg < 90; ++deg )
+		{
+			const double a = deg * 3.14159265358979323846 / 180.0, ca = std::cos( a ), sa = std::sin( a );
+			double u0 = std::numeric_limits<double>::max(), u1 = -u0, v0 = u0, v1 = -u0;
+			for ( const auto& p : centre )
+			{
+				const double u = p.first * ca + p.second * sa, v = -p.first * sa + p.second * ca;
+				u0 = std::min( u0, u ); u1 = std::max( u1, u ); v0 = std::min( v0, v ); v1 = std::max( v1, v );
+			}
+			const double area = ( u1 - u0 + cs ) * ( v1 - v0 + cs );
+			if ( area < best ) { best = area; bestA = a; bu0 = u0 - cs / 2; bu1 = u1 + cs / 2; bv0 = v0 - cs / 2; bv1 = v1 + cs / 2; }
+		}
+		TowerFound tower;
+		const double ca = std::cos( bestA ), sa = std::sin( bestA );
+		for ( const auto& uv : { std::make_pair( bu0, bv0 ), std::make_pair( bu1, bv0 ), std::make_pair( bu1, bv1 ), std::make_pair( bu0, bv1 ) } )
+			tower.ring.push_back( { uv.first * ca - uv.second * sa, uv.first * sa + uv.second * ca } );
+		tower.area = best / ( scale * scale );
+		// its top: the highest level its cells still cover 60 % of the body at (0.25 m steps)
+		double topH = bodyAbove;
+		for ( double z = bodyAbove; ; z += 0.25 )
+		{
+			size_t n = 0;
+			for ( size_t c : body ) if ( h[c] >= z ) ++n;
+			if ( n * 10 < body.size() * 6 ) break;
+			topH = z;
+		}
+		size_t apexCell = body.front();
+		for ( size_t c : body ) if ( h[c] > h[apexCell] ) apexCell = c;
+		const CCVector3* A = cloud->getPoint( topOf[apexCell] );
+		tower.apex    = CCVector3d( A->x, A->y, A->z );
+		tower.bodyTop = z0 + topH * scale;
+		tower.spire   = h[apexCell] - topH >= 2.0;
+		// where it stands: the band 1 to 2.5 m round its box. Ground (under 2.5 m) along 30 % of it: it stands on the ground
+		// (St Peter's towers at the front); else on the roof round it, at that roof's median (DUN Kuching's raised centre)
+		{
+			std::vector<double> band;
+			const double bx0 = bu0 - 2.5 * scale, bx1 = bu1 + 2.5 * scale, by0 = bv0 - 2.5 * scale, by1 = bv1 + 2.5 * scale;
+			for ( size_t c = 0; c < cells; ++c )
+			{
+				if ( h[c] < 0.0 ) continue;
+				const double px = minX + ( c % cols + 0.5 ) * cs, py = minY + ( c / cols + 0.5 ) * cs;
+				const double u = px * ca + py * sa, v = -px * sa + py * ca;
+				const bool inner = u > bu0 - 1.0 * scale && u < bu1 + 1.0 * scale && v > bv0 - 1.0 * scale && v < bv1 + 1.0 * scale;
+				if ( !inner && u > bx0 && u < bx1 && v > by0 && v < by1 ) band.push_back( h[c] );
+			}
+			size_t groundCells = 0;
+			for ( double b : band ) groundCells += b < 2.5 ? 1 : 0;
+			tower.bodyFoot = z0;
+			if ( !band.empty() && groundCells * 10 < band.size() * 3 )
+			{
+				std::sort( band.begin(), band.end() );
+				tower.bodyFoot = z0 + std::min( band[band.size() / 2], topH - 1.0 ) * scale;
+			}
+		}
+		if ( debug )
+		{
+			double rx = 0, ry = 0;
+			for ( const BuildingOutlines::Point& q : tower.ring ) { rx += q.x / 4; ry += q.y / 4; }
+			const CCVector3d g = cloud->toGlobal3d( CCVector3d( rx, ry, 0 ) );
+			fprintf( stderr, "TOWERS tower at %.1f %.1f: core %.1f m2, body %zu cells (%.1f m2 boxed), top %.1f m, tip %.1f m\n", g.x, g.y, coreArea,
+			         body.size(), tower.area, topH, h[apexCell] );
+		}
+		towers.push_back( tower );
+	}
+	std::sort( towers.begin(), towers.end(), []( const TowerFound& a, const TowerFound& b ) { return a.area > b.area; } );
+	if ( towers.size() > 8 ) towers.resize( 8 );
+	return towers;
 }
 
 //! A polygon filled with triangles, as a flat mesh at height z (local coordinates of 'ref'): the outline's area shown
@@ -23026,7 +23255,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			for ( const BuildingOutlines::Point& p : column ) box.add( p.x, p.y, record.baseZ );
 		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l )
 			for ( const BuildingOutlines::Point& p : record.levelRings[l] ) box.add( p.x, p.y, record.floors[l] );
-		for ( const std::vector<std::vector<CCVector3d>>* set : { &record.columns3d, &record.sides, &record.sidesOpen, &record.windows, &record.doors, &record.roofLines, &record.roofSteps } )
+		for ( const std::vector<std::vector<CCVector3d>>* set : { &record.columns3d, &record.sides, &record.sidesOpen, &record.windows, &record.doors, &record.roofLines, &record.roofSteps, &record.towers } )
 			for ( const std::vector<CCVector3d>& line : *set )
 				for ( const CCVector3d& p : line ) box.add( p );
 		for ( const CCVector3d& p : record.frame ) box.add( p );
@@ -23052,7 +23281,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	std::vector<std::pair<QString, QString>> layers = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
 	                                                    { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
 	                                                    { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", trussAci }, { mainLayer + "_ROOF_STEPS", "3" },
-	                                                    { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" } };
+	                                                    { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" }, { mainLayer + "_TOWERS", "6" } };
 	static const char* levelColours[10] = { "5", "30", "3", "1", "6", "34", "221", "8", "50", "4" };
 	for ( size_t l = 0; l < levelLayers; ++l ) layers.emplace_back( QStringLiteral( "%1_LEVEL_%2" ).arg( mainLayer ).arg( l + 1 ), levelColours[l % 10] );
 	putDxfStart( out, layers, box );
@@ -23139,6 +23368,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			}
 		}
 		if ( record.frame.size() >= 2 ) putOpen3d( record.frame, mainLayer + "_3D" );
+		for ( const std::vector<CCVector3d>& tower : record.towers ) putOpen3d( tower, mainLayer + "_TOWERS" );
 		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l )
 		{
 			// the outline of each level at its floor
@@ -30918,6 +31148,88 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		}
 	}
 
+	// ---- 8g. towers: a part standing 6 m or more over a building's main roof (a church's bell towers, a clock tower), drawn
+	// as its own block from the ground to its top, with the edges of its spire up to the tip (PostTerra's tower rule, 21 Nov
+	// 2026: St Peter's two west towers were merged into the nave and drawn as nothing). "towers": false leaves them out ----
+	size_t      towerCount = 0;
+	QStringList towerLines;
+	if ( wantFrame && action.value( "towers" ).toBool( true ) && !records.empty() )
+	{
+		step( "Looking for towers over the roofs..." );
+		const size_t n = records.size();
+		std::vector<BuildingOutlines::Ring> rings( n );
+		for ( size_t k = 0; k < n; ++k ) rings[k] = buildingOf[k]->outer;
+		bool tooBig = false;
+		// 6 m round each outline: a tower at a corner can stand half outside a ragged outline (St Peter's two west towers
+		// were cut through the middle by the nave's outline)
+		const std::vector<std::vector<unsigned>> towerPoints = pointsOfRings( cloud, rings, 6.0 * scale, scale, &tooBig );
+		const bool towerColours = hasScanColours( cloud );
+		std::vector<CCVector3d> towerCentres; // each tower once, for the building it was found with first
+		for ( size_t k = 0; k < n && k < towerPoints.size(); ++k )
+		{
+			if ( !lineOf[k] ) continue;
+			OutlineRecord& record = records[k];
+			std::vector<const BuildingOutlines::Ring*> others;
+			for ( size_t o = 0; o < n; ++o ) if ( o != k ) others.push_back( &buildingOf[o]->outer );
+			const std::vector<TowerFound> found = findTowers( cloud, towerPoints[k], baseOf[k], scale, towerColours, others );
+			QStringList heights;
+			int t = 0;
+			for ( const TowerFound& tower : found )
+			{
+				CCVector3d centre( 0, 0, 0 );
+				for ( const BuildingOutlines::Point& p : tower.ring ) { centre.x += p.x / tower.ring.size(); centre.y += p.y / tower.ring.size(); }
+				bool seen = false;
+				for ( const CCVector3d& c : towerCentres ) seen = seen || std::hypot( c.x - centre.x, c.y - centre.y ) < 2.0 * scale;
+				if ( seen ) continue;
+				towerCentres.push_back( centre );
+				++t;
+				const double bodyM = ( tower.bodyTop - baseOf[k] ) / scale, tipM = ( tower.apex.z - baseOf[k] ) / scale;
+				const double footM = ( tower.bodyFoot - baseOf[k] ) / scale;
+				const bool   upper = footM > 0.5; // standing on the roof round it, not on the ground
+				std::vector<size_t> corners = ringCorners( tower.ring );
+				const BuildingOutlines::Ring ring = startAtCorner( tower.ring, corners );
+				const std::vector<CCVector3d> body = prismPath( ring, tower.bodyFoot, tower.bodyTop, corners );
+				ccPolyline* line = polyline3d( body, cloud,
+				                               upper ? QStringLiteral( "Building %1 tower %2 (on the roof at %3 m, up to %4 m from the ground, %5 m%6)" )
+				                                           .arg( record.id ).arg( t ).arg( footM, 0, 'f', 1 ).arg( bodyM, 0, 'f', 1 ).arg( tower.area, 0, 'f', 0 ).arg( QChar( 0x00B2 ) )
+				                                     : QStringLiteral( "Building %1 tower %2 (%3 m from the ground to its top, %4 m%5)" )
+				                                           .arg( record.id ).arg( t ).arg( bodyM, 0, 'f', 1 ).arg( tower.area, 0, 'f', 0 ).arg( QChar( 0x00B2 ) ),
+				                               ccColor::magentaRGB, std::max( 1, lineWidth - 1 ), false );
+				if ( !line ) continue;
+				line->setMetaData( "dxf_layer", QStringLiteral( "BUILDINGS_TOWERS" ) );
+				lineOf[k]->addChild( line );
+				std::vector<CCVector3d> global;
+				for ( const CCVector3d& L : body ) global.push_back( cloud->toGlobal3d( L ) );
+				record.towers.push_back( global );
+				if ( tower.spire && ring.size() == 4 )
+				{
+					// the spire: from the top's four corners up to the tip (two lines across through it)
+					for ( size_t a = 0; a < 2; ++a )
+					{
+						const std::vector<CCVector3d> edge{ CCVector3d( ring[a].x, ring[a].y, tower.bodyTop ), tower.apex,
+						                                    CCVector3d( ring[a + 2].x, ring[a + 2].y, tower.bodyTop ) };
+						ccPolyline* s = polyline3d( edge, cloud, QStringLiteral( "Building %1 tower %2 spire (to %3 m from the ground)" )
+						                                             .arg( record.id ).arg( t ).arg( tipM, 0, 'f', 1 ),
+						                            ccColor::magentaRGB, std::max( 1, lineWidth - 1 ), false );
+						if ( !s ) continue;
+						s->setMetaData( "dxf_layer", QStringLiteral( "BUILDINGS_TOWERS" ) );
+						lineOf[k]->addChild( s );
+						std::vector<CCVector3d> g;
+						for ( const CCVector3d& L : edge ) g.push_back( cloud->toGlobal3d( L ) );
+						record.towers.push_back( g );
+					}
+				}
+				heights << ( upper ? QStringLiteral( "on the roof at %1 m, " ).arg( footM, 0, 'f', 1 ) : QString() )
+				               + ( tower.spire ? QStringLiteral( "%1 m (spire to %2 m)" ).arg( bodyM, 0, 'f', 1 ).arg( tipM, 0, 'f', 1 )
+				                               : QStringLiteral( "%1 m" ).arg( bodyM, 0, 'f', 1 ) );
+				++towerCount;
+			}
+			if ( t > 0 )
+				towerLines << QStringLiteral( "    Building %1: %2 tower%3 over its main roof, %4 from the ground" )
+				                  .arg( record.id ).arg( t ).arg( t == 1 ? "" : "s" ).arg( heights.join( ", " ) );
+		}
+	}
+
 	// the points that made each building, with its number, for checking
 	// (buildings only, and not when that would copy a huge part of a big cloud)
 	if ( !footprints && candidates <= 10000000 )
@@ -31444,6 +31756,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			report << QStringLiteral( "In 3D: each building's outline stands from the ground up to its main roof with an edge up each corner "
 			                          "(\"Building N in 3D\", DXF layer BUILDINGS_3D)%1 - turn the view to see it (\"3d view\"). \"Without the 3d frame\" leaves it out." )
 			              .arg( floorsSeenCount || columnsFound ? QStringLiteral( ", with the floors' outlines and the columns" ) : QString() );
+		}
+		if ( towerCount )
+		{
+			report << QStringLiteral( "Towers: %1 tower%2 standing 6 m or more over a building's main roof, each drawn as its own block from the "
+			                          "ground to its top (magenta, DXF layer BUILDINGS_TOWERS), a spire with its edges up to the tip. "
+			                          "\"Without towers\" leaves them out:" ).arg( towerCount ).arg( towerCount == 1 ? "" : "s" );
+			report << towerLines;
 		}
 		if ( !useClass )
 		{
