@@ -95,6 +95,25 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/data/lcm_geodata.qrc
 	)
 	target_include_directories( ${target} PRIVATE ${LCM_AI_DIR}/include )
+	# Leica's own built-in AI rules (the instructions sent to the AI and the built-in examples) are kept in Python since
+	# 21 Nov 2026: ai/leica_ai_script.py writes the C++ header leica_ai_script.h that ccAniqAIDlg.cpp includes. Made at
+	# configure time, and again - a plain build re-runs the configure - whenever the .py changes; the header is only
+	# rewritten when its text changes, so an unchanged rule set does not recompile the plugin.
+	set( lcm_ai_script "${LCM_AI_DIR}/ai/leica_ai_script.py" )
+	set_property( DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${lcm_ai_script}" )
+	find_package( Python3 COMPONENTS Interpreter QUIET )
+	if( NOT Python3_Interpreter_FOUND )
+		message( FATAL_ERROR "Python 3 is needed to build Leica's AI rules (${lcm_ai_script}): install Python 3 and configure again" )
+	endif()
+	set( lcm_ai_script_dir "${CMAKE_CURRENT_BINARY_DIR}/lcm_ai_script" )
+	execute_process( COMMAND "${Python3_EXECUTABLE}" -I "${lcm_ai_script}" header "${lcm_ai_script_dir}/leica_ai_script.h"
+	                 RESULT_VARIABLE made OUTPUT_VARIABLE said ERROR_VARIABLE said )
+	if( NOT made EQUAL 0 )
+		message( FATAL_ERROR "Leica's AI rules: ${lcm_ai_script} failed: ${said}" )
+	endif()
+	string( STRIP "${said}" said )
+	message( STATUS "Leica's AI rules: ${said} (from ai/leica_ai_script.py)" )
+	target_include_directories( ${target} PRIVATE "${lcm_ai_script_dir}" )
 	lcm_embed_shared_ai( ${target} )
 	# the edition's version (LCM_VERSION, LcmLicence.cmake: the developer edition 2.16, the user edition 2.14), written in
 	# the header of the IFC files
