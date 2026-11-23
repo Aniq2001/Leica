@@ -237,7 +237,7 @@ namespace StepReport
 		    { "ground_vegetation_view", "Ground and trees: the view" }, { "terrain", "Terrain map" }, { "rasterize", "Raster" },
 		    { "volume", "Volume" }, { "slice", "Slice" }, { "subsample", "Subsample" }, { "filter_by_value", "Filter" },
 		    { "set_class", "Set the class" }, { "see_inside", "See inside the building" }, { "fly_around", "Fly-around video" },
-		    { "floor_plan", "Floor plan" }, { "split_levels", "Split into levels" }, { "compare", "Compare two scans" },
+		    { "floor_plan", "Floor plan" }, { "split_levels", "Split into levels" }, { "building_2d_drawings", "2D drawings" }, { "compare", "Compare two scans" },
 		    { "sections", "Sections" }, { "split_tiles", "Split into tiles" }, { "batch", "Batch" }, { "save", "Save" },
 		    { "convert", "Convert files" }, { "display", "The view" }, { "make_model", "3D model" }, { "edit_dtm", "Touch up the DTM" },
 		    { "open_raster", "Open a raster" }, { "footprint_lines", "Footprint lines" }, { "footprint_polygons", "Footprint polygons" },

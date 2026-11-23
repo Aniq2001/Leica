@@ -58,6 +58,13 @@ def main():
     # reference; a model measured with -C2M_DIST), 19 Nov 2026
     if "command_line" in ops:
         ops["command_line"]["keys"].setdefault("reference", "text")
+    # building_2d_drawings (2.17, 21 Nov 2026: the shared job of the same name; newer than the verified table of keys)
+    if "building_2d_drawings" not in ops:
+        ops["building_2d_drawings"] = {"aliases": {"2d_drawings", "building_drawings", "elevation_drawings"}, "edition": {"both"},
+                                       "keys": OrderedDict((k, t) for k, t in (
+                                           ("building", "any"), ("columns", "bool"), ("detail", "text"), ("folder", "text"),
+                                           ("new_outline", "bool"), ("openings", "bool"), ("overwrite", "bool"), ("pillars", "bool"),
+                                           ("products", "text"), ("save_as", "any"), ("which", "text"), ("windows", "bool")))}
     lines = ["# Leica's operations and the keys each one reads (made by docs/dev/tests/make_leica_jobs.py from the verified table of keys,",
              "# 16 Nov 2026, commit cd71194a): operation <TAB> aliases <TAB> edition <TAB> key:type,..."]
     for op, o in ops.items():

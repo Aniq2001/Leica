@@ -4318,6 +4318,66 @@ static QJsonObject localGroundVegetationAction( const QString& prompt )
 
 //! Recognises "split the building into levels / floors", "divide by level", "floor by floor", "each floor separately",
 //! "outline every level" (not a floor plan: "floor plan" stays with the plan)
+//! Recognises a building's 2D drawings (building_2d_drawings, new in 2.17): "elevations of this building", "elevation drawing",
+//! "flat elevation", "facade drawing as dxf", "side view with heights", "2D drawings", "footprint plan", "roof plan", "lukisan
+//! elevation", "pelan bumbung", the Chinese for an elevation drawing, a roof plan and 2D drawings (li mian tu, wu ding ping mian tu,
+//! er wei tu), and "outline it in 3D and give me the elevations" (the job draws the 3D
+//! outline too). Not "floor plan" (floor_plan), "footprints" or "2D outline" (building_outlines), an elevation that is a height
+//! ("colour by elevation", "elevation 60 m", an elevation raster), a bare "facade", "3d outline", "all sides" or "wireframe" (the
+//! 3D outline), nor "split by floor" (split_levels). Before the picture maker ("buat lukisan ...", "drawing") and the outlines
+static QJsonObject localDrawingsAction( const QString& prompt )
+{
+	auto rx = [&]( const QString& pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ).hasMatch(); };
+	if ( asksHowRatherThanDo( prompt ) ) return QJsonObject();
+	// (the floor plan, and a building split by floor, are their own jobs)
+	if ( rx( QStringLiteral( "\\bfloor\\s*-?\\s*plans?\\b|\\bfloorplans?\\b|\\bpelan\\s+lantai\\b|\\x{697c}\\x{5c42}\\x{5e73}\\x{9762}|"
+	                         "\\b(?:split|divide|separate|seperate|cut|asingkan|pisahkan|bahagikan)\\b.*\\b(?:levels?|floors?|storeys?|stories|tingkat|aras)\\b" ) ) )
+		return QJsonObject();
+	static const QString things = QStringLiteral( "(?:buildings?|bldgs?|houses?|church(?:es)?|mosques?|temples?|blocks?|shophouses?|towers?|structures?|bangunan|rumah|gereja|masjid)" );
+	// an elevation that is a height, not a drawing: "colour by elevation", "above elevation 60 m", "an elevation raster"
+	const bool height = rx( QStringLiteral( "\\b(?:colou?r(?:ed|s)?|shade[ds]?|by|above|below|under|over|at|max(?:imum)?|min(?:imum)?|lowest|highest|ground|spot|terrain)\\s+"
+	                                        "(?:the\\s+)?elevations?\\b"
+	                                        "|\\belevations?\\s+(?:rasters?|grids?|maps?|models?|data|values?|range|colou?rs?|tiff?|geotiff|images?|profiles?|points?|contours?"
+	                                        "|of\\s+(?:the\\s+)?(?:ground|terrain|site|land|points?|water|sea))\\b"
+	                                        "|\\belevations?\\s*(?:of|at|=|:|is|around|about)?\\s*-?\\d|\\b(?:dem|dtm|dsm)\\b" ) );
+	bool sides = !height
+	             && ( rx( QStringLiteral( "\\belevations?\\s+(?:of|for)\\s+(?:(?:a|an|the|this|that|these|those|my|our|each|every|all(?:\\s+the)?|its|their)\\s+)?"
+	                                      "(?:[\\w'-]+\\s+){0,2}" ) + things + QStringLiteral( "\\b" ) )
+	                  || rx( QStringLiteral( "\\b" ) + things + QStringLiteral( "(?:'s)?\\s+elevations?\\b" ) )
+	                  || rx( QStringLiteral( "\\belevations?\\s+(?:drawings?|plans?|sheets?|dxf|cad)\\b" ) )
+	                  || rx( QStringLiteral( "\\b(?:flat|2\\s*-?\\s*d|architect(?:ural|'?s)?|cad|dxf)\\s+elevations?\\b" ) )
+	                  || rx( QStringLiteral( "\\b(?:give|show|make|draw|get|want|need|produce|create|generate|export|save|buat)\\b.*\\belevations\\b" ) )
+	                  || rx( QStringLiteral( "\\belevations?\\b.*\\b(?:with|showing)\\b.*\\b(?:heights?|levels?|storeys?|stories|floors?)\\b" ) )
+	                  || rx( QStringLiteral( "\\b(?:lukisan|pelan)\\s+(?:elevation|elevasi|fasad|tampak|pandangan\\s+sisi)\\b|\\belevasi\\b" ) ) );
+	// "side view with the heights" (the side view alone is the view: "side view"); a facade drawn, not the 3D outline's
+	// "facade outline"; the Chinese li mian (an elevation)
+	sides = sides || ( rx( QStringLiteral( "\\bside\\s*-?\\s*views?\\b" ) ) && rx( QStringLiteral( "\\b(?:heights?|levels?|storeys?|stories|ketinggian|tinggi)\\b" ) ) )
+	        || ( rx( QStringLiteral( "\\bfa(?:c|\\x{e7})ades?\\b|\\bfasad\\b" ) ) && rx( QStringLiteral( "\\b(?:drawings?|dxf|cad|autocad|plans?|heights?|elevations?|lukisan)\\b" ) ) )
+	        || rx( QStringLiteral( "\\x{7acb}\\x{9762}" ) );
+	const bool roof      = rx( QStringLiteral( "\\broof\\s*-?\\s*plans?\\b|\\bpelan\\s+bumbung\\b|\\x{5c4b}\\x{9876}\\x{5e73}\\x{9762}" ) );
+	const bool footprint = rx( QStringLiteral( "\\bfootprint\\s+plans?\\b|\\bpelan\\s+tapak\\b" ) );
+	// "2D drawings" with nothing more: all three (the Chinese er wei tu, "lukisan 2D")
+	const bool all = rx( QStringLiteral( "\\b2\\s*-?\\s*d\\s+(?:cad\\s+|architectural\\s+|architect\\s+)?drawings?\\b|\\blukisan\\s+2\\s*-?\\s*d\\b|\\x{4e8c}\\x{7ef4}(?:\\x{56fe}|\\x{5716})|\\b2d\\s*\\x{56fe}" ) );
+	if ( !sides && !roof && !footprint && !all ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "building_2d_drawings";
+	if ( !all )
+	{
+		// (in the shared order: footprint, roof, elevations; all three is the default, sent as nothing)
+		QStringList products;
+		if ( footprint ) products << QStringLiteral( "footprint" );
+		if ( roof ) products << QStringLiteral( "roof" );
+		if ( sides ) products << QStringLiteral( "elevations" );
+		if ( products.size() < 3 ) action["products"] = products.join( '+' );
+	}
+	if ( rx( QStringLiteral( "\\b(?:every|each|all(?:\\s+(?:the|of\\s+the))?|semua|setiap)\\s+(?:[\\w'-]+\\s+){0,2}" ) + things + QStringLiteral( "\\b|\\x{6240}\\x{6709}|\\x{6bcf}" ) ) )
+		action["which"] = "all";
+	if ( Understand::Has( prompt, "no_openings" ) ) action["openings"] = false;
+	if ( Understand::Has( prompt, "no_pillars" ) ) action["pillars"] = false;
+	if ( rx( QStringLiteral( "\\b(?:detailed|terperinci|every\\s+detail|all\\s+the\\s+details?)\\b" ) ) ) action["detail"] = "detailed";
+	return action;
+}
+
 static QJsonObject localSplitLevelsAction( const QString& prompt )
 {
 	auto rx = [&]( const char* pattern ) { return QRegularExpression( pattern, QRegularExpression::CaseInsensitiveOption ).match( prompt ); };
@@ -8218,6 +8278,7 @@ void ccAniqAIDlg::onClear()
 	                             "- *separate ground and trees*: the trees coloured by height on the DTM (DTM_1m, DTM_5m); then *show the dtm coloured by height*\n"
 	                             "- *cross sections every 20 m along the line*, *open the dsm geotiff*, *dsm to dtm like pci*\n"
 	                             "- *building outline on all sides* (top, bottom and a side view on every wall, in 3D)\n"
+	                             "- *2D drawings of this building* (the footprint plan, the roof plan and a flat elevation of each side, as DXF and PNG)\n"
 	                             "- *split the building into levels* (the outline of each floor and the building in 3D; *... and save as las* saves each level)\n"
 	                             "- *classify the cloud*, *clean the noise*, *hillshade with contours*, *slope analysis*\n"
 	                             "- *remove all the trees*, *rasterize at 0.5 m*, *filter intensity above 100*, *dsm to dtm forest*\n"
@@ -8940,7 +9001,8 @@ static const QStringList s_madeFromSelection = {
     "footprints", "filter_by_value", "ground_filter", "classify", "classification", "set_class", "reclassify", "clean_noise", "noise",
     "filter_trees", "remove_trees", "trees", "rasterize", "raster", "grid", "terrain", "terrain_analysis", "hillshade", "slope",
     "floor_plan", "floor_plans", "floorplan", "compare", "compare_scans", "change_detection", "changes", "footprint_lines",
-    "footprint_by_colour", "footprint_by_color", "colour_footprint", "wall_lines", "see_inside" };
+    "footprint_by_colour", "footprint_by_color", "colour_footprint", "wall_lines", "see_inside", "building_2d_drawings", "2d_drawings",
+    "building_drawings", "elevation_drawings" };
 
 //! The scan a cloud comes from: "LCM.from" on a result or a group above it. A cloud that is not a result is a scan
 //! itself and gets a lasting token of its own ("LCM.scan", saved with the project: the ids CloudCompare gives
@@ -9601,7 +9663,10 @@ void ccAniqAIDlg::runPending()
 	// and the save takes the selection
 	{
 		static const QStringList keepNewest = { "save", "convert", "display", "view", "zoom", "undo", "redo" };
-		if ( !keepNewest.contains( action.value( "operation" ).toString() ) ) m_newestResults = stepResults;
+		// (the 2D drawings drawn from the 3D outline just made add nothing to the tree: that outline stays the newest result, so a
+		// second drawing of it uses it again instead of outlining the scan once more)
+		const bool drewFromNewest = action.value( "operation" ).toString() == QLatin1String( "building_2d_drawings" ) && stepResults.isEmpty();
+		if ( !keepNewest.contains( action.value( "operation" ).toString() ) && !drewFromNewest ) m_newestResults = stepResults;
 		forgetKeptOutlines( m_newestResults ); // (the outlines' buildings, kept while they are what the last job made)
 	}
 	if ( !m_queuedRequests.isEmpty() )
@@ -9967,6 +10032,9 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 #if LCM_WITH_USAGE
 	if ( local.isEmpty() ) local = localCreditsAction( request ); // "how many credits left", "tokens today"
 #endif
+	// "elevations of this building", "2D drawings", "roof plan", "lukisan elevation" (before the four views - "elevations of all four
+	// sides" -, the picture maker - "drawing", "lukisan" -, the levels' side views with heights and the outlines' "elevations")
+	if ( local.isEmpty() ) local = localDrawingsAction( request );
 	if ( local.isEmpty() ) local = localScanViewsAction( request, false, firstSelectedCloud() != nullptr ); // "3d model from the las using front back left right pictures"
 	if ( local.isEmpty() ) local = localViewsAction( request, false ); // "make it 4 angle" (the last picture's four sides)
 	if ( local.isEmpty() ) local = localPictureAction( request, typed ); // "generate an image of the waterfront" (not a picture of the scan)
@@ -10590,7 +10658,7 @@ void ccAniqAIDlg::onAsk()
 		                                          "\\s+(?:as|to|in|into)\\s+(?:an?\\s+)?\\.?([a-z0-9]+)(?:\\s+files?)?(?:\\s*,?\\s*(?:too|also|as\\s+well|juga))?\\s*[.!]?\\s*$",
 		                                          QRegularExpression::CaseInsensitiveOption );
 		static const QStringList drawingJobs = { "building_outlines", "footprints", "sections", "long_section", "floor_plan", "dsm_to_dtm", "terrain",
-		                                         "rasterize", "compare", "volume" };
+		                                         "rasterize", "compare", "volume", "building_2d_drawings" };
 		static const QStringList cloudFormats = { "las", "laz", "e57", "ply", "xyz", "txt", "pts", "bin", "pcd", "sbf" }; // (a CSV of sections is the job's)
 		const bool                    isSave = local.value( "operation" ).toString() == "save";
 		const QRegularExpressionMatch only   = saveOnly.match( prompt );
@@ -11895,6 +11963,23 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		return QStringLiteral( "About to split the building into its levels (floor by floor), with an outline at each floor%1." )
 		    .arg( action.contains( "save_as" ) ? QStringLiteral( ", and save each level as %1" ).arg( action.value( "save_as" ).toString().toUpper() ) : QString() );
 	}
+	if ( op == "building_2d_drawings" || op == "2d_drawings" || op == "building_drawings" || op == "elevation_drawings" )
+	{
+		const QString products = action.value( "products" ).toString().toLower();
+		QStringList what;
+		if ( products.isEmpty() || products.contains( "footprint" ) || products == "all" || products == "plans" ) what << QStringLiteral( "the footprint plan" );
+		if ( products.isEmpty() || products.contains( "roof" ) || products == "all" || products == "plans" ) what << QStringLiteral( "the roof plan" );
+		if ( products.isEmpty() || products.contains( "elevation" ) || products == "all" ) what << QStringLiteral( "a flat elevation of each side" );
+		if ( what.isEmpty() ) what << QStringLiteral( "the 2D drawings" );
+		const bool all = action.value( "which" ).toString().toLower() == QLatin1String( "all" );
+		return QStringLiteral( "About to draw %1 of %2, flattened from the 3D outline (drawn too)%3%4, and save them as DXF and PNG where you choose." )
+		    .arg( what.size() > 1 ? QString( what.mid( 0, what.size() - 1 ).join( ", " ) + QStringLiteral( " and " ) + what.last() ) : what.first() )
+		    .arg( all ? QStringLiteral( "every building" )
+		              : action.value( "building" ).toString().isEmpty() ? QStringLiteral( "the building (the selected one, else the largest)" )
+		                                                                 : QStringLiteral( "the building \"%1\"" ).arg( action.value( "building" ).toString() ) )
+		    .arg( action.value( "openings" ).toBool( true ) ? QStringLiteral( ", with its windows and doors" ) : QStringLiteral( ", without windows and doors" ) )
+		    .arg( action.value( "pillars" ).toBool( true ) ? QString() : QStringLiteral( ", without pillars" ) );
+	}
 	if ( op == "edit_dtm" || op == "dtm_edit" || op == "touch_up_dtm" || op == "dem_edit" )
 	{
 		const QString m = action.value( "mode" ).toString( "remove" ).toLower();
@@ -12616,7 +12701,8 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		                                      "terrain", "terrain_analysis", "hillshade", "slope", "filter_trees", "remove_trees", "trees",
 		                                      "rasterize", "raster", "grid", "floor_plan", "floor_plans", "floorplan", "split_tiles", "tiles",
 		                                      "tile", "set_class", "reclassify", "footprint_lines", "footprint_by_colour", "footprint_by_color",
-		                                      "colour_footprint", "wall_lines", "see_inside" };
+		                                      "colour_footprint", "wall_lines", "see_inside", "building_2d_drawings", "2d_drawings", "building_drawings",
+		                                      "elevation_drawings" };
 		if ( onPoints.contains( op ) && !firstSelectedCloud() )
 		{
 			for ( ccHObject* e : resolvedSelection() )
@@ -12642,7 +12728,8 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 		                                     "model", "surface", "floor_plan", "floor_plans", "floorplan", "compare", "compare_scans",
 		                                     "changes", "change_detection", "split_tiles", "tiles", "tile", "batch", "footprint_lines",
 		                                     "footprint_by_colour", "footprint_by_color", "colour_footprint", "wall_lines", "split_levels",
-		                                     "split_floors", "levels", "split_by_level", "split_by_floor", "divide_levels" };
+		                                     "split_floors", "levels", "split_by_level", "split_by_floor", "divide_levels", "building_2d_drawings", "2d_drawings",
+		                                     "building_drawings", "elevation_drawings" };
 		const QString source  = action.value( "source" ).toString().toLower();
 		const bool batchFiles = op == "batch" && source != "tiles" && !action.contains( "tile_size" );
 		const bool fromLowest = op == "slice" && action.value( "relative" ).toBool( true );
@@ -13124,6 +13211,21 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	{
 		try { return opSplitLevels( action, error ); }
 		catch ( const std::bad_alloc& ) { error = "Not enough memory. Segment the building first and split it alone."; return false; }
+	}
+	if ( op == "building_2d_drawings" || op == "2d_drawings" || op == "building_drawings" || op == "elevation_drawings" )
+	{
+		ccPointCloud* cloud = firstSelectedCloud();
+		if ( !cloud && m_app && m_app->dbRootObject() )
+		{
+			// (only a polyline round the building selected: the largest cloud shown is the scan)
+			ccHObject::Container clouds;
+			m_app->dbRootObject()->filterChildren( clouds, true, CC_TYPES::POINT_CLOUD, true );
+			for ( ccHObject* o : clouds )
+				if ( o->isBranchEnabled() && ( !cloud || static_cast<ccPointCloud*>( o )->size() > cloud->size() ) ) cloud = static_cast<ccPointCloud*>( o );
+		}
+		if ( !cloud ) { error = "Select the scan with the building in it first."; return false; }
+		try { return opBuilding2dDrawings( cloud, action, error ); }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory for the 2D drawings. Cut the building out of the scan first (Edit > Segment) and ask again."; return false; }
 	}
 	if ( op == "edit_dtm" || op == "dtm_edit" || op == "touch_up_dtm" || op == "dem_edit" )
 	{
@@ -22192,6 +22294,14 @@ namespace
 		                                                 // the edge at each corner (one open line, real X Y Z)
 		std::vector<std::vector<CCVector3d>> towers;     // its towers over the main roof: each body from the ground to its top,
 		                                                 // and a spire's edges up to its tip (open lines, real X Y Z)
+		struct TowerBody
+		{
+			BuildingOutlines::Ring ring;                 // its corners (real X Y)
+			double foot = 0.0, top = 0.0;                // real Z
+			bool   spire = false;
+			CCVector3d apex;                             // the spire's tip (real X Y Z)
+		};
+		std::vector<TowerBody> towerBodies;              // the same towers as blocks (for the 2D drawings: roof parts of their own)
 		// its floors (levels): the height of each floor (real Z, lowest first) and, where they were seen in the scan, each
 		// level's outline at its floor (real X Y; an empty ring where none was drawn)
 		int    storeys    = 0;     // 0: not looked for
@@ -23001,8 +23111,9 @@ static bool writePrjText( const QString& beside, const QString& prj )
 //! A picture of a DXF just written, beside it as "<name>.png" (the user, 6 Nov 2026: "make it save png also when saving dxf so
 //! they can see without opening dxf file"): the file read back - its polylines, lines, filled pieces, arcs and texts - and
 //! drawn from above on white, each in its layer's AutoCAD colour (7, white or black, as black), with its name and a scale bar
-//! under it. What the DXF has is what the picture shows, whichever job wrote it
-static void writeDxfPicture( const QString& dxfPath )
+//! under it. What the DXF has is what the picture shows, whichever job wrote it. 'pngPath' and 'title' (the 2D drawings' one
+//! picture a side, from a DXF of that side alone): another place and name under it
+static void writeDxfPicture( const QString& dxfPath, const QString& pngPath = QString(), const QString& title = QString() )
 {
 	QFile file( dxfPath );
 	if ( !file.open( QIODevice::ReadOnly | QIODevice::Text ) ) return;
@@ -23030,6 +23141,7 @@ static void writeDxfPicture( const QString& dxfPath )
 			case 6: return QColor( 200, 0, 200 );
 			case 8: return QColor( 95, 95, 95 );
 			case 9: return QColor( 170, 170, 170 );
+			case 10: return QColor( 175, 25, 45 ); // (red, as 1: a little darker, so the 2D drawings' roof plan and its roof lines are told apart)
 			case 30: return QColor( 230, 120, 0 );
 			case 34: return QColor( 170, 80, 0 );
 			case 50: return QColor( 160, 150, 0 );
@@ -23138,6 +23250,14 @@ static void writeDxfPicture( const QString& dxfPath )
 				for ( const auto& p : all )
 					if ( p.first == 1 ) it.text = p.second;
 				grow( it.pts[0].x(), it.pts[0].y() );
+				{
+					// (and about as far as its letters reach - the 2D drawings' levels at a side's right end were cut off at the
+					// picture's edge)
+					const double reach = 0.6 * it.height * it.text.size(), a = it.angle * 3.14159265358979323846 / 180.0;
+					const double dx = std::cos( a ) * reach, dy = std::sin( a ) * reach;
+					if ( it.centred ) { grow( it.pts[0].x() - 0.5 * dx, it.pts[0].y() - 0.5 * dy ); grow( it.pts[0].x() + 0.5 * dx, it.pts[0].y() + 0.5 * dy ); }
+					else grow( it.pts[0].x() + dx, it.pts[0].y() + dy );
+				}
 				items.push_back( it );
 			}
 		}
@@ -23213,7 +23333,8 @@ static void writeDxfPicture( const QString& dxfPath )
 		p.setFont( font );
 		p.setPen( QColor( 60, 60, 60 ) );
 		const double y = image.height() - caption + 20;
-		p.drawText( QRectF( margin, y, image.width() - 2 * margin - 520, 50 ), Qt::AlignLeft | Qt::AlignVCenter, QFileInfo( dxfPath ).fileName() + QStringLiteral( "  -  as in the DXF" ) );
+		p.drawText( QRectF( margin, y, image.width() - 2 * margin - 520, 50 ), Qt::AlignLeft | Qt::AlignVCenter,
+		            title.isEmpty() ? QString( QFileInfo( dxfPath ).fileName() + QStringLiteral( "  -  as in the DXF" ) ) : title );
 		static const double steps[] = { 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 };
 		double bar = steps[0];
 		for ( double s : steps )
@@ -23226,7 +23347,7 @@ static void writeDxfPicture( const QString& dxfPath )
 		p.drawText( QRectF( bx - 140, by - 50, bar * scale + 280, 36 ), Qt::AlignCenter, QStringLiteral( "%1 m" ).arg( bar ) );
 	}
 	p.end();
-	image.save( QFileInfo( dxfPath ).path() + "/" + QFileInfo( dxfPath ).completeBaseName() + ".png" );
+	image.save( pngPath.isEmpty() ? QString( QFileInfo( dxfPath ).path() + "/" + QFileInfo( dxfPath ).completeBaseName() + ".png" ) : pngPath );
 }
 
 static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineRecord>& records, const QString& mainLayer,
@@ -31201,6 +31322,19 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				std::vector<CCVector3d> global;
 				for ( const CCVector3d& L : body ) global.push_back( cloud->toGlobal3d( L ) );
 				record.towers.push_back( global );
+				{
+					OutlineRecord::TowerBody block;
+					for ( const BuildingOutlines::Point& q : ring )
+					{
+						const CCVector3d G = cloud->toGlobal3d( CCVector3d( q.x, q.y, tower.bodyTop ) );
+						block.ring.push_back( { G.x, G.y } );
+					}
+					block.foot  = cloud->toGlobal3d( CCVector3d( 0.0, 0.0, tower.bodyFoot ) ).z;
+					block.top   = cloud->toGlobal3d( CCVector3d( 0.0, 0.0, tower.bodyTop ) ).z;
+					block.spire = tower.spire;
+					block.apex  = cloud->toGlobal3d( tower.apex );
+					record.towerBodies.push_back( block );
+				}
 				if ( tower.spire && ring.size() == 4 )
 				{
 					// the spire: from the top's four corners up to the tip (two lines across through it)
@@ -44037,6 +44171,7 @@ bool ccAniqAIDlg::runStepOnCloud( ccPointCloud* cloud, const QJsonObject& step, 
 		return opBuildingOutlines( cloud, adjusted, error );
 	}
 	if ( op == "floor_plan" || op == "floor_plans" )          return opFloorPlan( cloud, step, error );
+	if ( op == "building_2d_drawings" || op == "2d_drawings" ) return opBuilding2dDrawings( cloud, step, error ); // (its files in the results folder)
 	if ( op == "filter_trees" || op == "remove_trees" || op == "trees" ) return opFilterTrees( cloud, step, error );
 	if ( op == "classify" || op == "classification" )         return opClassify( cloud, step, error );
 	if ( op == "clean_noise" || op == "noise" )               return opCleanNoise( cloud, step, error );
@@ -44055,8 +44190,8 @@ bool ccAniqAIDlg::runStepOnCloud( ccPointCloud* cloud, const QJsonObject& step, 
 		}
 		return opSubsample( cloud, count, error );
 	}
-	error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building outlines, footprints, floor plans, tree removal, classification, "
-	                        "noise cleaning, the ground filter, DTMs, rasters and subsampling." ).arg( op );
+	error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building outlines, footprints, floor plans, 2D drawings, tree removal, "
+	                        "classification, noise cleaning, the ground filter, DTMs, rasters and subsampling." ).arg( op );
 	return false;
 }
 
@@ -44093,7 +44228,7 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 	}
 	static const QStringList allowed = { "building_outlines", "footprints", "floor_plan", "floor_plans", "filter_trees", "remove_trees", "trees",
 		                                 "classify", "classification", "clean_noise", "noise", "ground_filter", "dsm_to_dtm", "subsample",
-		                                 "rasterize", "raster", "grid" };
+		                                 "rasterize", "raster", "grid", "building_2d_drawings", "2d_drawings" };
 	QStringList stepNames;
 	for ( int s = 0; s < steps.size(); ++s )
 	{
@@ -44101,8 +44236,8 @@ bool ccAniqAIDlg::opBatch( const QJsonObject& action, QString& error )
 		const QString op = step.value( "operation" ).toString();
 		if ( !allowed.contains( op ) )
 		{
-			error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building outlines, footprints, floor plans, tree removal, classification, "
-			                        "noise cleaning, the ground filter, DTMs, rasters and subsampling." ).arg( op.isEmpty() ? QStringLiteral( "(no operation)" ) : op );
+			error = QStringLiteral( "\"%1\" cannot run in a batch. Batches run: building outlines, footprints, floor plans, 2D drawings, tree removal, "
+			                        "classification, noise cleaning, the ground filter, DTMs, rasters and subsampling." ).arg( op.isEmpty() ? QStringLiteral( "(no operation)" ) : op );
 			return false;
 		}
 		// the batch saves every result itself, without asking, and keeps no check files per job
@@ -47031,6 +47166,917 @@ static bool writeElevationsDxf( const QString& path, const std::vector<Elevation
 		x0 += e.length + 10.0;
 	}
 	return writeLinesDxf( path, layers, lines, texts, error );
+}
+
+// ---------------------------------------------------------------------------
+// A building's 2D drawings (building_2d_drawings, new in 2.17 - Aniq's "Yes, build it in 2.17", 21 Nov 2026): its footprint plan,
+// its roof plan and a flat elevation of each side, flattened from its 3D outline (which is drawn too), the way PostTerra
+// CloudMapper flattens its own (PostTerra's method note of 21 Nov 2026, 4.1-4.6), so that both apps draw the same sides of the
+// same scan. Nothing is measured again for the drawings: every line comes from the 3D outline, so the 2D and the 3D agree
+// ---------------------------------------------------------------------------
+namespace
+{
+	//! One side of a building as its elevation draws it: real X Y Z (the file's units); u = along the side from its left end
+	//! (as one faces it from outside), d = out from its line
+	struct DrawingSide
+	{
+		CCVector3d left, right;                                   //!< its ends, Z the building's ground
+		double     ex = 1.0, ey = 0.0, nx = 0.0, ny = -1.0;       //!< along it (left to right) and outwards
+		double     length  = 0.0;
+		double     bearing = 0.0;                                 //!< the way it faces: degrees clockwise from north (+Y)
+		QString    name;                                          //!< "North side"
+		size_t     edges = 0;                                     //!< the ground ring's edges it is made of
+		std::vector<std::pair<double, double>> top;               //!< its top, left to right: (u, Z)
+		std::vector<std::vector<std::pair<double, double>>> windows, doors, pillars; //!< each closed: (u, Z)
+		std::vector<std::pair<double, std::pair<double, double>>> levels;          //!< each floor: its Z, and u from / to where the side is that high
+		double     groundZ = 0.0, topZ = 0.0;
+		double u( double x, double y ) const { return ( x - left.x ) * ex + ( y - left.y ) * ey; }
+		double d( double x, double y ) const { return ( x - left.x ) * nx + ( y - left.y ) * ny; }
+	};
+
+	const double kDrawingPi = 3.14159265358979323846; // (M_PI needs _USE_MATH_DEFINES on MSVC)
+
+	//! "North side", "South-east side"... by the way a side faces (degrees clockwise from north)
+	QString drawingSideName( double bearing )
+	{
+		static const char* names[8] = { "North", "North-east", "East", "South-east", "South", "South-west", "West", "North-west" };
+		return QString::fromLatin1( names[static_cast<int>( std::floor( ( bearing + 22.5 ) / 45.0 ) ) % 8] ) + QStringLiteral( " side" );
+	}
+
+	bool insideRing( const BuildingOutlines::Ring& ring, double x, double y )
+	{
+		bool in = false;
+		for ( size_t a = 0, b = ring.size() - 1; a < ring.size(); b = a++ )
+		{
+			const BuildingOutlines::Point& p = ring[a];
+			const BuildingOutlines::Point& q = ring[b];
+			if ( ( p.y > y ) != ( q.y > y ) && x < ( q.x - p.x ) * ( y - p.y ) / ( q.y - p.y ) + p.x ) in = !in;
+		}
+		return in;
+	}
+
+	//! A ring's centre of area, worked out from its first corner (a pillar's foot in real coordinates of 500,000 m is a few
+	//! centimetres wide), the mean of its corners for a ring with no area
+	BuildingOutlines::Point drawingCentre( const BuildingOutlines::Ring& ring )
+	{
+		if ( ring.empty() ) return { 0.0, 0.0 };
+		const double ox = ring.front().x, oy = ring.front().y;
+		double a = 0.0, cx = 0.0, cy = 0.0, mx = 0.0, my = 0.0;
+		for ( size_t i = 0; i < ring.size(); ++i )
+		{
+			const double px = ring[i].x - ox, py = ring[i].y - oy;
+			const double qx = ring[( i + 1 ) % ring.size()].x - ox, qy = ring[( i + 1 ) % ring.size()].y - oy;
+			const double c = px * qy - qx * py;
+			a += c;
+			cx += ( px + qx ) * c;
+			cy += ( py + qy ) * c;
+			mx += px / ring.size();
+			my += py / ring.size();
+		}
+		if ( std::fabs( a ) < 1e-12 ) return { ox + mx, oy + my };
+		return { ox + cx / ( 3.0 * a ), oy + cy / ( 3.0 * a ) };
+	}
+
+	//! The sides of a building's elevations, from its 3D outline 'r' (PostTerra's method note of 21 Nov 2026; 'metre' = file units
+	//! a metre):
+	//! 4.1 its ground ring (the 3D outline's bottom) walked counter-clockwise from its first corner that turns more than 15
+	//!     degrees: an edge joins the side being built when it runs within 12 degrees of that side's first edge and its far end lies
+	//!     within 0.3 m of the side's line, or when it is shorter than 0.2 m; otherwise it starts a new side. A side under 2 m gets
+	//!     no elevation ('shortSides' counts them).
+	//! 4.2 its left end (as one faces it from outside) is its first corner along the ring, outside to the right of the way round;
+	//!     it is named by the way it faces (its outward normal, 0 = north, clockwise); the sides in order from the one facing
+	//!     nearest north, clockwise.
+	//! 4.3 its outline: the foot straight at the ground; the top the highest of the wall's top at each of its corners (the 3D
+	//!     outline's side views there, else its eaves), the roof parts' corners (the roof's edge at the eaves, each tower's top)
+	//!     and the roof lines' points lying within 0.4 m of the side's line and within its length (so a gable climbs to its ridge);
+	//!     a tower whose ring crosses that band too, across the part of the side it covers (Leica's towers are blocks of their own);
+	//!     points under 5 cm apart along it merged, the highest kept; a middle point within 2 cm of the line through its neighbours
+	//!     dropped.
+	//! 4.4 the 3D outline's windows and doors with every corner within 0.6 m of the side's plane and within its length (0.3 m
+	//!     past either end), flattened (a door: one the 3D outline found reaching the ground).
+	//! 4.5 each of the 3D outline's columns on the nearest side it stands in front of (0.3 m behind its plane to 4 m in front,
+	//!     overlapping it along it), as its face: a rectangle across its width from its foot to its top.
+	//! 4.6 each floor seen in the scan, but the ground, over 0.5 m above the ground and 0.3 m under the side's top
+	std::vector<DrawingSide> drawingSides( const OutlineRecord& r, double metre, bool withOpenings, bool withPillars, size_t& shortSides )
+	{
+		std::vector<DrawingSide> out;
+		shortSides = 0;
+		const BuildingOutlines::Ring empty;
+		const BuildingOutlines::Ring& source = r.bottom.size() >= 3 ? r.bottom : r.rings.empty() ? empty : r.rings.front();
+		BuildingOutlines::Ring ring;
+		for ( const BuildingOutlines::Point& p : source )
+			if ( ring.empty() || std::hypot( p.x - ring.back().x, p.y - ring.back().y ) > 0.001 * metre ) ring.push_back( p );
+		while ( ring.size() > 2 && std::hypot( ring.front().x - ring.back().x, ring.front().y - ring.back().y ) <= 0.001 * metre ) ring.pop_back();
+		if ( ring.size() < 3 ) return out;
+		if ( BuildingOutlines::SignedArea( ring ) < 0.0 ) std::reverse( ring.begin(), ring.end() ); // (counter-clockwise from above)
+		const size_t n = ring.size();
+		// ---- 4.1 the sides ----
+		auto dirOf = [&]( size_t i ) { const auto& a = ring[i % n]; const auto& b = ring[( i + 1 ) % n]; return std::atan2( b.y - a.y, b.x - a.x ); };
+		auto turnOf = []( double a, double b ) { double t = std::fabs( b - a ); while ( t > kDrawingPi ) t = std::fabs( t - 2.0 * kDrawingPi ); return t * 180.0 / kDrawingPi; };
+		size_t start = 0;
+		for ( size_t i = 0; i < n; ++i )
+			if ( turnOf( dirOf( i + n - 1 ), dirOf( i ) ) > 15.0 ) { start = i; break; }
+		std::vector<std::vector<BuildingOutlines::Point>> runs;
+		std::vector<BuildingOutlines::Point> run;
+		double rdx = 1.0, rdy = 0.0; // the side's first edge
+		for ( size_t k = 0; k < n; ++k )
+		{
+			const BuildingOutlines::Point& a = ring[( start + k ) % n];
+			const BuildingOutlines::Point& b = ring[( start + k + 1 ) % n];
+			const double len = std::hypot( b.x - a.x, b.y - a.y );
+			bool joins = false;
+			if ( !run.empty() )
+			{
+				joins = len < 0.2 * metre;
+				if ( !joins )
+				{
+					const double cosine = ( ( b.x - a.x ) * rdx + ( b.y - a.y ) * rdy ) / len;
+					const double angle  = std::acos( std::max( -1.0, std::min( 1.0, cosine ) ) ) * 180.0 / kDrawingPi;
+					const double off    = std::fabs( ( b.x - run.front().x ) * -rdy + ( b.y - run.front().y ) * rdx ); // the far end from the side's line
+					joins = angle <= 12.0 && off <= 0.3 * metre;
+				}
+			}
+			if ( joins ) { run.push_back( b ); continue; }
+			if ( !run.empty() ) runs.push_back( run );
+			run  = { a, b };
+			rdx  = len > 0.0 ? ( b.x - a.x ) / len : 1.0;
+			rdy  = len > 0.0 ? ( b.y - a.y ) / len : 0.0;
+		}
+		if ( !run.empty() ) runs.push_back( run );
+		// ---- what the tops are drawn from: the 3D outline's side views (the wall's top at each corner), the roof parts' corners
+		// (the roof's edge at the eaves, each tower's top) and the roof lines ----
+		std::vector<CCVector3d> sideViewPoints;
+		for ( const auto* set : { &r.sides, &r.sidesOpen } )
+			for ( const std::vector<CCVector3d>& view : *set ) sideViewPoints.insert( sideViewPoints.end(), view.begin(), view.end() );
+		auto wallTopAt = [&]( const BuildingOutlines::Point& c )
+		{
+			double best = -std::numeric_limits<double>::max();
+			for ( const CCVector3d& p : sideViewPoints )
+				if ( std::hypot( p.x - c.x, p.y - c.y ) <= 0.3 * metre ) best = std::max( best, p.z );
+			return best > -std::numeric_limits<double>::max() ? best : r.lineZ; // (no side view there: the eaves)
+		};
+		std::vector<CCVector3d> roofCorners, roofLinePoints;
+		if ( !r.rings.empty() )
+			for ( const BuildingOutlines::Point& p : r.rings.front() ) roofCorners.emplace_back( p.x, p.y, r.lineZ );
+		for ( const OutlineRecord::TowerBody& tower : r.towerBodies )
+			for ( const BuildingOutlines::Point& p : tower.ring ) roofCorners.emplace_back( p.x, p.y, tower.top );
+		for ( const std::vector<CCVector3d>& line : r.roofLines ) roofLinePoints.insert( roofLinePoints.end(), line.begin(), line.end() );
+		for ( const std::vector<BuildingOutlines::Point>& corners : runs )
+		{
+			DrawingSide s;
+			const BuildingOutlines::Point& a = corners.front();
+			const BuildingOutlines::Point& b = corners.back();
+			s.length = std::hypot( b.x - a.x, b.y - a.y );
+			if ( s.length < 2.0 * metre ) { ++shortSides; continue; }
+			s.edges   = corners.size() - 1;
+			s.left    = CCVector3d( a.x, a.y, r.baseZ );
+			s.right   = CCVector3d( b.x, b.y, r.baseZ );
+			s.ex      = ( b.x - a.x ) / s.length;
+			s.ey      = ( b.y - a.y ) / s.length;
+			s.nx      = s.ey; // (outside: to the right of the way round a counter-clockwise ring)
+			s.ny      = -s.ex;
+			s.bearing = std::atan2( s.nx, s.ny ) * 180.0 / kDrawingPi;
+			if ( s.bearing < 0.0 ) s.bearing += 360.0;
+			s.groundZ = r.baseZ;
+			// ---- 4.3 the top ----
+			const double L = s.length;
+			auto along = [L]( double u ) { return std::max( 0.0, std::min( L, u ) ); };
+			std::vector<std::pair<double, double>> candidates;
+			for ( size_t c = 0; c < corners.size(); ++c )
+				candidates.emplace_back( c == 0 ? 0.0 : c + 1 == corners.size() ? L : along( s.u( corners[c].x, corners[c].y ) ), wallTopAt( corners[c] ) );
+			// (the roof parts' corners and the roof lines' points within 0.4 m of the side's line, PostTerra's rule as it is: on a scan
+			// from the air Leica's roof edge stands out from the walls by the eaves' overhang, and an overhang over 0.4 m leaves the
+			// eaves' corners and a gable's ridge end off the side - its wall tops still come from the side views)
+			for ( int set = 0; set < 2; ++set )
+				for ( const CCVector3d& p : set == 0 ? roofCorners : roofLinePoints )
+				{
+					const double u = s.u( p.x, p.y ), d = s.d( p.x, p.y );
+					if ( u >= -0.01 * metre && u <= L + 0.01 * metre && std::fabs( d ) <= 0.4 * metre ) candidates.emplace_back( along( u ), p.z );
+				}
+			// (Leica's towers are blocks of their own, and one can straddle the side's line - St Peter's two west towers stand half
+			// outside the ground ring: a tower whose ring crosses that band, overlapping the side along it, is the side's too, its
+			// top across the part of the side it covers)
+			for ( const OutlineRecord::TowerBody& tower : r.towerBodies )
+			{
+				double uMin = std::numeric_limits<double>::max(), uMax = -uMin, dMin = uMin, dMax = -uMin;
+				for ( const BuildingOutlines::Point& p : tower.ring )
+				{
+					uMin = std::min( uMin, s.u( p.x, p.y ) ); uMax = std::max( uMax, s.u( p.x, p.y ) );
+					dMin = std::min( dMin, s.d( p.x, p.y ) ); dMax = std::max( dMax, s.d( p.x, p.y ) );
+				}
+				if ( tower.ring.size() < 3 || dMin > 0.4 * metre || dMax < -0.4 * metre || uMax <= 0.0 || uMin >= L ) continue;
+				candidates.emplace_back( along( uMin ), tower.top );
+				candidates.emplace_back( along( uMax ), tower.top );
+			}
+			std::stable_sort( candidates.begin(), candidates.end(), []( const auto& p, const auto& q ) { return p.first < q.first; } );
+			auto isEnd = [L]( double u ) { return u <= 0.0 || u >= L; };
+			std::vector<std::pair<double, double>>& top = s.top;
+			for ( const auto& p : candidates )
+			{
+				if ( !top.empty() && p.first - top.back().first < 0.05 * metre )
+				{
+					std::pair<double, double>& m = top.back();
+					const double u = isEnd( m.first ) ? m.first : isEnd( p.first ) ? p.first : ( p.second > m.second ? p.first : m.first );
+					m = { u, std::max( m.second, p.second ) };
+					continue;
+				}
+				top.push_back( p );
+			}
+			for ( bool dropped = true; dropped && top.size() > 2; )
+			{
+				dropped = false;
+				for ( size_t i = 1; i + 1 < top.size(); ++i )
+				{
+					const auto& p = top[i - 1];
+					const auto& q = top[i];
+					const auto& t = top[i + 1];
+					const double du = t.first - p.first, dz = t.second - p.second, len = std::hypot( du, dz );
+					const double off = len > 0.0 ? std::fabs( ( q.first - p.first ) * dz - ( q.second - p.second ) * du ) / len
+					                              : std::hypot( q.first - p.first, q.second - p.second );
+					if ( off < 0.02 * metre )
+					{
+						top.erase( top.begin() + static_cast<std::ptrdiff_t>( i ) );
+						dropped = true;
+						break;
+					}
+				}
+			}
+			s.topZ = s.groundZ;
+			for ( const auto& p : top ) s.topZ = std::max( s.topZ, p.second );
+			// ---- 4.4 its windows and doors ----
+			if ( withOpenings )
+			{
+				auto flatten = [&]( const std::vector<CCVector3d>& opening, std::vector<std::vector<std::pair<double, double>>>& into )
+				{
+					if ( opening.size() < 3 ) return;
+					std::vector<std::pair<double, double>> shape;
+					for ( const CCVector3d& p : opening )
+					{
+						const double u = s.u( p.x, p.y ), d = s.d( p.x, p.y );
+						if ( std::fabs( d ) > 0.6 * metre || u < -0.3 * metre || u > L + 0.3 * metre ) return;
+						shape.emplace_back( u, p.z );
+					}
+					into.push_back( shape );
+				};
+				for ( const std::vector<CCVector3d>& w : r.windows ) flatten( w, s.windows );
+				for ( const std::vector<CCVector3d>& w : r.doors ) flatten( w, s.doors );
+			}
+			// ---- 4.6 its floors ----
+			if ( r.floorsSeen )
+				for ( const double z : r.floors )
+				{
+					if ( z - s.groundZ <= 0.5 * metre || z >= s.topZ - 0.3 * metre ) continue;
+					double from = std::numeric_limits<double>::max(), to = -std::numeric_limits<double>::max();
+					for ( size_t i = 0; i < top.size(); ++i )
+					{
+						if ( top[i].second >= z ) { from = std::min( from, top[i].first ); to = std::max( to, top[i].first ); }
+						if ( i + 1 < top.size() && ( top[i].second - z ) * ( top[i + 1].second - z ) < 0.0 )
+						{
+							const double t = ( z - top[i].second ) / ( top[i + 1].second - top[i].second );
+							const double u = top[i].first + t * ( top[i + 1].first - top[i].first );
+							from = std::min( from, u );
+							to   = std::max( to, u );
+						}
+					}
+					if ( to > from ) s.levels.push_back( { z, { from, to } } );
+				}
+			out.push_back( s );
+		}
+		// ---- 4.5 the pillars: each on the nearest side it stands in front of ----
+		if ( withPillars )
+			for ( size_t i = 0; i < r.columns3d.size(); ++i )
+			{
+				const std::vector<CCVector3d>& column = r.columns3d[i];
+				if ( column.size() < 2 ) continue;
+				double zLow = std::numeric_limits<double>::max(), zHigh = -std::numeric_limits<double>::max();
+				for ( const CCVector3d& p : column ) { zLow = std::min( zLow, p.z ); zHigh = std::max( zHigh, p.z ); }
+				BuildingOutlines::Ring foot;
+				if ( i < r.columns.size() && r.columns[i].size() >= 3 ) foot = r.columns[i];
+				else for ( const CCVector3d& p : column ) foot.push_back( { p.x, p.y } );
+				const BuildingOutlines::Point centre = drawingCentre( foot );
+				int    best  = -1;
+				double nearest = std::numeric_limits<double>::max(), bestFrom = 0.0, bestTo = 0.0;
+				for ( size_t k = 0; k < out.size(); ++k )
+				{
+					const DrawingSide& s = out[k];
+					const double d = s.d( centre.x, centre.y );
+					if ( d < -0.3 * metre || d > 4.0 * metre ) continue;
+					double from = std::numeric_limits<double>::max(), to = -std::numeric_limits<double>::max();
+					for ( const BuildingOutlines::Point& p : foot ) { from = std::min( from, s.u( p.x, p.y ) ); to = std::max( to, s.u( p.x, p.y ) ); }
+					if ( to <= 0.0 || from >= s.length ) continue;
+					if ( std::fabs( d ) < nearest ) { nearest = std::fabs( d ); best = static_cast<int>( k ); bestFrom = from; bestTo = to; }
+				}
+				if ( best >= 0 )
+					out[static_cast<size_t>( best )].pillars.push_back( { { bestFrom, zLow }, { bestTo, zLow }, { bestTo, zHigh }, { bestFrom, zHigh } } );
+			}
+		// ---- 4.2 the order: from the one facing nearest north, clockwise (the same way round: in the ring's order) ----
+		if ( !out.empty() )
+		{
+			size_t first = 0;
+			double nearest = std::numeric_limits<double>::max();
+			for ( size_t k = 0; k < out.size(); ++k )
+			{
+				const double off = std::min( out[k].bearing, 360.0 - out[k].bearing );
+				if ( off < nearest - 1e-9 ) { nearest = off; first = k; }
+			}
+			const double from = out[first].bearing;
+			auto turned = [from]( const DrawingSide& s ) { double t = s.bearing - from; while ( t < 0.0 ) t += 360.0; while ( t >= 360.0 ) t -= 360.0; return t; };
+			std::stable_sort( out.begin(), out.end(), [&]( const DrawingSide& p, const DrawingSide& q ) { return turned( p ) < turned( q ); } );
+			// named by the way each faces; two facing the same way numbered
+			for ( DrawingSide& s : out ) s.name = drawingSideName( s.bearing );
+			std::map<QString, int> count, seen;
+			for ( const DrawingSide& s : out ) ++count[s.name];
+			for ( DrawingSide& s : out )
+				if ( count[s.name] > 1 ) s.name += QStringLiteral( " %1" ).arg( ++seen[s.name] );
+		}
+		return out;
+	}
+
+	//! The elevations of 'sides' as an AutoCAD R12 drawing (PostTerra's method note 4.2-4.8, the layers and colours of Leica's
+	//! elevations): side after side along X, 10 m apart, Y = the scan's Z, the foot at the building's ground. Each side's outline
+	//! (ELEVATION), windows, doors (and each one's size), pillars, floor lines; the levels' heights at its right end, 0.3 m out
+	//! ("+3.30 m (Z 41.20)"); its width under it and its height on the left (the storeys too, when floors were seen) as
+	//! dimensions; its name - the largest text of the side - and where it is under it
+	void drawElevations( const std::vector<DrawingSide>& sides, const QString& building, double metre, std::vector<DxfLine>& lines, std::vector<DxfText>& texts )
+	{
+		const double m = metre;
+		auto closed = [&]( const std::vector<std::pair<double, double>>& shape, double x0, const char* layer )
+		{
+			if ( shape.size() < 3 ) return;
+			DxfLine line;
+			line.layer  = QString::fromLatin1( layer );
+			line.closed = true;
+			for ( const auto& p : shape ) line.pts.emplace_back( x0 + p.first, p.second, 0.0 );
+			lines.push_back( line );
+		};
+		auto segment = [&]( double xa, double ya, double xb, double yb, const char* layer )
+		{
+			DxfLine line;
+			line.layer = QString::fromLatin1( layer );
+			line.pts   = { CCVector3d( xa, ya, 0.0 ), CCVector3d( xb, yb, 0.0 ) };
+			lines.push_back( line );
+		};
+		auto text = [&]( double x, double y, double h, const QString& s, const char* layer, bool centred, double angle = 0.0 )
+		{
+			DxfText t;
+			t.layer   = QString::fromLatin1( layer );
+			t.at      = CCVector3d( x, y, 0.0 );
+			t.height  = h;
+			t.text    = s;
+			t.centred = centred;
+			t.angle   = angle;
+			texts.push_back( t );
+		};
+		auto tick = [&]( double x, double y ) { segment( x - 0.15 * m, y - 0.15 * m, x + 0.15 * m, y + 0.15 * m, "ELEVATION_DIMENSIONS" ); };
+		auto metres = [m]( double v ) { return QStringLiteral( "%1" ).arg( v / m, 0, 'f', 2 ); };
+		double x0 = 0.0;
+		for ( const DrawingSide& s : sides )
+		{
+			const double g = s.groundZ, L = s.length;
+			// the outline: the foot straight at the ground, up its right end, along the top back to its left end
+			std::vector<std::pair<double, double>> outline{ { 0.0, g }, { L, g } };
+			for ( auto it = s.top.rbegin(); it != s.top.rend(); ++it ) outline.push_back( *it );
+			closed( outline, x0, "ELEVATION" );
+			for ( int set = 0; set < 2; ++set )
+				for ( const auto& shape : set == 0 ? s.windows : s.doors )
+				{
+					closed( shape, x0, set == 0 ? "ELEVATION_WINDOWS" : "ELEVATION_DOORS" );
+					double u0 = std::numeric_limits<double>::max(), u1 = -u0, z0 = u0, z1 = -u0;
+					for ( const auto& p : shape ) { u0 = std::min( u0, p.first ); u1 = std::max( u1, p.first ); z0 = std::min( z0, p.second ); z1 = std::max( z1, p.second ); }
+					const QString size = QStringLiteral( "%1 x %2" ).arg( metres( u1 - u0 ), metres( z1 - z0 ) );
+					const double h = std::min( 0.18 * m, ( u1 - u0 ) / std::max( 4, static_cast<int>( size.size() ) ) * 1.4 );
+					if ( h >= 0.05 * m ) text( x0 + 0.5 * ( u0 + u1 ), 0.5 * ( z0 + z1 ), h, size, "ELEVATION_TEXT", true );
+				}
+			for ( const auto& shape : s.pillars ) closed( shape, x0, "ELEVATION_PILLARS" );
+			// the floors: a line where the side is that high; the ground's and each floor's level at the right end
+			text( x0 + L + 0.3 * m, g + 0.05 * m, 0.25 * m, QStringLiteral( "+0.00 m (Z %1)" ).arg( g, 0, 'f', 2 ), "ELEVATION_TEXT", false );
+			for ( const auto& level : s.levels )
+			{
+				segment( x0 + level.second.first, level.first, x0 + level.second.second, level.first, "ELEVATION_LEVELS" );
+				text( x0 + L + 0.3 * m, level.first + 0.05 * m, 0.25 * m, QStringLiteral( "+%1 m (Z %2)" ).arg( metres( level.first - g ) ).arg( level.first, 0, 'f', 2 ),
+				      "ELEVATION_TEXT", false );
+			}
+			// the dimensions: its width 0.8 m under the foot, its height 0.8 m left of it, the storeys 1.9 m left
+			segment( x0, g - 0.8 * m, x0 + L, g - 0.8 * m, "ELEVATION_DIMENSIONS" );
+			tick( x0, g - 0.8 * m );
+			tick( x0 + L, g - 0.8 * m );
+			text( x0 + 0.5 * L, g - 1.15 * m, 0.25 * m, metres( L ), "ELEVATION_DIMENSIONS", true );
+			segment( x0 - 0.8 * m, g, x0 - 0.8 * m, s.topZ, "ELEVATION_DIMENSIONS" );
+			tick( x0 - 0.8 * m, g );
+			tick( x0 - 0.8 * m, s.topZ );
+			text( x0 - 1.15 * m, 0.5 * ( g + s.topZ ), 0.25 * m, metres( s.topZ - g ), "ELEVATION_DIMENSIONS", true, 90.0 );
+			if ( !s.levels.empty() )
+			{
+				std::vector<double> stops{ g };
+				for ( const auto& level : s.levels ) stops.push_back( level.first );
+				stops.push_back( s.topZ );
+				for ( size_t k = 0; k + 1 < stops.size(); ++k )
+				{
+					segment( x0 - 1.9 * m, stops[k], x0 - 1.9 * m, stops[k + 1], "ELEVATION_DIMENSIONS" );
+					tick( x0 - 1.9 * m, stops[k] );
+					text( x0 - 2.25 * m, 0.5 * ( stops[k] + stops[k + 1] ), 0.25 * m, metres( stops[k + 1] - stops[k] ), "ELEVATION_DIMENSIONS", true, 90.0 );
+				}
+				tick( x0 - 1.9 * m, stops.back() );
+			}
+			// its name under it (the largest text of the side), and where it stands
+			text( x0 + 0.5 * L, g - 2.1 * m, 0.6 * m, s.name, "ELEVATION_TEXT", true );
+			text( x0 + 0.5 * L, g - 2.75 * m, 0.25 * m,
+			      QStringLiteral( "%1 - faces %2 deg - %3 m wide, %4 m high - its left end at X %5, Y %6" )
+			          .arg( building ).arg( std::lround( s.bearing ) % 360 ).arg( metres( L ), metres( s.topZ - g ) )
+			          .arg( s.left.x, 0, 'f', 2 ).arg( s.left.y, 0, 'f', 2 ),
+			      "ELEVATION_TEXT", true );
+			x0 += L + 10.0 * m;
+		}
+	}
+
+	const std::map<QString, int>& elevationLayers()
+	{
+		static const std::map<QString, int> layers = { { "ELEVATION", 7 }, { "ELEVATION_WINDOWS", 5 }, { "ELEVATION_DOORS", 30 }, { "ELEVATION_LEVELS", 1 },
+		                                               { "ELEVATION_TEXT", 7 }, { "ELEVATION_DIMENSIONS", 8 }, { "ELEVATION_PILLARS", 9 } };
+		return layers;
+	}
+
+	//! The plans of one building, in the scan's own X Y (PostTerra's method note 2 and 3): its footprint (the 3D outline's ring at
+	//! the ground, as it is; its courtyards on their own layer) and its roof plan (the 3D outline's top - the roof's edge at the
+	//! eaves - and its roof lines seen from above; the steps of its flat roofs and its towers each on a layer of their own), with
+	//! their names and areas, the building's name and a north arrow
+	void drawPlans( const OutlineRecord& r, bool footprint, bool roof, double metre, const QString& title, std::vector<DxfLine>& lines, std::vector<DxfText>& texts )
+	{
+		const double m = metre;
+		auto ring = [&]( const BuildingOutlines::Ring& shape, double z, const char* layer )
+		{
+			if ( shape.size() < 3 ) return;
+			DxfLine line;
+			line.layer  = QString::fromLatin1( layer );
+			line.closed = true;
+			for ( const BuildingOutlines::Point& p : shape ) line.pts.emplace_back( p.x, p.y, z );
+			lines.push_back( line );
+		};
+		auto flat = [&]( const std::vector<CCVector3d>& path, double z, const char* layer, bool closedLine = false )
+		{
+			if ( path.size() < 2 ) return;
+			DxfLine line;
+			line.layer  = QString::fromLatin1( layer );
+			line.closed = closedLine;
+			for ( const CCVector3d& p : path ) line.pts.emplace_back( p.x, p.y, z );
+			lines.push_back( line );
+		};
+		auto text = [&]( double x, double y, double z, double h, const QString& s )
+		{
+			DxfText t;
+			t.layer   = QStringLiteral( "PLAN_TEXT" );
+			t.at      = CCVector3d( x, y, z );
+			t.height  = h;
+			t.text    = s;
+			t.centred = true;
+			texts.push_back( t );
+		};
+		const BuildingOutlines::Ring& ground = r.bottom.size() >= 3 ? r.bottom : r.rings.front();
+		const BuildingOutlines::Ring& top    = r.rings.front();
+		double x0 = std::numeric_limits<double>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+		for ( const BuildingOutlines::Ring* shape : { &ground, &top } )
+			for ( const BuildingOutlines::Point& p : *shape ) { x0 = std::min( x0, p.x ); y0 = std::min( y0, p.y ); x1 = std::max( x1, p.x ); y1 = std::max( y1, p.y ); }
+		const double size = std::max( x1 - x0, y1 - y0 );
+		const double h    = std::max( 0.3 * m, std::min( 1.5 * m, size / 40.0 ) );
+		const BuildingOutlines::Point centre = drawingCentre( footprint ? ground : top );
+		const double sq = m * m;
+		if ( footprint )
+		{
+			ring( ground, r.baseZ, "FOOTPRINT" );
+			for ( size_t k = 1; k < r.rings.size(); ++k ) ring( r.rings[k], r.baseZ, "FOOTPRINT_COURTYARD" );
+			text( centre.x, centre.y + 0.8 * h, r.baseZ, h, QStringLiteral( "FOOTPRINT - the outer wall at the ground: %1 m%2" )
+			                                                      .arg( std::fabs( BuildingOutlines::SignedArea( ground ) ) / sq, 0, 'f', 1 ).arg( QChar( 0x00B2 ) ) );
+		}
+		if ( roof )
+		{
+			ring( top, r.lineZ, "ROOF_PLAN" );
+			for ( const std::vector<CCVector3d>& line : r.roofLines ) flat( line, r.lineZ, "ROOF_PLAN_LINES" );
+			for ( const std::vector<CCVector3d>& line : r.roofSteps ) flat( line, r.lineZ, "ROOF_PLAN_STEPS" );
+			for ( const OutlineRecord::TowerBody& tower : r.towerBodies )
+			{
+				std::vector<CCVector3d> body;
+				for ( const BuildingOutlines::Point& p : tower.ring ) body.emplace_back( p.x, p.y, tower.top );
+				flat( body, r.lineZ, "ROOF_PLAN_TOWERS", true );
+				if ( tower.spire && tower.ring.size() == 4 )
+					for ( size_t a = 0; a < 2; ++a ) flat( { body[a], tower.apex, body[a + 2] }, r.lineZ, "ROOF_PLAN_TOWERS" );
+			}
+			text( centre.x, centre.y - 0.8 * h, r.lineZ, h, QStringLiteral( "ROOF PLAN - the roof's edge at the eaves (+%1 m): %2 m%3" )
+			                                                    .arg( ( r.lineZ - r.baseZ ) / m, 0, 'f', 2 )
+			                                                    .arg( std::fabs( BuildingOutlines::SignedArea( top ) ) / sq, 0, 'f', 1 ).arg( QChar( 0x00B2 ) ) );
+		}
+		// its name under it, and a north arrow at its top right
+		text( 0.5 * ( x0 + x1 ), y0 - 3.0 * h, r.baseZ, 1.4 * h, title );
+		const double ax = x1 + 3.0 * h, ay = y1 - 4.0 * h;
+		DxfLine arrow;
+		arrow.layer = QStringLiteral( "PLAN_TEXT" );
+		arrow.pts   = { CCVector3d( ax, ay, r.baseZ ), CCVector3d( ax, ay + 3.0 * h, r.baseZ ), CCVector3d( ax - 0.6 * h, ay + 2.2 * h, r.baseZ ),
+		                CCVector3d( ax, ay + 3.0 * h, r.baseZ ), CCVector3d( ax + 0.6 * h, ay + 2.2 * h, r.baseZ ) };
+		lines.push_back( arrow );
+		text( ax, ay + 3.9 * h, r.baseZ, 1.2 * h, QStringLiteral( "N" ) );
+	}
+
+	const std::map<QString, int>& planLayers()
+	{
+		// (PostTerra's colours: FOOTPRINT 7, ROOF_PLAN 10, ROOF_PLAN_LINES 1; the rest Leica's)
+		static const std::map<QString, int> layers = { { "FOOTPRINT", 7 }, { "FOOTPRINT_COURTYARD", 7 }, { "ROOF_PLAN", 10 }, { "ROOF_PLAN_LINES", 1 },
+		                                               { "ROOF_PLAN_STEPS", 3 }, { "ROOF_PLAN_TOWERS", 6 }, { "PLAN_TEXT", 7 } };
+		return layers;
+	}
+}
+
+bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& action, QString& error )
+{
+	if ( !cloud || cloud->size() < 1000 )
+	{
+		error = "Select the scan with the building in it first.";
+		return false;
+	}
+	// ---- the settings (the shared job's names; PostTerra's tool reads the same) ----
+	bool footprintPlan = true, roofPlan = true, elevations = true;
+	{
+		const QJsonValue v = action.value( "products" );
+		QStringList asked;
+		if ( v.isArray() )
+			for ( const QJsonValue& x : v.toArray() ) asked << x.toString();
+		else
+			asked = v.toString().split( QRegularExpression( "[+,;&]+|\\s+and\\s+|\\s+" ), Qt::SkipEmptyParts );
+		if ( !asked.isEmpty() )
+		{
+			footprintPlan = roofPlan = elevations = false;
+			for ( QString p : asked )
+			{
+				p = p.trimmed().toLower();
+				if ( p == "all" || p == "everything" || p == "drawings" || p == "2d" ) footprintPlan = roofPlan = elevations = true;
+				else if ( p == "plans" ) footprintPlan = roofPlan = true;
+				else if ( p.startsWith( "footprint" ) || p == "plan" || p == "ground" ) footprintPlan = true;
+				else if ( p.startsWith( "roof" ) ) roofPlan = true;
+				else if ( p.startsWith( "elevation" ) || p.startsWith( "facade" ) || p == "sides" || p == "side_views" ) elevations = true;
+				else
+				{
+					error = QStringLiteral( "The 2D drawings are the footprint, the roof and the elevations, or several joined by + (\"footprint+roof\"), not \"%1\"." ).arg( p );
+					return false;
+				}
+			}
+		}
+	}
+	QString which = action.value( "which" ).toString( "one" ).trimmed().toLower();
+	if ( which == "every" || which == "each" || which == "all_buildings" || which == "every_building" ) which = QStringLiteral( "all" );
+	if ( which != "one" && which != "all" )
+	{
+		error = "Ask for the drawings of one building (the selected or the largest) or of all of them.";
+		return false;
+	}
+	const bool    openings = action.value( "openings" ).toBool( action.value( "windows" ).toBool( true ) );
+	const bool    pillars  = action.value( "pillars" ).toBool( action.value( "columns" ).toBool( true ) );
+	const QString detail   = action.value( "detail" ).toString( "clean" ).trimmed().toLower();
+	if ( detail != "clean" && detail != "detailed" )
+	{
+		error = "The drawings can be clean or detailed.";
+		return false;
+	}
+
+	// ---- the building asked for: a polyline round it (by its name, or selected), or its number - read before the 3D outline
+	// is made ----
+	BuildingOutlines::Ring around;
+	QString                aroundName;
+	int                    askedId = 0;
+	if ( m_app && m_app->dbRootObject() )
+	{
+		auto ringOf = []( ccPolyline* poly )
+		{
+			BuildingOutlines::Ring r;
+			for ( unsigned v = 0; v < poly->size(); ++v )
+			{
+				const CCVector3* P = poly->getPoint( v );
+				const CCVector3d G = poly->toGlobal3d( CCVector3d( P->x, P->y, P->z ) );
+				r.push_back( { G.x, G.y } );
+			}
+			return r;
+		};
+		const QJsonValue named = action.value( "building" );
+		if ( named.isDouble() ) askedId = named.toInt();
+		else if ( !named.toString().trimmed().isEmpty() )
+		{
+			const QString name = named.toString().trimmed();
+			ccHObject::Container polylines;
+			m_app->dbRootObject()->filterChildren( polylines, true, CC_TYPES::POLY_LINE, true );
+			ccPolyline* found = nullptr;
+			for ( int pass = 0; pass < 2 && !found; ++pass )
+				for ( ccHObject* o : polylines )
+				{
+					const bool same = pass == 0 ? o->getName().compare( name, Qt::CaseInsensitive ) == 0 : o->getName().contains( name, Qt::CaseInsensitive );
+					if ( same && static_cast<ccPolyline*>( o )->size() >= 3 ) { found = static_cast<ccPolyline*>( o ); break; }
+				}
+			const QRegularExpressionMatch number = QRegularExpression( "^\\s*(?:building|bangunan|b)\\s*(\\d+)\\s*$", QRegularExpression::CaseInsensitiveOption ).match( name );
+			if ( number.hasMatch() && !found ) askedId = number.captured( 1 ).toInt();
+			else if ( found )
+			{
+				around     = ringOf( found );
+				aroundName = QStringLiteral( "the polyline \"%1\"" ).arg( found->getName() );
+			}
+			else
+			{
+				error = QStringLiteral( "There is no polyline \"%1\" in the tree. Draw a closed polyline round the building and give its name, or select it, "
+				                        "or ask for the largest building." ).arg( name );
+				return false;
+			}
+		}
+		else if ( which == "one" )
+		{
+			for ( ccHObject* o : m_app->getSelectedEntities() )
+				if ( o && o->isA( CC_TYPES::POLY_LINE ) && static_cast<ccPolyline*>( o )->size() >= 3 )
+				{
+					around     = ringOf( static_cast<ccPolyline*>( o ) );
+					aroundName = QStringLiteral( "the selected polyline \"%1\"" ).arg( o->getName() );
+					break;
+				}
+		}
+	}
+
+	// ---- the 3D outline: the one just made on this scan when it has all its sides and the same windows, else made now (drawn in
+	// the tree: "outline it in 3D and give me the elevations" is this one job) ----
+	bool reused = false;
+	{
+		const KeptOutlines& kept = s_keptOutlines;
+		ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
+		const QJsonObject& a = kept.action;
+		const bool sides = a.value( "all_sides" ).toBool( false ) || a.value( "sides" ).toBool( false ) || a.value( "3d" ).toBool( false ) || a.value( "elevations" ).toBool( false );
+		const bool off   = ( a.contains( "windows" ) && !a.value( "windows" ).toBool( true ) ) || ( a.contains( "openings" ) && !a.value( "openings" ).toBool( true ) )
+		                 || ( a.contains( "doors" ) && !a.value( "doors" ).toBool( true ) );
+		const bool sameColumns = !a.contains( "columns" ) || a.value( "columns" ).toBool() == pillars;
+		reused = !action.value( "new_outline" ).toBool( false ) && root && kept.group != 0 && kept.cloud == cloud->getUniqueID() && root->find( kept.group )
+		         && !kept.footprints && !kept.trussOnly && sides && !off == openings && sameColumns && !kept.records.empty();
+	}
+	if ( !reused )
+	{
+		QJsonObject outline{ { "operation", "building_outlines" }, { "mode", "buildings" }, { "all_sides", true }, { "windows", openings }, { "columns", pillars } };
+		// (the 3D outline's own settings, when given: the smallest building, the grid, the storeys...)
+		for ( const char* key : { "min_area", "min_height", "cell_size", "storey", "floors", "towers", "building_class", "source", "scan_from", "keep_irregular",
+		                          "peer_split", "split_by_height", "fit_walls", "epsg" } )
+			if ( action.contains( key ) ) outline[QString::fromLatin1( key )] = action.value( key );
+		const QString keptReport = m_lastReport;
+		QString       outlineError;
+		const bool    made = opBuildingOutlines( cloud, outline, outlineError );
+		m_lastReport = keptReport;
+		if ( !made )
+		{
+			error = outlineError.isEmpty() ? QStringLiteral( "No building was found to draw." ) : outlineError;
+			return false;
+		}
+	}
+	const std::vector<OutlineRecord> records = s_keptOutlines.saved();
+	if ( records.empty() )
+	{
+		error = "No building was found to draw (the 3D outline found none).";
+		return false;
+	}
+
+	// ---- the buildings drawn ----
+	std::vector<const OutlineRecord*> chosen;
+	QString chosenWhy;
+	if ( which == "all" )
+	{
+		for ( const OutlineRecord& r : records ) chosen.push_back( &r );
+		std::sort( chosen.begin(), chosen.end(), []( const OutlineRecord* a, const OutlineRecord* b ) { return a->id < b->id; } );
+		chosenWhy = QStringLiteral( "every building found (%1)" ).arg( records.size() );
+	}
+	else
+	{
+		const OutlineRecord* pick = nullptr;
+		if ( askedId > 0 )
+		{
+			for ( const OutlineRecord& r : records ) if ( r.id == askedId ) pick = &r;
+			if ( !pick )
+			{
+				error = QStringLiteral( "There is no building %1: the 3D outline found %2 building%3 (numbered 1 to %2)." )
+				            .arg( askedId ).arg( records.size() ).arg( records.size() == 1 ? "" : "s" );
+				return false;
+			}
+			chosenWhy = QStringLiteral( "building %1, as asked" ).arg( askedId );
+		}
+		else if ( around.size() >= 3 )
+		{
+			// the building inside the polyline: the one whose footprint holds its middle, else the one nearest it
+			const BuildingOutlines::Point c = drawingCentre( around );
+			double nearest = std::numeric_limits<double>::max();
+			for ( const OutlineRecord& r : records )
+			{
+				const BuildingOutlines::Ring& ring = r.bottom.size() >= 3 ? r.bottom : r.rings.front();
+				if ( insideRing( ring, c.x, c.y ) || ( !r.rings.empty() && insideRing( r.rings.front(), c.x, c.y ) ) ) { pick = &r; break; }
+				const double d = std::hypot( r.centreX - c.x, r.centreY - c.y );
+				if ( d < nearest ) { nearest = d; pick = &r; }
+			}
+			chosenWhy = QStringLiteral( "the building in %1" ).arg( aroundName );
+		}
+		if ( !pick )
+		{
+			for ( const OutlineRecord& r : records ) if ( !pick || r.area > pick->area ) pick = &r;
+			chosenWhy = records.size() == 1 ? QStringLiteral( "the one building found" )
+			                                : QStringLiteral( "the largest of the %1 buildings found (\"2D drawings of every building\" draws them all; select a polyline "
+			                                                  "round another one for it)" ).arg( records.size() );
+		}
+		chosen.push_back( pick );
+	}
+
+	// ---- where the files go: a folder asked for, the batch's, or a folder picked ----
+	QString folder = m_batchOutputFolder, givenStem;
+	{
+		const QString to = action.value( "folder" ).toString( action.value( "save_as" ).isString() ? action.value( "save_as" ).toString() : QString() ).trimmed();
+		if ( to.contains( '/' ) || to.contains( '\\' ) || to.contains( ':' ) )
+		{
+			const QFileInfo info( to );
+			if ( info.isDir() || info.suffix().isEmpty() ) folder = info.absoluteFilePath();
+			else { folder = info.absolutePath(); givenStem = info.completeBaseName(); }
+		}
+	}
+	if ( folder.isEmpty() )
+	{
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		folder = QFileDialog::getExistingDirectory( this, QStringLiteral( "Folder for the 2D drawings of %1 (DXF and PNG)" ).arg( cloud->getName() ),
+		                                            settings.value( "saveDir", QDir::homePath() ).toString() );
+		if ( !folder.isEmpty() ) settings.setValue( "saveDir", folder );
+		settings.endGroup();
+	}
+	if ( !folder.isEmpty() ) QDir().mkpath( folder );
+	const bool overwrite = action.value( "overwrite" ).toBool( false );
+
+	// ---- each building's drawings ----
+	StepProgress progress( this, QStringLiteral( "2D drawings" ) );
+	const QLocale english( QLocale::English );
+	const QChar   sq2( 0x00B2 );
+	QStringList   report, savedFiles, failed;
+	const QString outlineGroup = cloud->getName() + QStringLiteral( " - Building outlines" );
+	report << QStringLiteral( "2D drawings of \"%1\": %2 - flattened from %3 3D outline%4, %5 in the tree (\"%6\"), so the drawings and the 3D outline agree." )
+	              .arg( cloud->getName(), chosenWhy )
+	              .arg( chosen.size() == 1 ? QStringLiteral( "its" ) : QStringLiteral( "their" ) )
+	              .arg( chosen.size() == 1 ? QString() : QStringLiteral( "s" ) )
+	              .arg( reused ? QStringLiteral( "the one just made" ) : QStringLiteral( "drawn" ), outlineGroup );
+	const QString prj = prjTextOf( cloud, action.value( "epsg" ).toInt( 0 ), m_app );
+	size_t sidesDrawn = 0, pillarsDrawn = 0;
+	bool   anyFloors  = false;
+	for ( const OutlineRecord* rp : chosen )
+	{
+		const OutlineRecord& r = *rp;
+		if ( r.rings.empty() || r.rings.front().size() < 3 ) continue;
+		const double  metre = r.metresPerZ > 0.0 ? 1.0 / r.metresPerZ : 1.0; // (file units a metre: 3.28 in a file in feet)
+		const QString building = QStringLiteral( "Building %1" ).arg( r.id );
+		progress.step( QStringLiteral( "Drawing %1..." ).arg( building ) );
+		size_t shortSides = 0;
+		const std::vector<DrawingSide> sides = drawingSides( r, metre, openings, pillars, shortSides );
+		const BuildingOutlines::Ring& ground = r.bottom.size() >= 3 ? r.bottom : r.rings.front();
+		const double groundArea = std::fabs( BuildingOutlines::SignedArea( ground ) ) / ( metre * metre );
+		const double roofArea   = std::fabs( BuildingOutlines::SignedArea( r.rings.front() ) ) / ( metre * metre );
+		QStringList lines;
+		lines << QStringLiteral( "%1 (%2 m high from the ground to the roof):" ).arg( building ).arg( ( r.roofZ - r.baseZ ) / metre, 0, 'f', 1 );
+		if ( footprintPlan )
+		{
+			double yards = 0.0;
+			for ( size_t k = 1; k < r.rings.size(); ++k ) yards += std::fabs( BuildingOutlines::SignedArea( r.rings[k] ) ) / ( metre * metre );
+			lines << QStringLiteral( "  Footprint plan:  the outer wall at the ground (the 3D outline's bottom), %1 m%2, %3 corners%4 - layer FOOTPRINT%5" )
+			             .arg( english.toString( groundArea, 'f', 1 ) ).arg( sq2 ).arg( ground.size() )
+			             .arg( r.bottom.size() >= 3 ? QString() : QStringLiteral( " (no bottom was traced: the top outline is used)" ) )
+			             .arg( r.rings.size() > 1 ? QStringLiteral( "; %1 courtyard%2 (%3 m%4) on FOOTPRINT_COURTYARD" ).arg( r.rings.size() - 1 ).arg( r.rings.size() == 2 ? "" : "s" )
+			                                            .arg( english.toString( yards, 'f', 1 ) ).arg( sq2 )
+			                                      : QString() );
+		}
+		if ( roofPlan )
+		{
+			lines << QStringLiteral( "  Roof plan:       the roof's edge at the eaves (the 3D outline's top, +%1 m), %2 m%3, with %4 roof line%5 (ridges, hips and valleys) seen "
+			                         "from above - layers ROOF_PLAN and ROOF_PLAN_LINES%6%7" )
+			             .arg( ( r.lineZ - r.baseZ ) / metre, 0, 'f', 2 ).arg( english.toString( roofArea, 'f', 1 ) ).arg( sq2 )
+			             .arg( r.roofLines.size() ).arg( r.roofLines.size() == 1 ? "" : "s" )
+			             .arg( r.roofSteps.empty() ? QString() : QStringLiteral( "; the %1 step%2 of its flat roofs on a layer of their own, ROOF_PLAN_STEPS" )
+			                                                         .arg( r.roofSteps.size() ).arg( r.roofSteps.size() == 1 ? "" : "s" ) )
+			             .arg( r.towerBodies.empty() ? QString() : QStringLiteral( "; its %1 tower%2 on ROOF_PLAN_TOWERS" ).arg( r.towerBodies.size() ).arg( r.towerBodies.size() == 1 ? "" : "s" ) );
+		}
+		if ( elevations )
+		{
+			lines << QStringLiteral( "  Elevations:      %1 side%2, each flat (X along the side from its left end as one faces it, Y the scan's Z), from the one facing "
+			                         "nearest north, clockwise, 10 m apart%3:" )
+			             .arg( sides.size() ).arg( sides.size() == 1 ? "" : "s" )
+			             .arg( shortSides ? QStringLiteral( " (%1 piece%2 of wall under 2 m long, a corner's or a buttress's, %3 no elevation of %4 own)" )
+			                                    .arg( shortSides ).arg( shortSides == 1 ? "" : "s" ).arg( shortSides == 1 ? "has" : "have" ).arg( shortSides == 1 ? "its" : "their" )
+			                              : QString() );
+			for ( const DrawingSide& s : sides )
+			{
+				lines << QStringLiteral( "    %1 (faces %2%3): %4 m wide, %5 m high, %6 window%7, %8 door%9%10" )
+				             .arg( s.name ).arg( std::lround( s.bearing ) % 360 ).arg( QChar( 0x00B0 ) )
+				             .arg( s.length / metre, 0, 'f', 2 ).arg( ( s.topZ - s.groundZ ) / metre, 0, 'f', 2 )
+				             .arg( s.windows.size() ).arg( s.windows.size() == 1 ? "" : "s" ).arg( s.doors.size() ).arg( s.doors.size() == 1 ? "" : "s" )
+				             .arg( QStringLiteral( "%1%2" )
+				                       .arg( s.pillars.empty() ? QString() : QStringLiteral( ", %1 pillar%2" ).arg( s.pillars.size() ).arg( s.pillars.size() == 1 ? "" : "s" ) )
+				                       .arg( s.levels.empty() ? QString() : QStringLiteral( ", %1 floor line%2" ).arg( s.levels.size() ).arg( s.levels.size() == 1 ? "" : "s" ) ) );
+				pillarsDrawn += s.pillars.size();
+				anyFloors = anyFloors || !s.levels.empty();
+			}
+			sidesDrawn += sides.size();
+		}
+		report << lines;
+
+		// ---- the files: <name>_plans.dxf and <name>_elevations.dxf (R12), a picture of each beside it, and one of each side ----
+		if ( folder.isEmpty() ) continue;
+		const QString base = givenStem.isEmpty() || chosen.size() > 1 ? safeFileName( QStringLiteral( "%1_building_%2" ).arg( cloud->getName() ).arg( r.id ) ) : givenStem;
+		auto taken = [&]( const QString& stem )
+		{
+			// (the files this run writes: a roof plan asked after the elevations goes beside them under the same name)
+			QStringList ends;
+			if ( footprintPlan || roofPlan ) ends << QStringLiteral( "_plans.dxf" ) << QStringLiteral( "_plans.png" );
+			if ( elevations ) ends << QStringLiteral( "_elevations.dxf" ) << QStringLiteral( "_elevations.png" );
+			for ( const QString& end : ends )
+				if ( QFileInfo::exists( folder + "/" + stem + end ) ) return true;
+			return false;
+		};
+		QString stem = base;
+		for ( int k = 2; !overwrite && taken( stem ) && k < 1000; ++k ) stem = QStringLiteral( "%1 (%2)" ).arg( base ).arg( k );
+		if ( footprintPlan || roofPlan )
+		{
+			std::vector<DxfLine> planLines;
+			std::vector<DxfText> planTexts;
+			drawPlans( r, footprintPlan, roofPlan, metre, QStringLiteral( "%1 - %2 - %3" ).arg( cloud->getName(), building,
+			                                                                                     footprintPlan && roofPlan ? QStringLiteral( "footprint and roof plan" )
+			                                                                                     : footprintPlan ? QStringLiteral( "footprint plan" ) : QStringLiteral( "roof plan" ) ),
+			           planLines, planTexts );
+			const QString path = folder + "/" + stem + "_plans.dxf";
+			QString writeError;
+			if ( writeLinesDxf( path, planLayers(), planLines, planTexts, writeError, prj ) )
+				savedFiles << QFileInfo( path ).fileName() + ( prj.isEmpty() ? QStringLiteral( " (+ .png)" ) : QStringLiteral( " (+ .png, + .prj: where it is on the map)" ) );
+			else failed << writeError;
+		}
+		if ( elevations && !sides.empty() )
+		{
+			std::vector<DxfLine> sideLines;
+			std::vector<DxfText> sideTexts;
+			drawElevations( sides, QStringLiteral( "%1 %2" ).arg( cloud->getName(), building ), metre, sideLines, sideTexts );
+			const QString path = folder + "/" + stem + "_elevations.dxf";
+			QString writeError;
+			if ( writeLinesDxf( path, elevationLayers(), sideLines, sideTexts, writeError ) ) savedFiles << QFileInfo( path ).fileName() + QStringLiteral( " (+ .png)" );
+			else failed << writeError;
+			// a picture of each side alone, larger (drawn from a DXF of that side alone, in the temp folder, deleted after)
+			const QString tempPath = QStandardPaths::writableLocation( QStandardPaths::TempLocation )
+			                         + QStringLiteral( "/lcm_2d_side_%1.dxf" ).arg( QCoreApplication::applicationPid() );
+			int pictures = 0;
+			for ( size_t k = 0; k < sides.size(); ++k )
+			{
+				std::vector<DxfLine> one;
+				std::vector<DxfText> oneTexts;
+				drawElevations( { sides[k] }, QStringLiteral( "%1 %2" ).arg( cloud->getName(), building ), metre, one, oneTexts );
+				const QString picture = folder + "/" + safeFileName( QStringLiteral( "%1_elevation_%2_%3" ).arg( stem ).arg( k + 1, 2, 10, QChar( '0' ) )
+				                                                         .arg( QString( sides[k].name ).toLower().replace( ' ', '_' ) ) ) + ".png";
+				QString oneError;
+				if ( !writeLinesDxf( tempPath, elevationLayers(), one, oneTexts, oneError ) ) continue;
+				writeDxfPicture( tempPath, picture, QStringLiteral( "%1 - %2 (%3_elevations.dxf)" ).arg( building, sides[k].name, stem ) );
+				if ( QFileInfo::exists( picture ) ) ++pictures;
+			}
+			QFile::remove( tempPath );
+			QFile::remove( QFileInfo( tempPath ).path() + "/" + QFileInfo( tempPath ).completeBaseName() + ".png" );
+			if ( pictures ) savedFiles << QStringLiteral( "%1 picture%2 of the sides, one each (%3_elevation_01_%4.png ...)" )
+			                                  .arg( pictures ).arg( pictures == 1 ? "" : "s" ).arg( stem, sides.front().name.toLower().replace( ' ', '_' ) );
+		}
+		if ( m_batchOutputFolder.size() )
+			for ( const QString& end : { QStringLiteral( "_plans.dxf" ), QStringLiteral( "_elevations.dxf" ) } )
+				if ( QFileInfo::exists( folder + "/" + stem + end ) ) m_batchFiles << folder + "/" + stem + end;
+	}
+	progress.close();
+	if ( elevations )
+	{
+		report << ( anyFloors ? QStringLiteral( "Floors: each floor seen in the scan is a line across the sides (ELEVATION_LEVELS) with its height from the ground and its Z at "
+		                                        "the side's right end; the storeys are dimensioned on the left." )
+		                      : QStringLiteral( "Floors: none were seen in the scan (the 3D outline finds a floor only where its slab is seen - from inside, or a "
+		                                        "walkway's ceiling from the street; from the air never), so the sides have no floor lines - each has its "
+		                                        "ground and its height. Storeys are never guessed on a drawing." ) );
+		report << QStringLiteral( "Windows and doors: the 3D outline's own (layers ELEVATION_WINDOWS and ELEVATION_DOORS, each with its size), on the side whose wall "
+		                          "they are on%1." ).arg( openings ? QString() : QStringLiteral( " - left out, as asked" ) );
+		report << ( !pillars ? QStringLiteral( "Pillars: left out, as asked." )
+		            : pillarsDrawn ? QStringLiteral( "Pillars: %1 column%2 of the 3D outline drawn on the side %3 stand%4 in front of (ELEVATION_PILLARS), foot to top." )
+		                                 .arg( pillarsDrawn ).arg( pillarsDrawn == 1 ? "" : "s" ).arg( pillarsDrawn == 1 ? "it" : "they" ).arg( pillarsDrawn == 1 ? "s" : "" )
+		                           : QStringLiteral( "Pillars: none were found in front of the building, so none are drawn (a scan from the air rarely sees under the eaves)." ) );
+		report << QStringLiteral( "Not marked yet: the parts of a side the scan did not reach - each side is drawn as the 3D outline has it." );
+	}
+	if ( detail == "detailed" )
+		report << QStringLiteral( "Detailed: taken - the drawings carry every line the 3D outline has (it has no finer setting of its own yet), so they are the same as "
+		                          "the clean ones." );
+	if ( folder.isEmpty() )
+	{
+		s_saveCancelled = true;
+		report << QStringLiteral( "Not saved: no folder was chosen. Ask again and pick a folder to get the DXF and PNG files." );
+	}
+	else if ( !savedFiles.isEmpty() )
+	{
+		report << QStringLiteral( "Saved in %1:" ).arg( QDir::toNativeSeparators( folder ) );
+		for ( const QString& f : savedFiles ) report << QStringLiteral( "  " ) + f;
+		report << QStringLiteral( "The plans are in the scan's own coordinates; the elevations side by side (AutoCAD R12, layers ELEVATION, ELEVATION_WINDOWS, "
+		                          "ELEVATION_DOORS, ELEVATION_LEVELS, ELEVATION_TEXT, ELEVATION_DIMENSIONS, ELEVATION_PILLARS)." );
+	}
+	if ( !failed.isEmpty() ) report << QStringLiteral( "Not done: %1" ).arg( failed.mid( 0, 5 ).join( "; " ) );
+	if ( elevations && sidesDrawn == 0 && !footprintPlan && !roofPlan )
+	{
+		showReport( report.join( "\n" ) );
+		error = "No side of the building is 2 m long or more, so there is no elevation to draw.";
+		return false;
+	}
+	showReport( report.join( "\n" ) );
+	return true;
 }
 
 // ---------------------------------------------------------------------------

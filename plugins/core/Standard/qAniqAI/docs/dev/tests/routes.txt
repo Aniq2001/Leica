@@ -24,10 +24,11 @@ footprints of the whole site	building_outlines{mode=footprints}
 outline the building with windows	building_outlines{windows=true}
 show me the windows and doors	building_outlines{windows=true}
 facade outline	building_outlines{all_sides=true,windows=true}
-elevation drawing of the building	building_outlines{all_sides=true,windows=true}
+# (a building's elevations as drawings are building_2d_drawings since 21 Nov 2026: see its section further down)
+elevation drawing of the building	building_2d_drawings{products="elevations"}
 # every 3D outline with its doors and windows, unless they are left out (17 Nov 2026)
 outline the building on all sides please	building_outlines{all_sides=true,windows=true}
-elevations of the building	building_outlines{all_sides=true,windows=true}
+elevations of the building	building_2d_drawings{products="elevations"}
 full 3d outline with windows and doors	building_outlines{all_sides=true,windows=true}
 3d outline, no windows	building_outlines{all_sides=true,windows=false}
 plain 3d outline	building_outlines{all_sides=true,windows=false}
@@ -524,7 +525,7 @@ do full outline	building_outlines
 outline the roof truss	building_outlines
 i want outline the roof truss	building_outlines
 show me the roof lines	building_outlines
-roof plan of the building	building_outlines
+roof plan of the building	building_2d_drawings{products="roof"}
 get the ridges and valleys of the roofs	building_outlines
 draw the roof truss and save as dxf	building_outlines
 kekuda bumbung	building_outlines
@@ -775,3 +776,45 @@ top view with white background and bigger points	display
 make the modle ligther 100k	optimize_model
 colour by height	color_by_height
 remove the trees	filter_trees
+# --- 21 Nov 2026: a building's 2D drawings (building_2d_drawings, new in 2.17): the footprint plan, the roof plan and flat elevations
+elevations of this building	building_2d_drawings{products="elevations",which=-}
+elevation of the church	building_2d_drawings{products="elevations"}
+the building elevations as dxf	building_2d_drawings{products="elevations"}
+elevation drawings	building_2d_drawings{products="elevations"}
+facade drawing	building_2d_drawings{products="elevations"}
+facade drawing with heights in dxf	building_2d_drawings{products="elevations"}
+flat elevation of the building	building_2d_drawings{products="elevations"}
+side view with heights	building_2d_drawings{products="elevations"}
+side view with the floor heights	building_2d_drawings{products="elevations"}
+elevations with the floor levels	building_2d_drawings{products="elevations"}
+# (the shared AI folder has its own example for this one: split_levels in VERSION 5 and in the trial 8b draft)
+side view of the building with the heights of each floor	split_levels|building_2d_drawings{products="elevations"}
+2D drawings	building_2d_drawings{products=-}
+2d drawings of this building	building_2d_drawings{products=-,which=-}
+2D drawings of every building	building_2d_drawings{products=-,which="all"}
+footprint plan	building_2d_drawings{products="footprint"}
+roof plan	building_2d_drawings{products="roof"}
+roof plan and footprint plan as DXF	building_2d_drawings{products="footprint+roof"}
+lukisan elevation bangunan ini	building_2d_drawings{products="elevations"}
+buat lukisan elevation bangunan ni tanpa tiang	building_2d_drawings{products="elevations",pillars=false}
+pelan bumbung	building_2d_drawings{products="roof"}
+给我这栋楼的立面图	building_2d_drawings{products="elevations"}
+屋顶平面图	building_2d_drawings{products="roof"}
+二维图	building_2d_drawings{products=-}
+outline it in 3D and give me the elevations	building_2d_drawings{products="elevations"}
+elevations of the building, no windows	building_2d_drawings{products="elevations",openings=false}
+detailed elevations of the church	building_2d_drawings{products="elevations",detail="detailed"}
+# not the 2D drawings: the floor plan, the footprints and the 2D outline, an elevation that is a height, the 3D outline, the floors
+2d floor plan as dxf	floor_plan
+2d outline of the buildings	building_outlines{mode=buildings,all_sides=-}
+color it by elevation	color_by_height
+make an elevation raster	rasterize
+3d outline	building_outlines{all_sides=true}
+outline all sides	building_outlines{all_sides=true}
+wireframe of the building	building_outlines{all_sides=true}
+outline the facade	building_outlines{all_sides=true}
+split into floors and save the elevations	split_levels
+front elevation	display
+generate an image of a building facade at sunset	generate_picture
+draw a facade of a house	generate_picture
+architect side view	split_levels

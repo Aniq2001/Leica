@@ -63,6 +63,10 @@ static const WordList kWords[] = {
 	// and window fix it for both")
 	{ "no_openings", R"rx(\b(?:no|without|leave\s+out|skip|minus|tanpa|tak\s+(?:payah|perlu|nak))\s+(?:the\s+|any\s+|all\s+the\s+)?(?:windows?|doors?|openings?|tingkap|pintu)\b|\b(?:windows?|doors?|openings?)\s+off\b|\bplain\b)rx",
 	  "the doors and windows left out of a 3D outline (\"no windows\", \"without doors\", \"tanpa tingkap\", \"plain\")" },
+	// the pillars left out of the 2D drawings' elevations (and of their 3D outline): "no pillars", "without the columns", "tanpa
+	// tiang", "plain" (21 Nov 2026, the shared job building_2d_drawings)
+	{ "no_pillars", R"rx(\b(?:no|without|leave\s+out|skip|minus|tanpa|tak\s+(?:payah|perlu|nak))\s+(?:the\s+|any\s+|all\s+the\s+)?(?:pillars?|columns?|posts?|poles?|piers?|tiang)\b|\b(?:pillars?|columns?)\s+off\b|\bplain\b|(?:\x{4e0d}\x{8981}|\x{6ca1}\x{6709}|\x{65e0})\x{67f1})rx",
+	  "the pillars left out of the 2D drawings (\"no pillars\", \"without the columns\", \"tanpa tiang\", \"plain\")" },
 	// the ground or road surface kept clean - the ground filter with a fine cloth (the owner, 17 Nov 2026, fix list item 15;
 	// the shared AI script's clean_surface). Not "the ground points" / "the ground class" (class 2 kept as it is)
 	{ "clean_surface", R"rx(\bclean(?:ing)?\s+(?:up\s+)?(?:the\s+)?noise\s+(?:for|of|on|from)\s+(?:the\s+)?(?:road\s+)?(?:surface|road|ground)\b|\bclean(?:ing)?\s+(?:up\s+)?(?:the\s+)?(?:road(?:\s+surface)?|surface)\b|\b(?:keep|leave)\s+(?:only\s+)?(?:the\s+)?(?:road\s+)?(?:surface|ground)(?:\s+only)?\b(?!\s+(?:class|classes|points?|level|floor|grid))|\bonly\s+the\s+(?:road\s+)?(?:surface|ground)\b(?!\s+(?:class|classes|points?|level|floor|grid)))rx",

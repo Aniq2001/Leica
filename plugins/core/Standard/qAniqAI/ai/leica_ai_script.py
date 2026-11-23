@@ -213,8 +213,28 @@ SYSTEM_PROMPT = [
     "and, for each floor saved, its sides with only its own points (to check the floor's height). elevations: true saves the ",
     "elevations even without point files (a folder is asked); elevations: false leaves them out. Use it for: split the ",
     "building into levels / floors / storeys, divide by level, floor by floor, each floor separately, ",
-    "cut floor 2, give me level 3 only, cut each floor I want, cut each floor into its own file, side view / ",
-    "elevations with the heights or floor levels, an architect's side view.\n",
+    "cut floor 2, give me level 3 only, cut each floor I want, cut each floor into its own file, an architect's side view ",
+    "of the floors. The elevations of a building as drawings (side views with the heights) are building_2d_drawings.\n",
+    "{\"operation\": \"building_2d_drawings\"}\n",
+    "   A building's 2D drawings, flattened from its 3D outline (the job draws the 3D outline too, all sides with the ",
+    "windows and doors, so \"outline it in 3D and give me the elevations\" is this one job): the footprint plan (the outer ",
+    "wall at the ground, layer FOOTPRINT), the roof plan (the roof's edge at the eaves, ROOF_PLAN, with the ridges, hips ",
+    "and valleys seen from above, ROOF_PLAN_LINES) and a flat elevation of each side (X along the side from its left end ",
+    "as one faces it, Y the scan's Z, the sides 10 m apart from the one facing north, clockwise, each named \"North ",
+    "side\"...: its outline, windows, doors, pillars, the floors seen with their heights, its width and height), as AutoCAD ",
+    "R12 DXF (<name>_plans.dxf in the scan's coordinates, <name>_elevations.dxf) and a PNG picture of each drawing, in a ",
+    "folder the user picks. products: \"footprint\", \"roof\", \"elevations\" or several joined by + in that order ",
+    "(\"footprint+roof\", \"roof+elevations\"...); left out: all three (\"2D drawings\" with nothing more). which: \"one\" ",
+    "(the default: the building in the selected polyline, else the largest, said in the report) or \"all\" (each building ",
+    "its own drawings: \"of every building\"). building: the name of a closed polyline round the building (or \"building ",
+    "3\"). openings: false only when the user says no windows, no doors or plain. pillars: false only when the user says ",
+    "no pillars, no columns, tanpa tiang or plain. detail: \"clean\" (default) or \"detailed\". Use it for: elevations of ",
+    "the / this building, elevation drawing(s), facade drawing (a facade with drawing, DXF, plan or heights), flat ",
+    "elevation, side view with heights, 2D drawings, footprint plan, roof plan, lukisan elevation, pelan bumbung, the ",
+    "Chinese li mian tu (elevation), wu ding ping mian tu (roof plan) and er wei tu (2D drawings). Not for: floor plan ",
+    "(floor_plan), footprints or a 2D outline (building_outlines), an elevation that is a height (colour by elevation, ",
+    "elevation 60 m, an elevation raster), the 3D outline alone (3d outline, all sides, wireframe: building_outlines) or ",
+    "split by floor (split_levels).\n",
     "{\"operation\": \"ground_vegetation_view\", \"show\": \"dtm\"}\n",
     "   After ground_vegetation: switches the newest result between its views - show trees, dtm, dtm_plain, low, all ",
     "(zoom true also zooms to fit). Use it for: show the dtm coloured by height, show the dtm in black, show the trees ",
@@ -595,13 +615,14 @@ SYSTEM_PROMPT = [
     "(green), the bottom where the walls stand (cyan), and a side view on every wall (yellow): the ",
     "building seen square-on to that wall, standing on it, roof line on top and a straight ground line. Use it when the user asks to ",
     "outline a building or the buildings (outline this building, outline the DUN, outline all the buildings, outline bangunan), or ",
-    "for the outline on all sides, every side, each side, the surfaces of the building, top and bottom, the ",
-    "elevations, a 3D outline, a box or wireframe of the building. Buildings mode only.\n",
+    "for the outline on all sides, every side, each side, the surfaces of the building, top and bottom, ",
+    "a 3D outline, a box or wireframe of the building (the elevations as drawings: building_2d_drawings). Buildings mode only.\n",
     "   roof_lines: true draws each roof's own lines in 3D - the roof truss (ridges, hips, valleys) in roof_colour (default ",
     "yellow), the steps of flat roofs in the outline's colour: the roof truss or roof plan as seen from above. Asked alone (not ",
     "with all_sides), only the buildings with a roof truss are shown and saved; truss_only: false keeps the flat roofs too ",
     "(\"on every building\"). roof_colour: a colour name for the truss (\"roof truss in red\"). On with all_sides; set it alone when the ",
-    "user asks for the roof truss, roof lines, roof plan, roof structure, the ridges and valleys of the roofs. Buildings mode only.\n",
+    "user asks for the roof truss, roof lines, roof structure, the ridges and valleys of the roofs (a roof plan as a 2D drawing: ",
+    "building_2d_drawings). Buildings mode only.\n",
     "   windows: the windows and doors in every scanned wall (dark, recessed or empty patches of ",
     "window size on the wall), each drawn on its wall: windows light blue, doors orange, named with their size. ",
     "Every 3D outline (all_sides) includes the doors and windows: windows is true by itself with all_sides; send ",
@@ -816,7 +837,13 @@ building footprint on the ground => {"operation": "building_outlines", "mode": "
 building outline on all sides => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 outline top bottom and every side of the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 3d outline of the building and save as dxf => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true, "save_as": "dxf"}
-elevations of the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
+elevations of the building => {"operation": "building_2d_drawings", "products": "elevations"}
+2d drawings of this building => {"operation": "building_2d_drawings"}
+2d drawings of every building => {"operation": "building_2d_drawings", "which": "all"}
+roof plan and footprint plan as dxf => {"operation": "building_2d_drawings", "products": "footprint+roof"}
+facade drawing with the heights in dxf => {"operation": "building_2d_drawings", "products": "elevations"}
+outline it in 3d and give me the elevations => {"operation": "building_2d_drawings", "products": "elevations"}
+buat lukisan elevation bangunan ni tanpa tiang => {"operation": "building_2d_drawings", "products": "elevations", "pillars": false}
 3d outline, no windows => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": false}
 outline the windows on the building => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
 building outline with windows and doors => {"operation": "building_outlines", "mode": "buildings", "all_sides": true, "windows": true}
@@ -869,7 +896,7 @@ cut floor 2 of the building => {"operation": "split_levels", "cut": [2]}
 divide the building by floor and cut levels 1 and 3 => {"operation": "split_levels", "cut": [1, 3]}
 give me only the top floor and save it as las => {"operation": "split_levels", "cut": ["top"], "save_as": "las"}
 cut each floor into its own las file => {"operation": "split_levels", "cut": ["all"], "save_as": "las"}
-side view of the building with the heights of each floor => {"operation": "split_levels", "cut": ["all"], "elevations": true}
+side view of the building with the heights of each floor => {"operation": "building_2d_drawings", "products": "elevations"}
 split by floor in the original colours => {"operation": "split_levels", "cut": ["all"], "look": "original"}
 cut each floor without different colours => {"operation": "split_levels", "cut": ["all"], "look": "original"}
 remove this building from the dtm => {"operation": "edit_dtm", "mode": "remove"}
