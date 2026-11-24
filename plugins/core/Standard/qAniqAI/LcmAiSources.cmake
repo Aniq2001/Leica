@@ -31,6 +31,8 @@ function( lcm_add_ai_sources target )
 		PRIVATE
 			${LCM_AI_DIR}/include/ccAniqAIDlg.h
 			${LCM_AI_DIR}/include/ccBuildingOutlines.h
+			${LCM_AI_DIR}/include/ccWallPlanes.h
+			${LCM_AI_DIR}/include/ccWallsFirst.h
 			${LCM_AI_DIR}/include/ccTerrainTools.h
 			${LCM_AI_DIR}/include/ccModelTools.h
 			${LCM_AI_DIR}/include/ccSurveyTools.h
@@ -65,6 +67,8 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/data/lcm_ai_data.qrc
 			${LCM_AI_DIR}/src/ccAniqAIDlg.cpp
 			${LCM_AI_DIR}/src/ccBuildingOutlines.cpp
+			${LCM_AI_DIR}/src/ccWallPlanes.cpp
+			${LCM_AI_DIR}/src/ccWallsFirst.cpp
 			${LCM_AI_DIR}/src/ccTerrainTools.cpp
 			${LCM_AI_DIR}/src/ccModelTools.cpp
 			${LCM_AI_DIR}/src/ccSurveyTools.cpp

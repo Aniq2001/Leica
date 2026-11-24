@@ -6,6 +6,7 @@
 
 #include "ccAniqAIDlg.h"
 #include "ccBuildingOutlines.h"
+#include "ccWallsFirst.h"
 #include "ccModelTools.h"
 #include "ccSurveyTools.h"
 #include "ccFloorPlanSheet.h"
@@ -29125,6 +29126,101 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 	debugOutlines( "6h-rectangles" );
 
+	// ---- 6w. walls first (S1.1 of the Complete 3D Outline work order, 23 Nov 2026 - St Peter's church: its nave roof was so
+	// thinly scanned that the outline traced from it kept 40 % of the church). Each building's walls as planes and its footprint
+	// from them (ccWallsFirst / ccWallPlanes: the upright surfaces at the ground and on the main walls, an open arcade in front of
+	// a main wall left out as an overhang - the shared rule). Used for the bottom where the walls were seen along 60 % of it
+	// (8b), and as the building's outline where the roof-first outline covers under 85 % of it and the walls were seen along
+	// 70 %: "walls first", the roof poorly scanned and the walls well. "wall_planes": false - today's outlines and bottoms;
+	// "walls_first": true / false - always / never ----
+	std::map<int, WallsFirst::Choice> wallChoiceOf; // by label
+	size_t wallsFirstBuildings = 0, wallsSwallowed = 0;
+	const bool wallPlanes = !footprints && haveDtm && action.value( "wall_planes" ).toBool( true );
+	if ( wallPlanes && !buildings.empty() )
+	{
+		step( "Finding the walls..." );
+		std::vector<size_t> which;
+		for ( size_t i = 0; i < buildings.size(); ++i )
+			if ( buildings[i].label > 0 && buildings[i].outer.size() >= 3 && std::fabs( BuildingOutlines::SignedArea( buildings[i].outer ) ) >= 30.0 * scale * scale )
+				which.push_back( i );
+		const QJsonValue askedFirst = action.value( "walls_first" );
+		const int force = askedFirst.isBool() ? ( askedFirst.toBool() ? 1 : 0 ) : -1;
+		const std::vector<WallsFirst::Choice> found = WallsFirst::Find(
+		    cloud, buildings, which,
+		    [&]( double x, double y ) { const double g = groundAt( x, y ); return g == DTM_NODATA ? std::numeric_limits<double>::quiet_NaN() : g; }, scale,
+		    excludeGreen && hasScanColours( cloud ), force );
+		auto inRing = []( const BuildingOutlines::Ring& ring, double x, double y )
+		{
+			bool in = false;
+			for ( size_t a = 0, b = ring.size() - 1; a < ring.size(); b = a++ )
+				if ( ( ring[a].y > y ) != ( ring[b].y > y ) && x < ( ring[b].x - ring[a].x ) * ( y - ring[a].y ) / ( ring[b].y - ring[a].y ) + ring[a].x ) in = !in;
+			return in;
+		};
+		std::vector<char> swallowed( buildings.size(), 0 );
+		for ( size_t s = 0; s < which.size(); ++s )
+		{
+			BuildingOutlines::Building& b = buildings[which[s]];
+			const WallsFirst::Choice& ch = found[s];
+			if ( outlineDebug )
+				fprintf( stderr, "WALLS label %d: height %.1f m, %s -> %s\n", b.label, ch.heightM, ch.why.toUtf8().constData(),
+				         ch.wallsFirst ? "walls first" : ch.usable ? "the bottom from the walls" : "not used" );
+			if ( !ch.usable ) continue;
+			wallChoiceOf[b.label] = ch;
+			if ( !ch.wallsFirst ) continue;
+			const BuildingOutlines::Ring& ring = ch.walls.footprint;
+			// the smaller buildings standing inside the walls (three quarters of their corners) are part of it
+			std::vector<int> into;
+			for ( size_t k = 0; k < buildings.size(); ++k )
+			{
+				if ( k == which[s] || swallowed[k] || buildings[k].outer.size() < 3 ) continue;
+				size_t in = 0;
+				for ( const BuildingOutlines::Point& q : buildings[k].outer ) if ( inRing( ring, q.x, q.y ) ) ++in;
+				if ( in >= 0.75 * buildings[k].outer.size() && std::fabs( BuildingOutlines::SignedArea( buildings[k].outer ) ) < 0.5 * std::fabs( BuildingOutlines::SignedArea( ring ) ) )
+				{
+					swallowed[k] = 1;
+					into.push_back( buildings[k].label );
+					++wallsSwallowed;
+				}
+			}
+			// its cells: every cell inside the walls not another building's
+			double x0 = ring[0].x, y0 = ring[0].y, x1 = x0, y1 = y0;
+			for ( const BuildingOutlines::Point& q : ring ) { x0 = std::min( x0, q.x ); y0 = std::min( y0, q.y ); x1 = std::max( x1, q.x ); y1 = std::max( y1, q.y ); }
+			const int cx0 = std::max( 0, static_cast<int>( ( x0 - originX ) / csLocal ) ), cx1 = std::min( cols - 1, static_cast<int>( ( x1 - originX ) / csLocal ) );
+			const int cy0 = std::max( 0, static_cast<int>( ( y0 - originY ) / csLocal ) ), cy1 = std::min( rows - 1, static_cast<int>( ( y1 - originY ) / csLocal ) );
+			for ( int y = cy0; y <= cy1; ++y )
+				for ( int x = cx0; x <= cx1; ++x )
+				{
+					int& l = labels[static_cast<size_t>( y ) * cols + x];
+					if ( l == b.label || ( l != 0 && std::find( into.begin(), into.end(), l ) == into.end() ) ) continue;
+					if ( inRing( ring, originX + ( x + 0.5 ) * csLocal, originY + ( y + 0.5 ) * csLocal ) ) l = b.label;
+				}
+			std::vector<BuildingOutlines::Ring> holes;
+			for ( const BuildingOutlines::Ring& h : b.holes )
+			{
+				bool all = !h.empty();
+				for ( const BuildingOutlines::Point& q : h ) all = all && inRing( ring, q.x, q.y );
+				if ( all ) holes.push_back( h );
+			}
+			b.holes.swap( holes );
+			b.outer = ring;
+			b.area  = std::fabs( BuildingOutlines::SignedArea( b.outer ) );
+			for ( const BuildingOutlines::Ring& h : b.holes ) b.area -= std::fabs( BuildingOutlines::SignedArea( h ) );
+			b.perimeter = 0.0;
+			for ( size_t v = 0; v < b.outer.size(); ++v )
+				b.perimeter += std::hypot( b.outer[( v + 1 ) % b.outer.size()].x - b.outer[v].x, b.outer[( v + 1 ) % b.outer.size()].y - b.outer[v].y );
+			b.squared     = false;
+			b.rightAngled = false;
+			++wallsFirstBuildings;
+		}
+		if ( wallsSwallowed )
+		{
+			std::vector<BuildingOutlines::Building> kept;
+			for ( size_t k = 0; k < buildings.size(); ++k ) if ( !swallowed[k] ) kept.push_back( buildings[k] );
+			buildings.swap( kept );
+		}
+		debugOutlines( "6w-walls" );
+	}
+
 	// ---- 7. heights: ground beside the building, and the roof ----
 	step( "Measuring building heights..." );
 	int labelCount = 0;
@@ -29776,7 +29872,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 
 	// ---- 8b. all sides: the bottom where the walls stand, and a side view on every wall ----
-	size_t bottomsFromWalls = 0, bottomSidesSnapped = 0, bottomsSnapped = 0, uprightsByColumns = 0;
+	size_t bottomsFromWalls = 0, bottomSidesSnapped = 0, bottomsSnapped = 0, uprightsByColumns = 0, bottomsFromWallPlanes = 0;
 	double bottomSnapSum = 0.0;
 	// each building's side views as drawn (for the columns, found later: an upright by a column is the column's)
 	struct DrawnFace
@@ -30393,6 +30489,18 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				}
 				if ( outlineDebug && cut ) fprintf( stderr, "BOTTOM building %d: cut back to %zu edge(s) of an attached block's top\n", record.id, cut );
 			}
+			// (6w: the walls' footprint, where the walls were seen along most of it - the main walls, an open arcade left out)
+			{
+				const auto planes = wallChoiceOf.find( b.label );
+				if ( planes != wallChoiceOf.end() )
+				{
+					bottomRing = planes->second.walls.footprint;
+					if ( !record.bottomFromWalls ) ++bottomsFromWalls;
+					record.bottomFromWalls = true;
+					record.sidesOnTop      = false;
+					++bottomsFromWallPlanes;
+				}
+			}
 			{
 				BuildingOutlines::Ring g;
 				for ( const BuildingOutlines::Point& p : bottomRing )
@@ -30585,7 +30693,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 
 	// ---- 8c. windows and doors: the openings in every wall, drawn on the wall ----
-	size_t windowCount = 0, doorCount = 0, wallsChecked = 0, behindCount = 0;
+	size_t windowCount = 0, doorCount = 0, wallsChecked = 0, behindCount = 0, openingsMerged = 0;
 	QString openingsNote;
 	if ( wantWindows && !records.empty() )
 	{
@@ -30594,8 +30702,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		// every point near a building: the building's cells grown by 2 m (walls sit under the
 		// eaves, and things in front of them stand outside the outline)
 		std::vector<int> nearLabel = labels;
+		bool arcades = false; // (6w: an open arcade left out in front of a building's walls - its face is looked at too, 3 to 5 m out)
+		for ( const auto& w : wallChoiceOf ) arcades = arcades || !w.second.walls.overhangs.empty();
 		{
-			const int grow = std::max( 1, static_cast<int>( std::lround( 2.0 * scale / csLocal ) ) );
+			const int grow = std::max( 1, static_cast<int>( std::lround( ( arcades ? 5.5 : 2.0 ) * scale / csLocal ) ) );
 			for ( int pass = 0; pass < grow; ++pass )
 			{
 				std::vector<int> next = nearLabel;
@@ -30684,25 +30794,74 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			const std::vector<unsigned>& mine = pointsOf[k];
 			ccHObject* openingsGroup = nullptr;
 			size_t myWindows = 0, myDoors = 0;
-			for ( size_t e = 0; e < walls.size(); ++e )
+			// the walls looked at: each edge of the ring; and (6w) the face of an open arcade left out in front of one - its edges
+			// of 2.5 m or more parallel to a wall (10 degrees) and 1 to 5 m in front of it (the shared rule of 23 Nov 2026: the
+			// arches are on the arcade's face, the footprint on the main wall)
+			std::vector<std::pair<BuildingOutlines::Point, BuildingOutlines::Point>> faces;
+			for ( size_t e = 0; e < walls.size(); ++e ) faces.emplace_back( walls[e], walls[( e + 1 ) % walls.size()] );
+			const size_t ringFaces = faces.size();
 			{
-				const BuildingOutlines::Point& A = walls[e];
-				const BuildingOutlines::Point& B = walls[( e + 1 ) % walls.size()];
+				const auto planes = wallChoiceOf.find( b.label );
+				if ( planes != wallChoiceOf.end() && record.bottomFromWalls && !record.sidesOnTop )
+					for ( BuildingOutlines::Ring strip : planes->second.walls.overhangs )
+					{
+						if ( BuildingOutlines::SignedArea( strip ) < 0.0 ) std::reverse( strip.begin(), strip.end() );
+						for ( size_t e = 0; e < strip.size(); ++e )
+						{
+							const BuildingOutlines::Point& P = strip[e];
+							const BuildingOutlines::Point& Q = strip[( e + 1 ) % strip.size()];
+							const double len = std::hypot( Q.x - P.x, Q.y - P.y );
+							if ( len < 2.5 * scale ) continue;
+							const double tx = ( Q.x - P.x ) / len, ty = ( Q.y - P.y ) / len;
+							bool fronts = false;
+							for ( size_t w = 0; w < walls.size() && !fronts; ++w )
+							{
+								const BuildingOutlines::Point& A = walls[w];
+								const BuildingOutlines::Point& B = walls[( w + 1 ) % walls.size()];
+								const double lw = std::hypot( B.x - A.x, B.y - A.y );
+								if ( lw < 2.5 * scale ) continue;
+								const double ax = ( B.x - A.x ) / lw, ay = ( B.y - A.y ) / lw;
+								if ( tx * ax + ty * ay < std::cos( 10.0 * 3.14159265358979 / 180.0 ) ) continue;
+								const double mx = 0.5 * ( P.x + Q.x ) - A.x, my = 0.5 * ( P.y + Q.y ) - A.y;
+								const double u = mx * ax + my * ay, d = mx * ay - my * ax; // (d: out, to the right of A -> B)
+								fronts = u >= 0.0 && u <= lw && d >= 1.0 * scale && d <= 5.0 * scale;
+							}
+							if ( fronts ) faces.emplace_back( P, Q );
+						}
+					}
+			}
+			// every opening found, then one box each: two boxes on one face (planes within 0.6 m, parallel) sharing half of the
+			// smaller one's width and half of its height are one opening - the larger kept (the shared check "never two
+			// overlapping boxes for one window": a wall and the next one's end, an arcade's face and the wall behind it)
+			struct Found
+			{
+				bool door = false, behind = false;
+				std::vector<CCVector3d> local, global;
+				double width = 0.0, height = 0.0;
+				QString facing;
+				double ex = 1.0, ey = 0.0, plane = 0.0, u0 = 0.0, u1 = 0.0, z0 = 0.0, z1 = 0.0;
+			};
+			std::vector<Found> found;
+			for ( size_t e = 0; e < faces.size(); ++e )
+			{
+				const BuildingOutlines::Point& A = faces[e].first;
+				const BuildingOutlines::Point& B = faces[e].second;
 				const double L = std::hypot( B.x - A.x, B.y - A.y );
 				if ( L < 2.5 * scale ) continue;
 				++wallsChecked;
 				const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
 				const double nx = ey, ny = -ex; // outward: the ring is counter-clockwise
-				// the points near the wall (within 2.5 m of the outline edge); the engine finds the
-				// wall's actual surface along its length (a wall can drift or step away from the edge)
+				// the points near the wall (within 2.5 m of the outline edge; an arcade's face: 1.5 m, the wall behind it is
+				// another face); the engine finds the wall's actual surface along its length (a wall can drift or step away from the edge)
 				std::vector<BuildingOutlines::WallPoint> wallPoints;
 				const double zLow = baseOf[k] + 0.2 * scale, zHigh = topOf[k];
+				const double band = ( e < ringFaces ? 2.5 : 1.5 ) * scale;
 				for ( unsigned i : mine )
 				{
 					const CCVector3* P = cloud->getPoint( i );
 					const double px = P->x - A.x, py = P->y - A.y;
 					const double u = px * ex + py * ey, d = px * nx + py * ny;
-					if ( u < -0.25 * scale || u > L + 0.25 * scale || P->z < zLow || P->z > zHigh || std::fabs( d ) > 2.5 * scale ) continue;
+					if ( u < -0.25 * scale || u > L + 0.25 * scale || P->z < zLow || P->z > zHigh || std::fabs( d ) > band ) continue;
 					BuildingOutlines::WallPoint w;
 					w.u = u;
 					w.d = d;
@@ -30738,19 +30897,61 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						global.push_back( cloud->toGlobal3d( Lp ) );
 					}
 					if ( local.size() < 3 ) continue;
-					( o.door ? record.doors : record.windows ).push_back( global );
-					const size_t index = ++( o.door ? myDoors : myWindows );
-					behindCount += o.behind ? 1 : 0;
-					ccPolyline* line = polyline3d( local, cloud,
-					                               QStringLiteral( "%1 %2 (%3 x %4 m, %5 wall%6)" )
-					                                   .arg( o.door ? QStringLiteral( "door" ) : QStringLiteral( "window" ) ).arg( index )
-					                                   .arg( o.width / scale, 0, 'f', 1 ).arg( o.height / scale, 0, 'f', 1 ).arg( facing )
-					                                   .arg( o.behind ? QStringLiteral( ", seen above something in front" ) : QString() ),
-					                               o.door ? orangeRgb : lightBlue, std::max( 1, lineWidth - 1 ) );
-					if ( !line ) continue;
-					if ( !openingsGroup ) openingsGroup = new ccHObject( "openings" );
-					openingsGroup->addChild( line );
+					Found f;
+					f.door = o.door;
+					f.behind = o.behind;
+					f.local = local;
+					f.global = global;
+					f.width = o.width;
+					f.height = o.height;
+					f.facing = facing;
+					f.ex = ex;
+					f.ey = ey;
+					f.plane = A.x * nx + A.y * ny + dm;
+					f.u0 = std::numeric_limits<double>::max(); f.u1 = -f.u0; f.z0 = f.u0; f.z1 = -f.u0;
+					for ( const CCVector3d& q : local )
+					{
+						const double uu = q.x * ex + q.y * ey;
+						f.u0 = std::min( f.u0, uu ); f.u1 = std::max( f.u1, uu ); f.z0 = std::min( f.z0, q.z ); f.z1 = std::max( f.z1, q.z );
+					}
+					found.push_back( f );
 				}
+			}
+			std::vector<char> twice( found.size(), 0 );
+			if ( action.value( "one_box" ).toBool( true ) )
+				for ( size_t i = 0; i < found.size(); ++i )
+					for ( size_t j = i + 1; j < found.size() && !twice[i]; ++j )
+					{
+						if ( twice[j] ) continue;
+						const Found& a = found[i];
+						const Found& c = found[j];
+						if ( std::fabs( a.ex * c.ex + a.ey * c.ey ) < 0.94 ) continue; // (20 degrees)
+						const double s2 = a.ex * c.ex + a.ey * c.ey > 0.0 ? 1.0 : -1.0;
+						const double cu0 = s2 > 0.0 ? c.u0 : -c.u1, cu1 = s2 > 0.0 ? c.u1 : -c.u0; // c along a's direction
+						const double cPlane = ( c.local.front().x * a.ey - c.local.front().y * a.ex ) * -1.0; // (c's corner across a)
+						const double aPlane = ( a.local.front().x * a.ey - a.local.front().y * a.ex ) * -1.0;
+						if ( std::fabs( cPlane - aPlane ) > 0.6 * scale ) continue;
+						const double du = std::min( a.u1, cu1 ) - std::max( a.u0, cu0 ), dz = std::min( a.z1, c.z1 ) - std::max( a.z0, c.z0 );
+						if ( du <= 0.5 * std::min( a.u1 - a.u0, cu1 - cu0 ) || dz <= 0.5 * std::min( a.z1 - a.z0, c.z1 - c.z0 ) ) continue;
+						const double areaA = ( a.u1 - a.u0 ) * ( a.z1 - a.z0 ), areaC = ( cu1 - cu0 ) * ( c.z1 - c.z0 );
+						twice[areaA >= areaC ? j : i] = 1;
+					}
+			for ( size_t i = 0; i < found.size(); ++i )
+			{
+				if ( twice[i] ) { ++openingsMerged; continue; }
+				const Found& f = found[i];
+				( f.door ? record.doors : record.windows ).push_back( f.global );
+				const size_t index = ++( f.door ? myDoors : myWindows );
+				behindCount += f.behind ? 1 : 0;
+				ccPolyline* line = polyline3d( f.local, cloud,
+				                               QStringLiteral( "%1 %2 (%3 x %4 m, %5 wall%6)" )
+				                                   .arg( f.door ? QStringLiteral( "door" ) : QStringLiteral( "window" ) ).arg( index )
+				                                   .arg( f.width / scale, 0, 'f', 1 ).arg( f.height / scale, 0, 'f', 1 ).arg( f.facing )
+				                                   .arg( f.behind ? QStringLiteral( ", seen above something in front" ) : QString() ),
+				                               f.door ? orangeRgb : lightBlue, std::max( 1, lineWidth - 1 ) );
+				if ( !line ) continue;
+				if ( !openingsGroup ) openingsGroup = new ccHObject( "openings" );
+				openingsGroup->addChild( line );
 			}
 			if ( openingsGroup )
 			{
@@ -31711,6 +31912,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                          "on that wall - the roof line on top, a straight ground line below, plants left out. In a DXF "
 				                          "they go on the BUILDINGS_ON_GROUND and BUILDINGS_SIDES layers (SHP and GeoJSON only take the top)." )
 				              .arg( bottomsFromWalls ).arg( records.size() );
+				if ( bottomsFromWallPlanes > 0 )
+					report << QStringLiteral( "  Walls:           %1 bottom%2 drawn along the walls themselves (each wall a plane fitted to its points; an open arcade "
+					                          "in front of a main wall left out of the footprint as an overhang)%3. \"wall_planes\": false traces the bottom as before" )
+					              .arg( bottomsFromWallPlanes ).arg( bottomsFromWallPlanes > 1 ? "s" : "" )
+					              .arg( wallsFirstBuildings > 0 ? QStringLiteral( "; %1 building%2 outlined from %3 walls, not the roof - the roof was thinly scanned and the "
+					                                                              "walls well (\"walls_first\": false keeps the roof's outline)%4" )
+					                                                  .arg( wallsFirstBuildings ).arg( wallsFirstBuildings > 1 ? "s" : "" ).arg( wallsFirstBuildings > 1 ? "their" : "its" )
+					                                                  .arg( wallsSwallowed > 0 ? QStringLiteral( ", %1 small part%2 inside the walls joined to it" ).arg( wallsSwallowed ).arg( wallsSwallowed > 1 ? "s" : "" ) : QString() )
+					                                : QString() );
 				if ( bottomSidesSnapped > 0 )
 					report << QStringLiteral( "  Edge snap:       %1 side%2 of %3 bottom%4 moved onto the walls' outer face (%5 m on average)" )
 					              .arg( bottomSidesSnapped ).arg( bottomSidesSnapped > 1 ? "s" : "" ).arg( bottomsSnapped ).arg( bottomsSnapped > 1 ? "s" : "" )
@@ -47257,7 +47467,12 @@ namespace
 	//! 4.5 each of the 3D outline's columns on the nearest side it stands in front of (0.3 m behind its plane to 4 m in front,
 	//!     overlapping it along it), as its face: a rectangle across its width from its foot to its top.
 	//! 4.6 each floor seen in the scan, but the ground, over 0.5 m above the ground and 0.3 m under the side's top
-	std::vector<DrawingSide> drawingSides( const OutlineRecord& r, double metre, bool withOpenings, bool withPillars, size_t& shortSides )
+	//! (mainSides: the shared main-sides rule instead of 4.1 - PostTerra's method note 4.1, third issue, 23 Nov 2026, in
+	//! WallPlanes::MainSides: the ring's edges grouped by the main directions, a side's short pieces of other directions taken in,
+	//! its line the wall's plane, its ends brought square onto it - so a church's buttressed nave is one side, not twenty strips.
+	//! "main_sides": false walks the ring as 4.1 below. Its windows and doors: those on its plane and those up to 4.5 m in
+	//! front of it on a face parallel to it - an arcade standing before the wall, an overhang - each on one side only)
+	std::vector<DrawingSide> drawingSides( const OutlineRecord& r, double metre, bool withOpenings, bool withPillars, size_t& shortSides, bool mainSides = false )
 	{
 		std::vector<DrawingSide> out;
 		shortSides = 0;
@@ -47303,6 +47518,17 @@ namespace
 			rdy  = len > 0.0 ? ( b.y - a.y ) / len : 0.0;
 		}
 		if ( !run.empty() ) runs.push_back( run );
+		if ( mainSides )
+		{
+			runs.clear();
+			for ( const WallPlanes::MainSide& m : WallPlanes::MainSides( ring, metre ) )
+			{
+				std::vector<BuildingOutlines::Point> corners{ { m.ax, m.ay } };
+				for ( size_t e = m.first % n; e != m.last % n; e = ( e + 1 ) % n ) corners.push_back( ring[( e + 1 ) % n] ); // (its inner corners)
+				corners.push_back( { m.bx, m.by } );
+				runs.push_back( corners );
+			}
+		}
 		// ---- what the tops are drawn from: the 3D outline's side views (the wall's top at each corner), the roof parts' corners
 		// (the roof's edge at the eaves, each tower's top) and the roof lines ----
 		std::vector<CCVector3d> sideViewPoints;
@@ -47410,12 +47636,17 @@ namespace
 				{
 					if ( opening.size() < 3 ) return;
 					std::vector<std::pair<double, double>> shape;
+					double dMin = std::numeric_limits<double>::max(), dMax = -dMin, uMin = dMin, uMax = -dMin;
 					for ( const CCVector3d& p : opening )
 					{
 						const double u = s.u( p.x, p.y ), d = s.d( p.x, p.y );
-						if ( std::fabs( d ) > 0.6 * metre || u < -0.3 * metre || u > L + 0.3 * metre ) return;
+						dMin = std::min( dMin, d ); dMax = std::max( dMax, d ); uMin = std::min( uMin, u ); uMax = std::max( uMax, u );
+						const bool onPlane = std::fabs( d ) <= 0.6 * metre, inFront = mainSides && d > 0.0 && d <= 4.5 * metre;
+						if ( !( onPlane || inFront ) || u < -0.3 * metre || u > L + 0.3 * metre ) return;
 						shape.emplace_back( u, p.z );
 					}
+					// (in front: on a face parallel to the side - its corners at one depth)
+					if ( dMin > 0.6 * metre && dMax - dMin > 0.3 * metre + 0.2 * ( uMax - uMin ) ) return;
 					into.push_back( shape );
 				};
 				for ( const std::vector<CCVector3d>& w : r.windows ) flatten( w, s.windows );
@@ -47812,7 +48043,7 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 		QJsonObject outline{ { "operation", "building_outlines" }, { "mode", "buildings" }, { "all_sides", true }, { "windows", openings }, { "columns", pillars } };
 		// (the 3D outline's own settings, when given: the smallest building, the grid, the storeys...)
 		for ( const char* key : { "min_area", "min_height", "cell_size", "storey", "floors", "towers", "building_class", "source", "scan_from", "keep_irregular",
-		                          "peer_split", "split_by_height", "fit_walls", "epsg" } )
+		                          "peer_split", "split_by_height", "fit_walls", "epsg", "wall_planes", "walls_first" } )
 			if ( action.contains( key ) ) outline[QString::fromLatin1( key )] = action.value( key );
 		const QString keptReport = m_lastReport;
 		QString       outlineError;
@@ -47923,7 +48154,7 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 		const QString building = QStringLiteral( "Building %1" ).arg( r.id );
 		progress.step( QStringLiteral( "Drawing %1..." ).arg( building ) );
 		size_t shortSides = 0;
-		const std::vector<DrawingSide> sides = drawingSides( r, metre, openings, pillars, shortSides );
+		const std::vector<DrawingSide> sides = drawingSides( r, metre, openings, pillars, shortSides, action.value( "main_sides" ).toBool( true ) );
 		const BuildingOutlines::Ring& ground = r.bottom.size() >= 3 ? r.bottom : r.rings.front();
 		const double groundArea = std::fabs( BuildingOutlines::SignedArea( ground ) ) / ( metre * metre );
 		const double roofArea   = std::fabs( BuildingOutlines::SignedArea( r.rings.front() ) ) / ( metre * metre );
