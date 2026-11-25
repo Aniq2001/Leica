@@ -47848,6 +47848,7 @@ namespace
 		std::vector<std::pair<double, std::pair<double, double>>> levels;          //!< each floor: its Z, and u from / to where the side is that high
 		double     groundZ = 0.0, topZ = 0.0;
 		bool       topReconstructed = false;                      //!< (main sides) a stray low point taken out of its top
+		bool       topFewPoints = false;                          //!< (main sides) its own wall tops in under half of it: its top reconstructed
 		double u( double x, double y ) const { return ( x - left.x ) * ex + ( y - left.y ) * ey; }
 		double d( double x, double y ) const { return ( x - left.x ) * nx + ( y - left.y ) * ny; }
 	};
@@ -48067,13 +48068,17 @@ namespace
 				if ( ownTops )
 				{
 					candidates.clear();
+					// ("side_tops_clean": the next wall's tops at the side's corners - within 0.2 m of its ends - are not its own; St Peter every 5th:
+					// the low annex sides drawn 0.4-0.6 m over their walls, a 2.6 m return 2.3 m over, by the higher wall at their corner)
+					const bool cornerFree = topsClean && L > 1.2 * metre;
 					auto ownTopAt = [&]( double u0 )
 					{
 						double best = -std::numeric_limits<double>::max();
 						for ( const CCVector3d& p : r.wallTops )
 						{
 							const double u = s.u( p.x, p.y ), d = s.d( p.x, p.y );
-							if ( std::fabs( d ) <= 0.6 * metre && std::fabs( u - u0 ) <= 0.6 * metre ) best = std::max( best, p.z );
+							if ( cornerFree && ( u < 0.2 * metre || u > L - 0.2 * metre ) ) continue;
+							if ( std::fabs( d ) <= 0.6 * metre && std::fabs( u - u0 ) <= ( cornerFree ? 0.8 : 0.6 ) * metre ) best = std::max( best, p.z );
 						}
 						return best > -std::numeric_limits<double>::max() ? best : r.lineZ;
 					};
@@ -48094,15 +48099,18 @@ namespace
 					}
 				}
 				std::map<long, double> highest;
+				const double cornerSkip = ownTops && topsClean && L > 1.2 * metre ? 0.2 * metre : 0.0;
 				for ( const CCVector3d& p : ownTops ? r.wallTops : sideViewPoints )
 				{
 					const double u = s.u( p.x, p.y ), d = s.d( p.x, p.y );
-					if ( u < 0.0 || u > L || std::fabs( d ) > 0.6 * metre || p.z <= r.baseZ + 0.5 * metre ) continue;
+					if ( u < cornerSkip || u > L - cornerSkip || std::fabs( d ) > 0.6 * metre || p.z <= r.baseZ + 0.5 * metre ) continue;
 					const long k = static_cast<long>( std::floor( u / ( 0.5 * metre ) ) );
 					auto it = highest.find( k );
 					if ( it == highest.end() || p.z > it->second ) highest[k] = p.z;
 				}
 				for ( const auto& h : highest ) candidates.emplace_back( along( ( h.first + 0.5 ) * 0.5 * metre ), h.second );
+				// (a side with its own wall tops in under half of its half metres has too few wall points to show its top: RECONSTRUCTED)
+				if ( ownTops && topsClean && highest.size() * 2 < static_cast<size_t>( std::max( 1.0, std::floor( L / ( 0.5 * metre ) ) ) ) ) s.topFewPoints = true;
 				// (where a tower covers the side, the side is the tower: nothing under its top there - no notch between the roof
 				// line and the tower's face; its spire above its top stays)
 				for ( const OutlineRecord::TowerBody& tower : r.towerBodies )
@@ -48395,7 +48403,9 @@ namespace
 			          .arg( s.left.x, 0, 'f', 2 ).arg( s.left.y, 0, 'f', 2 ),
 			      "ELEVATION_TEXT", true );
 			// (a main side whose top lost a stray low point: said under it - RECONSTRUCTED, the shared scheme's word)
-			if ( s.topReconstructed ) text( x0 + 0.5 * L, g - 3.25 * m, 0.25 * m, QStringLiteral( "top RECONSTRUCTED (a stray low point left out)" ), "ELEVATION_TEXT", true );
+			if ( s.topReconstructed || s.topFewPoints )
+				text( x0 + 0.5 * L, g - 3.25 * m, 0.25 * m, s.topFewPoints ? QStringLiteral( "top RECONSTRUCTED (few wall points on this side)" ) : QStringLiteral( "top RECONSTRUCTED (a stray low point left out)" ),
+				      "ELEVATION_TEXT", true );
 			x0 += L + 10.0 * m;
 		}
 	}
@@ -48780,7 +48790,8 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 			for ( const DrawingSide& s : sides )
 			{
 				lines << QStringLiteral( "    %1 (faces %2%3): %4 m wide, %5 m high, %6 window%7, %8 door%9%10" )
-				             .arg( s.topReconstructed ? s.name + QStringLiteral( " (its top reconstructed: a stray low point taken out)" ) : s.name )
+				             .arg( s.topFewPoints ? s.name + QStringLiteral( " (its top reconstructed: few wall points on it)" )
+					                     : s.topReconstructed ? s.name + QStringLiteral( " (its top reconstructed: a stray low point taken out)" ) : s.name )
 					             .arg( std::lround( s.bearing ) % 360 ).arg( QChar( 0x00B0 ) )
 				             .arg( s.length / metre, 0, 'f', 2 ).arg( ( s.topZ - s.groundZ ) / metre, 0, 'f', 2 )
 				             .arg( s.windows.size() ).arg( s.windows.size() == 1 ? "" : "s" ).arg( s.doors.size() ).arg( s.doors.size() == 1 ? "" : "s" )
