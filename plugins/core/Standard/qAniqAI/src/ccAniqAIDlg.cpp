@@ -7,6 +7,9 @@
 #include "ccAniqAIDlg.h"
 #include "ccBuildingOutlines.h"
 #include "ccWallsFirst.h"
+#include "ccTowerFit.h"
+#include "ccLineSeen.h"
+#include "ccRoofCheck.h"
 #if LCM_WITH_VISION
 #include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
 #endif
@@ -22288,6 +22291,9 @@ namespace
 		std::vector<std::vector<CCVector3d>> sidesOpen; // pieces of side views whose upright by a column is the column's (open lines)
 		std::vector<std::vector<CCVector3d>> roofLines; // the roof truss: ridges, hips and valleys, 3D
 		std::vector<std::vector<CCVector3d>> roofSteps; // the steps of a flat roof (where one part stands higher), 3D
+		// (the second look, 25 Nov 2026) 1: the line at the same place in roofLines / roofSteps is NEEDS_REVIEW - its crease or
+		// step 0.4-1.4 m from it (dashed in the DXFs); empty or 0: as found
+		std::vector<unsigned char> roofLinesReview, roofStepsReview;
 		QColor roofColour = QColor( 255, 220, 0 );      // the roof truss's colour (the steps take the outline's)
 		bool    bottomFromWalls   = false;
 		bool    sidesOnTop        = false; // side views and openings on the top outline (fitted to the facades)
@@ -22308,6 +22314,10 @@ namespace
 			CCVector3d apex;                             // the spire's tip (real X Y Z)
 		};
 		std::vector<TowerBody> towerBodies;              // the same towers as blocks (for the 2D drawings: roof parts of their own)
+		// (25 Nov 2026) its 3D lines' pieces with a scan point within 0.3 m (1) or none (0: RECONSTRUCTED, dashed in the DXF), per
+		// set ("frame", "sides", "sidesOpen", "towers", "roofLines", "roofSteps", "columns3d") and line: one mark per piece of
+		// LineSeen::Cut at 0.25 m (0.25 / metresPerZ in the file's units). Empty: not checked
+		std::map<QString, std::vector<std::vector<unsigned char>>> seenAlong;
 		// its floors (levels): the height of each floor (real Z, lowest first) and, where they were seen in the scan, each
 		// level's outline at its floor (real X Y; an empty ring where none was drawn)
 		int    storeys    = 0;     // 0: not looked for
@@ -23052,7 +23062,7 @@ struct DxfBox
 //! fitted to them - AutoCAD and DXF viewers open zoomed on the drawing (without them they open on an empty view round
 //! 0,0, hundreds of kilometres from a drawing in map coordinates) - then the CONTINUOUS line type, the layers (name,
 //! AutoCAD colour number) and the STANDARD text style
-static void putDxfStart( QTextStream& out, const std::vector<std::pair<QString, QString>>& layers, const DxfBox& box )
+static void putDxfStart( QTextStream& out, const std::vector<std::pair<QString, QString>>& layers, const DxfBox& box, bool arLines = false )
 {
 	auto put = [&]( int code, const QString& value ) { out << code << "\n" << value << "\n"; };
 	auto num = []( double v ) { return QString::number( v, 'f', 3 ); };
@@ -23084,9 +23094,15 @@ static void putDxfStart( QTextStream& out, const std::vector<std::pair<QString, 
 	put( 50, "0.0" ); put( 51, "0.0" );
 	put( 71, "0" ); put( 72, "100" ); put( 73, "1" ); put( 74, "3" ); put( 75, "0" ); put( 76, "0" ); put( 77, "0" ); put( 78, "0" );
 	put( 0, "ENDTAB" );
-	put( 0, "TABLE" ); put( 2, "LTYPE" ); put( 70, "1" );
+	put( 0, "TABLE" ); put( 2, "LTYPE" ); put( 70, arLines ? "2" : "1" );
 	put( 0, "LTYPE" ); put( 2, "CONTINUOUS" ); put( 70, "0" ); put( 3, "Solid line" );
 	put( 72, "65" ); put( 73, "0" ); put( 40, "0.0" );
+	if ( arLines )
+	{
+		// (a RECONSTRUCTED line's: 0.5 m dashes, 0.25 m gaps)
+		put( 0, "LTYPE" ); put( 2, "DASHED" ); put( 70, "0" ); put( 3, "Dashed __ __ __" );
+		put( 72, "65" ); put( 73, "2" ); put( 40, "0.75" ); put( 49, "0.5" ); put( 49, "-0.25" );
+	}
 	put( 0, "ENDTAB" );
 	put( 0, "TABLE" ); put( 2, "LAYER" ); put( 70, QString::number( layers.size() ) );
 	for ( const auto& layer : layers )
@@ -23098,6 +23114,14 @@ static void putDxfStart( QTextStream& out, const std::vector<std::pair<QString, 
 	put( 0, "STYLE" ); put( 2, "STANDARD" ); put( 70, "0" ); put( 40, "0.0" ); put( 41, "1.0" ); put( 50, "0.0" ); put( 71, "0" );
 	put( 42, "1.0" ); put( 3, "txt" ); put( 4, "" );
 	put( 0, "ENDTAB" );
+	if ( arLines )
+	{
+		// (the application named in the lines' extended data)
+		put( 0, "TABLE" ); put( 2, "APPID" ); put( 70, "2" );
+		put( 0, "APPID" ); put( 2, "ACAD" ); put( 70, "0" );
+		put( 0, "APPID" ); put( 2, "AR" ); put( 70, "0" );
+		put( 0, "ENDTAB" );
+	}
 	put( 0, "ENDSEC" );
 }
 
@@ -23161,6 +23185,7 @@ static void writeDxfPicture( const QString& dxfPath, const QString& pngPath = QS
 		QColor colour;
 		std::vector<QPointF> pts;
 		bool closed = false;
+		bool dashed = false; // (the DASHED line type: a RECONSTRUCTED line, no scan under it)
 		double radius = 0.0, start = 0.0, end = 360.0, height = 0.0, angle = 0.0;
 		bool centred = false;
 		QString text;
@@ -23195,6 +23220,7 @@ static void writeDxfPicture( const QString& dxfPath, const QString& pngPath = QS
 			const QString layer = g.count( 8 ) ? g[8] : QString();
 			const int aci = g.count( 62 ) ? std::abs( g[62].toInt() ) : ( layerAci.count( layer ) ? layerAci[layer] : 7 );
 			it.colour = colourOf( aci );
+			it.dashed = g.count( 6 ) && g[6] == "DASHED";
 			if ( type == "POLYLINE" )
 			{
 				it.closed = ( static_cast<int>( num( 70 ) ) & 1 ) != 0;
@@ -23300,7 +23326,7 @@ static void writeDxfPicture( const QString& dxfPath, const QString& pngPath = QS
 			{
 				QPolygonF poly;
 				for ( const QPointF& q : it.pts ) poly << at( q );
-				p.setPen( QPen( it.colour, lineWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin ) );
+				p.setPen( QPen( it.colour, lineWidth, it.dashed ? Qt::DashLine : Qt::SolidLine, it.dashed ? Qt::FlatCap : Qt::RoundCap, Qt::RoundJoin ) );
 				p.setBrush( Qt::NoBrush );
 				if ( it.closed ) p.drawPolygon( poly ); else p.drawPolyline( poly );
 			}
@@ -23412,7 +23438,11 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	                                                    { "AR_NAMES", "8" } };
 	static const char* levelColours[10] = { "5", "30", "3", "1", "6", "34", "221", "8", "50", "4" };
 	for ( size_t l = 0; l < levelLayers; ++l ) layers.emplace_back( QStringLiteral( "%1_LEVEL_%2" ).arg( mainLayer ).arg( l + 1 ), levelColours[l % 10] );
-	putDxfStart( out, layers, box );
+	bool checked = false; // (lines checked against the scan, 8h: the DASHED line type and the AR application for their extended data)
+	for ( const OutlineRecord& record : records )
+		checked = checked || !record.seenAlong.empty() || std::count( record.roofLinesReview.begin(), record.roofLinesReview.end(), 1 ) > 0
+		          || std::count( record.roofStepsReview.begin(), record.roofStepsReview.end(), 1 ) > 0;
+	putDxfStart( out, layers, box, checked );
 
 	put( 0, "SECTION" ); put( 2, "ENTITIES" );
 	for ( const OutlineRecord& record : records )
@@ -23473,10 +23503,57 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			}
 			put( 0, "SEQEND" ); put( 8, layer );
 		};
+		// (a 3D line checked against the scan, 8h: its pieces with no scan point within 0.3 m are RECONSTRUCTED - each straight run of
+		// them a LINE in the DASHED line type, with "AR.status" RECONSTRUCTED in its extended data; the rest as before, a line seen
+		// all along as one polyline)
+		auto putChecked = [&]( const std::vector<CCVector3d>& line, bool closed, const QString& layer, const char* set, size_t index, bool review = false )
+		{
+			if ( review )
+			{
+				// (a roof line NEEDS_REVIEW, the second look: its crease 0.4-1.4 m from it - all of it dashed)
+				for ( size_t i = 0; i + 1 < line.size(); ++i )
+				{
+					put( 0, "LINE" ); put( 8, layer ); put( 6, "DASHED" );
+					put( 10, num( line[i].x ) ); put( 20, num( line[i].y ) ); put( 30, num( line[i].z ) );
+					put( 11, num( line[i + 1].x ) ); put( 21, num( line[i + 1].y ) ); put( 31, num( line[i + 1].z ) );
+					put( 1001, "AR" ); put( 1000, "AR.status=NEEDS_REVIEW" ); put( 1000, "AR.reason=a crease 0.4-1.4 m from the line: drawn off its crease" );
+				}
+				return;
+			}
+			const auto marks = record.seenAlong.find( QLatin1String( set ) );
+			const std::vector<unsigned char>* seen = marks != record.seenAlong.end() && index < marks->second.size() ? &marks->second[index] : nullptr;
+			std::vector<LineSeen::P3> g;
+			for ( const CCVector3d& p : line ) g.push_back( { p.x, p.y, p.z } );
+			const std::vector<LineSeen::Piece> pieces = seen ? LineSeen::Cut( g, closed, 0.25 / ( record.metresPerZ > 0.0 ? record.metresPerZ : 1.0 ) )
+			                                                 : std::vector<LineSeen::Piece>();
+			if ( !seen || pieces.size() != seen->size() || std::find( seen->begin(), seen->end(), 0 ) == seen->end() )
+			{
+				if ( closed ) put3d( line, layer ); else putOpen3d( line, layer );
+				return;
+			}
+			for ( const LineSeen::Run& run : LineSeen::Runs( *seen ) )
+			{
+				const std::vector<LineSeen::P3> pts = LineSeen::Points( g, pieces, run.first, run.last );
+				if ( run.seen )
+				{
+					std::vector<CCVector3d> part;
+					for ( const LineSeen::P3& p : pts ) part.emplace_back( p[0], p[1], p[2] );
+					putOpen3d( part, layer );
+					continue;
+				}
+				for ( size_t i = 0; i + 1 < pts.size(); ++i )
+				{
+					put( 0, "LINE" ); put( 8, layer ); put( 6, "DASHED" );
+					put( 10, num( pts[i][0] ) ); put( 20, num( pts[i][1] ) ); put( 30, num( pts[i][2] ) );
+					put( 11, num( pts[i + 1][0] ) ); put( 21, num( pts[i + 1][1] ) ); put( 31, num( pts[i + 1][2] ) );
+					put( 1001, "AR" ); put( 1000, "AR.status=RECONSTRUCTED" ); put( 1000, "AR.reason=no scan point within 0.3 m" );
+				}
+			}
+		};
 		if ( !record.columns3d.empty() )
 		{
 			// the columns and posts in front of the building in 3D: from the ground up to what each holds
-			for ( const std::vector<CCVector3d>& column : record.columns3d ) putOpen3d( column, mainLayer + "_COLUMNS" );
+			for ( size_t i = 0; i < record.columns3d.size(); ++i ) putChecked( record.columns3d[i], false, mainLayer + "_COLUMNS", "columns3d", i );
 		}
 		else
 		{
@@ -23495,8 +23572,8 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 				put( 0, "SEQEND" ); put( 8, columnLayer );
 			}
 		}
-		if ( record.frame.size() >= 2 ) putOpen3d( record.frame, mainLayer + "_3D" );
-		for ( const std::vector<CCVector3d>& tower : record.towers ) putOpen3d( tower, mainLayer + "_TOWERS" );
+		if ( record.frame.size() >= 2 ) putChecked( record.frame, false, mainLayer + "_3D", "frame", 0 );
+		for ( size_t i = 0; i < record.towers.size(); ++i ) putChecked( record.towers[i], false, mainLayer + "_TOWERS", "towers", i );
 		for ( size_t l = 0; l < record.levelRings.size() && l < record.floors.size(); ++l )
 		{
 			// the outline of each level at its floor
@@ -23512,8 +23589,8 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 			}
 			put( 0, "SEQEND" ); put( 8, levelLayer );
 		}
-		for ( const std::vector<CCVector3d>& side : record.sides )     if ( side.size() >= 2 ) put3d( side, mainLayer + "_SIDES" );
-		for ( const std::vector<CCVector3d>& side : record.sidesOpen ) putOpen3d( side, mainLayer + "_SIDES" );
+		for ( size_t i = 0; i < record.sides.size(); ++i )     if ( record.sides[i].size() >= 2 ) putChecked( record.sides[i], true, mainLayer + "_SIDES", "sides", i );
+		for ( size_t i = 0; i < record.sidesOpen.size(); ++i ) putChecked( record.sidesOpen[i], false, mainLayer + "_SIDES", "sidesOpen", i );
 		// each opening named the shared way (the AR scheme, S0): a TEXT "<AR.id>|<AR.class>|<AR.status>|<name>" on AR_NAMES at its
 		// first corner, so the class survives the round trip (an arch is on the doors' layer). OBSERVED: measured on its own wall.
 		// (Numbered in the order found, wall after wall round the building - not yet the scheme's north-first order)
@@ -23543,19 +23620,9 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		{
 			// an open 3D line: a ridge, a hip or a valley of the roof truss; then the steps of a flat roof, on their own layer
 			const QString layer = mainLayer + ( set == 0 ? "_ROOF_LINES" : "_ROOF_STEPS" );
-			for ( const std::vector<CCVector3d>& line : set == 0 ? record.roofLines : record.roofSteps )
-			{
-				put( 0, "POLYLINE" ); put( 8, layer ); put( 66, "1" );
-				put( 10, "0.0" ); put( 20, "0.0" ); put( 30, "0.0" );
-				put( 70, "8" ); // 3D polyline, open
-				for ( const CCVector3d& p : line )
-				{
-					put( 0, "VERTEX" ); put( 8, layer );
-					put( 10, num( p.x ) ); put( 20, num( p.y ) ); put( 30, num( p.z ) );
-					put( 70, "32" );
-				}
-				put( 0, "SEQEND" ); put( 8, layer );
-			}
+			const std::vector<std::vector<CCVector3d>>& lines = set == 0 ? record.roofLines : record.roofSteps;
+			const std::vector<unsigned char>& review = set == 0 ? record.roofLinesReview : record.roofStepsReview;
+			for ( size_t i = 0; i < lines.size(); ++i ) putChecked( lines[i], false, layer, set == 0 ? "roofLines" : "roofSteps", i, i < review.size() && review[i] );
 		}
 		if ( record.second.size() >= 3 )
 		{
@@ -29953,6 +30020,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	};
 	std::vector<std::vector<DrawnFace>> facesOf;
 	size_t roofRidges = 0, roofHips = 0, roofValleys = 0, roofSteps = 0, roofLineBuildings = 0, roofPointsUsed = 0;
+	size_t roofLinesLeftOut = 0;       // (the second look: lines with no crease or step under them)
+	double roofLinesLeftOutLength = 0.0; // m
+	size_t reviewLines = 0;            // (the second look: lines drawn 0.4-1.4 m off their crease, NEEDS_REVIEW)
+	double reviewLinesLength = 0.0;    // m
 	// the roof lines come with all sides, or alone ("the roof truss", "roof lines": the outlines and the roofs' lines, no
 	// side views)
 	const bool wantRoofLines = !footprints && action.value( "roof_lines" ).toBool( allSides );
@@ -30223,14 +30294,95 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					}
 				}
 				roofPointsUsed += rp.size();
+				// (the second look, ccRoofCheck.h: a line with its crease or step under it along half or more of its seen length is
+				// SUPPORTED, drawn as before; one with its crease or step 0.4-1.4 m away is NEEDS_REVIEW - kept, dashed, counted; one
+				// with none within 1.4 m along half of it is NOT IN THE SCAN - left out, logged in the report, not drawn.
+				// "roof_lines_check": false as before)
+				std::vector<unsigned char> reviewOf( roofLines.size(), 0 );
+				if ( !roofLines.empty() && action.value( "roof_lines_check" ).toBool( true ) )
+				{
+					std::vector<RoofCheck::P3> pts;
+					pts.reserve( rp.size() );
+					for ( const BuildingOutlines::RoofPoint& p : rp ) pts.push_back( { p.x, p.y, p.z } );
+					const RoofCheck::Points roofPts( pts, scale );
+					std::vector<std::vector<RoofCheck::P3>> paths;
+					for ( const BuildingOutlines::RoofLine& rl : roofLines )
+					{
+						std::vector<RoofCheck::P3> path;
+						if ( rl.path.size() >= 6 )
+							for ( size_t q = 0; q + 2 < rl.path.size(); q += 3 ) path.push_back( { rl.path[q], rl.path[q + 1], rl.path[q + 2] } );
+						else
+							path = { RoofCheck::P3{ rl.x0, rl.y0, rl.z0 }, RoofCheck::P3{ rl.x1, rl.y1, rl.z1 } };
+						paths.push_back( path );
+					}
+					std::vector<BuildingOutlines::RoofLine> kept;
+					std::vector<unsigned char> keptReview;
+					int control[5] = { 0, 0, 0, 0, 0 }; // moved copies: supported, supported on another line, needs review, not in the scan, unseen
+					for ( size_t li = 0; li < roofLines.size(); ++li )
+					{
+						const BuildingOutlines::RoofLine& rl = roofLines[li];
+						const std::vector<RoofCheck::P3>& path = paths[li];
+						const RoofCheck::Result check = RoofCheck::Check( roofPts, path );
+						const double length = check.supported + check.offCrease + check.unsupported + check.unseen;
+						if ( outlineDebug )
+						{
+							fprintf( stderr, "ROOFCHECK building %d kind %d %.1f m: supported %.1f, off its crease %.1f, none %.1f, unseen %.1f m -> %s\n", record.id, rl.kind,
+							         length, check.supported, check.offCrease, check.unsupported, check.unseen,
+							         check.verdict == RoofCheck::Verdict::Real ? "SUPPORTED" : check.verdict == RoofCheck::Verdict::NeedsReview ? "NEEDS_REVIEW"
+							         : check.verdict == RoofCheck::Verdict::NotInScan ? "NOT IN THE SCAN" : "unseen" );
+							// (the control: a supported line moved 1, 2 and 3 m to each side must never come out SUPPORTED - unless the copy
+							// lands on another of the roof's lines)
+							if ( check.verdict == RoofCheck::Verdict::Real && path.size() == 2 )
+							{
+								std::vector<std::vector<RoofCheck::P3>> others;
+								for ( size_t o = 0; o < paths.size(); ++o ) if ( o != li ) others.push_back( paths[o] );
+								for ( double by : { -3.0, -2.0, -1.0, 1.0, 2.0, 3.0 } )
+								{
+									const std::vector<RoofCheck::P3> movedPath = RoofCheck::Moved( path, by * scale );
+									const RoofCheck::Verdict v = RoofCheck::Check( roofPts, movedPath ).verdict;
+									++control[v == RoofCheck::Verdict::Real ? ( RoofCheck::Along( movedPath, others, 0.5 * scale ) ? 1 : 0 )
+									          : v == RoofCheck::Verdict::NeedsReview ? 2 : v == RoofCheck::Verdict::NotInScan ? 3 : 4];
+								}
+							}
+						}
+						if ( check.verdict == RoofCheck::Verdict::NotInScan )
+						{
+							++roofLinesLeftOut;
+							roofLinesLeftOutLength += length;
+							continue;
+						}
+						if ( check.verdict == RoofCheck::Verdict::NeedsReview )
+						{
+							++reviewLines;
+							reviewLinesLength += length;
+						}
+						kept.push_back( rl );
+						keptReview.push_back( check.verdict == RoofCheck::Verdict::NeedsReview ? 1 : 0 );
+					}
+					if ( outlineDebug )
+						fprintf( stderr, "ROOFCHECK building %d: %zu of %zu lines kept (%d needs review); control, supported lines moved 1-3 m: %d SUPPORTED, "
+						         "%d supported on another line, %d needs review, %d not in the scan, %d unseen\n", record.id, kept.size(), roofLines.size(),
+						         static_cast<int>( std::count( keptReview.begin(), keptReview.end(), 1 ) ), control[0], control[1], control[2], control[3], control[4] );
+					if ( kept.size() != roofLines.size() )
+					{
+						rs.ridges = rs.hips = rs.valleys = rs.steps = 0;
+						for ( const BuildingOutlines::RoofLine& rl : kept )
+							( rl.kind == 1 ? rs.ridges : rl.kind == 2 ? rs.hips : rl.kind == 3 ? rs.valleys : rs.steps ) += 1;
+					}
+					roofLines.swap( kept );
+					reviewOf.swap( keptReview );
+				}
 				if ( !roofLines.empty() )
 				{
 					ccHObject* roofGroup = new ccHObject( QStringLiteral( "Building %1 roof lines (%2 ridge%3, %4 hip%5, %6 valley%7, %8 step%9)" )
 					                                          .arg( record.id ).arg( rs.ridges ).arg( rs.ridges == 1 ? "" : "s" ).arg( rs.hips ).arg( rs.hips == 1 ? "" : "s" )
 					                                          .arg( rs.valleys ).arg( rs.valleys == 1 ? "" : "s" ).arg( rs.steps ).arg( rs.steps == 1 ? "" : "s" ) );
 					int counter[5] = { 0, 0, 0, 0, 0 };
-					for ( const BuildingOutlines::RoofLine& rl : roofLines )
+					std::vector<CCVector3d> reviewDots; // (the NEEDS_REVIEW lines dotted over in the view, every 0.15 m)
+					for ( size_t li = 0; li < roofLines.size(); ++li )
 					{
+						const BuildingOutlines::RoofLine& rl = roofLines[li];
+						const bool review = li < reviewOf.size() && reviewOf[li];
 						const int kind = std::max( 1, std::min( 4, rl.kind ) );
 						const char* names[5] = { "", "ridge", "hip", "valley", "step" };
 						// the roof truss - ridges, hips and valleys - in one colour of its own (yellow, or "roof_colour"); the
@@ -30247,11 +30399,48 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						std::vector<CCVector3d> global;
 						for ( const CCVector3d& p : local ) global.push_back( cloud->toGlobal3d( p ) );
 						const double len = std::hypot( rl.x1 - rl.x0, rl.y1 - rl.y0 ) / scale;
-						ccPolyline* l3 = polyline3d( local, cloud, QStringLiteral( "%1 %2 (%3 m)" ).arg( names[kind] ).arg( ++counter[kind] ).arg( len, 0, 'f', 1 ),
+						ccPolyline* l3 = polyline3d( local, cloud, QStringLiteral( "%1 %2 (%3 m)%4" ).arg( names[kind] ).arg( ++counter[kind] ).arg( len, 0, 'f', 1 )
+						                                               .arg( review ? QStringLiteral( " - NEEDS REVIEW: its crease 0.4-1.4 m off" ) : QString() ),
 						                             truss ? roofRgb : white, lineWidth );
-						if ( l3 ) roofGroup->addChild( l3 );
-						( truss ? record.roofLines : record.roofSteps ).push_back( global );
+						if ( l3 )
+						{
+							if ( review )
+							{
+								l3->setMetaData( "AR.status", QStringLiteral( "NEEDS_REVIEW" ) );
+								l3->setMetaData( "AR.reason", QStringLiteral( "a crease 0.4-1.4 m from the line: drawn off its crease" ) );
+							}
+							roofGroup->addChild( l3 );
+						}
+						if ( review )
+							for ( size_t q = 0; q + 1 < local.size(); ++q )
+							{
+								const double segment = ( local[q + 1] - local[q] ).norm() / scale;
+								const int dots = std::max( 1, static_cast<int>( std::round( segment / 0.15 ) ) );
+								for ( int d = 0; d < dots; ++d ) reviewDots.push_back( local[q] + ( local[q + 1] - local[q] ) * ( ( d + 0.5 ) / dots ) );
+							}
+						std::vector<std::vector<CCVector3d>>& set = truss ? record.roofLines : record.roofSteps;
+						std::vector<unsigned char>& setReview = truss ? record.roofLinesReview : record.roofStepsReview;
+						setReview.resize( set.size(), 0 );
+						set.push_back( global );
+						setReview.push_back( review ? 1 : 0 );
 						record.roofColour = roofColour;
+					}
+					if ( !reviewDots.empty() )
+					{
+						ccPointCloud* dots = new ccPointCloud( QStringLiteral( "Building %1 roof lines NEEDS REVIEW (their crease 0.4-1.4 m off, dotted)" ).arg( record.id ) );
+						if ( dots->reserve( static_cast<unsigned>( reviewDots.size() ) ) )
+						{
+							for ( const CCVector3d& p : reviewDots )
+								dots->addPoint( CCVector3( static_cast<PointCoordinateType>( p.x ), static_cast<PointCoordinateType>( p.y ), static_cast<PointCoordinateType>( p.z ) ) );
+							dots->copyGlobalShiftAndScale( *cloud );
+							dots->setColor( ccColor::Rgb( 240, 240, 240 ) );
+							dots->showColors( true );
+							dots->setPointSize( 4 );
+							dots->setMetaData( "AR.status", QStringLiteral( "NEEDS_REVIEW" ) );
+							lineOf[k]->addChild( dots );
+						}
+						else
+							delete dots;
 					}
 					lineOf[k]->addChild( roofGroup );
 					roofRidges += rs.ridges; roofHips += rs.hips; roofValleys += rs.valleys; roofSteps += rs.steps;
@@ -30681,6 +30870,66 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					                                 roofUnscanned( b.label ) ? 2.0 : 1.0 );
 					for ( size_t e = 0; e < faces.size() && e < own.size(); ++e )
 						if ( own[e].size() >= 3 ) faces[e] = own[e];
+				}
+				// (a building drawn from its walls (6w): each side view's top from the walls' own tops on its line - the third highest
+				// point every 0.25 m within 0.25 m of the wall's plane, the highest in each half metre, not the next wall's at its
+				// corners - where they cover half of it. The faces' points reach behind the wall (0.6 to 3 m), and on St Peter's steep
+				// nave roof they took in the roof 1.2-1.3 m behind the wall: the nave sides' tops stood a median 2.3 m over the wall's
+				// own top (15.6 against 13.3 m), in bumps where the cross gables rise. "side_tops_own": false as before)
+				if ( record.bottomFromWalls && !record.sidesOnTop && !record.wallTops.empty() && action.value( "side_tops_own" ).toBool( true ) )
+				{
+					std::vector<CCVector3d> tops;
+					tops.reserve( record.wallTops.size() );
+					for ( const CCVector3d& t : record.wallTops ) tops.push_back( cloud->toLocal3d( t ) );
+					for ( size_t e = 0; e < faces.size() && e < walls.size(); ++e )
+					{
+						const BuildingOutlines::Point& A = walls[e];
+						const BuildingOutlines::Point& B = walls[( e + 1 ) % walls.size()];
+						const double L = std::hypot( B.x - A.x, B.y - A.y );
+						if ( L < 1.0 * scale ) continue;
+						const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
+						const int bins = std::max( 1, static_cast<int>( std::ceil( L / ( 0.5 * scale ) ) ) );
+						std::vector<double> high( static_cast<size_t>( bins ), -std::numeric_limits<double>::max() );
+						for ( const CCVector3d& t : tops )
+						{
+							const double u = ( t.x - A.x ) * ex + ( t.y - A.y ) * ey, d = ( t.x - A.x ) * ey - ( t.y - A.y ) * ex;
+							if ( std::fabs( d ) > 0.6 * scale || u < 0.2 * scale || u > L - 0.2 * scale ) continue;
+							double& hb = high[static_cast<size_t>( std::min( bins - 1, static_cast<int>( u / ( 0.5 * scale ) ) ) )];
+							hb = std::max( hb, t.z - baseOf[k] );
+						}
+						size_t have = 0;
+						for ( double h : high ) have += h > -std::numeric_limits<double>::max() ? 1 : 0;
+						if ( have * 2 < static_cast<size_t>( bins ) ) continue;
+						BuildingOutlines::Ring face = { { 0.0, 0.0 }, { L, 0.0 } };
+						double last = -1.0;
+						for ( int i = bins - 1; i >= 0; --i ) if ( high[static_cast<size_t>( i )] > -std::numeric_limits<double>::max() ) { last = high[static_cast<size_t>( i )]; break; }
+						face.push_back( { L, last } );
+						for ( int i = bins - 1; i >= 0; --i )
+						{
+							const double h = high[static_cast<size_t>( i )];
+							if ( h > -std::numeric_limits<double>::max() ) face.push_back( { std::min( L, ( i + 0.5 ) * 0.5 * scale ), h } );
+						}
+						face.push_back( { 0.0, face.back().y } );
+						// (fewer corners: a point within 2 cm of the line through its neighbours goes)
+						for ( bool dropped = true; dropped && face.size() > 5; )
+						{
+							dropped = false;
+							for ( size_t i = 3; i + 2 < face.size(); ++i )
+							{
+								const auto& p = face[i - 1];
+								const auto& q = face[i];
+								const auto& r2 = face[i + 1];
+								const double du = r2.x - p.x, dz = r2.y - p.y, len = std::hypot( du, dz );
+								if ( len > 0.0 && std::fabs( ( q.x - p.x ) * dz - ( q.y - p.y ) * du ) / len < 0.02 * scale )
+								{
+									face.erase( face.begin() + static_cast<std::ptrdiff_t>( i ) );
+									dropped = true;
+									break;
+								}
+							}
+						}
+						faces[e] = face;
+					}
 				}
 				// (a porch's roof has no walls: what stands behind it is the house's - the porch house's side view
 				// stood 2 m over its corner column, R11)
@@ -32068,7 +32317,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// ---- 8f. each building in 3D: its outline stood up from the ground to the height it is drawn at (the roof edge),
 	// with an edge up each corner - with the floors' outlines (8e) and the columns (8d), the building's 3D outline.
 	// ("frame": false leaves it out) ----
-	size_t frameCount = 0;
+	size_t frameCount = 0, framesFromWalls = 0;
 	const bool wantFrame = !footprints && action.value( "frame" ).toBool( true );
 	if ( wantFrame )
 	{
@@ -32086,7 +32335,72 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( z1 - z0 < 1.0 * scale ) continue; // a flat thing on the ground: nothing to stand up
 			std::vector<size_t> corners = ringCorners( b.outer );
 			const BuildingOutlines::Ring ring = startAtCorner( b.outer, corners );
-			const std::vector<CCVector3d> local = prismPath( ring, z0, z1, corners );
+			std::vector<CCVector3d> local = prismPath( ring, z0, z1, corners );
+			// (a building drawn from its walls (6w): its frame stands on its bottom - the walls' ring - each side up to its walls'
+			// own tops at its ends, so it agrees with the side views; on the roof's edge at one height it floated over St Peter's
+			// arcades and stood in front of its walls, its lines a median 0.64 m off the scan. "frame_from_walls": false as before)
+			if ( record.bottomFromWalls && !record.sidesOnTop && !record.wallTops.empty() && record.bottom.size() >= 3
+			     && action.value( "frame_from_walls" ).toBool( true ) )
+			{
+				BuildingOutlines::Ring bottom;
+				for ( const BuildingOutlines::Point& g : record.bottom )
+				{
+					const CCVector3d L = cloud->toLocal3d( CCVector3d( g.x, g.y, 0.0 ) );
+					bottom.push_back( { L.x, L.y } );
+				}
+				std::vector<CCVector3d> path;
+				const size_t nb = bottom.size();
+				std::vector<CCVector3d> tops;
+				tops.reserve( record.wallTops.size() );
+				for ( const CCVector3d& t : record.wallTops ) tops.push_back( cloud->toLocal3d( t ) );
+				// each side's own top at its two ends: the highest of its walls' tops within 0.6 m of its line, 0.2 to 2 m in from
+				// that end (not the next wall's - a tower's or a gable's beside a low wall's corner); the corner's edge goes up to the
+				// higher of its two sides' ends. A side with no tops there: the highest top within 0.6 m of the corner, else the roof's edge
+				const double none = -std::numeric_limits<double>::max();
+				std::vector<double> atStart( nb, none ), atEnd( nb, none ), corner( nb, none );
+				for ( size_t i = 0; i < nb; ++i )
+				{
+					const BuildingOutlines::Point& A = bottom[i];
+					const BuildingOutlines::Point& B = bottom[( i + 1 ) % nb];
+					const double L = std::hypot( B.x - A.x, B.y - A.y );
+					for ( const CCVector3d& t : tops )
+					{
+						if ( std::hypot( t.x - A.x, t.y - A.y ) <= 0.6 * scale ) corner[i] = std::max( corner[i], t.z );
+						if ( L < 0.5 * scale ) continue;
+						const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
+						const double u = ( t.x - A.x ) * ex + ( t.y - A.y ) * ey, d = ( t.x - A.x ) * ey - ( t.y - A.y ) * ex;
+						if ( std::fabs( d ) > 0.6 * scale ) continue;
+						const double reach = std::min( 2.0 * scale, 0.5 * L );
+						if ( u >= 0.2 * scale && u <= reach ) atStart[i] = std::max( atStart[i], t.z );
+						if ( u <= L - 0.2 * scale && u >= L - reach ) atEnd[i] = std::max( atEnd[i], t.z );
+					}
+				}
+				for ( size_t i = 0; i < nb; ++i )
+					if ( corner[i] == none ) corner[i] = z1;
+				for ( size_t i = 0; i < nb; ++i )
+				{
+					if ( atStart[i] == none ) atStart[i] = corner[i];
+					if ( atEnd[i] == none ) atEnd[i] = corner[( i + 1 ) % nb];
+				}
+				std::vector<double> upTo( nb );
+				for ( size_t i = 0; i < nb; ++i ) upTo[i] = std::max( atStart[i], atEnd[( i + nb - 1 ) % nb] );
+				// round the bottom, up the first corner, then each side along its own top and down and up the corner at its end
+				for ( size_t i = 0; i <= nb; ++i ) path.emplace_back( bottom[i % nb].x, bottom[i % nb].y, z0 );
+				path.emplace_back( bottom[0].x, bottom[0].y, upTo[0] );
+				for ( size_t i = 0; i < nb; ++i )
+				{
+					const size_t j = ( i + 1 ) % nb;
+					path.emplace_back( bottom[i].x, bottom[i].y, atStart[i] );
+					path.emplace_back( bottom[j].x, bottom[j].y, atEnd[i] );
+					if ( j != 0 )
+					{
+						path.emplace_back( bottom[j].x, bottom[j].y, z0 );
+						path.emplace_back( bottom[j].x, bottom[j].y, upTo[j] );
+					}
+				}
+				local.swap( path );
+				++framesFromWalls;
+			}
 			ccPolyline* frame = polyline3d( local, cloud,
 			                                QStringLiteral( "Building %1 in 3D (%2 m from the ground to the roof)" ).arg( record.id ).arg( ( z1 - z0 ) / scale, 0, 'f', 1 ),
 			                                lineOf[k]->getColor(), std::max( 1, lineWidth - 1 ), false );
@@ -32103,7 +32417,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// ---- 8g. towers: a part standing 6 m or more over a building's main roof (a church's bell towers, a clock tower), drawn
 	// as its own block from the ground to its top, with the edges of its spire up to the tip (PostTerra's tower rule, 21 Nov
 	// 2026: St Peter's two west towers were merged into the nave and drawn as nothing). "towers": false leaves them out ----
-	size_t      towerCount = 0;
+	size_t      towerCount = 0, towersFitted = 0, spiresFitted = 0;
 	QStringList towerLines;
 	if ( wantFrame && action.value( "towers" ).toBool( true ) && !records.empty() )
 	{
@@ -32138,8 +32452,30 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const double bodyM = ( tower.bodyTop - baseOf[k] ) / scale, tipM = ( tower.apex.z - baseOf[k] ) / scale;
 				const double footM = ( tower.bodyFoot - baseOf[k] ) / scale;
 				const bool   upper = footM > 0.5; // standing on the roof round it, not on the ground
-				std::vector<size_t> corners = ringCorners( tower.ring );
-				const BuildingOutlines::Ring ring = startAtCorner( tower.ring, corners );
+				// (its lines on its own points: the box's sides on its walls, the spire's corners on the spire - ccTowerFit.h; the
+				// blocks for the 2D drawings keep the box as found. "tower_fit": false as before)
+				TowerFit::Result fit;
+				fit.box = tower.ring;
+				if ( action.value( "tower_fit" ).toBool( true ) && tower.ring.size() == 4 )
+				{
+					double bx0 = std::numeric_limits<double>::max(), by0 = bx0, bx1 = -bx0, by1 = -bx0;
+					for ( const BuildingOutlines::Point& p : tower.ring ) { bx0 = std::min( bx0, p.x ); bx1 = std::max( bx1, p.x ); by0 = std::min( by0, p.y ); by1 = std::max( by1, p.y ); }
+					std::vector<double> xyz;
+					for ( unsigned i : towerPoints[k] )
+					{
+						const CCVector3* P = cloud->getPoint( i );
+						if ( P->x < bx0 - 2.0 * scale || P->x > bx1 + 2.0 * scale || P->y < by0 - 2.0 * scale || P->y > by1 + 2.0 * scale ) continue;
+						xyz.push_back( P->x ); xyz.push_back( P->y ); xyz.push_back( P->z );
+					}
+					fit = TowerFit::Fit( xyz, tower.ring, tower.bodyFoot, tower.bodyTop, tower.spire, tower.apex.x, tower.apex.y, tower.apex.z, scale );
+					towersFitted += fit.boxFitted ? 1 : 0;
+					spiresFitted += fit.spireFoot.empty() ? 0 : 1;
+					if ( qEnvironmentVariableIsSet( "LCM_OUTLINE_DEBUG" ) )
+						fprintf( stderr, "TOWERFIT building %d tower %d: sides moved in %.2f %.2f %.2f %.2f m%s, spire %d sides, %.2f m from its axis\n", record.id, t,
+						         fit.moved[0], fit.moved[1], fit.moved[2], fit.moved[3], fit.boxFitted ? "" : " (not fitted)", fit.spireSides, fit.spireRadius );
+				}
+				std::vector<size_t> corners = ringCorners( fit.box );
+				const BuildingOutlines::Ring ring = startAtCorner( fit.box, corners );
 				const std::vector<CCVector3d> body = prismPath( ring, tower.bodyFoot, tower.bodyTop, corners );
 				ccPolyline* line = polyline3d( body, cloud,
 				                               upper ? QStringLiteral( "Building %1 tower %2 (on the roof at %3 m, up to %4 m from the ground, %5 m%6)" )
@@ -32155,7 +32491,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				record.towers.push_back( global );
 				{
 					OutlineRecord::TowerBody block;
-					for ( const BuildingOutlines::Point& q : ring )
+					std::vector<size_t> foundCorners = ringCorners( tower.ring );
+					for ( const BuildingOutlines::Point& q : startAtCorner( tower.ring, foundCorners ) )
 					{
 						const CCVector3d G = cloud->toGlobal3d( CCVector3d( q.x, q.y, tower.bodyTop ) );
 						block.ring.push_back( { G.x, G.y } );
@@ -32166,7 +32503,28 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					block.apex  = cloud->toGlobal3d( tower.apex );
 					record.towerBodies.push_back( block );
 				}
-				if ( tower.spire && ring.size() == 4 )
+				if ( tower.spire && !fit.spireFoot.empty() )
+				{
+					// the spire fitted: its foot round at the body's top, and from its corners up to the tip (lines across through it)
+					const BuildingOutlines::Ring& f = fit.spireFoot;
+					std::vector<std::vector<CCVector3d>> edges( 1 );
+					for ( size_t a = 0; a <= f.size(); ++a ) edges[0].emplace_back( f[a % f.size()].x, f[a % f.size()].y, tower.bodyTop );
+					for ( size_t a = 0; a < f.size() / 2; ++a )
+						edges.push_back( { CCVector3d( f[a].x, f[a].y, tower.bodyTop ), tower.apex, CCVector3d( f[a + f.size() / 2].x, f[a + f.size() / 2].y, tower.bodyTop ) } );
+					for ( const std::vector<CCVector3d>& edge : edges )
+					{
+						ccPolyline* s = polyline3d( edge, cloud, QStringLiteral( "Building %1 tower %2 spire (%3 sides, to %4 m from the ground)" )
+						                                             .arg( record.id ).arg( t ).arg( fit.spireSides ).arg( tipM, 0, 'f', 1 ),
+						                            ccColor::magentaRGB, std::max( 1, lineWidth - 1 ), false );
+						if ( !s ) continue;
+						s->setMetaData( "dxf_layer", QStringLiteral( "BUILDINGS_TOWERS" ) );
+						lineOf[k]->addChild( s );
+						std::vector<CCVector3d> g;
+						for ( const CCVector3d& L : edge ) g.push_back( cloud->toGlobal3d( L ) );
+						record.towers.push_back( g );
+					}
+				}
+				else if ( tower.spire && ring.size() == 4 )
 				{
 					// the spire: from the top's four corners up to the tip (two lines across through it)
 					for ( size_t a = 0; a < 2; ++a )
@@ -32192,6 +32550,102 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( t > 0 )
 				towerLines << QStringLiteral( "    Building %1: %2 tower%3 over its main roof, %4 from the ground" )
 				                  .arg( record.id ).arg( t ).arg( t == 1 ? "" : "s" ).arg( heights.join( ", " ) );
+		}
+	}
+
+	// ---- 8h. the lines with no scan under them: every 3D line (the frame, the side views, the towers, the roof's lines and steps,
+	// the columns) cut into 0.25 m pieces, and a piece with no scan point within 0.3 m of its middle is RECONSTRUCTED - drawn by
+	// the rules, not measured: dashed in the DXF ("AR.status" RECONSTRUCTED), dotted over in the view (Aniq, 25 Nov 2026: "some
+	// of the line arent accurate"; St Peter's nave frame stood down to the ground inside its aisles, where no scanner sees).
+	// "reconstructed_dashed": false as before ----
+	double seenLength = 0.0, reconstructedLength = 0.0; // m
+	if ( wantFrame && action.value( "reconstructed_dashed" ).toBool( true ) && !records.empty() )
+	{
+		step( "Checking each line against the scan..." );
+		LineSeen::Near near( 0.3 * scale );
+		struct Checked
+		{
+			size_t record = 0, index = 0, first = 0;
+			const char* set = "";
+			std::vector<LineSeen::P3> global;
+			std::vector<LineSeen::Piece> pieces;
+		};
+		std::vector<Checked> checked;
+		for ( size_t k = 0; k < records.size(); ++k )
+		{
+			const OutlineRecord& record = records[k];
+			const double piece = 0.25 / ( record.metresPerZ > 0.0 ? record.metresPerZ : 1.0 );
+			const std::vector<std::vector<CCVector3d>> frameSet( record.frame.size() >= 2 ? 1 : 0, record.frame );
+			const std::pair<const char*, const std::vector<std::vector<CCVector3d>>*> sets[] = {
+				{ "frame", &frameSet }, { "sides", &record.sides }, { "sidesOpen", &record.sidesOpen }, { "towers", &record.towers },
+				{ "roofLines", &record.roofLines }, { "roofSteps", &record.roofSteps }, { "columns3d", &record.columns3d } };
+			for ( const auto& set : sets )
+				for ( size_t i = 0; i < set.second->size(); ++i )
+				{
+					Checked c;
+					c.record = k; c.index = i; c.set = set.first; c.first = near.places();
+					for ( const CCVector3d& p : ( *set.second )[i] ) c.global.push_back( { p.x, p.y, p.z } );
+					c.pieces = LineSeen::Cut( c.global, QLatin1String( set.first ) == QLatin1String( "sides" ), piece );
+					for ( const LineSeen::Piece& q : c.pieces )
+					{
+						const LineSeen::P3 m = LineSeen::At( c.global, q.segment, 0.5 * ( q.t0 + q.t1 ) );
+						const CCVector3d L = cloud->toLocal3d( CCVector3d( m[0], m[1], m[2] ) );
+						near.want( { L.x, L.y, L.z } );
+					}
+					checked.push_back( std::move( c ) );
+				}
+		}
+		for ( unsigned i = 0; i < count; ++i )
+		{
+			const CCVector3* P = cloud->getPoint( i );
+			near.offer( P->x, P->y, P->z );
+		}
+		std::vector<std::vector<CCVector3d>> dotsOf( records.size() ); // (local)
+		std::vector<double> dottedOf( records.size(), 0.0 );
+		for ( const Checked& c : checked )
+		{
+			OutlineRecord& record = records[c.record];
+			const double m = record.metresPerZ > 0.0 ? record.metresPerZ : 1.0;
+			std::vector<unsigned char> seen( c.pieces.size(), 1 );
+			for ( size_t q = 0; q < c.pieces.size(); ++q ) seen[q] = near.seen( c.first + q ) ? 1 : 0;
+			LineSeen::Clean( seen );
+			std::vector<std::vector<unsigned char>>& marks = record.seenAlong[QLatin1String( c.set )];
+			if ( marks.size() <= c.index ) marks.resize( c.index + 1 );
+			marks[c.index] = seen;
+			for ( size_t q = 0; q < c.pieces.size(); ++q )
+			{
+				const LineSeen::P3 a = LineSeen::At( c.global, c.pieces[q].segment, c.pieces[q].t0 ), b = LineSeen::At( c.global, c.pieces[q].segment, c.pieces[q].t1 );
+				const double len = std::sqrt( ( b[0] - a[0] ) * ( b[0] - a[0] ) + ( b[1] - a[1] ) * ( b[1] - a[1] ) + ( b[2] - a[2] ) * ( b[2] - a[2] ) ) * m;
+				( seen[q] ? seenLength : reconstructedLength ) += len;
+				if ( seen[q] ) continue;
+				dottedOf[c.record] += len;
+				// (dots every 0.15 m along it, for the view)
+				const int dots = std::max( 1, static_cast<int>( std::round( len / 0.15 ) ) );
+				for ( int d = 0; d < dots; ++d )
+				{
+					const double t = ( d + 0.5 ) / dots;
+					dotsOf[c.record].push_back( cloud->toLocal3d( CCVector3d( a[0] + ( b[0] - a[0] ) * t, a[1] + ( b[1] - a[1] ) * t, a[2] + ( b[2] - a[2] ) * t ) ) );
+				}
+			}
+		}
+		for ( size_t k = 0; k < records.size(); ++k )
+		{
+			if ( dotsOf[k].empty() || !lineOf[k] ) continue;
+			ccPointCloud* dots = new ccPointCloud( QStringLiteral( "Building %1 lines RECONSTRUCTED (no scan point within 0.3 m: %2 m, dotted)" )
+			                                           .arg( records[k].id ).arg( dottedOf[k], 0, 'f', 0 ) );
+			if ( !dots->reserve( static_cast<unsigned>( dotsOf[k].size() ) ) )
+			{
+				delete dots;
+				continue;
+			}
+			for ( const CCVector3d& p : dotsOf[k] )
+				dots->addPoint( CCVector3( static_cast<PointCoordinateType>( p.x ), static_cast<PointCoordinateType>( p.y ), static_cast<PointCoordinateType>( p.z ) ) );
+			dots->copyGlobalShiftAndScale( *cloud );
+			dots->setColor( ccColor::Rgb( 240, 240, 240 ) );
+			dots->showColors( true );
+			dots->setPointSize( 4 );
+			dots->setMetaData( "AR.status", QStringLiteral( "RECONSTRUCTED" ) );
+			lineOf[k]->addChild( dots );
 		}
 	}
 
@@ -32595,6 +33049,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                      .arg( roofValleys ).arg( roofValleys == 1 ? "" : "s" ).arg( roofSteps ).arg( roofSteps == 1 ? "" : "s" )
 				                      .arg( roofColourName )
 				                : QStringLiteral( "  Roof lines:      none found (flat roofs at one height, or roofs not scanned from above)" ) );
+				if ( reviewLines )
+					report << QStringLiteral( "  Second look:     %1 roof line%2 (%3 m) NEEDS REVIEW - %4 crease or step is in the scan 0.4-1.4 m from %5: drawn off it, "
+					                          "kept dashed (here dotted over), on the roof plan too" )
+					              .arg( reviewLines ).arg( reviewLines == 1 ? "" : "s" ).arg( reviewLinesLength, 0, 'f', 0 )
+					              .arg( reviewLines == 1 ? "its" : "their" ).arg( reviewLines == 1 ? "it" : "them" );
+				if ( roofLinesLeftOut )
+					report << QStringLiteral( "  Second look:     %1 roof line%2 (%3 m) REJECTED, left out - no crease or step in the scan within 1.4 m of %4 along half or more of %5 "
+					                          "(each line's roof read across it every 0.5 m)" )
+					              .arg( roofLinesLeftOut ).arg( roofLinesLeftOut == 1 ? "" : "s" ).arg( roofLinesLeftOutLength, 0, 'f', 0 )
+					              .arg( roofLinesLeftOut == 1 ? "it" : "them" ).arg( roofLinesLeftOut == 1 ? "it" : "each" );
 				if ( flatRoofs )
 					report << QStringLiteral( "  Flat roofs:      %1 building%2 with no roof truss (a flat roof - its only ridges, if any, on the boxes standing on it) left out - kept, hidden, in "
 					                          "\"Flat roofs - no roof truss\" and not saved. \"Outline the roof truss on every building\" keeps them all" )
@@ -32754,6 +33218,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			report << QStringLiteral( "In 3D: each building's outline stands from the ground up to its main roof with an edge up each corner "
 			                          "(\"Building N in 3D\", DXF layer BUILDINGS_3D)%1 - turn the view to see it (\"3d view\"). \"Without the 3d frame\" leaves it out." )
 			              .arg( floorsSeenCount || columnsFound ? QStringLiteral( ", with the floors' outlines and the columns" ) : QString() );
+			if ( framesFromWalls )
+				report << QStringLiteral( "%1 of them drawn from %2 walls: the walls' foot all round, each side up to its own walls' top." )
+				              .arg( framesFromWalls ).arg( framesFromWalls == 1 ? "its" : "their" );
 		}
 		if ( towerCount )
 		{
@@ -32761,6 +33228,17 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			                          "ground to its top (magenta, DXF layer BUILDINGS_TOWERS), a spire with its edges up to the tip. "
 			                          "\"Without towers\" leaves them out:" ).arg( towerCount ).arg( towerCount == 1 ? "" : "s" );
 			report << towerLines;
+			if ( towersFitted || spiresFitted )
+				report << QStringLiteral( "    (drawn on their own points: %1 box%2 on %3 walls, %4 spire%5 on %6 own sides)" )
+				              .arg( towersFitted ).arg( towersFitted == 1 ? "" : "es" ).arg( towersFitted == 1 ? "its" : "their" )
+				              .arg( spiresFitted ).arg( spiresFitted == 1 ? "" : "s" ).arg( spiresFitted == 1 ? "its" : "their" );
+		}
+		if ( reconstructedLength > 0.0 )
+		{
+			report << QStringLiteral( "Checked against the scan: %1 m of the 3D lines (%2 % of %3 m) have no scan point within 0.3 m - drawn by the rules, "
+			                          "not measured (RECONSTRUCTED): dashed in the DXF, dotted over in the view." )
+			              .arg( reconstructedLength, 0, 'f', 0 ).arg( 100.0 * reconstructedLength / ( seenLength + reconstructedLength ), 0, 'f', 0 )
+			              .arg( seenLength + reconstructedLength, 0, 'f', 0 );
 		}
 		if ( !useClass )
 		{
@@ -38985,6 +39463,9 @@ namespace
 		QString                 layer;
 		std::vector<CCVector3d> pts;
 		bool                    closed = false;
+		// (25 Nov 2026) a line the scan does not confirm: written as LINEs in the DASHED line type with this AR.status / AR.reason
+		// in their extended data (a roof line NEEDS_REVIEW on the roof plan); empty: as before
+		QString                 arStatus, arReason;
 		// the line it belongs to (a building's outline for its true edge, windows...): its middle and box
 		CCVector3d              ownerCentre;
 		double                  ownerX0 = 0.0, ownerY0 = 0.0, ownerX1 = 0.0, ownerY1 = 0.0;
@@ -39090,13 +39571,30 @@ static bool writeLinesDxf( const QString& path, const std::map<QString, int>& la
 	}
 	std::vector<std::pair<QString, QString>> layerTable;
 	for ( const auto& layer : layers ) layerTable.emplace_back( layer.first, QString::number( layer.second ) );
-	putDxfStart( out, layerTable, box );
+	bool dashed = false;
+	for ( const DxfLine& line : lines ) dashed = dashed || !line.arStatus.isEmpty();
+	putDxfStart( out, layerTable, box, dashed );
 
 	put( 0, "SECTION" ); put( 2, "ENTITIES" );
 	for ( const DxfLine& line : lines )
 	{
 		if ( line.pts.size() < 2 )
 		{
+			continue;
+		}
+		if ( !line.arStatus.isEmpty() )
+		{
+			// (not confirmed by the scan: each segment a dashed LINE with its AR status)
+			for ( size_t i = 0; i + 1 < line.pts.size() + ( line.closed ? 1 : 0 ); ++i )
+			{
+				const CCVector3d& a = line.pts[i];
+				const CCVector3d& b = line.pts[( i + 1 ) % line.pts.size()];
+				put( 0, "LINE" ); put( 8, line.layer ); put( 6, "DASHED" );
+				put( 10, num( a.x ) ); put( 20, num( a.y ) ); put( 30, num( a.z ) );
+				put( 11, num( b.x ) ); put( 21, num( b.y ) ); put( 31, num( b.z ) );
+				put( 1001, "AR" ); put( 1000, "AR.status=" + line.arStatus );
+				if ( !line.arReason.isEmpty() ) put( 1000, "AR.reason=" + line.arReason );
+			}
 			continue;
 		}
 		if ( line.pts.size() == 2 && !line.closed )
@@ -48655,12 +49153,18 @@ namespace
 			while ( line.pts.size() > 3 && std::hypot( line.pts.front().x - line.pts.back().x, line.pts.front().y - line.pts.back().y ) < 0.05 * m ) line.pts.pop_back();
 			if ( line.pts.size() >= 3 ) lines.push_back( line );
 		};
-		auto flat = [&]( const std::vector<CCVector3d>& path, double z, const char* layer, bool closedLine = false )
+		auto flat = [&]( const std::vector<CCVector3d>& path, double z, const char* layer, bool closedLine = false, bool review = false )
 		{
 			if ( path.size() < 2 ) return;
 			DxfLine line;
 			line.layer  = QString::fromLatin1( layer );
 			line.closed = closedLine;
+			if ( review )
+			{
+				// (a roof line NEEDS_REVIEW, the 3D outline's second look: dashed here too)
+				line.arStatus = QStringLiteral( "NEEDS_REVIEW" );
+				line.arReason = QStringLiteral( "a crease 0.4-1.4 m from the line: drawn off its crease" );
+			}
 			for ( const CCVector3d& p : path ) line.pts.emplace_back( p.x, p.y, z );
 			lines.push_back( line );
 		};
@@ -48693,8 +49197,8 @@ namespace
 		if ( roof )
 		{
 			ring( top, r.lineZ, "ROOF_PLAN" );
-			for ( const std::vector<CCVector3d>& line : r.roofLines ) flat( line, r.lineZ, "ROOF_PLAN_LINES" );
-			for ( const std::vector<CCVector3d>& line : r.roofSteps ) flat( line, r.lineZ, "ROOF_PLAN_STEPS" );
+			for ( size_t i = 0; i < r.roofLines.size(); ++i ) flat( r.roofLines[i], r.lineZ, "ROOF_PLAN_LINES", false, i < r.roofLinesReview.size() && r.roofLinesReview[i] );
+			for ( size_t i = 0; i < r.roofSteps.size(); ++i ) flat( r.roofSteps[i], r.lineZ, "ROOF_PLAN_STEPS", false, i < r.roofStepsReview.size() && r.roofStepsReview[i] );
 			for ( const OutlineRecord::TowerBody& tower : r.towerBodies )
 			{
 				std::vector<CCVector3d> body;
