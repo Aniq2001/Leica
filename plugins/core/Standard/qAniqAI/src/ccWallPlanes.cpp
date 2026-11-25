@@ -689,6 +689,9 @@ namespace WallPlanes
 			// missed, an open door) leaks only along a few thin lines, closed below; a cell in a recess (between two towers) sees
 			// out one way at least and stays outside
 			{
+				// (the rays look at the walls with their gaps up to 3 m bridged - a face hidden behind a canopy, a wide doorway - so a
+				// building's long middle is not cut by a line seeing out through one)
+				const Mask seenWalls = closeMask( walls, W, H, 1.5 * m1 );
 				std::vector<unsigned char> votes( g.size(), 0 );
 				Mask hit( g.size() );
 				const int dirs[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } };
@@ -703,13 +706,14 @@ namespace WallPlanes
 							const int x = dx > 0 ? W - 1 - xi : xi;
 							const size_t c = g.at( x, y );
 							const int nx = x + dx, ny = y + dy;
-							hit[c] = m[c] || ( nx >= 0 && ny >= 0 && nx < W && ny < H && hit[g.at( nx, ny )] ) ? 1 : 0;
+							hit[c] = seenWalls[c] || ( nx >= 0 && ny >= 0 && nx < W && ny < H && hit[g.at( nx, ny )] ) ? 1 : 0;
 						}
 					}
 					for ( size_t c = 0; c < g.size(); ++c ) votes[c] = static_cast<unsigned char>( votes[c] + hit[c] );
 				}
 				for ( size_t c = 0; c < g.size(); ++c ) if ( votes[c] == 8 ) m[c] = 1;
-				m = closeMask( m, W, H, 0.3 * m1 );
+				// (the lines seeing out through a gap, closed: up to 2 m wide in the main walls' band)
+				m = closeMask( m, W, H, ( main ? 1.0 : 0.5 ) * m1 );
 			}
 			if ( !main ) for ( size_t c = 0; c < g.size(); ++c ) if ( seedIn[c] ) m[c] = 1;
 			m = fillHoles( closeMask( m, W, H, 0.75 * m1 ), W, H );
@@ -954,9 +958,52 @@ namespace WallPlanes
 			ln = { a.x, a.y, edgeLen[i] > 0.0 ? ( b.x - a.x ) / edgeLen[i] : 1.0, edgeLen[i] > 0.0 ? ( b.y - a.y ) / edgeLen[i] : 0.0, false };
 			fitLine( a, b, 0.7 * unit, ln );
 		}
-		// the walls: the edges of 1.5 m or more fitted to their points are the anchors; consecutive anchors on one line (6 degrees,
-		// the next one's middle within 0.4 m of the wall's line) are one wall when what lies between them is short (4 m in all)
-		// and strays under 1 m from the line (the root of a buttress, a downpipe, a door's reveal). A wall's line is fitted again
+		// (before they are grouped, each fitted edge within 10 degrees of the building's main directions - length squared, of the
+		// fitted edges, mod 90 - is turned onto it: a bay of a buttressed wall fits a few degrees off its wall, and two bays of one
+		// wall must agree)
+		if ( p.snapDirections )
+		{
+			double sx = 0.0, sy = 0.0;
+			for ( size_t i = 0; i < n0; ++i )
+				if ( edgeLine[i].fitted )
+				{
+					const double t = std::atan2( edgeLine[i].dy, edgeLine[i].dx );
+					sx += edgeLen[i] * edgeLen[i] * std::cos( 4.0 * t );
+					sy += edgeLen[i] * edgeLen[i] * std::sin( 4.0 * t );
+				}
+			if ( sx != 0.0 || sy != 0.0 )
+			{
+				const double main = 0.25 * std::atan2( sy, sx );
+				for ( size_t i = 0; i < n0; ++i )
+				{
+					Line& ln = edgeLine[i];
+					if ( !ln.fitted ) continue;
+					const double t = std::atan2( ln.dy, ln.dx );
+					for ( int k = -4; k <= 4; ++k )
+					{
+						const double target = main + k * kPi / 2.0;
+						double dd = t - target;
+						while ( dd > kPi ) dd -= 2.0 * kPi;
+						while ( dd < -kPi ) dd += 2.0 * kPi;
+						if ( std::fabs( dd ) <= 10.0 * kPi / 180.0 )
+						{
+							// turned about the middle of its edge
+							const Point& a = coarse[i];
+							const Point& b = coarse[( i + 1 ) % n0];
+							const Point mid = project( { 0.5 * ( a.x + b.x ), 0.5 * ( a.y + b.y ) }, ln );
+							ln.px = mid.x;
+							ln.py = mid.y;
+							ln.dx = std::cos( target );
+							ln.dy = std::sin( target );
+							break;
+						}
+					}
+				}
+			}
+		}
+		// the walls: the edges of 2.5 m or more fitted to their points are the anchors; consecutive anchors on one line (6 degrees,
+		// the next one's middle within 0.8 m of the wall's line - Leica's smallest wall step) are one wall when what lies between them is short (4 m in all)
+		// and strays under 1.5 m from the line (the root of a buttress, a downpipe, a door's reveal). A wall's line is fitted again
 		// over its whole length
 		auto offFrom = []( const Line& l, const Point& q ) { return std::fabs( ( q.x - l.px ) * l.dy - ( q.y - l.py ) * l.dx ); };
 		struct Run
@@ -965,7 +1012,7 @@ namespace WallPlanes
 			Line   line;
 		};
 		std::vector<size_t> anchors;
-		for ( size_t i = 0; i < n0; ++i ) if ( edgeLine[i].fitted && edgeLen[i] >= 1.5 * unit ) anchors.push_back( i );
+		for ( size_t i = 0; i < n0; ++i ) if ( edgeLine[i].fitted && edgeLen[i] >= 2.5 * unit ) anchors.push_back( i );
 		std::vector<Run> runs;
 		if ( anchors.size() >= 3 )
 		{
@@ -983,12 +1030,12 @@ namespace WallPlanes
 				if ( angleBetween( r.line.dx, r.line.dy, la.dx, la.dy ) > 6.0 || r.line.dx * la.dx + r.line.dy * la.dy <= 0.0 ) return false;
 				const Point& p0 = coarse[a];
 				const Point& p1 = coarse[( a + 1 ) % n0];
-				if ( offFrom( r.line, { 0.5 * ( p0.x + p1.x ), 0.5 * ( p0.y + p1.y ) } ) > 0.4 * unit ) return false;
+				if ( offFrom( r.line, { 0.5 * ( p0.x + p1.x ), 0.5 * ( p0.y + p1.y ) } ) > 0.8 * unit ) return false;
 				double len = 0.0;
 				for ( size_t e : between( r.last, a ) )
 				{
 					len += edgeLen[e];
-					if ( offFrom( r.line, coarse[( e + 1 ) % n0] ) > 1.0 * unit ) return false;
+					if ( offFrom( r.line, coarse[( e + 1 ) % n0] ) > 1.5 * unit ) return false;
 				}
 				return len <= 4.0 * unit;
 			};
@@ -1084,17 +1131,51 @@ namespace WallPlanes
 			double gapLen = 0.0;
 			for ( size_t i = ( A.last + 1 ) % n0; i != B.first; i = ( i + 1 ) % n0 ) { gap.push_back( i ); gapLen += edgeLen[i]; }
 			const double ang = angleBetween( LA.dx, LA.dy, LB.dx, LB.dy );
-			Point x;
-			const Point mid{ 0.5 * ( vs.x + ve.x ), 0.5 * ( vs.y + ve.y ) };
-			if ( ang >= 20.0 && intersect( LA, LB, x ) && std::hypot( x.x - mid.x, x.y - mid.y ) <= std::max( 2.0 * unit, 0.75 * gapLen ) )
+			const Point pa = project( vs, LA ), pb = project( ve, LB );
+			// (how far what lies between strays from a proposed joint)
+			auto strays = [&]( const std::vector<Point>& joint )
 			{
+				double worst = 0.0;
+				for ( size_t q = 1; q < gap.size(); ++q )
+				{
+					double best = std::numeric_limits<double>::max();
+					for ( size_t j = 0; j + 1 < joint.size(); ++j ) best = std::min( best, segDist( coarse[gap[q]], joint[j], joint[j + 1] ) );
+					worst = std::max( worst, best );
+				}
+				return worst;
+			};
+			Point x;
+			if ( ang >= 20.0 && intersect( LA, LB, x ) && std::hypot( x.x - pa.x, x.y - pa.y ) <= std::max( 3.0 * unit, gapLen ) && strays( { pa, x, pb } ) <= 1.0 * unit )
+			{
+				// two walls meeting: the corner where their lines cross
 				built.push_back( x );
 				continue;
 			}
-			built.push_back( project( vs, LA ) );
-			if ( gapLen > 2.0 * unit )
-				for ( size_t q = 1; q < gap.size(); ++q ) built.push_back( coarse[gap[q]] );
-			built.push_back( project( ve, LB ) );
+			if ( ang < 20.0 )
+			{
+				// two parallel walls offset: a square step half-way along what lies between them (a tower standing out of a front,
+				// a wing set back), or one line when they are in line
+				const double off = std::fabs( ( ve.x - LA.px ) * LA.dy - ( ve.y - LA.py ) * LA.dx );
+				const double ta = ( pa.x - LA.px ) * LA.dx + ( pa.y - LA.py ) * LA.dy, tb = ( pb.x - LA.px ) * LA.dx + ( pb.y - LA.py ) * LA.dy;
+				const Point s1{ LA.px + 0.5 * ( ta + tb ) * LA.dx, LA.py + 0.5 * ( ta + tb ) * LA.dy };
+				const Point s2 = project( s1, LB );
+				if ( off < 0.8 * unit )
+				{
+					// (in line: under 0.8 m apart is one wall - Leica's smallest wall step - never a wobble)
+					built.push_back( { 0.5 * ( pa.x + pb.x ), 0.5 * ( pa.y + pb.y ) } );
+					continue;
+				}
+				if ( strays( { pa, s1, s2, pb } ) <= 1.0 * unit )
+				{
+					built.push_back( s1 );
+					built.push_back( s2 );
+					continue;
+				}
+			}
+			// else what lies between, as traced
+			built.push_back( pa );
+			for ( size_t q = 1; q < gap.size(); ++q ) built.push_back( coarse[gap[q]] );
+			built.push_back( pb );
 		}
 		if ( nr < 3 ) built = coarse;
 		built = tidy( built, 0.05 * unit, 0.1 * unit );
@@ -1173,6 +1254,8 @@ namespace WallPlanes
 			const int bins = std::max( 1, static_cast<int>( std::ceil( Lm / 0.25 ) ) );
 			std::vector<int> binCount( static_cast<size_t>( bins ), 0 );
 			std::vector<float> binTop( static_cast<size_t>( bins ), -1e9f ), binLow( static_cast<size_t>( bins ), 1e9f );
+			// (each bin's top: its third highest point - a bird, a wire or a stray point above the wall is not its top)
+			std::vector<float> top1( static_cast<size_t>( bins ), -1e9f ), top2( static_cast<size_t>( bins ), -1e9f );
 			double ss = 0.0;
 			w.zLow = 1e30; w.zHigh = -1e30;
 			for ( uint32_t k : found )
@@ -1182,7 +1265,13 @@ namespace WallPlanes
 				ss += d * d;
 				const int bi = std::min( bins - 1, std::max( 0, static_cast<int>( u / unit / 0.25 ) ) );
 				++binCount[static_cast<size_t>( bi )];
-				binTop[static_cast<size_t>( bi )] = std::max( binTop[static_cast<size_t>( bi )], q.z );
+				{
+					const size_t b = static_cast<size_t>( bi );
+					float z = q.z;
+					if ( z > top1[b] ) std::swap( z, top1[b] );
+					if ( z > top2[b] ) std::swap( z, top2[b] );
+					if ( z > binTop[b] ) binTop[b] = z;
+				}
 				binLow[static_cast<size_t>( bi )] = std::min( binLow[static_cast<size_t>( bi )], q.z );
 				w.zLow = std::min( w.zLow, static_cast<double>( q.z ) );
 				w.zHigh = std::max( w.zHigh, static_cast<double>( q.z ) );
@@ -1211,7 +1300,7 @@ namespace WallPlanes
 				for ( int k = e; k >= s; --k )
 				{
 					if ( binCount[static_cast<size_t>( k )] < 2 ) continue;
-					const double top = binTop[static_cast<size_t>( k )];
+					const double top = binTop[static_cast<size_t>( k )] > -1e8f ? binTop[static_cast<size_t>( k )] : top2[static_cast<size_t>( k )];
 					face.emplace_back( std::min( u1, ( k + 1 ) * 0.25 ), top );
 					face.emplace_back( std::max( u0, k * 0.25 ), top );
 				}

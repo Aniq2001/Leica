@@ -13,6 +13,9 @@
 #include <QString>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <cmath>
 #include <limits>
 
@@ -164,6 +167,38 @@ namespace WallsFirst
 			std::vector<BuildingOutlines::Ring> others;
 			for ( size_t k = 0; k < buildings.size(); ++k ) if ( k != which[s] && buildings[k].outer.size() >= 3 ) others.push_back( buildings[k].outer );
 			std::vector<WallPlanes::WallPoint>& mine = pts[s];
+			// (tests: LCM_WALLS_DUMP=<folder> writes each building's points and rings for docs/dev/walldrv.cpp, in its own frame,
+			// and the grids as pictures there)
+			if ( const char* dump = std::getenv( "LCM_WALLS_DUMP" ) )
+			{
+				const std::string stem = std::string( dump ) + "/walls_" + std::to_string( b.label );
+				p.debug = stem;
+				if ( std::FILE* f = std::fopen( ( stem + "_points.bin" ).c_str(), "wb" ) )
+				{
+					const int n = static_cast<int>( mine.size() );
+					std::fwrite( &n, 4, 1, f );
+					for ( const WallPlanes::WallPoint& w : mine )
+					{
+						const float v[4] = { w.x, w.y, w.z, w.h };
+						const unsigned char gr = w.green ? 1 : 0;
+						std::fwrite( v, 4, 4, f );
+						std::fwrite( &gr, 1, 1, f );
+					}
+					std::fclose( f );
+				}
+				if ( std::FILE* f = std::fopen( ( stem + "_rings.txt" ).c_str(), "w" ) )
+				{
+					std::fprintf( f, "seed\n" );
+					for ( const BuildingOutlines::Point& q : b.outer ) std::fprintf( f, "%.4f %.4f\n", q.x - p.originX, q.y - p.originY );
+					for ( const BuildingOutlines::Ring& o : others )
+					{
+						std::fprintf( f, "\nother\n" );
+						for ( const BuildingOutlines::Point& q : o ) std::fprintf( f, "%.4f %.4f\n", q.x - p.originX, q.y - p.originY );
+					}
+					std::fprintf( f, "\nheight %.3f unit %.6f\n", ch.heightM, scale );
+					std::fclose( f );
+				}
+			}
 			ch.walls = WallPlanes::Find( mine, b.outer, others, p );
 			std::vector<WallPlanes::WallPoint>().swap( mine );
 			const WallPlanes::Result& r = ch.walls;
