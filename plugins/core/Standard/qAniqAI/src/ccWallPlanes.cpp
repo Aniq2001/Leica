@@ -682,7 +682,7 @@ namespace WallPlanes
 		if ( countOn( seedIn ) < 0.2 * countOn( seed0 ) ) seedIn = seed0;
 		// (main = the main walls' band: a window gap up to 2.5 m bridged, and the roof-first outline is no part of it, only its
 		// anchor: it only tells which part of the walls at the ground is an overhang)
-		auto inside = [&]( const Mask& walls, bool main )
+		auto inside = [&]( const Mask& walls, bool main, int need )
 		{
 			Mask m = closeMask( walls, W, H, ( main ? 1.25 : 0.75 ) * m1 );
 			// a cell with a wall every way it looks (the 8 directions of the grid) is inside, so a gap in the walls (a wall the scan
@@ -711,7 +711,9 @@ namespace WallPlanes
 					}
 					for ( size_t c = 0; c < g.size(); ++c ) votes[c] = static_cast<unsigned char>( votes[c] + hit[c] );
 				}
-				for ( size_t c = 0; c < g.size(); ++c ) if ( votes[c] == 8 ) m[c] = 1;
+				// (7 of the 8: a cell seeing out through one gap of the walls only is still inside - else each gap leaves a line of
+				// "outside" across the building; a recess open on one side sees out three ways or more)
+				for ( size_t c = 0; c < g.size(); ++c ) if ( votes[c] >= need ) m[c] = 1;
 				// (the lines seeing out through a gap, closed: up to 2 m wide in the main walls' band)
 				m = closeMask( m, W, H, ( main ? 1.0 : 0.5 ) * m1 );
 			}
@@ -720,7 +722,7 @@ namespace WallPlanes
 			for ( size_t c = 0; c < g.size(); ++c ) if ( blocked[c] ) m[c] = 0;
 			return componentOf( m, seedIn, W, H );
 		};
-		Mask M = inside( wallL, false );
+		Mask M = inside( wallL, false, 8 );
 		if ( !p.debug.empty() )
 		{
 			writePgm( p.debug + "_wallL.pgm", wallL, W, H );
@@ -730,7 +732,9 @@ namespace WallPlanes
 		}
 		if ( twoBands && p.arcadeDepth > 0.0 && res.wallCellsMid > 0 )
 		{
-			const Mask Mm = inside( wallM, true );
+			const Mask Mm = inside( wallM, true, 7 );
+			// (the overhang strips against the strict inside - every way walls: an arcade's bay sees out through its arch one way)
+			const Mask MmStrict = inside( wallM, true, 8 );
 			if ( !p.debug.empty() ) writePgm( p.debug + "_Mmid.pgm", Mm, W, H );
 			if ( countOn( Mm ) >= 0.5 * countOn( M ) )
 			{
@@ -740,7 +744,7 @@ namespace WallPlanes
 				M = componentOf( fillHoles( M, W, H ), seedIn, W, H );
 				// the walls at the ground standing out in front of the main walls in a strip up to arcadeDepth deep: an overhang
 				Mask D( g.size(), 0 );
-				for ( size_t c = 0; c < g.size(); ++c ) D[c] = M[c] && !Mm[c];
+				for ( size_t c = 0; c < g.size(); ++c ) D[c] = M[c] && !MmStrict[c];
 				const Mask wide = openMask( D, W, H, 0.5 * p.arcadeDepth * m1 );
 				Mask thin( g.size(), 0 );
 				for ( size_t c = 0; c < g.size(); ++c ) thin[c] = D[c] && !wide[c];
@@ -751,6 +755,9 @@ namespace WallPlanes
 					// (and its outer face low: under half of it by a main wall's cells - a tower the main band did not close stands
 					// tall all round)
 					const Mask mainNear = dilate( wallM, W, H, 0.5 * m1 );
+					Mask outsideM( g.size() );
+					for ( size_t c = 0; c < g.size(); ++c ) outsideM[c] = M[c] ? 0 : 1;
+					const std::vector<float> toOutside = distanceTo( outsideM, W, H );
 					Mask keep( g.size(), 0 ), left = thinOpen;
 					for ( int guard = 0; guard < 512 && countOn( left ) > 0; ++guard )
 					{
@@ -772,7 +779,18 @@ namespace WallPlanes
 									if ( mainNear[c] ) ++outerTall;
 								}
 							}
-						if ( against && outerTall < 0.5 * outer ) for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) keep[c] = 1;
+						// (and on the building's outer edge: a strip inside it - a line of the main walls' inside that leaked - is no overhang)
+						size_t nearOut = 0, cellsOne = 0;
+						for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) { ++cellsOne; if ( toOutside[c] <= 0.3 * m1 ) ++nearOut; }
+						if ( !p.debug.empty() )
+						{
+							double sx = 0.0, sy = 0.0;
+							for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) { sx += static_cast<double>( c % W ); sy += static_cast<double>( c / W ); }
+							std::fprintf( stderr, "STRIP at %.1f %.1f: %zu cells, against %d, outer %zu tall %zu, near the outside %zu\n", g.x0 + sx / cellsOne * g.cs + p.originX,
+							              g.y0 + sy / cellsOne * g.cs + p.originY, cellsOne, against ? 1 : 0, outer, outerTall, nearOut );
+						}
+						if ( against && outerTall < 0.5 * outer && nearOut >= 0.03 * cellsOne && nearOut >= 20 )
+							for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) keep[c] = 1;
 					}
 					thinOpen.swap( keep );
 				}
