@@ -20,6 +20,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 
@@ -145,6 +146,7 @@ namespace VisionOpenings
 		s.script  = envOr( "LCM_VISION_SCRIPT", QStringLiteral( "C:/cc-git/deps/cmvision-code/cm_openings.py" ) );
 		s.weights = envOr( "LCM_VISION_WEIGHTS", QStringLiteral( "C:/cc-git/deps/cmvision-weights/sam2.1_hiera_small.pt" ) );
 		s.gpuLock = envOr( "LCM_GPU_LOCK", QStringLiteral( "C:/cc-git/deps/cmvision-gpu.lock" ) );
+		s.px      = envOr( "LCM_VISION_PX", QStringLiteral( "0" ) ).toDouble();
 		return s;
 	}
 
@@ -173,7 +175,18 @@ namespace VisionOpenings
 		QProcess p;
 		p.setWorkingDirectory( dir.path() );
 		p.setProcessChannelMode( QProcess::MergedChannels );
-		p.start( s.python, { s.script, las, out, "--sam", s.weights } );
+		// the wall pictures' pixel: 5 cm on a dense scan, coarser on a sparse one (1.25 / the square root of the points a square metre of
+		// its plan, 5 to 15 cm) - St Peter's drone scan, 170 points a m2: 8 boxes at 5 cm, 87 at 10 cm
+		double px = s.px;
+		if ( px <= 0.0 )
+		{
+			const ccBBox box = const_cast<ccPointCloud*>( cloud )->getOwnBB();
+			const CCVector3 d = box.maxCorner() - box.minCorner();
+			const double area = std::max( 1.0, static_cast<double>( d.x ) * d.y );
+			px = std::max( 0.05, std::min( 0.15, 1.25 / std::sqrt( std::max( 1.0, cloud->size() / area ) ) ) );
+			px = std::round( px * 100.0 ) / 100.0;
+		}
+		p.start( s.python, { s.script, las, out, "--sam", s.weights, "--px", QString::number( px, 'f', 2 ) } );
 		const bool started = p.waitForStarted( 60000 );
 		const bool finished = started && p.waitForFinished( s.timeoutMinutes * 60 * 1000 );
 		if ( !finished ) p.kill();
@@ -184,7 +197,7 @@ namespace VisionOpenings
 			return false;
 		}
 		readDxf( QDir( out ).filePath( "openings.dxf" ), boxes );
-		note = QStringLiteral( "%1 boxes from %2" ).arg( boxes.size() ).arg( QFileInfo( s.script ).fileName() );
+		note = QStringLiteral( "%1 boxes from %2 (pictures at %3 cm)" ).arg( boxes.size() ).arg( QFileInfo( s.script ).fileName() ).arg( std::lround( px * 100.0 ) );
 		return true;
 	}
 }

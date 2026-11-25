@@ -37,6 +37,7 @@ namespace VisionOpenings
 		QString weights;  //!< LCM_VISION_WEIGHTS, else C:\cc-git\deps\cmvision-weights\sam2.1_hiera_small.pt
 		QString gpuLock;  //!< LCM_GPU_LOCK, else C:\cc-git\deps\cmvision-gpu.lock (created only for the run, waited for while another job holds it)
 		size_t  maxPoints = 8000000; //!< the scan thinned to this many points at most
+		double  px = 0.0;            //!< the wall pictures' pixel (m); 0: by the scan's density (LCM_VISION_PX)
 		int     timeoutMinutes = 40;
 	};
 	Settings Defaults();
