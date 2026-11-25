@@ -122,6 +122,21 @@ namespace WallPlanes
 	//! 7. the first and last corners brought square onto that line (a side under 2 m gets no elevation: the caller's);
 	//! 8. a curved wall's pieces (each under 2 m) are not sides of their own (rule 5 and the 2 m test).
 	std::vector<MainSide> MainSides( const BuildingOutlines::Ring& ring, double metre );
+
+	//! an arch of an open arcade, on its face: from 'u0' to 'u1' along it, from the ground up to 'top' (the units of the points)
+	struct Arch
+	{
+		double u0 = 0.0, u1 = 0.0, top = 0.0;
+		double depth = 0.0; //!< the face's surface (d of the points)
+	};
+
+	//! The arches of an open arcade's face (25 Nov 2026, St Peter: the arcade's openings on a sparse drone scan were not found by
+	//! the general opening finder). On a grid of 0.25 m: a column is a pier when its points fill half of its height from 0.5 to
+	//! 2 m, open when they fill a fifth or less; an arch is a run of open columns 1 to 4 m wide with a pier on both sides within
+	//! 0.5 m and the arcade closed over it (the first row from 2 m up filled across half of its width or more, under 6 m, with
+	//! more of the face above it): from the ground to that row. 'points': u, d, h of WallPoint (u along the face, d out of it,
+	//! h over the ground), 'unit' = units a metre
+	std::vector<Arch> ArcadeArches( const std::vector<BuildingOutlines::WallPoint>& points, double length, double unit );
 }
 
 #endif

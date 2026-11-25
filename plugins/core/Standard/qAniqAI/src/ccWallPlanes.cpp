@@ -1339,4 +1339,80 @@ namespace WallPlanes
 		res.why = buf;
 		return res;
 	}
+
+	std::vector<Arch> ArcadeArches( const std::vector<BuildingOutlines::WallPoint>& points, double length, double unit )
+	{
+		std::vector<Arch> out;
+		if ( points.size() < 200 || length <= 0.0 || unit <= 0.0 ) return out;
+		// the face's surface: the median depth of its upper points (2.5 to 6 m: the piers and the wall over the arches)
+		std::vector<double> ds;
+		for ( const BuildingOutlines::WallPoint& q : points ) if ( q.h >= 2.5 * unit && q.h <= 6.0 * unit ) ds.push_back( q.d );
+		if ( ds.size() < 50 ) return out;
+		const double surface = median( ds );
+		const double c = 0.25 * unit;
+		const int cols = static_cast<int>( std::ceil( length / c ) ), rows = static_cast<int>( std::ceil( 8.0 * unit / c ) );
+		if ( cols < 8 ) return out;
+		std::vector<unsigned char> occ( static_cast<size_t>( cols ) * rows, 0 );
+		for ( const BuildingOutlines::WallPoint& q : points )
+		{
+			if ( std::fabs( q.d - surface ) > 0.6 * unit || q.u < 0.0 || q.u >= length || q.h < 0.0 ) continue;
+			const int x = static_cast<int>( q.u / c ), y = static_cast<int>( q.h / c );
+			if ( x < cols && y < rows ) occ[static_cast<size_t>( y ) * cols + x] = 1;
+		}
+		auto filled = [&]( int x, double h0, double h1 )
+		{
+			int n = 0, f = 0;
+			for ( int y = static_cast<int>( h0 * unit / c ); y < static_cast<int>( h1 * unit / c ) && y < rows; ++y ) { ++n; f += occ[static_cast<size_t>( y ) * cols + x]; }
+			return n > 0 ? static_cast<double>( f ) / n : 0.0;
+		};
+		std::vector<int> kind( static_cast<size_t>( cols ), 0 ); // 1 pier, -1 open, 0 neither
+		for ( int x = 0; x < cols; ++x )
+		{
+			const double f = filled( x, 0.5, 2.0 );
+			kind[static_cast<size_t>( x )] = f >= 0.5 ? 1 : f <= 0.2 ? -1 : 0;
+		}
+		for ( int x = 0; x < cols; )
+		{
+			if ( kind[static_cast<size_t>( x )] != -1 ) { ++x; continue; }
+			int e = x;
+			while ( e + 1 < cols && ( kind[static_cast<size_t>( e + 1 )] == -1 || ( e + 2 < cols && kind[static_cast<size_t>( e + 1 )] == 0 && kind[static_cast<size_t>( e + 2 )] == -1 ) ) ) ++e;
+			const double w = ( e - x + 1 ) * c;
+			bool pierL = false, pierR = false;
+			for ( int k = 1; k <= 2; ++k )
+			{
+				pierL = pierL || ( x - k >= 0 && kind[static_cast<size_t>( x - k )] == 1 );
+				pierR = pierR || ( e + k < cols && kind[static_cast<size_t>( e + k )] == 1 );
+			}
+			if ( w >= 1.0 * unit && w <= 4.0 * unit && pierL && pierR )
+			{
+				// the arcade closed over it: the first row from 2 m up filled across half of the run or more, under 6 m
+				int top = -1;
+				for ( int y = static_cast<int>( 2.0 * unit / c ); y < static_cast<int>( 6.0 * unit / c ) && y < rows && top < 0; ++y )
+				{
+					int f = 0;
+					for ( int k = x; k <= e; ++k ) f += occ[static_cast<size_t>( y ) * cols + k];
+					if ( f >= 0.5 * ( e - x + 1 ) ) top = y;
+				}
+				int above = 0;
+				if ( top >= 0 )
+					for ( int y = top; y < std::min( rows, top + 8 ); ++y )
+					{
+						int f = 0;
+						for ( int k = x; k <= e; ++k ) f += occ[static_cast<size_t>( y ) * cols + k];
+						above += f >= 0.5 * ( e - x + 1 ) ? 1 : 0;
+					}
+				if ( top >= 0 && above >= 3 )
+				{
+					Arch a;
+					a.u0 = x * c;
+					a.u1 = ( e + 1 ) * c;
+					a.top = top * c;
+					a.depth = surface;
+					out.push_back( a );
+				}
+			}
+			x = e + 1;
+		}
+		return out;
+	}
 }

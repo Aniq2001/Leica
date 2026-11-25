@@ -30949,8 +30949,40 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					for ( const BuildingOutlines::Opening& o : openings ) d += o.door ? 1 : 0;
 					fprintf( stderr, "OPENINGS building %d arcade face %zu: %zu openings, %zu reaching the ground\n", record.id, e - ringFaces + 1, openings.size(), d );
 				}
-				if ( openings.empty() ) continue;
 				const QString facing = compassName( nx, ny );
+				// (an open arcade's face: its arches found by the piers between them as well - the general finder misses them on a
+				// sparse scan; one box each with the finder's, below)
+				if ( e >= ringFaces && action.value( "arcade_arches" ).toBool( true ) )
+				{
+					const std::vector<WallPlanes::Arch> arches = WallPlanes::ArcadeArches( wallPoints, L, scale );
+					if ( outlineDebug ) fprintf( stderr, "OPENINGS building %d arcade face %zu: %zu arches by the piers\n", record.id, e - ringFaces + 1, arches.size() );
+					for ( const WallPlanes::Arch& a : arches )
+					{
+						Found f;
+						f.door = true;
+						f.arcade = true;
+						f.facing = facing;
+						f.ex = ex;
+						f.ey = ey;
+						for ( const auto& c : { std::make_pair( a.u0, 0.0 ), std::make_pair( a.u1, 0.0 ), std::make_pair( a.u1, a.top ), std::make_pair( a.u0, a.top ) } )
+						{
+							const CCVector3d Lp( A.x + c.first * ex + nx * a.depth, A.y + c.first * ey + ny * a.depth, baseOf[k] + c.second );
+							f.local.push_back( Lp );
+							f.global.push_back( cloud->toGlobal3d( Lp ) );
+						}
+						f.width  = a.u1 - a.u0;
+						f.height = a.top;
+						f.plane  = A.x * nx + A.y * ny + a.depth;
+						f.u0 = std::numeric_limits<double>::max(); f.u1 = -f.u0; f.z0 = f.u0; f.z1 = -f.u0;
+						for ( const CCVector3d& q : f.local )
+						{
+							const double uu = q.x * ex + q.y * ey;
+							f.u0 = std::min( f.u0, uu ); f.u1 = std::max( f.u1, uu ); f.z0 = std::min( f.z0, q.z ); f.z1 = std::max( f.z1, q.z );
+						}
+						found.push_back( f );
+					}
+				}
+				if ( openings.empty() ) continue;
 				for ( const BuildingOutlines::Opening& o : openings )
 				{
 					// drawn on the wall's surface where the opening is (the surface at its middle)
