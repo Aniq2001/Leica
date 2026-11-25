@@ -23405,7 +23405,8 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	std::vector<std::pair<QString, QString>> layers = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
 	                                                    { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
 	                                                    { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", trussAci }, { mainLayer + "_ROOF_STEPS", "3" },
-	                                                    { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" }, { mainLayer + "_TOWERS", "6" } };
+	                                                    { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" }, { mainLayer + "_TOWERS", "6" },
+	                                                    { "AR_NAMES", "8" } };
 	static const char* levelColours[10] = { "5", "30", "3", "1", "6", "34", "221", "8", "50", "4" };
 	for ( size_t l = 0; l < levelLayers; ++l ) layers.emplace_back( QStringLiteral( "%1_LEVEL_%2" ).arg( mainLayer ).arg( l + 1 ), levelColours[l % 10] );
 	putDxfStart( out, layers, box );
@@ -23510,9 +23511,31 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		}
 		for ( const std::vector<CCVector3d>& side : record.sides )     if ( side.size() >= 2 ) put3d( side, mainLayer + "_SIDES" );
 		for ( const std::vector<CCVector3d>& side : record.sidesOpen ) putOpen3d( side, mainLayer + "_SIDES" );
-		for ( const std::vector<CCVector3d>& window : record.windows ) put3d( window, mainLayer + "_WINDOWS" );
-		for ( const std::vector<CCVector3d>& door : record.doors )     put3d( door, mainLayer + "_DOORS" );
-		for ( const std::vector<CCVector3d>& arch : record.arches )   put3d( arch, mainLayer + "_DOORS" );
+		// each opening named the shared way (the AR scheme, S0): a TEXT "<AR.id>|<AR.class>|<AR.status>|<name>" on AR_NAMES at its
+		// first corner, so the class survives the round trip (an arch is on the doors' layer). OBSERVED: measured on its own wall.
+		// (Numbered in the order found, wall after wall round the building - not yet the scheme's north-first order)
+		auto named = [&]( const std::vector<std::vector<CCVector3d>>& set, const QString& layer, const char* letter, const char* cls, const char* title )
+		{
+			int k = 0;
+			for ( const std::vector<CCVector3d>& o : set )
+			{
+				if ( o.size() < 3 ) continue;
+				put3d( o, layer );
+				double x0 = o[0].x, x1 = x0, y0 = o[0].y, y1 = y0, z0 = o[0].z, z1 = z0;
+				for ( const CCVector3d& q : o ) { x0 = std::min( x0, q.x ); x1 = std::max( x1, q.x ); y0 = std::min( y0, q.y ); y1 = std::max( y1, q.y ); z0 = std::min( z0, q.z ); z1 = std::max( z1, q.z ); }
+				const double m = record.metresPerZ > 0.0 ? record.metresPerZ : 1.0;
+				++k;
+				put( 0, "TEXT" ); put( 8, QStringLiteral( "AR_NAMES" ) );
+				put( 10, num( o[0].x ) ); put( 20, num( o[0].y ) ); put( 30, num( o[0].z ) );
+				put( 40, num( 0.2 / m ) );
+				put( 1, QStringLiteral( "B%1-%2-%3|%4|OBSERVED|%5_%3 (%6 x %7 m)" ).arg( record.id ).arg( QLatin1String( letter ) ).arg( k, 3, 10, QChar( '0' ) )
+				            .arg( QLatin1String( cls ), QLatin1String( title ) )
+				            .arg( std::hypot( x1 - x0, y1 - y0 ) * m, 0, 'f', 1 ).arg( ( z1 - z0 ) * m, 0, 'f', 1 ) );
+			}
+		};
+		named( record.windows, mainLayer + "_WINDOWS", "W", "window", "Window" );
+		named( record.doors, mainLayer + "_DOORS", "D", "door", "Door" );
+		named( record.arches, mainLayer + "_DOORS", "A", "arch", "Arch" );
 		for ( int set = 0; set < 2; ++set )
 		{
 			// an open 3D line: a ridge, a hip or a valley of the roof truss; then the steps of a flat roof, on their own layer
@@ -29153,7 +29176,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const std::vector<WallsFirst::Choice> found = WallsFirst::Find(
 		    cloud, buildings, which,
 		    [&]( double x, double y ) { const double g = groundAt( x, y ); return g == DTM_NODATA ? std::numeric_limits<double>::quiet_NaN() : g; }, scale,
-		    excludeGreen && hasScanColours( cloud ), force );
+		    excludeGreen && hasScanColours( cloud ), force, action.value( "open_front" ).toBool( false ),
+		    action.value( "annexes_apart" ).toBool( false ) );
 		auto inRing = []( const BuildingOutlines::Ring& ring, double x, double y )
 		{
 			bool in = false;
@@ -29172,6 +29196,32 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				         ch.wallsFirst ? "walls first" : ch.usable ? "the bottom from the walls" : "not used" );
 			if ( !ch.usable ) continue;
 			wallChoiceOf[b.label] = ch;
+			// (a piece of an open arcade's roof left out in front of its walls - 60 % of it in the overhang strips - is no building
+			// of its own, whether the building is outlined from its walls or its roof: it goes, its cells no building's)
+			for ( size_t k = 0; k < buildings.size() && !ch.walls.overhangs.empty(); ++k )
+			{
+				if ( k == which[s] || swallowed[k] || buildings[k].outer.size() < 3 ) continue;
+				const BuildingOutlines::Ring& o = buildings[k].outer;
+				if ( std::fabs( BuildingOutlines::SignedArea( o ) ) >= 0.5 * std::fabs( BuildingOutlines::SignedArea( ch.walls.footprint ) ) ) continue;
+				double ox0 = o[0].x, oy0 = o[0].y, ox1 = ox0, oy1 = oy0;
+				for ( const BuildingOutlines::Point& q : o ) { ox0 = std::min( ox0, q.x ); oy0 = std::min( oy0, q.y ); ox1 = std::max( ox1, q.x ); oy1 = std::max( oy1, q.y ); }
+				size_t own = 0, inStrip = 0;
+				for ( int sy = 0; sy < 12; ++sy )
+					for ( int sx = 0; sx < 12; ++sx )
+					{
+						const double px = ox0 + ( sx + 0.5 ) * ( ox1 - ox0 ) / 12.0, py = oy0 + ( sy + 0.5 ) * ( oy1 - oy0 ) / 12.0;
+						if ( !inRing( o, px, py ) ) continue;
+						++own;
+						for ( const BuildingOutlines::Ring& strip : ch.walls.overhangs )
+							if ( inRing( strip, px, py ) ) { ++inStrip; break; }
+					}
+				if ( own > 0 && inStrip >= 0.6 * own )
+				{
+					swallowed[k] = 1;
+					++wallsOverhangParts;
+					for ( int& l : labels ) if ( l == buildings[k].label ) l = 0;
+				}
+			}
 			if ( !ch.wallsFirst ) continue;
 			const BuildingOutlines::Ring& ring = ch.walls.footprint;
 			// the smaller buildings standing inside the walls (60 % of their area, sampled on a 12 x 12 grid) are part of it
@@ -29196,24 +29246,6 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					swallowed[k] = 1;
 					into.push_back( buildings[k].label );
 					++wallsSwallowed;
-					continue;
-				}
-				// (a piece of an open arcade's roof left out in front of its walls - 60 % of it in the overhang strips - is no
-				// building of its own: it goes, its cells no building's)
-				size_t inStrip = 0;
-				for ( int sy = 0; sy < 12; ++sy )
-					for ( int sx = 0; sx < 12; ++sx )
-					{
-						const double px = ox0 + ( sx + 0.5 ) * ( ox1 - ox0 ) / 12.0, py = oy0 + ( sy + 0.5 ) * ( oy1 - oy0 ) / 12.0;
-						if ( !inRing( o, px, py ) ) continue;
-						for ( const BuildingOutlines::Ring& strip : ch.walls.overhangs )
-							if ( inRing( strip, px, py ) ) { ++inStrip; break; }
-					}
-				if ( own > 0 && inStrip >= 0.6 * own && std::fabs( BuildingOutlines::SignedArea( o ) ) < 0.5 * std::fabs( BuildingOutlines::SignedArea( ring ) ) )
-				{
-					swallowed[k] = 1;
-					++wallsOverhangParts;
-					for ( int& l : labels ) if ( l == buildings[k].label ) l = 0;
 				}
 			}
 			// its cells: every cell inside the walls not another building's
@@ -29905,6 +29937,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 
 	// ---- 8b. all sides: the bottom where the walls stand, and a side view on every wall ----
 	size_t bottomsFromWalls = 0, bottomSidesSnapped = 0, bottomsSnapped = 0, uprightsByColumns = 0, bottomsFromWallPlanes = 0;
+	QStringList footLines; // (6w) each bottom's share seen at the ground
 	double bottomSnapSum = 0.0;
 	// each building's side views as drawn (for the columns, found later: an upright by a column is the column's)
 	struct DrawnFace
@@ -29924,6 +29957,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	{
 		step( allSides ? "Tracing the bottom and the sides of every building..." : "Finding the lines of every roof..." );
 		const size_t n = records.size();
+		std::vector<double> bottomGroundSeen( n, -1.0 ); // (6w) the share of each bottom seen at the ground, -1: not from wall planes
 		std::vector<std::vector<unsigned>> facePointsOf( n ); // each building's own points, for its wall faces
 		std::vector<unsigned char> band( cells, 0 ); // cells with a point in the wall-base band
 		// a building seen only as walls takes the points within 1.5 m around its cells as well: the top of a wall
@@ -30527,6 +30561,22 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				if ( planes != wallChoiceOf.end() )
 				{
 					bottomRing = planes->second.walls.footprint;
+					{
+						// how much of the ring was seen at its foot (0.3 to 2.5 m up); the rest is drawn down from the wall seen higher up
+						double perimeter = 0.0, reconstructed = 0.0;
+						for ( const WallPlanes::Wall& w : planes->second.walls.walls )
+						{
+							const double L = std::hypot( w.b.x - w.a.x, w.b.y - w.a.y ) / scale;
+							perimeter += L;
+							if ( w.footSeen < 0.3 ) reconstructed += L;
+						}
+						bottomGroundSeen[k] = perimeter > 0.0 ? 1.0 - reconstructed / perimeter : 1.0;
+						footLines << QStringLiteral( "Building %1 %2 % (%3 m of its %4 m drawn down from the wall seen higher up: reconstructed%5)" )
+						                 .arg( record.id ).arg( std::lround( 100.0 * bottomGroundSeen[k] ) ).arg( std::lround( reconstructed ) ).arg( std::lround( perimeter ) )
+						                 .arg( planes->second.walls.overhangArea > 0.0 ? QStringLiteral( "; %1 m%2 of open arcade in front of its walls left out as an overhang" )
+						                                                                     .arg( std::lround( planes->second.walls.overhangArea ) ).arg( QChar( 0x00B2 ) )
+						                                                               : QString() );
+					}
 					// the top of each wall's own points along it (its faces' tops: heights over the ground, put on the building's base)
 					for ( const WallPlanes::Wall& w : planes->second.walls.walls )
 					{
@@ -30562,6 +30612,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			                                              .arg( QChar( 0x00B2 ) )
 			                                              .arg( record.bottomFromWalls ? QString() : QStringLiteral( ", same as the top" ) ),
 			                                          cyan, lineWidth );
+			if ( bottomLine && bottomGroundSeen[k] >= 0.0 )
+			{
+				// (AR status, the scheme's rule: the ring's foot seen along 90 % of it or more is OBSERVED, else RECONSTRUCTED)
+				bottomLine->setMetaData( "AR.class", QStringLiteral( "footprint" ) );
+				bottomLine->setMetaData( "AR.status", bottomGroundSeen[k] >= 0.9 ? QStringLiteral( "OBSERVED" ) : QStringLiteral( "RECONSTRUCTED" ) );
+				bottomLine->setMetaData( "AR.ground_seen", bottomGroundSeen[k] );
+				bottomLine->setMetaData( "AR.method", QStringLiteral( "wall planes" ) );
+			}
 			if ( bottomLine ) lineOf[k]->addChild( bottomLine );
 
 			// a side view on every wall: the building seen square-on to that wall, standing on it (the
@@ -30938,7 +30996,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const BuildingOutlines::WallGrid grid = BuildingOutlines::BuildWallGrid( wallPoints, L, zHigh - baseOf[k], cw, scale, 0.25 * scale, haveBrightness );
 				if ( grid.cols == 0 ) continue;
 				const std::vector<BuildingOutlines::Opening> openings =
-				    BuildingOutlines::Openings( grid.wall, grid.depth, grid.bright, grid.front, grid.cols, grid.rows, cw, scale, 0.35, 8.0, 5.0 );
+				    BuildingOutlines::Openings( grid.wall, grid.depth, grid.bright, grid.front, grid.cols, grid.rows, cw, scale, 0.35, 8.0, 5.0,
+				                                std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ) );
 #ifdef RT_FULL
 				fprintf( stderr, "WALLGRID Building %d edge %zu (%s, %.1f m, %zu points, grid %d x %d) -> %zu openings\n", record.id, e + 1,
 				         qPrintable( compassName( nx, ny ) ), L / scale, wallPoints.size(), grid.cols, grid.rows, openings.size() );
@@ -32058,6 +32117,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					                                                  .arg( wallsFirstBuildings ).arg( wallsFirstBuildings > 1 ? "s" : "" ).arg( wallsFirstBuildings > 1 ? "their" : "its" )
 					                                                  .arg( wallsSwallowed > 0 ? QStringLiteral( ", %1 small part%2 inside the walls joined to it" ).arg( wallsSwallowed ).arg( wallsSwallowed > 1 ? "s" : "" ) : QString() )
 					                                : QString() );
+				if ( !footLines.isEmpty() )
+					report << QStringLiteral( "                   Seen at the ground (0.3 to 2.5 m up) along: " ) + footLines.join( QStringLiteral( "; " ) );
 				if ( wallsOverhangParts > 0 )
 					report << QStringLiteral( "                   %1 piece%2 of an open arcade's roof in front of the walls left out (the arcade is an overhang, not a building)" )
 					              .arg( wallsOverhangParts ).arg( wallsOverhangParts > 1 ? "s" : "" );

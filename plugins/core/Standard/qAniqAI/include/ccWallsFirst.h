@@ -38,7 +38,8 @@ namespace WallsFirst
 	//! (when usable), 0 never, -1 by the scan (the roof-first outline covers under 85 % of the walls' footprint, walls seen
 	//! along 70 % of it)
 	std::vector<Choice> Find( ccPointCloud* cloud, const std::vector<BuildingOutlines::Building>& buildings, const std::vector<size_t>& which,
-	                          const std::function<double( double, double )>& groundAt, double scale, bool colours, int forceWalls );
+	                          const std::function<double( double, double )>& groundAt, double scale, bool colours, int forceWalls,
+	                          bool openFront = false, bool annexes = false );
 }
 
 #endif

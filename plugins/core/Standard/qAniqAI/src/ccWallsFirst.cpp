@@ -37,7 +37,8 @@ namespace WallsFirst
 	}
 
 	std::vector<Choice> Find( ccPointCloud* cloud, const std::vector<BuildingOutlines::Building>& buildings, const std::vector<size_t>& which,
-	                          const std::function<double( double, double )>& groundAt, double scale, bool colours, int forceWalls )
+	                          const std::function<double( double, double )>& groundAt, double scale, bool colours, int forceWalls,
+	                          bool openFront, bool annexes )
 	{
 		std::vector<Choice> out( which.size() );
 		if ( !cloud || which.empty() || scale <= 0.0 ) return out;
@@ -164,8 +165,44 @@ namespace WallsFirst
 			p.originX = boxes[s].x0;
 			p.originY = boxes[s].y0;
 			p.height  = ch.heightM;
+			p.openFront = openFront;
 			std::vector<BuildingOutlines::Ring> others;
 			for ( size_t k = 0; k < buildings.size(); ++k ) if ( k != which[s] && buildings[k].outer.size() >= 3 ) others.push_back( buildings[k].outer );
+			// the others' heights, from this one's points (the 60th percentile of the tallest point a metre square inside each, 2.5 m
+			// up or more; 0 where it has none of them): a lower building against it is an annex of its own
+			for ( const BuildingOutlines::Ring& o : annexes ? others : std::vector<BuildingOutlines::Ring>() )
+			{
+				double ox0 = o[0].x, oy0 = o[0].y, ox1 = ox0, oy1 = oy0;
+				for ( const BuildingOutlines::Point& q : o ) { ox0 = std::min( ox0, q.x ); oy0 = std::min( oy0, q.y ); ox1 = std::max( ox1, q.x ); oy1 = std::max( oy1, q.y ); }
+				double h = 0.0;
+				if ( ox1 >= boxes[s].x0 && ox0 <= boxes[s].x1 && oy1 >= boxes[s].y0 && oy0 <= boxes[s].y1 )
+				{
+					const int W = static_cast<int>( ( ox1 - ox0 ) / scale ) + 1, H = static_cast<int>( ( oy1 - oy0 ) / scale ) + 1;
+					std::vector<float> top( static_cast<size_t>( W ) * H, -1.0f );
+					for ( const WallPlanes::WallPoint& w : pts[s] )
+					{
+						if ( w.green || w.h < 2.5f ) continue;
+						const double x = w.x + boxes[s].x0, y = w.y + boxes[s].y0;
+						if ( x < ox0 || y < oy0 || x > ox1 || y > oy1 ) continue;
+						float& t = top[static_cast<size_t>( static_cast<int>( ( y - oy0 ) / scale ) ) * W + static_cast<size_t>( static_cast<int>( ( x - ox0 ) / scale ) )];
+						t = std::max( t, w.h );
+					}
+					std::vector<float> tops;
+					for ( int y = 0; y < H; ++y )
+						for ( int x = 0; x < W; ++x )
+						{
+							const float t = top[static_cast<size_t>( y ) * W + x];
+							if ( t > 0.0f && insideRing( o, ox0 + ( x + 0.5 ) * scale, oy0 + ( y + 0.5 ) * scale ) ) tops.push_back( t );
+						}
+					if ( !tops.empty() )
+					{
+						const size_t q = static_cast<size_t>( 0.6 * ( tops.size() - 1 ) );
+						std::nth_element( tops.begin(), tops.begin() + static_cast<std::ptrdiff_t>( q ), tops.end() );
+						h = tops[q];
+					}
+				}
+				p.othersHeight.push_back( h );
+			}
 			std::vector<WallPlanes::WallPoint>& mine = pts[s];
 			// (tests: LCM_WALLS_DUMP=<folder> writes each building's points and rings for docs/dev/walldrv.cpp, in its own frame,
 			// and the grids as pictures there)

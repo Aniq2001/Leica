@@ -55,6 +55,8 @@ namespace WallPlanes
 		double arcadeDepth = 5.0; //!< overhang strips up to this deep are left out of the footprint (metres; 0: none)
 		bool   snapDirections = true; //!< walls within 5 degrees of the main directions (or 45 degrees) turned onto them
 		std::string debug;            //!< a path start: the grids written as PGM pictures there (tests only)
+		std::vector<double> othersHeight; //!< the other buildings' heights (metres, as 'others'; 0: unknown; empty: no annexes left out)
+		bool   openFront = false; //!< an overhang strip's front must be open (an arcade's arches, a walkway's columns), not a solid wall (on trial: off)
 	};
 
 	//! one wall: a vertical plane along one edge of the footprint
@@ -65,6 +67,8 @@ namespace WallPlanes
 		double rms = 0.0;    //!< the fit's RMS (metres)
 		size_t points = 0;   //!< the points within 0.25 m of it
 		double seen = 0.0;   //!< the share of its length with points (0.25 m steps)
+		double footSeen = 0.0; //!< the share of its length with points at its foot, 0.3 to 2.5 m up (under 30 %: its foot not scanned -
+		                       //!< RECONSTRUCTED, e.g. drawn down from the wall seen above an arcade's roof)
 		bool   fitted = false; //!< fitted to its points (false: kept from the traced edge - too few points)
 		std::vector<std::pair<double, double>> runs; //!< the stretches the scan saw (metres from a)
 		std::vector<std::vector<std::pair<double, double>>> faces; //!< each stretch's face: (metres from a, z local) closed
@@ -76,10 +80,13 @@ namespace WallPlanes
 		std::vector<BuildingOutlines::Ring> overhangs; //!< the strips left out (arcades, walkways), counter-clockwise
 		std::vector<Wall> walls;                       //!< one per footprint edge, in its order
 		double support   = 0.0; //!< the share of the footprint's length on walls seen (40 % of their length or more)
+		double footSupport = 0.0; //!< the share of the footprint's length whose foot was seen (walls with 30 % of their foot or more)
 		double area      = 0.0; //!< m2
 		double seedArea  = 0.0; //!< the roof-first outline's area (m2)
 		double overhang  = 0.0; //!< how far in from the roof-first outline the walls stand (metres; the seed's shrink)
 		double yardsLeftOut = 0.0; //!< m2 of walled parts with no roof left out
+		double annexesLeftOut = 0.0; //!< m2 of lower buildings against it left out (annexes: buildings of their own)
+		size_t annexes = 0;
 		double overhangArea = 0.0; //!< m2 of overhang strips left out
 		double mainDirection = 0.0; //!< radians (mod 90 degrees)
 		size_t wallCellsLow = 0, wallCellsMid = 0;

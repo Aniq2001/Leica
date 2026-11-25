@@ -2267,7 +2267,7 @@ static const float kShutterDark = 0.6f;
 std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depth,
                                const std::vector<float>& bright, const std::vector<unsigned char>& front,
                                int cols, int rows, double cellSize, double unit,
-                               double minSize, double maxWidth, double maxHeight )
+                               double minSize, double maxWidth, double maxHeight , double tallDoorSill)
 {
 	std::vector<Opening> result;
 	const size_t n = static_cast<size_t>( cols ) * rows;
@@ -2896,6 +2896,9 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 			int lowest = rows;
 			for ( int x = pMinX; x <= pMaxX; ++x ) lowest = std::min( lowest, groundRow[static_cast<size_t>( x )] );
 			o.door = ( pMinY <= lowest + cellsOf( 0.4 ) );
+			// (and a tall one - 2 m or more - starting a little higher: a doorway up a step, a gated doorway with a low sill; St
+			// Peter's eight gated round-headed doorways sit 0.4-0.5 m up)
+			if ( !o.door && tallDoorSill > 0.4 && static_cast<double>( hgt ) * cellSize >= 2.0 * metre && pMinY <= lowest + cellsOf( tallDoorSill ) ) o.door = true;
 			// a shopfront or doorway behind a car (or a van) parked in front of it: what was seen of it ends
 			// half a metre above the car's roof, so it came out as a window sitting on the car (the TSS
 			// indoor/outdoor scan). When the wall from the ground line up to it is hidden by something in

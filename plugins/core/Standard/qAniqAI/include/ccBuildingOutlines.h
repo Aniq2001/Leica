@@ -250,7 +250,8 @@ namespace BuildingOutlines
 	std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depth,
 	                               const std::vector<float>& bright, const std::vector<unsigned char>& front,
 	                               int cols, int rows, double cellSize, double unit,
-	                               double minSize, double maxWidth, double maxHeight );
+	                               double minSize, double maxWidth, double maxHeight,
+	                               double tallDoorSill = 0.4 ); //!< (25 Nov 2026) an opening 2 m tall or more starting this close to the ground is a door too (metres)
 
 	//! A building point for WallFaces(): position and height above the building's base (grid units)
 	struct FacePoint

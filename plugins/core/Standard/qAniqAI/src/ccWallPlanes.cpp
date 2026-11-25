@@ -723,6 +723,7 @@ namespace WallPlanes
 			return componentOf( m, seedIn, W, H );
 		};
 		Mask M = inside( wallL, false, 8 );
+		Mask stripsAll( g.size(), 0 ); // (the overhang strips left out)
 		if ( !p.debug.empty() )
 		{
 			writePgm( p.debug + "_wallL.pgm", wallL, W, H );
@@ -755,9 +756,22 @@ namespace WallPlanes
 					// (and its outer face low: under half of it by a main wall's cells - a tower the main band did not close stands
 					// tall all round)
 					const Mask mainNear = dilate( wallM, W, H, 0.5 * m1 );
+					// (on trial, "open_front": an arcade's front is open - its points 0.5 to 2 m up, within 0.5 m of its front, fill 80 % of
+					// its 0.25 m columns or less; a solid ground floor standing out under a set-back facade, a podium's shop front, is no
+					// overhang. Off by default: on St Peter's scans the arcade's fronts read 90-100 % filled this way)
+					std::vector<unsigned char> lowCount( g.size(), 0 ); // points 0.5 to 2 m up, a cell
+					for ( const WallPoint& q : points )
+					{
+						if ( q.green || q.h < 0.5f || q.h > 2.0f ) continue;
+						const int cx = static_cast<int>( std::floor( ( q.x - g.x0 ) / g.cs ) ), cy = static_cast<int>( std::floor( ( q.y - g.y0 ) / g.cs ) );
+						if ( cx < 0 || cy < 0 || cx >= W || cy >= H ) continue;
+						unsigned char& v = lowCount[g.at( cx, cy )];
+						if ( v < 255 ) ++v;
+					}
 					Mask outsideM( g.size() );
 					for ( size_t c = 0; c < g.size(); ++c ) outsideM[c] = M[c] ? 0 : 1;
 					const std::vector<float> toOutside = distanceTo( outsideM, W, H );
+					const std::vector<float> toMain = distanceTo( wallM, W, H ); // (the strip's front: its outer edge farthest from the main wall)
 					Mask keep( g.size(), 0 ), left = thinOpen;
 					for ( int guard = 0; guard < 512 && countOn( left ) > 0; ++guard )
 					{
@@ -780,22 +794,69 @@ namespace WallPlanes
 								}
 							}
 						// (and on the building's outer edge: a strip inside it - a line of the main walls' inside that leaked - is no overhang)
-						size_t nearOut = 0, cellsOne = 0;
-						for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) { ++cellsOne; if ( toOutside[c] <= 0.3 * m1 ) ++nearOut; }
+						size_t nearOut = 0, cellsOne = 0, edgeCells = 0, nearOutSolid = 0;
+						float deepest = 0.0f;
+						for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] && toMain[c] < 1e8f ) deepest = std::max( deepest, toMain[c] );
+						// its front: next to the outside and within 0.5 m of its deepest from the main wall (not its sides); seen square on
+						// (along the front's own direction), the share of 0.25 m columns with points 0.5 to 2 m up within 0.5 m of it
+						std::vector<size_t> front;
+						double fx = 0.0, fy = 0.0;
+						for ( size_t c = 0; c < g.size(); ++c )
+							if ( one[c] )
+							{
+								++cellsOne;
+								if ( toOutside[c] <= 0.3 * m1 ) ++nearOut;
+								if ( toOutside[c] <= 1.0 && toMain[c] >= deepest - 0.5 * m1 ) { front.push_back( c ); fx += static_cast<double>( c % W ); fy += static_cast<double>( c / W ); }
+							}
+						bool openFront = !p.openFront;
+						if ( !openFront && front.size() >= 5 )
+						{
+							fx /= front.size(); fy /= front.size();
+							double sxx = 0.0, sxy = 0.0, syy = 0.0;
+							for ( size_t c : front )
+							{
+								const double ex = static_cast<double>( c % W ) - fx, ey = static_cast<double>( c / W ) - fy;
+								sxx += ex * ex; sxy += ex * ey; syy += ey * ey;
+							}
+							const double th = 0.5 * std::atan2( 2.0 * sxy, sxx - syy ), ux = std::cos( th ), uy = std::sin( th );
+							double u0 = 1e30, u1 = -1e30;
+							for ( size_t c : front )
+							{
+								const double u = ( static_cast<double>( c % W ) - fx ) * ux + ( static_cast<double>( c / W ) - fy ) * uy;
+								u0 = std::min( u0, u ); u1 = std::max( u1, u );
+							}
+							const double colW = 0.25 * m1; // (cells)
+							const int ncol = std::max( 1, static_cast<int>( std::ceil( ( u1 - u0 ) / colW ) ) );
+							std::vector<int> colSum( static_cast<size_t>( ncol ), 0 );
+							Mask fm( g.size(), 0 );
+							for ( size_t c : front ) fm[c] = 1;
+							fm = dilate( fm, W, H, 0.5 * m1 );
+							for ( size_t c = 0; c < g.size(); ++c )
+							{
+								if ( !fm[c] || !lowCount[c] ) continue;
+								const double u = ( static_cast<double>( c % W ) - fx ) * ux + ( static_cast<double>( c / W ) - fy ) * uy;
+								const int k = static_cast<int>( ( u - u0 ) / colW );
+								if ( k >= 0 && k < ncol ) colSum[static_cast<size_t>( k )] += lowCount[c];
+							}
+							for ( int k = 0; k < ncol; ++k ) nearOutSolid += colSum[static_cast<size_t>( k )] >= 3 ? 1 : 0;
+							edgeCells = static_cast<size_t>( ncol );
+							openFront = nearOutSolid <= 0.8 * edgeCells;
+						}
 						if ( !p.debug.empty() )
 						{
 							double sx = 0.0, sy = 0.0;
 							for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) { sx += static_cast<double>( c % W ); sy += static_cast<double>( c / W ); }
-							std::fprintf( stderr, "STRIP at %.1f %.1f: %zu cells, against %d, outer %zu tall %zu, near the outside %zu\n", g.x0 + sx / cellsOne * g.cs + p.originX,
-							              g.y0 + sy / cellsOne * g.cs + p.originY, cellsOne, against ? 1 : 0, outer, outerTall, nearOut );
+							std::fprintf( stderr, "STRIP at %.1f %.1f: %zu cells, against %d, outer %zu tall %zu, near the outside %zu, edge %zu (solid %zu)\n", g.x0 + sx / cellsOne * g.cs + p.originX,
+							              g.y0 + sy / cellsOne * g.cs + p.originY, cellsOne, against ? 1 : 0, outer, outerTall, nearOut, edgeCells, nearOutSolid );
 						}
-						if ( against && outerTall < 0.5 * outer && nearOut >= 0.03 * cellsOne && nearOut >= 20 )
+						if ( against && outerTall < 0.5 * outer && nearOut >= 0.03 * cellsOne && nearOut >= 20 && openFront )
 							for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) keep[c] = 1;
 					}
 					thinOpen.swap( keep );
 				}
 				size_t removed = 0;
 				for ( size_t c = 0; c < g.size(); ++c ) if ( thinOpen[c] ) { M[c] = 0; ++removed; }
+				stripsAll = thinOpen;
 				res.overhangArea = removed * cellM * cellM;
 				if ( removed )
 				{
@@ -817,6 +878,27 @@ namespace WallPlanes
 					}
 				}
 			}
+		}
+		// (before the yards: what is left of an annex's walled yard is then a yard)
+		// lower buildings against it (under 0.6 of its height, half or more of them inside its walls, mostly not in its overhang
+		// strips): an annex, a building of its own - its cells go, the walls' footprint stops at it (25 Nov 2026: St Peter's SE annex
+		// was in on one scan, out on the other)
+		for ( size_t o = 0; o < others.size() && Hb > 0.0; ++o )
+		{
+			if ( o >= p.othersHeight.size() || !( p.othersHeight[o] > 0.0 ) || p.othersHeight[o] >= 0.6 * Hb ) continue;
+			Ring r;
+			for ( const Point& q : others[o] ) r.push_back( { q.x - p.originX, q.y - p.originY } );
+			const double a = std::fabs( ringArea( r ) ) / ( unit * unit );
+			if ( a < 4.0 ) continue;
+			const Mask om = rasterize( r, g );
+			size_t n = 0, inM = 0, inStrip = 0;
+			for ( size_t c = 0; c < g.size(); ++c )
+				if ( om[c] ) { ++n; inM += M[c] ? 1 : 0; inStrip += stripsAll[c] ? 1 : 0; }
+			if ( n == 0 || inM < 0.5 * n || inStrip >= 0.4 * n ) continue;
+			const Mask grown = dilate( om, W, H, 0.3 * m1 );
+			for ( size_t c = 0; c < g.size(); ++c ) if ( grown[c] ) M[c] = 0;
+			res.annexesLeftOut += a;
+			++res.annexes;
 		}
 		// walled parts with no roof over them (a yard of screens round the plant: nothing over 3.5 m on a third of it, or nothing
 		// seen in it at all): out, beyond the outline
@@ -1255,7 +1337,7 @@ namespace WallPlanes
 		if ( ringArea( fp ) < 0.0 ) std::reverse( fp.begin(), fp.end() );
 		// ---- 4. the walls: one per edge ----
 		const size_t n = fp.size();
-		double seenLen = 0.0, perimeter = 0.0;
+		double seenLen = 0.0, perimeter = 0.0, footLen = 0.0;
 		for ( size_t i = 0; i < n; ++i )
 		{
 			const Point& a = fp[i];
@@ -1272,6 +1354,7 @@ namespace WallPlanes
 			const int bins = std::max( 1, static_cast<int>( std::ceil( Lm / 0.25 ) ) );
 			std::vector<int> binCount( static_cast<size_t>( bins ), 0 );
 			std::vector<float> binTop( static_cast<size_t>( bins ), -1e9f ), binLow( static_cast<size_t>( bins ), 1e9f );
+			std::vector<int> footCount( static_cast<size_t>( bins ), 0 );
 			// (each bin's top: its third highest point - a bird, a wire or a stray point above the wall is not its top)
 			std::vector<float> top1( static_cast<size_t>( bins ), -1e9f ), top2( static_cast<size_t>( bins ), -1e9f );
 			double ss = 0.0;
@@ -1283,6 +1366,7 @@ namespace WallPlanes
 				ss += d * d;
 				const int bi = std::min( bins - 1, std::max( 0, static_cast<int>( u / unit / 0.25 ) ) );
 				++binCount[static_cast<size_t>( bi )];
+				if ( q.h >= 0.3f && q.h <= 2.5f ) ++footCount[static_cast<size_t>( bi )];
 				{
 					const size_t b = static_cast<size_t>( bi );
 					float z = q.z;
@@ -1299,6 +1383,10 @@ namespace WallPlanes
 			int seenBins = 0;
 			for ( int c : binCount ) if ( c >= 2 ) ++seenBins;
 			w.seen = static_cast<double>( seenBins ) / bins;
+			int footBins = 0;
+			for ( int c : footCount ) if ( c >= 2 ) ++footBins;
+			w.footSeen = static_cast<double>( footBins ) / bins;
+			if ( w.footSeen >= 0.3 ) footLen += L;
 			w.fitted = w.points >= std::max<size_t>( 15, static_cast<size_t>( 8.0 * Lm ) ) && w.seen >= 0.4;
 			if ( w.seen >= 0.4 ) seenLen += L;
 			if ( found.empty() ) { w.zLow = w.zHigh = 0.0; }
@@ -1329,13 +1417,14 @@ namespace WallPlanes
 		}
 		for ( const Point& q : fp ) res.footprint.push_back( { q.x + p.originX, q.y + p.originY } );
 		res.support = perimeter > 0.0 ? seenLen / perimeter : 0.0;
+		res.footSupport = perimeter > 0.0 ? footLen / perimeter : 0.0;
 		res.area    = std::fabs( ringArea( fp ) ) / ( unit * unit );
 		char buf[400];
 		std::snprintf( buf, sizeof( buf ), "%s%sbands %.1f-%.1f m%s, wall cells %zu / %zu, overhang %.2f m, inside %.1f m2, %zu corners traced -> %zu, %.0f %% of it on walls seen, "
-		                                   "overhang strips %.1f m2, yards %.1f m2",
+		                                   "overhang strips %.1f m2, yards %.1f m2, annexes %zu (%.1f m2)",
 		               res.why.c_str(), res.why.empty() ? "" : "; ", lowA, lowB,
 		               twoBands ? ( std::string( " and " ) + std::to_string( midA ).substr( 0, 4 ) + "-" + std::to_string( midB ).substr( 0, 4 ) + " m" ).c_str() : "",
-		               res.wallCellsLow, res.wallCellsMid, res.overhang, maskArea, corners.size(), fp.size(), 100.0 * res.support, res.overhangArea, res.yardsLeftOut );
+		               res.wallCellsLow, res.wallCellsMid, res.overhang, maskArea, corners.size(), fp.size(), 100.0 * res.support, res.overhangArea, res.yardsLeftOut, res.annexes, res.annexesLeftOut );
 		res.why = buf;
 		return res;
 	}
