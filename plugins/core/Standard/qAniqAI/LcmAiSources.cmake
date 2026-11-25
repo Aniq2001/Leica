@@ -15,13 +15,16 @@ function( lcm_add_ai_sources target )
 	# Tripo (3D models from photos by Tripo's AI) and Credits and tokens (the window, the token count): the developer
 	# edition only - the user edition has none of either (the user, 4 Nov)
 	if( LCM_EDITION STREQUAL "user" )
-		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=0 LCM_WITH_USAGE=0 )
+		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=0 LCM_WITH_USAGE=0 LCM_WITH_VISION=0 )
 	else()
-		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=1 LCM_WITH_USAGE=1 )
+		# (and the vision openings TRIAL - SAM 2 by the shared cmvision step, run on this PC: "vision_openings", off by default;
+		# 25 Nov 2026)
+		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=1 LCM_WITH_USAGE=1 LCM_WITH_VISION=1 )
 		target_sources( ${target}
 			PRIVATE
 				${LCM_AI_DIR}/include/ccTripo.h ${LCM_AI_DIR}/src/ccTripo.cpp
 				${LCM_AI_DIR}/include/ccAiUsage.h ${LCM_AI_DIR}/src/ccAiUsage.cpp
+				${LCM_AI_DIR}/include/ccVisionOpenings.h ${LCM_AI_DIR}/src/ccVisionOpenings.cpp
 		)
 	endif()
 	# the licence dongle (user edition): the plugin checks it too, for when it is copied into another program

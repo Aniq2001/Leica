@@ -7,6 +7,9 @@
 #include "ccAniqAIDlg.h"
 #include "ccBuildingOutlines.h"
 #include "ccWallsFirst.h"
+#if LCM_WITH_VISION
+#include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
+#endif
 #include "ccModelTools.h"
 #include "ccSurveyTools.h"
 #include "ccFloorPlanSheet.h"
@@ -30797,6 +30800,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 
 	// ---- 8c. windows and doors: the openings in every wall, drawn on the wall ----
 	size_t windowCount = 0, doorCount = 0, wallsChecked = 0, behindCount = 0, openingsMerged = 0, archCount = 0, openingsRejected = 0;
+	size_t visionFound = 0, visionAdded = 0; // (the vision openings trial)
+	QString visionNote;
 	QString openingsNote;
 	if ( wantWindows && !records.empty() )
 	{
@@ -30883,6 +30888,19 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const double cw = std::max( 0.1, std::min( 0.25, cellSize / 2.0 ) ) * scale; // the wall grid, local units
 		const ccColor::Rgb lightBlue( 90, 200, 255 );
 		const ccColor::Rgb orangeRgb( 255, 150, 40 );
+#if LCM_WITH_VISION
+		// (the vision openings TRIAL, developer edition only, "vision_openings": true - off by default: the shared cmvision finder (SAM 2 on
+		// wall pictures of the scan) run on this PC once for the scan; its boxes on a building's walls join Leica's below - one box per
+		// opening, the door and arch rules as for Leica's own - named "vision finder (trial)")
+		std::vector<VisionOpenings::Box> visionBoxes;
+		if ( action.value( "vision_openings" ).toBool( false ) )
+		{
+			step( "Looking for windows and doors with the vision finder (trial)..." );
+			VisionOpenings::Run( cloud, VisionOpenings::Defaults(), visionBoxes, visionNote );
+			visionFound = visionBoxes.size();
+			if ( outlineDebug ) fprintf( stderr, "VISION %s\n", qPrintable( visionNote ) );
+		}
+#endif
 		for ( size_t k = 0; k < n; ++k )
 		{
 			OutlineRecord& record = records[k];
@@ -31014,6 +31032,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				double ex = 1.0, ey = 0.0, plane = 0.0, u0 = 0.0, u1 = 0.0, z0 = 0.0, z1 = 0.0;
 				bool arcade = false; // on an open arcade's face (left out in front of the walls)
 				bool closed = false; // (on an arcade's face) shut by a door or a gate at the face: a doorway, not an arch
+				bool vision = false; // (the vision openings trial) from the vision finder
 			};
 			std::vector<Found> found;
 			for ( size_t e = 0; e < faces.size(); ++e )
@@ -31249,6 +31268,52 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					found.push_back( f );
 				}
 			}
+#if LCM_WITH_VISION
+			// (the trial's boxes on this building's walls: parallel to one of its faces - 20 degrees - within 1 m of its plane and along it)
+			for ( const VisionOpenings::Box& vb : visionBoxes )
+			{
+				if ( vb.corners.size() < 4 ) continue;
+				std::vector<CCVector3d> local;
+				for ( const CCVector3d& g : vb.corners ) local.push_back( cloud->toLocal3d( g ) );
+				const double dx = local[1].x - local[0].x, dy = local[1].y - local[0].y, len = std::hypot( dx, dy );
+				if ( len < 0.3 * scale ) continue;
+				double mx = 0.0, my = 0.0;
+				for ( const CCVector3d& q : local ) { mx += q.x / local.size(); my += q.y / local.size(); }
+				for ( size_t e = 0; e < faces.size(); ++e )
+				{
+					const BuildingOutlines::Point& A = faces[e].first;
+					const BuildingOutlines::Point& B = faces[e].second;
+					const double L = std::hypot( B.x - A.x, B.y - A.y );
+					if ( L < 2.5 * scale ) continue;
+					const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L, nx = ey, ny = -ex;
+					const double u = ( mx - A.x ) * ex + ( my - A.y ) * ey, d = ( mx - A.x ) * nx + ( my - A.y ) * ny;
+					if ( std::fabs( dx * ex + dy * ey ) < 0.94 * len || u < 0.0 || u > L || std::fabs( d ) > 1.0 * scale ) continue;
+					Found f;
+					f.vision = true;
+					f.door = vb.kind != 0;
+					f.arcade = vb.kind == 2; // (an arch: open, seen through)
+					f.local = local;
+					f.global = vb.corners;
+					f.facing = compassName( nx, ny );
+					f.ex = ex;
+					f.ey = ey;
+					f.plane = mx * nx + my * ny;
+					f.u0 = std::numeric_limits<double>::max(); f.u1 = -f.u0; f.z0 = f.u0; f.z1 = -f.u0;
+					for ( const CCVector3d& q : local )
+					{
+						const double uu = q.x * ex + q.y * ey;
+						f.u0 = std::min( f.u0, uu ); f.u1 = std::max( f.u1, uu ); f.z0 = std::min( f.z0, q.z ); f.z1 = std::max( f.z1, q.z );
+					}
+					f.width = f.u1 - f.u0;
+					f.height = f.z1 - f.z0;
+					// (Leica's rule: a door or an arch starts within "door_sill" + 0.6 m of the ground)
+					if ( f.door && f.z0 - baseOf[k] > ( std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ) + 0.6 ) * scale ) { f.door = false; f.arcade = false; }
+					found.push_back( f );
+					++visionAdded;
+					break;
+				}
+			}
+#endif
 			std::vector<char> twice( found.size(), 0 );
 			if ( action.value( "one_box" ).toBool( true ) )
 				for ( size_t i = 0; i < found.size(); ++i )
@@ -31309,7 +31374,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                                   .arg( arch ? QStringLiteral( "arch" ) : f.door ? QStringLiteral( "door" ) : QStringLiteral( "window" ) ).arg( index )
 				                                   .arg( f.width / scale, 0, 'f', 1 ).arg( f.height / scale, 0, 'f', 1 ).arg( f.facing )
 				                                   .arg( f.arcade ? QStringLiteral( "arcade" ) : QStringLiteral( "wall" ) )
-				                                   .arg( f.behind ? QStringLiteral( ", seen above something in front" ) : QString() ),
+				                                   .arg( f.behind ? QStringLiteral( ", seen above something in front" ) : f.vision ? QStringLiteral( ", vision finder (trial)" ) : QString() ),
 				                               f.door ? orangeRgb : lightBlue, std::max( 1, lineWidth - 1 ) );
 				if ( !line ) continue;
 				if ( !openingsGroup ) openingsGroup = new ccHObject( "openings" );
@@ -32276,7 +32341,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                             : QString() )
 				          + ( openingsRejected ? QStringLiteral( " %1 proposal%2 rejected (neither a hole nor darker than the wall, and no wall round %3): not drawn." )
 				                                     .arg( openingsRejected ).arg( openingsRejected == 1 ? "" : "s" ).arg( openingsRejected == 1 ? "it" : "them" )
-				                               : QString() );
+				                               : QString() )
+				          + ( !visionNote.isEmpty() ? QStringLiteral( " Vision finder (trial, \"vision_openings\"): %1; %2 of its %3 boxes on the walls, joined with these (named \"vision finder (trial)\" where it alone found one)." )
+				                                          .arg( visionNote ).arg( visionAdded ).arg( visionFound )
+				                                    : QString() );
 			}
 			if ( allSides )
 			{
