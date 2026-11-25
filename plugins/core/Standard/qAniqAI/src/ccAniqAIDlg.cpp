@@ -30801,6 +30801,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// ---- 8c. windows and doors: the openings in every wall, drawn on the wall ----
 	size_t windowCount = 0, doorCount = 0, wallsChecked = 0, behindCount = 0, openingsMerged = 0, archCount = 0, openingsRejected = 0;
 	size_t visionFound = 0, visionAdded = 0; // (the vision openings trial)
+	size_t joinsGuarded = 0; // (two boxes with a pier or a spandrel seen between them, kept apart)
+	size_t doorsOnDecks = 0; // (doors whose foot is on a floor seen in front of the wall, over the ground)
 	QString visionNote;
 	QString openingsNote;
 	if ( wantWindows && !records.empty() )
@@ -31050,8 +31052,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				bool arcade = false; // on an open arcade's face (left out in front of the walls)
 				bool closed = false; // (on an arcade's face) shut by a door or a gate at the face: a doorway, not an arch
 				bool vision = false; // (the vision openings trial) from the vision finder
+				int face = -1; // the face it was found on (its wall grid below)
 			};
 			std::vector<Found> found;
+			std::vector<unsigned> around; // (every point of the scan round this building, gathered for the deck test when first needed)
+			bool aroundDone = false;
+			// (each face's pier cells - Openings' light wall standing in upright runs -, its grid's size and where it starts along it: the joins
+			// below look for a pier between two boxes)
+			struct FaceWall { std::vector<unsigned char> wall, points; int cols = 0, rows = 0; double uOff = 0.0; };
+			std::vector<FaceWall> faceWall( faces.size() );
 			for ( size_t e = 0; e < faces.size(); ++e )
 			{
 				const BuildingOutlines::Point& A = faces[e].first;
@@ -31103,6 +31112,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				if ( wallPoints.size() < 200 ) continue;
 				const BuildingOutlines::WallGrid grid = BuildingOutlines::BuildWallGrid( wallPoints, L, zHigh - baseOf[k], cw, scale, 0.25 * scale, haveBrightness );
 				if ( grid.cols == 0 ) continue;
+				faceWall[e].points = grid.wall;
+				faceWall[e].cols = grid.cols;
+				faceWall[e].rows = grid.rows;
+				faceWall[e].uOff = A.x * ex + A.y * ey;
 				const std::vector<BuildingOutlines::Opening> openings =
 				    BuildingOutlines::Openings( grid.wall, grid.depth, grid.bright, grid.front, grid.cols, grid.rows, cw, scale, 0.35, 8.0, 5.0,
 				                                std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ),
@@ -31110,7 +31123,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                                action.value( "openings_speckle" ).toBool( true ),
 				                                // (a slender opening - 0.6 of its height wide or less - up to 10 m tall: a church's lancets, its great
 				                                // west window; "tall_openings": false keeps every opening under 5 m)
-				                                action.value( "tall_openings" ).toBool( true ) ? 10.0 : 0.0 );
+				                                action.value( "tall_openings" ).toBool( true ) ? 10.0 : 0.0,
+				                                // (on trial, off: panes with a pier of light wall standing between them - 0.15 m or more - two windows, not one
+				                                // patch or one window joined across it; "pier_guard": true. It parts the synthetic ribbon of panes between
+				                                // 0.22 m piers, but on St Peter's drone and clean scans it leaves 10-20 pieces apart that were inside found
+				                                // windows' boxes: by kind precision 0.67 -> 0.59 and 0.68 -> 0.55)
+				                                action.value( "pier_guard" ).toBool( false ), action.value( "join_guard" ).toBool( true ) ? &faceWall[e].wall : nullptr );
 #ifdef RT_FULL
 				fprintf( stderr, "WALLGRID Building %d edge %zu (%s, %.1f m, %zu points, grid %d x %d) -> %zu openings\n", record.id, e + 1,
 				         qPrintable( compassName( nx, ny ) ), L / scale, wallPoints.size(), grid.cols, grid.rows, openings.size() );
@@ -31141,6 +31159,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						Found f;
 						f.door = true;
 						f.arcade = true;
+						f.face = static_cast<int>( e );
 						f.facing = facing;
 						f.ex = ex;
 						f.ey = ey;
@@ -31243,7 +31262,87 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					{
 						double bottom = std::numeric_limits<double>::max();
 						for ( const BuildingOutlines::Point& q : o.outline ) bottom = std::min( bottom, q.y );
-						if ( bottom > ( std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ) + 0.6 ) * scale ) f.door = false;
+						const double doorFoot = ( std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ) + 0.6 ) * scale;
+						if ( bottom > doorFoot )
+						{
+							// (or of a floor seen in front of the wall: a raised plaza, a podium's deck the entrances open onto - the points 0.3 to
+							// 2 m in front of the wall under it, from 1.5 m below its bottom to 0.3 m over it, 30 or more, 80 % of them within
+							// 0.15 m of their middle height and level across the depth (under 0.06 m a metre out: a lean-to roof against the wall
+							// slopes, and half of them on the building's own roof left out as an overhang - an arcade's, a porch's - is no floor: St
+							// Peter's clerestory windows over the nearly flat arcade roof stay windows); "door_deck": false measures from the
+							// ground only. PostTerra's Kuching podium towers: entrances on decks 3.0 and 4.6 m up)
+							bool onDeck = false;
+							if ( action.value( "door_deck" ).toBool( true ) )
+							{
+								double ox0 = std::numeric_limits<double>::max(), ox1 = -ox0;
+								for ( const BuildingOutlines::Point& q : o.outline ) { ox0 = std::min( ox0, q.x ); ox1 = std::max( ox1, q.x ); }
+								std::vector<std::pair<double, double>> deck; // (out from the wall's surface, height)
+								size_t onOverhang = 0;
+								const auto planesHere = wallChoiceOf.find( b.label );
+								const std::vector<BuildingOutlines::Ring>* overhangs = ( planesHere != wallChoiceOf.end() && !planesHere->second.walls.overhangs.empty() ) ? &planesHere->second.walls.overhangs : nullptr;
+								// (every point of the scan round the building, not only its own: a deck is often a flat piece of its own)
+								if ( !aroundDone )
+								{
+									aroundDone = true;
+									double bx0 = std::numeric_limits<double>::max(), bx1 = -bx0, by0 = bx0, by1 = -bx0;
+									for ( const BuildingOutlines::Point& q : walls ) { bx0 = std::min( bx0, q.x ); bx1 = std::max( bx1, q.x ); by0 = std::min( by0, q.y ); by1 = std::max( by1, q.y ); }
+									for ( unsigned i = 0; i < count; ++i )
+									{
+										const CCVector3* P = cloud->getPoint( i );
+										if ( P->x >= bx0 - 3.0 * scale && P->x <= bx1 + 3.0 * scale && P->y >= by0 - 3.0 * scale && P->y <= by1 + 3.0 * scale && P->z <= topOf[k] ) around.push_back( i );
+									}
+								}
+								for ( unsigned i : around )
+								{
+									const CCVector3* P = cloud->getPoint( i );
+									const double px = P->x - A.x, py = P->y - A.y, h = P->z - baseOf[k];
+									const double wu = px * ex + py * ey;
+									if ( wu < ox0 - 0.25 * scale || wu > ox1 - 0.25 * scale || h < bottom - 1.5 * scale || h > bottom + 0.3 * scale ) continue;
+									const int col = std::min( grid.cols - 1, std::max( 0, static_cast<int>( ( wu + 0.25 * scale ) / cw ) ) );
+									const double out = px * nx + py * ny - grid.surface[static_cast<size_t>( col )];
+									if ( out < 0.3 * scale || out > 2.0 * scale ) continue;
+									deck.emplace_back( out, h );
+									// (on this building's own roof left out as an overhang - an arcade's or a porch's roof against the wall: no floor)
+									if ( overhangs )
+										for ( const BuildingOutlines::Ring& strip : *overhangs )
+										{
+											bool in = false;
+											for ( size_t a = 0, b2 = strip.size() - 1; a < strip.size(); b2 = a++ )
+												if ( ( strip[a].y > P->y ) != ( strip[b2].y > P->y ) && P->x < ( strip[b2].x - strip[a].x ) * ( P->y - strip[a].y ) / ( strip[b2].y - strip[a].y ) + strip[a].x ) in = !in;
+											if ( in ) { ++onOverhang; break; }
+										}
+								}
+								if ( deck.size() >= 30 )
+								{
+									std::vector<double> hs;
+									for ( const auto& q : deck ) hs.push_back( q.second );
+									std::nth_element( hs.begin(), hs.begin() + static_cast<std::ptrdiff_t>( hs.size() / 2 ), hs.end() );
+									const double level = hs[hs.size() / 2];
+									double sd = 0.0, sh = 0.0, sdd = 0.0, sdh = 0.0;
+									size_t near = 0;
+									for ( const auto& q : deck )
+									{
+										near += std::fabs( q.second - level ) <= 0.15 * scale ? 1 : 0;
+										sd += q.first; sh += q.second; sdd += q.first * q.first; sdh += q.first * q.second;
+									}
+									const double nD = static_cast<double>( deck.size() ), var = sdd - sd * sd / nD;
+									const double slope = var > 1e-9 ? ( sdh - sd * sh / nD ) / var : 0.0;
+									// (or a sloping floor - the street on a slope, a ramp, under 1 in 5 across the depth -: 80 % of its points within
+									// 0.15 m of the fitted slope, and the opening's foot within 0.6 m of it where it meets the wall, 0.3 m out: a
+									// doorway opens at its floor; the doors of a city block on a sloping street)
+									const double meet = sh / nD + slope * ( 0.3 * scale - sd / nD ); // (the fitted floor 0.3 m out)
+									size_t onLine = 0;
+									for ( const auto& q : deck ) onLine += std::fabs( q.second - ( meet + slope * ( q.first - 0.3 * scale ) ) ) <= 0.15 * scale ? 1 : 0;
+									const bool flat = near * 5 >= deck.size() * 4 && std::fabs( slope ) < 0.06 && bottom - level <= doorFoot;
+									const bool sloping = onLine * 5 >= deck.size() * 4 && std::fabs( slope ) < 0.2 && bottom - meet <= 0.6 * scale && bottom - meet >= -0.3 * scale;
+									onDeck = ( flat || sloping ) && onOverhang * 2 < deck.size();
+									if ( outlineDebug ) fprintf( stderr, "DECK building %d face %zu: an opening %.1f m up, %zu points in front, level %.2f m (%.0f %% within 0.15 m), slope %.3f (%.0f %% on it, %.2f m at the wall), %.0f %% on its own overhang roof -> %s\n", record.id, e + 1,
+									                            bottom / scale, deck.size(), level / scale, 100.0 * near / nD, slope, 100.0 * onLine / nD, meet / scale, 100.0 * onOverhang / nD, onDeck ? "a door on the deck" : "no deck" );
+								}
+							}
+							if ( !onDeck ) f.door = false;
+							else ++doorsOnDecks;
+						}
 						// (and one over 5 m tall and 2.2 times as tall as it is wide is a lancet window come down to the ground line, no
 						// door; "tall_openings": false as before)
 						if ( action.value( "tall_openings" ).toBool( true ) && o.height > 5.0 * scale && o.height > 2.2 * o.width ) f.door = false;
@@ -31258,6 +31357,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					f.ey = ey;
 					f.plane = A.x * nx + A.y * ny + dm;
 					f.arcade = e >= ringFaces && e < arcadeFaces;
+					f.face = static_cast<int>( e );
 					// (on an arcade's face an opening down to the ground is an arch when it is open - seen through: 5 % of it more than
 					// 0.6 m behind the face, or half of it with no points at all; one shut by a door or a gate at the face is a doorway.
 					// St Peter: the doorways in line with the arcades were drawn as arches; "arcade_doors": false keeps them arches)
@@ -31332,6 +31432,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 #endif
 			std::vector<char> twice( found.size(), 0 );
+			const bool joinGuard = action.value( "join_guard" ).toBool( true );
 			if ( action.value( "one_box" ).toBool( true ) )
 				for ( size_t i = 0; i < found.size(); ++i )
 					for ( size_t j = i + 1; j < found.size() && !twice[i]; ++j )
@@ -31358,6 +31459,45 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						const bool stacked = !behind && dz > -0.5 * scale && dz <= 0.0 && du >= 0.7 * std::min( a.u1 - a.u0, cu1 - cu0 );
 						if ( !sideBySide && !stacked && ( du < 0.15 * scale || dz < 0.15 * scale ) ) continue;
 						if ( ( sideBySide || stacked ) && ( a.arcade || c.arcade ) ) continue; // (an arcade's arches stay apart)
+						// (the shared joining guard of 25 Nov 2026, PostTerra's thresholds read at the grid's 0.125 m cells: a gap with a pier or a spandrel
+						// of light wall standing across it - 0.15 m or more - keeps two openings apart; a mullion or a transom, one window; no wall seen in
+						// the gap, pieces of one opening as before; "join_guard": false joins as before)
+						if ( ( sideBySide || stacked ) && joinGuard && a.face >= 0 && a.face == c.face
+					     && !faceWall[static_cast<size_t>( a.face )].wall.empty() && faceWall[static_cast<size_t>( a.face )].wall.size() == static_cast<size_t>( faceWall[static_cast<size_t>( a.face )].cols ) * faceWall[static_cast<size_t>( a.face )].rows )
+						{
+							// (a pier or a spandrel: a column - beside - or a row - stacked - of light wall cells across 80 % of their shared span, in the
+							// gap or its edge cells: then the gap is 0.15 m or more of wall, two openings; a mullion or a transom shares its cells with
+							// the glass round it and reads dark: one window; no wall seen in the gap: pieces of one opening, joined)
+							const FaceWall& fw = faceWall[static_cast<size_t>( a.face )];
+							const double g0u = sideBySide ? std::min( a.u1, cu1 ) : std::max( a.u0, cu0 ), g1u = sideBySide ? std::max( a.u0, cu0 ) : std::min( a.u1, cu1 );
+							const double g0z = sideBySide ? std::max( a.z0, c.z0 ) : std::min( a.z1, c.z1 ), g1z = sideBySide ? std::min( a.z1, c.z1 ) : std::max( a.z0, c.z0 );
+							const int x0 = std::max( 0, static_cast<int>( std::floor( ( g0u - fw.uOff + 0.25 * scale ) / cw ) ) - ( sideBySide ? 1 : 0 ) );
+							const int x1 = std::min( fw.cols - 1, static_cast<int>( std::floor( ( g1u - fw.uOff + 0.25 * scale ) / cw ) ) );
+							const int y0 = std::max( 0, static_cast<int>( std::floor( ( g0z - baseOf[k] ) / cw ) ) - ( stacked ? 1 : 0 ) );
+							const int y1 = std::min( fw.rows - 1, static_cast<int>( std::floor( ( g1z - baseOf[k] ) / cw ) ) );
+							// (a gap of a cell or more; per height step - a cell - of their shared span, wall when any of the gap's cells there is light
+							// wall: points on the face's surface neither dark nor set back - or, "join_wall_test": "points", PostTerra's way, any point
+							// within 0.3 m of the face; wall at 80 % of the steps or more: two openings)
+							const bool anyPoints = action.value( "join_wall_test" ).toString() == QStringLiteral( "points" );
+							const std::vector<unsigned char>& wm = anyPoints ? fw.points : fw.wall;
+							// the gap's cells: between the two boxes (beside: columns; stacked: rows)
+							const int gx0 = x0 + 1, gx1 = x1 - 1, gy0 = y0 + 1, gy1 = y1 - 1;
+							size_t steps = 0, walled = 0;
+							if ( sideBySide && gx1 >= gx0 )
+								for ( int y = y0; y <= y1; ++y )
+								{
+									++steps;
+									for ( int x = gx0; x <= gx1; ++x ) if ( wm[static_cast<size_t>( y ) * fw.cols + x] ) { ++walled; break; }
+								}
+							if ( stacked && gy1 >= gy0 )
+								for ( int x = x0; x <= x1; ++x )
+								{
+									++steps;
+									for ( int y = gy0; y <= gy1; ++y ) if ( wm[static_cast<size_t>( y ) * fw.cols + x] ) { ++walled; break; }
+								}
+							const bool pier = steps >= 3 && walled * 5 >= steps * 4;
+							if ( pier ) { ++joinsGuarded; continue; }
+						}
 						if ( behind ) { twice[a.arcade ? j : i] = 1; continue; }
 						const size_t keep = areaA >= areaC ? i : j, drop = keep == i ? j : i;
 						Found& k = found[keep];
@@ -32356,6 +32496,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				          + ( openingsMerged ? QStringLiteral( " %1 opening%2 found twice (a wall and the next one's end, or the wall seen through an arch) drawn once." )
 				                                   .arg( openingsMerged ).arg( openingsMerged == 1 ? "" : "s" )
 				                             : QString() )
+				          + ( joinsGuarded ? QStringLiteral( " %1 pair%2 of openings side by side or one over the other kept apart (a pier or a spandrel of wall seen between them)." )
+				                                 .arg( joinsGuarded ).arg( joinsGuarded == 1 ? "" : "s" )
+				                           : QString() )
+				          + ( doorsOnDecks ? QStringLiteral( " %1 door%2 on a floor seen in front of the wall (a raised plaza or deck over the ground)." )
+				                                 .arg( doorsOnDecks ).arg( doorsOnDecks == 1 ? "" : "s" )
+				                           : QString() )
 				          + ( openingsRejected ? QStringLiteral( " %1 proposal%2 rejected (neither a hole nor darker than the wall, and no wall round %3): not drawn." )
 				                                     .arg( openingsRejected ).arg( openingsRejected == 1 ? "" : "s" ).arg( openingsRejected == 1 ? "it" : "them" )
 				                               : QString() )

@@ -3,7 +3,7 @@
 //   cl /O2 /std:c++17 /EHsc /DRT_FULL /I include docs\dev\opendrv.cpp src\ccBuildingOutlines.cpp
 //   set RT_WALLDBG=<folder>   (wall_001.ppm: wall grey, dark blue, recessed green, empty red, in front magenta, ground line
 //                              yellow, rejected pieces dotted by reason, openings boxed white / orange; WALLDBG lines)
-//   opendrv.exe <face.bin>          (OPENDRV_SPECKLE set: Openings' speckleFilled)
+//   opendrv.exe <face.bin>          (OPENDRV_SPECKLE / OPENDRV_SLENDER=<m> / OPENDRV_PIERS: Openings' options)
 // face.bin: the dump the outline tool writes with LCM_OUTLINE_DEBUG and LCM_OPENINGS_DUMP=<folder> (one file a face): 10 doubles
 // (length, height, cell, unit, door sill, arcade face, A.x, A.y, ex, ey), int32 n, then n records of float u, d, h, bright.
 #include "ccBuildingOutlines.h"
@@ -39,7 +39,8 @@ int main( int argc, char** argv )
 	if ( g.cols == 0 ) return 0;
 	const std::vector<BuildingOutlines::Opening> ops =
 	    BuildingOutlines::Openings( g.wall, g.depth, g.bright, g.front, g.cols, g.rows, cw, unit, 0.35, 8.0, 5.0, sill, std::getenv( "OPENDRV_SPECKLE" ) != nullptr,
-	                                std::getenv( "OPENDRV_SLENDER" ) ? std::atof( std::getenv( "OPENDRV_SLENDER" ) ) : 0.0 );
+	                                std::getenv( "OPENDRV_SLENDER" ) ? std::atof( std::getenv( "OPENDRV_SLENDER" ) ) : 0.0,
+	                                std::getenv( "OPENDRV_PIERS" ) != nullptr );
 	for ( const BuildingOutlines::Opening& o : ops )
 	{
 		double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;

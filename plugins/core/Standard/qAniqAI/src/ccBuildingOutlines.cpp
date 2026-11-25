@@ -2267,7 +2267,7 @@ static const float kShutterDark = 0.6f;
 std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depth,
                                const std::vector<float>& bright, const std::vector<unsigned char>& front,
                                int cols, int rows, double cellSize, double unit,
-                               double minSize, double maxWidth, double maxHeight , double tallDoorSill, bool speckleFilled, double slenderMaxHeight )
+                               double minSize, double maxWidth, double maxHeight , double tallDoorSill, bool speckleFilled, double slenderMaxHeight, bool pierGuard, std::vector<unsigned char>* pierCells )
 {
 	std::vector<Opening> result;
 	const size_t n = static_cast<size_t>( cols ) * rows;
@@ -2456,6 +2456,30 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 	// doorway, a tracery's thin stone across a window: one patch for the whole opening, not fragments a cell apart; one pass, so a
 	// wall 2 cells thick between two windows stays). Not within a metre of the grid's ends: there the next wall's return reads as set
 	// back, and an opening beside it stays apart from it
+	// (pierGuard: a light wall cell - wall, not dark - in an upright run of them 0.6 m or more is a pier between two openings: a
+	// thin mullion or a glazing bar shares its cells with the glass round it and reads dark)
+	std::vector<unsigned char> lightWall;
+	if ( pierGuard || pierCells )
+	{
+		lightWall.assign( n, 0 );
+		for ( size_t i = 0; i < n; ++i ) lightWall[i] = wall[i] && !dark[i] && !recessed[i];
+	}
+	std::vector<unsigned char> pierCell;
+	if ( pierGuard )
+	{
+		pierCell.assign( n, 0 );
+		const int run = cellsOf( 0.6 );
+		for ( int x = 0; x < cols; ++x )
+			for ( int y = 0; y < rows; )
+			{
+				auto light = [&]( int yy ) { return lightWall[static_cast<size_t>( yy ) * cols + x] != 0; };
+				if ( !light( y ) ) { ++y; continue; }
+				int y1 = y;
+				while ( y1 + 1 < rows && light( y1 + 1 ) ) ++y1;
+				if ( y1 - y + 1 >= run ) for ( int yy = y; yy <= y1; ++yy ) pierCell[static_cast<size_t>( yy ) * cols + x] = 1;
+				y = y1 + 1;
+			}
+	}
 	if ( speckleFilled )
 	{
 		std::vector<unsigned char> filled = candidate;
@@ -2464,7 +2488,7 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 			for ( int x = std::max( 1, endCells ); x + 1 < cols && x < cols - endCells; ++x )
 			{
 				const size_t i = static_cast<size_t>( y ) * cols + x;
-				if ( candidate[i] || !inside[i] || ( !front.empty() && front[i] && !wall[i] ) ) continue;
+				if ( candidate[i] || !inside[i] || ( !front.empty() && front[i] && !wall[i] ) || ( pierGuard && pierCell[i] ) ) continue;
 				// (dark or set back round it - glass, a doorway's shadow - not merely unseen)
 				int around = 0;
 				for ( const size_t j : { i - 1, i + 1, i - cols, i + cols, i - cols - 1, i - cols + 1, i + cols - 1, i + cols + 1 } )
@@ -2473,6 +2497,7 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 			}
 		candidate.swap( filled );
 	}
+	if ( pierCells ) *pierCells = lightWall;
 
 #ifdef RT_FULL
 	// the harness: every wall's grids as a picture (RT_WALLDBG=<dir>): wall grey, dark blue, recessed green,
@@ -2763,7 +2788,22 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 			for ( size_t k = 1; k < ranges.size(); )
 			{
 				const int gap = ranges[k].first - ranges[k - 1].second - 1;
-				if ( gap <= barMax && static_cast<size_t>( ranges[k].second - ranges[k - 1].first + 1 ) <= wideMax )
+				// (pierGuard, the shared joining guard of 25 Nov 2026: a gap with a pier standing in it - light wall in 80 % of the patch's
+				// height - is two windows, not one window's mullion)
+				bool pier = false;
+				if ( pierGuard && gap >= 1 )
+				{
+					// (a gap of one cell or more - 0.15 m or more of wall, with the mixed cells either side - in which wall stands at 80 % of
+					// the height steps, one cell each: a step is wall when any of the gap's cells at that height is light wall)
+					size_t steps = 0, walled = 0;
+					for ( int y = minY; y <= maxY; ++y )
+					{
+						++steps;
+						for ( int x = ranges[k - 1].second + 1; x < ranges[k].first; ++x ) if ( lightWall[static_cast<size_t>( y ) * cols + x] ) { ++walled; break; }
+					}
+					pier = steps > 0 && walled * 5 >= steps * 4;
+				}
+				if ( gap <= barMax && !pier && static_cast<size_t>( ranges[k].second - ranges[k - 1].first + 1 ) <= wideMax )
 				{
 					ranges[k - 1].second = ranges[k].second;
 					ranges.erase( ranges.begin() + static_cast<long>( k ) );
@@ -3277,6 +3317,19 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 					if ( shared < 0.7 * std::min( ha, hb ) || std::min( ha, hb ) < 0.6 * std::max( ha, hb ) ) continue;
 					const double x0 = ax0, x1 = std::max( ax1, bx1 ), y0 = std::min( ay0, by0 ), y1 = std::max( ay1, by1 );
 					if ( x1 - x0 > maxWidth * metre ) continue;
+					// (pierGuard: wall standing between them - light wall at 80 % of their shared height steps - keeps them two)
+					if ( pierGuard )
+					{
+						const int r0 = std::max( 0, static_cast<int>( std::max( ay0, by0 ) / cellSize ) ), r1 = std::min( rows - 1, static_cast<int>( std::min( ay1, by1 ) / cellSize ) - 1 );
+						const int c0 = std::max( 0, static_cast<int>( std::floor( ax1 / cellSize ) ) ), c1 = std::min( cols - 1, static_cast<int>( std::ceil( bx0 / cellSize ) ) - 1 );
+						size_t steps = 0, walled = 0;
+						for ( int y = r0; y <= r1 && c1 >= c0; ++y )
+						{
+							++steps;
+							for ( int x = c0; x <= c1; ++x ) if ( lightWall[static_cast<size_t>( y ) * cols + x] ) { ++walled; break; }
+						}
+						if ( steps > 0 && walled * 5 >= steps * 4 ) continue;
+					}
 					// what lies between them has to be darker than the wall around: a pier between two
 					// windows is as light as the wall, a glazing bar is not. Without colours nothing is joined
 					double gapRatio = -1.0;
