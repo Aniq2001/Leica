@@ -370,6 +370,7 @@ namespace BuildingOutlines
 		//! units). A wall is not always one flat plane along the outline edge: it can run at a
 		//! slight angle to it, or step back and forth (a portico, a wing set back)
 		std::vector<double> surface;
+		int bandedMetres = 0; //!< (banded) metres where an upper band of the wall stands back 0.4 m or more and has its own surface
 	};
 
 	//! Builds a wall's grids from the points near it. The wall's surface is found piece by piece
@@ -378,7 +379,8 @@ namespace BuildingOutlines
 	//! 'height' in grid units; 'margin' = extra grid before u = 0 (the harness and the plugin
 	//! use 0.25 m). Points are expected within about 2.5 m of the edge.
 	WallGrid BuildWallGrid( const std::vector<WallPoint>& points, double length, double height,
-	                        double cellSize, double unit, double margin, bool haveBrightness );
+	                        double cellSize, double unit, double margin, bool haveBrightness,
+	                        bool banded = false ); //!< (25 Nov 2026) 4 m bands of the wall standing 0.4 m or more behind its lowest band get their own surface
 	//! The fewest straight sides through a closed run of edge points (counter-clockwise, about evenly spaced, each one
 	//! already moved onto the wall or the roof's edge it stands for): the run is cut where a new side pays for itself
 	//! (dynamic programming: the squared distances of the points from their side, plus 'lambda' square metres for each

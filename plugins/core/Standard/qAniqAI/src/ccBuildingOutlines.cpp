@@ -3439,7 +3439,7 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 }
 
 WallGrid BuildWallGrid( const std::vector<WallPoint>& points, double length, double height,
-                        double cellSize, double unit, double margin, bool haveBrightness )
+                        double cellSize, double unit, double margin, bool haveBrightness, bool banded )
 {
 	WallGrid g;
 	g.cellSize = cellSize;
@@ -3526,6 +3526,100 @@ WallGrid BuildWallGrid( const std::vector<WallPoint>& points, double length, dou
 		g.surface[static_cast<size_t>( x )] = ( 1.0 - f ) * segSurface[static_cast<size_t>( s0 )] + f * segSurface[static_cast<size_t>( s1 )];
 	}
 
+	// (banded: a tower's or an upper floor's face standing back from the wall under it - 4 m bands from 0.3 m up, each band's most
+	// common distance per metre pooled like the wall's; where a band stands 0.4 m or more behind the lowest band, its cells are
+	// taken against its own surface, smoothed over five metres like the wall's; St Peter every-5th: the towers' upper faces over the
+	// nave's main wall read as one set-back patch 16 m tall)
+	const double bandH = 4.0 * metre;
+	const int nBands = banded ? std::max( 1, static_cast<int>( std::ceil( ( hHigh - hLow ) / bandH ) ) ) : 1;
+	std::vector<std::vector<double>> bandCol; // per band, per column (NaN: the wall's surface)
+	if ( banded && nBands >= 2 )
+	{
+		std::vector<int> bh( static_cast<size_t>( nBands ) * segs * bins, 0 );
+		for ( const WallPoint& p : points )
+		{
+			if ( std::fabs( p.d ) >= range || p.h < hLow || p.h > hHigh ) continue;
+			const int bb = std::min( nBands - 1, static_cast<int>( ( p.h - hLow ) / bandH ) );
+			const int s = std::min( segs - 1, std::max( 0, static_cast<int>( ( p.u + margin ) / seg ) ) );
+			const int b = std::min( bins - 1, std::max( 0, static_cast<int>( ( p.d + range ) / bin ) ) );
+			++bh[( static_cast<size_t>( bb ) * segs + s ) * bins + b];
+		}
+		const double nan = std::numeric_limits<double>::quiet_NaN();
+		std::vector<std::vector<double>> bandSeg( static_cast<size_t>( nBands ), std::vector<double>( static_cast<size_t>( segs ), nan ) );
+		for ( int bb = 0; bb < nBands; ++bb )
+			for ( int s = 0; s < segs; ++s )
+			{
+				int best = -1, bestCount = 0, total = 0;
+				for ( int b = 0; b < bins; ++b )
+				{
+					int c = 0;
+					for ( int ds = -1; ds <= 1; ++ds )
+						for ( int db = -1; db <= 1; ++db )
+						{
+							const int ss = s + ds, b2 = b + db;
+							if ( ss >= 0 && ss < segs && b2 >= 0 && b2 < bins ) c += bh[( static_cast<size_t>( bb ) * segs + ss ) * bins + b2] * ( ds == 0 ? 2 : 1 );
+						}
+					total += bh[( static_cast<size_t>( bb ) * segs + s ) * bins + b];
+					if ( c > bestCount ) { bestCount = c; best = b; }
+				}
+				if ( best >= 0 && total >= 20 ) bandSeg[static_cast<size_t>( bb )][static_cast<size_t>( s )] = -range + ( best + 0.5 ) * bin;
+			}
+		// (an upright face, not a roof sloping up behind the wall's top: points within 0.3 m of the band's distance in 5 of its 8 half
+		// metres of height)
+		std::vector<unsigned char> upright( static_cast<size_t>( nBands ) * segs, 0 );
+		for ( const WallPoint& p : points )
+		{
+			if ( p.h < hLow || p.h > hHigh ) continue;
+			const int bb = std::min( nBands - 1, static_cast<int>( ( p.h - hLow ) / bandH ) );
+			const int s = std::min( segs - 1, std::max( 0, static_cast<int>( ( p.u + margin ) / seg ) ) );
+			const double v = bandSeg[static_cast<size_t>( bb )][static_cast<size_t>( s )];
+			if ( std::isnan( v ) || std::fabs( p.d - v ) > 0.3 * metre ) continue;
+			const int half = std::min( 7, static_cast<int>( ( p.h - hLow - bb * bandH ) / ( 0.5 * metre ) ) );
+			upright[static_cast<size_t>( bb ) * segs + s] |= static_cast<unsigned char>( 1u << half );
+		}
+		auto bits = []( unsigned char m ) { int c = 0; for ( ; m; m &= static_cast<unsigned char>( m - 1 ) ) ++c; return c; };
+		// a band's own surface only where it stands 0.4 m or more behind the lowest band seen in that metre
+		bandCol.assign( static_cast<size_t>( nBands ), std::vector<double>( static_cast<size_t>( cols ), nan ) );
+		for ( int bb = 1; bb < nBands; ++bb )
+		{
+			std::vector<double> own( static_cast<size_t>( segs ), nan );
+			for ( int s = 0; s < segs; ++s )
+			{
+				double low = nan;
+				for ( int b0 = 0; b0 < bb && std::isnan( low ); ++b0 ) low = bandSeg[static_cast<size_t>( b0 )][static_cast<size_t>( s )];
+				const double v = bandSeg[static_cast<size_t>( bb )][static_cast<size_t>( s )];
+				if ( !std::isnan( low ) && !std::isnan( v ) && v <= low - 0.4 * metre && bits( upright[static_cast<size_t>( bb ) * segs + s] ) >= 5 )
+					own[static_cast<size_t>( s )] = v;
+			}
+			// smoothed over five metres (the metres that have their own surface only)
+			std::vector<double> smooth = own;
+			for ( int s = 0; s < segs; ++s )
+			{
+				if ( std::isnan( own[static_cast<size_t>( s )] ) ) continue;
+				std::vector<double> v;
+				for ( int ds = -2; ds <= 2; ++ds ) { const int ss = s + ds; if ( ss >= 0 && ss < segs && !std::isnan( own[static_cast<size_t>( ss )] ) ) v.push_back( own[static_cast<size_t>( ss )] ); }
+				std::nth_element( v.begin(), v.begin() + static_cast<std::ptrdiff_t>( v.size() / 2 ), v.end() );
+				smooth[static_cast<size_t>( s )] = v[v.size() / 2];
+				++g.bandedMetres;
+			}
+			for ( int x = 0; x < cols; ++x )
+			{
+				const int s = std::min( segs - 1, std::max( 0, static_cast<int>( ( x + 0.5 ) * cellSize / seg ) ) );
+				bandCol[static_cast<size_t>( bb )][static_cast<size_t>( x )] = smooth[static_cast<size_t>( s )];
+			}
+		}
+	}
+	auto surfaceAt = [&]( int cu, double h )
+	{
+		if ( !bandCol.empty() && h >= hLow )
+		{
+			const int bb = std::min( nBands - 1, static_cast<int>( ( h - hLow ) / bandH ) );
+			const double v = bandCol[static_cast<size_t>( bb )][static_cast<size_t>( cu )];
+			if ( !std::isnan( v ) ) return v;
+		}
+		return g.surface[static_cast<size_t>( cu )];
+	};
+
 	// ---- the grids, against that surface ----
 	g.cols = cols;
 	g.rows = rows;
@@ -3542,7 +3636,7 @@ WallGrid BuildWallGrid( const std::vector<WallPoint>& points, double length, dou
 		const int cu = static_cast<int>( ( p.u + margin ) / cellSize ), cv = static_cast<int>( p.h / cellSize );
 		if ( cu < 0 || cv < 0 || cu >= cols || cv >= rows ) continue;
 		const size_t c  = static_cast<size_t>( cv ) * cols + cu;
-		const double dd = ( p.d - g.surface[static_cast<size_t>( cu )] ) / metre;
+		const double dd = ( p.d - surfaceAt( cu, p.h ) ) / metre;
 		if ( std::fabs( dd ) <= 0.3 )                 g.wall[c] = 1;
 		else if ( dd > 0.4 && dd < 2.0 )             g.front[c] = 1;
 		if ( dd >= -2.5 && dd <= 1.0 )

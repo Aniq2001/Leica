@@ -34,7 +34,7 @@ int main( int argc, char** argv )
 	}
 	std::fclose( f );
 	const double L = head[0], H = head[1], cw = head[2], unit = head[3], sill = head[4];
-	const BuildingOutlines::WallGrid g = BuildingOutlines::BuildWallGrid( pts, L, H, cw, unit, 0.25 * unit, bright );
+	const BuildingOutlines::WallGrid g = BuildingOutlines::BuildWallGrid( pts, L, H, cw, unit, 0.25 * unit, bright, std::getenv( "OPENDRV_BANDS" ) != nullptr );
 	std::printf( "face %.1f m x %.1f m, %d points, grid %d x %d (cell %.2f), arcade %d\n", L / unit, H / unit, n, g.cols, g.rows, cw / unit, head[5] > 0.5 ? 1 : 0 );
 	if ( g.cols == 0 ) return 0;
 	const std::vector<BuildingOutlines::Opening> ops =

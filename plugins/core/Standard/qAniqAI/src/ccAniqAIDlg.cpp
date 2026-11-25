@@ -30580,7 +30580,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						                                                                     .arg( std::lround( planes->second.walls.overhangArea ) ).arg( QChar( 0x00B2 ) )
 						                                                               : QString() );
 					}
-					// the top of each wall's own points along it (its faces' tops: heights over the ground, put on the building's base)
+					// the top of each wall's own points along it (its faces' tops: heights over the ground under them)
+					const bool wallTopsOnGround = action.value( "wall_tops_ground" ).toBool( true );
 					for ( const WallPlanes::Wall& w : planes->second.walls.walls )
 					{
 						const double L = std::hypot( w.b.x - w.a.x, w.b.y - w.a.y );
@@ -30590,7 +30591,17 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 							for ( size_t q = 2; q < face.size(); ++q ) // (after the foot's two corners: the top, right to left)
 							{
 								const double u = face[q].first * scale;
-								record.wallTops.push_back( cloud->toGlobal3d( CCVector3d( w.a.x + u * tx, w.a.y + u * ty, baseOf[k] + face[q].second ) ) );
+								const double px = w.a.x + u * tx, py = w.a.y + u * ty;
+								// (the faces' tops are heights over the ground under them: put on that ground, not on the building's lowest -
+								// St Peter every-5th's annex stands on ground 0.5-0.6 m over the church's base and its sides were drawn that
+								// much over their walls; "wall_tops_ground": false puts them on the base as before)
+								double foot = baseOf[k];
+								if ( wallTopsOnGround )
+								{
+									const double g = groundAt( px, py );
+									if ( g != DTM_NODATA && std::isfinite( g ) ) foot = g;
+								}
+								record.wallTops.push_back( cloud->toGlobal3d( CCVector3d( px, py, foot + face[q].second ) ) );
 							}
 					}
 					if ( !record.bottomFromWalls ) ++bottomsFromWalls;
@@ -30803,6 +30814,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	size_t visionFound = 0, visionAdded = 0; // (the vision openings trial)
 	size_t joinsGuarded = 0; // (two boxes with a pier or a spandrel seen between them, kept apart)
 	size_t doorsOnDecks = 0; // (doors whose foot is on a floor seen in front of the wall, over the ground)
+	size_t shadowsRejected = 0; // (windows rejected as scan shadows: nothing in them, something taller in front)
 	QString visionNote;
 	QString openingsNote;
 	if ( wantWindows && !records.empty() )
@@ -31110,7 +31122,11 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					}
 				}
 				if ( wallPoints.size() < 200 ) continue;
-				const BuildingOutlines::WallGrid grid = BuildingOutlines::BuildWallGrid( wallPoints, L, zHigh - baseOf[k], cw, scale, 0.25 * scale, haveBrightness );
+				const BuildingOutlines::WallGrid grid = BuildingOutlines::BuildWallGrid( wallPoints, L, zHigh - baseOf[k], cw, scale, 0.25 * scale, haveBrightness,
+				                                                                           // (on trial, off: a tower's or an upper floor's face standing back 0.4 m or more
+				                                                                           // from the wall under it gets its own surface; "wall_bands": true. St Peter by kind
+				                                                                           // precision 0.73 -> 0.61, 0.67 -> 0.49, 0.68 -> 0.51: false windows at the eaves)
+				                                                                           action.value( "wall_bands" ).toBool( false ) );
 				if ( grid.cols == 0 ) continue;
 				faceWall[e].points = grid.wall;
 				faceWall[e].cols = grid.cols;
@@ -31241,6 +31257,34 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 							if ( outlineDebug )
 								fprintf( stderr, "REJECTED building %d: a %s %.1f x %.1f m (%s): neither a hole nor darker, and the ring round it %.0f %% wall\n", record.id,
 								         o.door ? "door" : "window", o.width / scale, o.height / scale, qPrintable( facing ), 100.0 * ringShare );
+							continue;
+						}
+					}
+					// (on trial, off: "reject_shadow": true) REJECTED, a scan shadow: a window with no point at all inside its box (under 5
+					// a square metre, at any depth) while something standing 0.3-2 m in front of the wall, within 0.4 m of the box along it,
+					// reaches over the box's top - a buttress, a pinnacle, a canopy hid that part of the wall from the scanner. St Peter: none
+					// of its false windows is empty (each has points in it), so nothing changes; DUN 3, the Kuching city tile 1)
+					if ( !o.door && action.value( "reject_shadow" ).toBool( false ) )
+					{
+						double ox0 = std::numeric_limits<double>::max(), ox1 = -ox0, oy0 = ox0, oy1 = -ox0;
+						for ( const BuildingOutlines::Point& q : o.outline ) { ox0 = std::min( ox0, q.x ); ox1 = std::max( ox1, q.x ); oy0 = std::min( oy0, q.y ); oy1 = std::max( oy1, q.y ); }
+						const double bu0 = ox0 - 0.25 * scale, bu1 = ox1 - 0.25 * scale; // (the box along the wall, u from A)
+						size_t inside = 0, taller = 0;
+						for ( const BuildingOutlines::WallPoint& w : wallPoints )
+						{
+							const int col = std::min( grid.cols - 1, std::max( 0, static_cast<int>( ( w.u + 0.25 * scale ) / cw ) ) );
+							const double out = w.d - grid.surface[static_cast<size_t>( col )];
+							if ( w.u >= bu0 && w.u <= bu1 && w.h >= oy0 && w.h <= oy1 && out <= 0.3 * scale ) ++inside;
+							if ( w.u >= bu0 - 0.4 * scale && w.u <= bu1 + 0.4 * scale && out >= 0.3 * scale && out <= 2.0 * scale && w.h > oy1 ) ++taller;
+						}
+						const double area = std::max( 0.01, ( ox1 - ox0 ) * ( oy1 - oy0 ) / ( scale * scale ) );
+						if ( inside < 5.0 * area && taller >= 10 )
+						{
+							++openingsRejected;
+							++shadowsRejected;
+							if ( outlineDebug )
+								fprintf( stderr, "REJECTED building %d: a window %.1f x %.1f m (%s): no point in it (%zu), something in front reaching over it (%zu points) - a scan shadow\n",
+								         record.id, o.width / scale, o.height / scale, qPrintable( facing ), inside, taller );
 							continue;
 						}
 					}
@@ -32502,8 +32546,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				          + ( doorsOnDecks ? QStringLiteral( " %1 door%2 on a floor seen in front of the wall (a raised plaza or deck over the ground)." )
 				                                 .arg( doorsOnDecks ).arg( doorsOnDecks == 1 ? "" : "s" )
 				                           : QString() )
-				          + ( openingsRejected ? QStringLiteral( " %1 proposal%2 rejected (neither a hole nor darker than the wall, and no wall round %3): not drawn." )
+				          + ( openingsRejected ? QStringLiteral( " %1 proposal%2 rejected (neither a hole nor darker than the wall, and no wall round %3%4): not drawn." )
 				                                     .arg( openingsRejected ).arg( openingsRejected == 1 ? "" : "s" ).arg( openingsRejected == 1 ? "it" : "them" )
+				                                     .arg( shadowsRejected ? QStringLiteral( "; or, %1 of them, a scan shadow - nothing seen in it and something taller standing in front" ).arg( shadowsRejected ) : QString() )
 				                               : QString() )
 				          + ( !visionNote.isEmpty() ? QStringLiteral( " Vision finder (trial, \"vision_openings\"): %1; %2 of its %3 boxes on the walls, joined with these (named \"vision finder (trial)\" where it alone found one)." )
 				                                          .arg( visionNote ).arg( visionAdded ).arg( visionFound )
@@ -48293,6 +48338,13 @@ namespace
 				}
 			}
 			std::stable_sort( candidates.begin(), candidates.end(), []( const auto& p, const auto& q ) { return p.first < q.first; } );
+			// (the developer's view of a side's top: LCM_SIDE_TOPS_DEBUG=1 prints its candidates, the side's left end and length)
+			if ( qEnvironmentVariableIsSet( "LCM_SIDE_TOPS_DEBUG" ) )
+			{
+				fprintf( stderr, "SIDETOP left %.2f %.2f length %.2f ground %.2f own tops %d:", s.left.x, s.left.y, L / metre, r.baseZ, r.wallTops.empty() ? 0 : 1 );
+				for ( const auto& c : candidates ) fprintf( stderr, " (%.2f, %.2f)", c.first / metre, ( c.second - r.baseZ ) / metre );
+				fprintf( stderr, "\n" );
+			}
 			auto isEnd = [L]( double u ) { return u <= 0.0 || u >= L; };
 			std::vector<std::pair<double, double>>& top = s.top;
 			for ( const auto& p : candidates )
