@@ -30841,11 +30841,28 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			}
 		}
 		std::vector<std::vector<unsigned>> pointsOf( n );
+		// (a point over a lower building's top - 1 m or more - on cells it holds is the wall of a taller building beside it, when one
+		// reaches that high within 3 m: St Peter drone, the west canopy's cells along the towers' west faces held the towers' walls,
+		// their windows lost; "openings_above_lower": false keeps them the lower building's)
+		const bool aboveLower = action.value( "openings_above_lower" ).toBool( true ) && n > 1;
+		std::vector<std::array<double, 4>> boxOf( n, std::array<double, 4>{ { 0.0, 0.0, 0.0, 0.0 } } );
+		if ( aboveLower )
+			for ( size_t k = 0; k < n; ++k )
+			{
+				double x0 = std::numeric_limits<double>::max(), x1 = -x0, y0 = x0, y1 = -x0;
+				for ( const BuildingOutlines::Point& q : buildingOf[k]->outer ) { x0 = std::min( x0, q.x ); x1 = std::max( x1, q.x ); y0 = std::min( y0, q.y ); y1 = std::max( y1, q.y ); }
+				boxOf[k] = { x0 - 3.0 * scale, x1 + 3.0 * scale, y0 - 3.0 * scale, y1 + 3.0 * scale };
+			}
 		for ( unsigned i = 0; i < count; ++i )
 		{
-			const int l = ownerOf( nearLabel[cellOf( cloud->getPoint( i ) )] );
+			const CCVector3* P = cloud->getPoint( i );
+			const int l = ownerOf( nearLabel[cellOf( P )] );
 			if ( l <= 0 || l > labelCount || labelToId[l] == 0 ) continue;
-			pointsOf[static_cast<size_t>( labelToId[l] - 1 )].push_back( i );
+			size_t k = static_cast<size_t>( labelToId[l] - 1 );
+			if ( aboveLower && P->z > topOf[k] + 1.0 * scale )
+				for ( size_t j = 0; j < n; ++j )
+					if ( j != k && topOf[j] >= P->z - 0.5 * scale && P->x >= boxOf[j][0] && P->x <= boxOf[j][1] && P->y >= boxOf[j][2] && P->y <= boxOf[j][3] ) { k = j; break; }
+			pointsOf[k].push_back( i );
 		}
 		// how light each point is: its colour, or its intensity
 		const bool useColour = hasScanColours( cloud );
