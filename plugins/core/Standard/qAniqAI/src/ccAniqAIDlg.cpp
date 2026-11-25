@@ -30807,6 +30807,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		std::vector<int> nearLabel = labels;
 		bool arcades = false; // (6w: an open arcade left out in front of a building's walls - its face is looked at too, 3 to 5 m out)
 		for ( const auto& w : wallChoiceOf ) arcades = arcades || !w.second.walls.overhangs.empty();
+		// (the cells of a piece that is no saved building - a lower roof against a wall, left out - are free: the wall's points on
+		// them are the building's too. St Peter every 5th: 12 m of the nave's north clerestory had no points, its windows and
+		// arches lost; "openings_free_cells": false keeps them out)
+		if ( action.value( "openings_free_cells" ).toBool( true ) )
+			for ( int& l : nearLabel )
+			{
+				const int o = l > 0 ? ownerOf( l ) : 0;
+				if ( l > 0 && ( o <= 0 || o > labelCount || labelToId[o] == 0 ) ) l = 0;
+			}
 		{
 			const int grow = std::max( 1, static_cast<int>( std::lround( ( arcades ? 5.5 : 2.0 ) * scale / csLocal ) ) );
 			for ( int pass = 0; pass < grow; ++pass )
@@ -30904,6 +30913,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			std::vector<std::pair<BuildingOutlines::Point, BuildingOutlines::Point>> faces;
 			for ( size_t e = 0; e < walls.size(); ++e ) faces.emplace_back( walls[e], walls[( e + 1 ) % walls.size()] );
 			const size_t ringFaces = faces.size();
+			std::vector<std::pair<BuildingOutlines::Point, BuildingOutlines::Point>> inLine; // (faces in line with an arcade's, after the arcades')
 			{
 				const auto planes = wallChoiceOf.find( b.label );
 				if ( planes != wallChoiceOf.end() && record.bottomFromWalls && !record.sidesOnTop && !planes->second.walls.overhangs.empty() )
@@ -30948,8 +30958,50 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						const double nx = ay, ny = -ax;
 						faces.emplace_back( BuildingOutlines::Point{ A.x + uLow * ax + face * nx, A.y + uLow * ay + face * ny },
 						                    BuildingOutlines::Point{ A.x + uHigh * ax + face * nx, A.y + uHigh * ay + face * ny } );
+						// (and the stretch beyond the arcade's ends in line with its face - a tower's base, a porch bay standing out as
+						// far as the arcade: a face of its own, its openings doors and windows, while a wall stands there from 0.3 to 4.5 m
+						// up as solidly as the arcade's piers - 30 % of their metre's points; St Peter: the towers' doorways, 2 to 3 m
+						// in front of the nave's main wall; "arcade_in_line": false leaves them out)
+						if ( action.value( "arcade_in_line" ).toBool( true ) )
+						{
+							const int metres = static_cast<int>( std::ceil( lw / scale ) );
+							std::vector<int> perMetre( static_cast<size_t>( std::max( 1, metres ) ), 0 );
+							for ( unsigned i : pointsOf[k] )
+							{
+								const CCVector3* P = cloud->getPoint( i );
+								const double px = P->x - A.x, py = P->y - A.y;
+								const double u = px * ax + py * ay, d = px * ay - py * ax, h = P->z - baseOf[k];
+								if ( u < 0.0 || u >= lw || std::fabs( d - face ) > 0.5 * scale || h < 0.3 * scale || h > 4.5 * scale ) continue;
+								++perMetre[static_cast<size_t>( std::min( metres - 1, static_cast<int>( u / scale ) ) )];
+							}
+							std::vector<int> arcadeMetres;
+							for ( int m = static_cast<int>( uLow / scale ); m < std::min( metres, static_cast<int>( uHigh / scale ) ); ++m ) arcadeMetres.push_back( perMetre[static_cast<size_t>( m )] );
+							if ( !arcadeMetres.empty() )
+							{
+								std::nth_element( arcadeMetres.begin(), arcadeMetres.begin() + static_cast<std::ptrdiff_t>( arcadeMetres.size() / 2 ), arcadeMetres.end() );
+								const int need = std::max( 20, static_cast<int>( 0.3 * arcadeMetres[arcadeMetres.size() / 2] ) );
+								for ( int dir : { -1, +1 } )
+								{
+									int m = dir < 0 ? static_cast<int>( uLow / scale ) - 1 : static_cast<int>( std::ceil( uHigh / scale ) );
+									int last = -1, misses = 0;
+									for ( ; m >= 0 && m < metres && misses < 2; m += dir )
+									{
+										if ( perMetre[static_cast<size_t>( m )] >= need ) { last = m; misses = 0; }
+										else ++misses;
+									}
+									if ( last < 0 ) continue;
+									const double e0 = dir < 0 ? last * scale : uHigh, e1 = dir < 0 ? uLow : std::min( lw, ( last + 1 ) * scale );
+									if ( e1 - e0 < 2.0 * scale ) continue;
+									inLine.emplace_back( BuildingOutlines::Point{ A.x + e0 * ax + face * nx, A.y + e0 * ay + face * ny },
+									                     BuildingOutlines::Point{ A.x + e1 * ax + face * nx, A.y + e1 * ay + face * ny } );
+									if ( outlineDebug ) fprintf( stderr, "OPENINGS building %d: a face in line with the arcade's, %.1f m (%.1f to %.1f m along a %.1f m wall)\n", record.id, ( e1 - e0 ) / scale, e0 / scale, e1 / scale, lw / scale );
+								}
+							}
+						}
 					}
 			}
+			const size_t arcadeFaces = faces.size();
+			faces.insert( faces.end(), inLine.begin(), inLine.end() );
 			// every opening found, then one box each: two boxes on one face (planes within 0.6 m, parallel) overlapping by 15 cm
 			// or more each way are one opening, one box round both - the larger kept (the shared check "never two
 			// overlapping boxes for one window": a wall and the next one's end, an arcade's face and the wall behind it)
@@ -30961,6 +31013,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				QString facing;
 				double ex = 1.0, ey = 0.0, plane = 0.0, u0 = 0.0, u1 = 0.0, z0 = 0.0, z1 = 0.0;
 				bool arcade = false; // on an open arcade's face (left out in front of the walls)
+				bool closed = false; // (on an arcade's face) shut by a door or a gate at the face: a doorway, not an arch
 			};
 			std::vector<Found> found;
 			for ( size_t e = 0; e < faces.size(); ++e )
@@ -30992,16 +31045,48 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				}
 				if ( outlineDebug && e >= ringFaces )
 					fprintf( stderr, "OPENINGS building %d arcade face %zu: %.1f m, %zu points\n", record.id, e - ringFaces + 1, L / scale, wallPoints.size() );
+				// (the developer's dump for docs/dev/opendrv.cpp: LCM_OUTLINE_DEBUG and LCM_OPENINGS_DUMP=<folder>, each face's points)
+				if ( outlineDebug && qEnvironmentVariableIsSet( "LCM_OPENINGS_DUMP" ) && wallPoints.size() >= 200 )
+				{
+					const QString path = QDir( qEnvironmentVariable( "LCM_OPENINGS_DUMP" ) ).filePath( QStringLiteral( "b%1_f%2.bin" ).arg( record.id ).arg( e + 1, 2, 10, QChar( '0' ) ) );
+					if ( FILE* df = fopen( qPrintable( path ), "wb" ) )
+					{
+						const double head[10] = { L, zHigh - baseOf[k], cw, scale, std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ),
+						                          e >= ringFaces ? 1.0 : 0.0, A.x, A.y, ex, ey };
+						const int np = static_cast<int>( wallPoints.size() );
+						fwrite( head, sizeof( double ), 10, df );
+						fwrite( &np, 4, 1, df );
+						for ( const BuildingOutlines::WallPoint& w : wallPoints )
+						{
+							const float r[4] = { static_cast<float>( w.u ), static_cast<float>( w.d ), static_cast<float>( w.h ), w.bright };
+							fwrite( r, sizeof( float ), 4, df );
+						}
+						fclose( df );
+					}
+				}
 				if ( wallPoints.size() < 200 ) continue;
 				const BuildingOutlines::WallGrid grid = BuildingOutlines::BuildWallGrid( wallPoints, L, zHigh - baseOf[k], cw, scale, 0.25 * scale, haveBrightness );
 				if ( grid.cols == 0 ) continue;
 				const std::vector<BuildingOutlines::Opening> openings =
 				    BuildingOutlines::Openings( grid.wall, grid.depth, grid.bright, grid.front, grid.cols, grid.rows, cw, scale, 0.35, 8.0, 5.0,
-				                                std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ) );
+				                                std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ),
+				                                // (a gate's bars, a tracery's thin stone across an opening: one patch; "openings_speckle": false as before)
+				                                action.value( "openings_speckle" ).toBool( true ),
+				                                // (a slender opening - 0.6 of its height wide or less - up to 10 m tall: a church's lancets, its great
+				                                // west window; "tall_openings": false keeps every opening under 5 m)
+				                                action.value( "tall_openings" ).toBool( true ) ? 10.0 : 0.0 );
 #ifdef RT_FULL
 				fprintf( stderr, "WALLGRID Building %d edge %zu (%s, %.1f m, %zu points, grid %d x %d) -> %zu openings\n", record.id, e + 1,
 				         qPrintable( compassName( nx, ny ) ), L / scale, wallPoints.size(), grid.cols, grid.rows, openings.size() );
 #endif
+				if ( outlineDebug && qEnvironmentVariableIsSet( "LCM_OPENINGS_DUMP" ) )
+					for ( const BuildingOutlines::Opening& o : openings )
+					{
+						double ox0 = 1e30, ox1 = -1e30, oy0 = 1e30, oy1 = -1e30;
+						for ( const BuildingOutlines::Point& q : o.outline ) { ox0 = std::min( ox0, q.x ); ox1 = std::max( ox1, q.x ); oy0 = std::min( oy0, q.y ); oy1 = std::max( oy1, q.y ); }
+						fprintf( stderr, "OPENING building %d face %zu (%s, %.1f m): %s u %.2f-%.2f h %.2f-%.2f%s%s%s\n", record.id, e + 1, qPrintable( compassName( nx, ny ) ), L / scale,
+						         o.door ? "door" : "window", ( ox0 - 0.25 * scale ) / scale, ( ox1 - 0.25 * scale ) / scale, oy0 / scale, oy1 / scale, o.dark ? " dark" : "", o.recessed ? " recessed" : "", o.behind ? " behind" : "" );
+					}
 				if ( outlineDebug && e >= ringFaces )
 				{
 					size_t d = 0;
@@ -31011,7 +31096,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const QString facing = compassName( nx, ny );
 				// (an open arcade's face: its arches found by the piers between them as well - the general finder misses them on a
 				// sparse scan; one box each with the finder's, below)
-				if ( e >= ringFaces && action.value( "arcade_arches" ).toBool( true ) )
+				if ( e >= ringFaces && e < arcadeFaces && action.value( "arcade_arches" ).toBool( true ) )
 				{
 					const std::vector<WallPlanes::Arch> arches = WallPlanes::ArcadeArches( wallPoints, L, scale );
 					if ( outlineDebug ) fprintf( stderr, "OPENINGS building %d arcade face %zu: %zu arches by the piers\n", record.id, e - ringFaces + 1, arches.size() );
@@ -31123,6 +31208,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						double bottom = std::numeric_limits<double>::max();
 						for ( const BuildingOutlines::Point& q : o.outline ) bottom = std::min( bottom, q.y );
 						if ( bottom > ( std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ) + 0.6 ) * scale ) f.door = false;
+						// (and one over 5 m tall and 2.2 times as tall as it is wide is a lancet window come down to the ground line, no
+						// door; "tall_openings": false as before)
+						if ( action.value( "tall_openings" ).toBool( true ) && o.height > 5.0 * scale && o.height > 2.2 * o.width ) f.door = false;
 					}
 					f.behind = o.behind;
 					f.local = local;
@@ -31133,7 +31221,25 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					f.ex = ex;
 					f.ey = ey;
 					f.plane = A.x * nx + A.y * ny + dm;
-					f.arcade = e >= ringFaces;
+					f.arcade = e >= ringFaces && e < arcadeFaces;
+					// (on an arcade's face an opening down to the ground is an arch when it is open - seen through: 5 % of it more than
+					// 0.6 m behind the face, or half of it with no points at all; one shut by a door or a gate at the face is a doorway.
+					// St Peter: the doorways in line with the arcades were drawn as arches; "arcade_doors": false keeps them arches)
+					if ( f.arcade && f.door && action.value( "arcade_doors" ).toBool( true ) )
+					{
+						double ox0 = std::numeric_limits<double>::max(), ox1 = -ox0, oy0 = ox0, oy1 = -ox0;
+						for ( const BuildingOutlines::Point& q : o.outline ) { ox0 = std::min( ox0, q.x ); ox1 = std::max( ox1, q.x ); oy0 = std::min( oy0, q.y ); oy1 = std::max( oy1, q.y ); }
+						size_t cells = 0, deep = 0, none = 0;
+						for ( int cy = std::max( 0, static_cast<int>( oy0 / cw ) ); cy < std::min( grid.rows, static_cast<int>( oy1 / cw ) ); ++cy )
+							for ( int cx = std::max( 0, static_cast<int>( ox0 / cw ) ); cx < std::min( grid.cols, static_cast<int>( ox1 / cw ) ); ++cx )
+							{
+								const float v = grid.depth[static_cast<size_t>( cy ) * grid.cols + cx];
+								++cells;
+								if ( !std::isfinite( v ) ) ++none;
+								else if ( v < -0.6 * scale ) ++deep;
+							}
+						f.closed = cells > 0 && deep * 20 < cells && none * 2 < cells;
+					}
 					f.u0 = std::numeric_limits<double>::max(); f.u1 = -f.u0; f.z0 = f.u0; f.z1 = -f.u0;
 					for ( const CCVector3d& q : local )
 					{
@@ -31194,7 +31300,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				if ( twice[i] ) { ++openingsMerged; continue; }
 				const Found& f = found[i];
 				// (an opening reaching the ground on an open arcade's face is an arch - the shared rule of 23 Nov 2026)
-				const bool arch = f.door && f.arcade;
+				const bool arch = f.door && f.arcade && !f.closed;
 				( arch ? record.arches : f.door ? record.doors : record.windows ).push_back( f.global );
 				const size_t index = ++( arch ? myArches : f.door ? myDoors : myWindows );
 				behindCount += f.behind ? 1 : 0;
@@ -47673,6 +47779,7 @@ namespace
 		std::vector<std::vector<std::pair<double, double>>> arches;                 //!< an open arcade's arches in front of it (drawn as doors)
 		std::vector<std::pair<double, std::pair<double, double>>> levels;          //!< each floor: its Z, and u from / to where the side is that high
 		double     groundZ = 0.0, topZ = 0.0;
+		bool       topReconstructed = false;                      //!< (main sides) a stray low point taken out of its top
 		double u( double x, double y ) const { return ( x - left.x ) * ex + ( y - left.y ) * ey; }
 		double d( double x, double y ) const { return ( x - left.x ) * nx + ( y - left.y ) * ny; }
 	};
@@ -47745,7 +47852,8 @@ namespace
 	//! its line the wall's plane, its ends brought square onto it - so a church's buttressed nave is one side, not twenty strips.
 	//! "main_sides": false walks the ring as 4.1 below. Its windows and doors: those on its plane and those up to 4.5 m in
 	//! front of it on a face parallel to it - an arcade standing before the wall, an overhang - each on one side only)
-	std::vector<DrawingSide> drawingSides( const OutlineRecord& r, double metre, bool withOpenings, bool withPillars, size_t& shortSides, bool mainSides = false )
+	std::vector<DrawingSide> drawingSides( const OutlineRecord& r, double metre, bool withOpenings, bool withPillars, size_t& shortSides, bool mainSides = false,
+		                                      bool topsClean = false )
 	{
 		std::vector<DrawingSide> out;
 		shortSides = 0;
@@ -47868,6 +47976,20 @@ namespace
 				candidates.emplace_back( along( uMin ), tower.top );
 				candidates.emplace_back( along( uMax ), tower.top );
 			}
+			// (a tower stands on this side when the side's own wall tops under it reach within 2 m of its top - or the side has none
+			// there; St Peter drone: a 2.2 m return beside the north-west tower, its own wall 18.6 m high, was drawn at the tower's 26 m;
+			// "side_tops_clean": false as before)
+			auto towerOnSide = [&]( double uMin, double uMax, double towerTop )
+			{
+				if ( !topsClean || r.wallTops.empty() ) return true;
+				double best = -std::numeric_limits<double>::max();
+				for ( const CCVector3d& p : r.wallTops )
+				{
+					const double u = s.u( p.x, p.y ), d = s.d( p.x, p.y );
+					if ( std::fabs( d ) <= 0.6 * metre && u >= std::max( 0.0, uMin ) + 0.5 * metre && u <= std::min( L, uMax ) - 0.5 * metre ) best = std::max( best, p.z ); // (not the corners: the next wall's tops)
+				}
+				return best == -std::numeric_limits<double>::max() || best >= towerTop - 2.0 * metre;
+			};
 			if ( mainSides )
 			{
 				// (a main side holds a long wall whose corners are only at its ends: its top along it from the walls' own points
@@ -47898,6 +48020,7 @@ namespace
 							dMin = std::min( dMin, s.d( p.x, p.y ) ); dMax = std::max( dMax, s.d( p.x, p.y ) );
 						}
 						if ( tower.ring.size() < 3 || dMin > 0.4 * metre || dMax < -0.4 * metre || uMax <= 0.0 || uMin >= L ) continue;
+						if ( !towerOnSide( uMin, uMax, tower.top ) ) continue;
 						candidates.emplace_back( along( uMin ), tower.top );
 						candidates.emplace_back( along( uMax ), tower.top );
 					}
@@ -47923,6 +48046,7 @@ namespace
 						dMin = std::min( dMin, s.d( p.x, p.y ) ); dMax = std::max( dMax, s.d( p.x, p.y ) );
 					}
 					if ( tower.ring.size() < 3 || dMin > 0.4 * metre || dMax < -0.4 * metre || uMax <= 0.0 || uMin >= L ) continue;
+					if ( ownTops && !towerOnSide( uMin, uMax, tower.top ) ) continue;
 					candidates.erase( std::remove_if( candidates.begin(), candidates.end(),
 					                                  [&]( const std::pair<double, double>& c )
 					                                  { return c.first > along( uMin ) + 0.05 * metre && c.first < along( uMax ) - 0.05 * metre && c.second < tower.top - 0.05 * metre; } ),
@@ -47943,6 +48067,19 @@ namespace
 				}
 				top.push_back( p );
 			}
+			// (a main side's top from its walls' own points: a lone point 1.5 m or more below both its neighbours is a stray - a low
+			// wall's top within 0.6 m of the line - not a notch: out, and the side's top marked reconstructed; St Peter drone's North
+			// side 2 had a V down to 0.7 m)
+			if ( mainSides && topsClean && !r.wallTops.empty() )
+				for ( size_t i = 1; i + 1 < top.size(); )
+				{
+					if ( top[i].second < std::min( top[i - 1].second, top[i + 1].second ) - 1.5 * metre )
+					{
+						top.erase( top.begin() + static_cast<std::ptrdiff_t>( i ) );
+						s.topReconstructed = true;
+					}
+					else ++i;
+				}
 			for ( bool dropped = true; dropped && top.size() > 2; )
 			{
 				dropped = false;
@@ -48189,6 +48326,8 @@ namespace
 			          .arg( building ).arg( std::lround( s.bearing ) % 360 ).arg( metres( L ), metres( s.topZ - g ) )
 			          .arg( s.left.x, 0, 'f', 2 ).arg( s.left.y, 0, 'f', 2 ),
 			      "ELEVATION_TEXT", true );
+			// (a main side whose top lost a stray low point: said under it - RECONSTRUCTED, the shared scheme's word)
+			if ( s.topReconstructed ) text( x0 + 0.5 * L, g - 3.25 * m, 0.25 * m, QStringLiteral( "top RECONSTRUCTED (a stray low point left out)" ), "ELEVATION_TEXT", true );
 			x0 += L + 10.0 * m;
 		}
 	}
@@ -48534,7 +48673,8 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 		const QString building = QStringLiteral( "Building %1" ).arg( r.id );
 		progress.step( QStringLiteral( "Drawing %1..." ).arg( building ) );
 		size_t shortSides = 0;
-		const std::vector<DrawingSide> sides = drawingSides( r, metre, openings, pillars, shortSides, action.value( "main_sides" ).toBool( true ) );
+		const std::vector<DrawingSide> sides = drawingSides( r, metre, openings, pillars, shortSides, action.value( "main_sides" ).toBool( true ),
+			                                                         action.value( "side_tops_clean" ).toBool( true ) );
 		const BuildingOutlines::Ring& ground = r.bottom.size() >= 3 ? r.bottom : r.rings.front();
 		const double groundArea = std::fabs( BuildingOutlines::SignedArea( ground ) ) / ( metre * metre );
 		const double roofArea   = std::fabs( BuildingOutlines::SignedArea( r.rings.front() ) ) / ( metre * metre );
@@ -48572,7 +48712,8 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 			for ( const DrawingSide& s : sides )
 			{
 				lines << QStringLiteral( "    %1 (faces %2%3): %4 m wide, %5 m high, %6 window%7, %8 door%9%10" )
-				             .arg( s.name ).arg( std::lround( s.bearing ) % 360 ).arg( QChar( 0x00B0 ) )
+				             .arg( s.topReconstructed ? s.name + QStringLiteral( " (its top reconstructed: a stray low point taken out)" ) : s.name )
+					             .arg( std::lround( s.bearing ) % 360 ).arg( QChar( 0x00B0 ) )
 				             .arg( s.length / metre, 0, 'f', 2 ).arg( ( s.topZ - s.groundZ ) / metre, 0, 'f', 2 )
 				             .arg( s.windows.size() ).arg( s.windows.size() == 1 ? "" : "s" ).arg( s.doors.size() ).arg( s.doors.size() == 1 ? "" : "s" )
 				             .arg( QStringLiteral( "%1%2%3" )

@@ -251,7 +251,10 @@ namespace BuildingOutlines
 	                               const std::vector<float>& bright, const std::vector<unsigned char>& front,
 	                               int cols, int rows, double cellSize, double unit,
 	                               double minSize, double maxWidth, double maxHeight,
-	                               double tallDoorSill = 0.4 ); //!< (25 Nov 2026) an opening 2 m tall or more starting this close to the ground is a door too (metres)
+	                               double tallDoorSill = 0.4, //!< (25 Nov 2026) an opening 2 m tall or more starting this close to the ground is a door too (metres)
+	                               bool speckleFilled = false, //!< (25 Nov 2026) a wall cell with 5 of its 8 neighbours dark or set back is opening too (a gate's bars,
+	                                                           //!< a tracery's thin stone: one patch, not fragments)
+	                               double slenderMaxHeight = 0.0 ); //!< (25 Nov 2026) a slender opening (width 0.6 of its height or less) may be this tall (metres)
 
 	//! A building point for WallFaces(): position and height above the building's base (grid units)
 	struct FacePoint

@@ -2267,7 +2267,7 @@ static const float kShutterDark = 0.6f;
 std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depth,
                                const std::vector<float>& bright, const std::vector<unsigned char>& front,
                                int cols, int rows, double cellSize, double unit,
-                               double minSize, double maxWidth, double maxHeight , double tallDoorSill)
+                               double minSize, double maxWidth, double maxHeight , double tallDoorSill, bool speckleFilled, double slenderMaxHeight )
 {
 	std::vector<Opening> result;
 	const size_t n = static_cast<size_t>( cols ) * rows;
@@ -2452,6 +2452,27 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 		const bool empty = !solid[i] && !recessed[i] && !dark[i];
 		candidate[i] = dark[i] || recessed[i] || ( empty && !nearFront[i] );
 	}
+	// (speckleFilled: a cell inside the wall with 5 or more of its 8 neighbours dark or set back is opening too - the bars of a gate across a
+	// doorway, a tracery's thin stone across a window: one patch for the whole opening, not fragments a cell apart; one pass, so a
+	// wall 2 cells thick between two windows stays). Not within a metre of the grid's ends: there the next wall's return reads as set
+	// back, and an opening beside it stays apart from it
+	if ( speckleFilled )
+	{
+		std::vector<unsigned char> filled = candidate;
+		const int endCells = cellsOf( 1.0 );
+		for ( int y = 1; y + 1 < rows; ++y )
+			for ( int x = std::max( 1, endCells ); x + 1 < cols && x < cols - endCells; ++x )
+			{
+				const size_t i = static_cast<size_t>( y ) * cols + x;
+				if ( candidate[i] || !inside[i] || ( !front.empty() && front[i] && !wall[i] ) ) continue;
+				// (dark or set back round it - glass, a doorway's shadow - not merely unseen)
+				int around = 0;
+				for ( const size_t j : { i - 1, i + 1, i - cols, i + cols, i - cols - 1, i - cols + 1, i + cols - 1, i + cols + 1 } )
+					around += ( candidate[j] && ( dark[j] || recessed[j] ) ) ? 1 : 0;
+				if ( around >= 5 ) filled[i] = 1;
+			}
+		candidate.swap( filled );
+	}
 
 #ifdef RT_FULL
 	// the harness: every wall's grids as a picture (RT_WALLDBG=<dir>): wall grey, dark blue, recessed green,
@@ -2485,6 +2506,10 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 	const int    minCells = cellsOf( minSize );
 	const size_t wideMax  = static_cast<size_t>( cellsOf( maxWidth ) );
 	const size_t tallMax  = static_cast<size_t>( cellsOf( maxHeight ) );
+	// (slenderMaxHeight: a slender opening - at most 0.6 of its height wide - may be this tall: a church's lancets and its great west
+	// window, 6 to 9 m; a wide patch that tall is floors joined and is still cut)
+	const size_t slenderMax = slenderMaxHeight > maxHeight ? static_cast<size_t>( cellsOf( slenderMaxHeight ) ) : tallMax;
+	auto tooTall = [&]( size_t w, size_t h ) { return h > tallMax && !( h <= slenderMax && w * 5 <= h * 3 ); };
 	// the bottom of the wall along its length, for telling doors (reach the ground) from windows
 	std::vector<int> bottomRow( static_cast<size_t>( cols ), rows );
 	for ( int x = 0; x < cols; ++x )
@@ -2543,7 +2568,7 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 		// windows, doors and the eave line into one patch. What is left of each piece is taken again
 		// (and a ragged patch of any height - under 55 % of its box filled: a window joined by a thin dark link to the
 		// shadow of a sign or a ledge beside it - is cut the same way, and taken when it comes apart)
-		const bool tallPatch = static_cast<size_t>( maxY - minY + 1 ) > tallMax;
+		const bool tallPatch = tooTall( static_cast<size_t>( maxX - minX + 1 ), static_cast<size_t>( maxY - minY + 1 ) );
 		const bool ragged    = !tallPatch && members.size() * 100 < static_cast<size_t>( maxX - minX + 1 ) * static_cast<size_t>( maxY - minY + 1 ) * 55;
 		if ( cuts == 0 && ( tallPatch || ragged ) )
 		{
@@ -2594,9 +2619,13 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 				for ( const std::vector<size_t>& part : parts )
 				{
 					if ( part.empty() ) continue;
-					int y0 = rows, y1 = -1;
-					for ( size_t i : part ) { const int y = static_cast<int>( i / cols ); y0 = std::min( y0, y ); y1 = std::max( y1, y ); }
-					if ( static_cast<size_t>( y1 - y0 + 1 ) > tallMax ) stillTall += part.size();
+					int y0 = rows, y1 = -1, x0 = cols, x1 = -1;
+					for ( size_t i : part )
+					{
+						const int y = static_cast<int>( i / cols ), x = static_cast<int>( i % cols );
+						y0 = std::min( y0, y ); y1 = std::max( y1, y ); x0 = std::min( x0, x ); x1 = std::max( x1, x );
+					}
+					if ( tooTall( static_cast<size_t>( x1 - x0 + 1 ), static_cast<size_t>( y1 - y0 + 1 ) ) ) stillTall += part.size();
 				}
 				if ( stillTall * 2 <= members.size() || ragged )
 				{
@@ -2611,7 +2640,7 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 		// still taller than any opening: a set-back strip running up the wall (the joint between two
 		// shophouses) joins a shopfront to the windows above it. The floors are the rows where most
 		// of its cells lie; the one on the ground is taken on its own, as the shopfront
-		if ( ( cuts == 0 || cuts == 3 ) && static_cast<size_t>( maxY - minY + 1 ) > tallMax )
+		if ( ( cuts == 0 || cuts == 3 ) && tooTall( static_cast<size_t>( maxX - minX + 1 ), static_cast<size_t>( maxY - minY + 1 ) ) )
 		{
 			std::vector<int> perRow( static_cast<size_t>( maxY - minY + 1 ), 0 ), openRow( perRow.size(), 0 );
 			for ( size_t i : members )
@@ -2787,7 +2816,7 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 #else
 			auto reject = []( int ) {};
 #endif
-			if ( static_cast<int>( w ) < minCells || static_cast<int>( hgt ) < minCells || w > wideMax || hgt > tallMax ) { reject( 0 ); continue; }
+			if ( static_cast<int>( w ) < minCells || static_cast<int>( hgt ) < minCells || w > wideMax || tooTall( w, hgt ) ) { reject( 0 ); continue; }
 			const double fill = static_cast<double>( part.size() ) / static_cast<double>( w * hgt );
 			if ( fill < 0.55 ) { reject( 1 ); continue; }                      // a ragged patch, not an opening
 			if ( pFront > part.size() / 2 ) { reject( 2 ); continue; }         // mostly hidden by something in front: the wall is just unseen
