@@ -30796,7 +30796,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	}
 
 	// ---- 8c. windows and doors: the openings in every wall, drawn on the wall ----
-	size_t windowCount = 0, doorCount = 0, wallsChecked = 0, behindCount = 0, openingsMerged = 0, archCount = 0;
+	size_t windowCount = 0, doorCount = 0, wallsChecked = 0, behindCount = 0, openingsMerged = 0, archCount = 0, openingsRejected = 0;
 	QString openingsNote;
 	if ( wantWindows && !records.empty() )
 	{
@@ -31049,7 +31049,61 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					for ( const BuildingOutlines::Point& q : o.outline ) midX += q.x;
 					midX /= static_cast<double>( o.outline.size() );
 					const int    midCol = std::min( grid.cols - 1, std::max( 0, static_cast<int>( midX / cw ) ) );
-					const double dm     = grid.surface[static_cast<size_t>( midCol )];
+					double       dm     = grid.surface[static_cast<size_t>( midCol )];
+					// (a recessed opening - a doorway in a porch between buttresses, a gate set back in a tower's base - on its own
+					// surface: the most common depth of the points inside it, 0.3 to 2.5 m behind the wall's face; "recessed_openings")
+					if ( action.value( "recessed_openings" ).toBool( true ) )
+					{
+						double ox0 = std::numeric_limits<double>::max(), ox1 = -ox0, oy0 = ox0, oy1 = -ox0;
+						for ( const BuildingOutlines::Point& q : o.outline ) { ox0 = std::min( ox0, q.x ); ox1 = std::max( ox1, q.x ); oy0 = std::min( oy0, q.y ); oy1 = std::max( oy1, q.y ); }
+						std::vector<float> ds;
+						for ( int cy = std::max( 0, static_cast<int>( oy0 / cw ) ); cy < std::min( grid.rows, static_cast<int>( oy1 / cw ) ); ++cy )
+							for ( int cx = std::max( 0, static_cast<int>( ox0 / cw ) ); cx < std::min( grid.cols, static_cast<int>( ox1 / cw ) ); ++cx )
+							{
+								const float v = grid.depth[static_cast<size_t>( cy ) * grid.cols + cx];
+								if ( std::isfinite( v ) ) ds.push_back( v );
+							}
+						if ( ds.size() >= 8 )
+						{
+							std::nth_element( ds.begin(), ds.begin() + static_cast<std::ptrdiff_t>( ds.size() / 2 ), ds.end() );
+							const double med = ds[ds.size() / 2];
+							if ( med <= -0.3 * scale && med >= -2.4 * scale ) dm += med;
+						}
+					}
+					// REJECTED (the shared scheme's section 4): a proposal two independent cues refute - neither a hole (its cells hold
+					// half the wall's share of the ring 0.3 m round it or more) nor darker (its light 0.75 of the ring's or more), and
+					// no wall round it (under 40 % of the ring): not drawn, listed in the log and counted ("reject": false keeps all)
+					if ( action.value( "reject" ).toBool( true ) )
+					{
+						double ox0 = std::numeric_limits<double>::max(), ox1 = -ox0, oy0 = ox0, oy1 = -ox0;
+						for ( const BuildingOutlines::Point& q : o.outline ) { ox0 = std::min( ox0, q.x ); ox1 = std::max( ox1, q.x ); oy0 = std::min( oy0, q.y ); oy1 = std::max( oy1, q.y ); }
+						const int ring = std::max( 1, static_cast<int>( std::lround( 0.3 * scale / cw ) ) );
+						const int cx0 = static_cast<int>( ox0 / cw ), cx1 = static_cast<int>( ox1 / cw ), cy0 = static_cast<int>( oy0 / cw ), cy1 = static_cast<int>( oy1 / cw );
+						size_t inN = 0, inWall = 0, ringN = 0, ringWall = 0, inB = 0, ringB = 0;
+						double inLight = 0.0, ringLight = 0.0;
+						for ( int cy = std::max( 0, cy0 - ring ); cy < std::min( grid.rows, cy1 + ring ); ++cy )
+							for ( int cx = std::max( 0, cx0 - ring ); cx < std::min( grid.cols, cx1 + ring ); ++cx )
+							{
+								const size_t c = static_cast<size_t>( cy ) * grid.cols + cx;
+								const bool inside = cx >= cx0 && cx < cx1 && cy >= cy0 && cy < cy1;
+								const bool w = grid.wall[c] != 0;
+								const float b = grid.bright.empty() ? std::numeric_limits<float>::quiet_NaN() : grid.bright[c];
+								if ( inside ) { ++inN; inWall += w ? 1 : 0; if ( std::isfinite( b ) ) { inLight += b; ++inB; } }
+								else { ++ringN; ringWall += w ? 1 : 0; if ( std::isfinite( b ) ) { ringLight += b; ++ringB; } }
+							}
+						const double ringShare = ringN ? static_cast<double>( ringWall ) / ringN : 0.0;
+						const bool hole = inN && static_cast<double>( inWall ) / inN < 0.5 * ringShare;
+						const bool darker = inB && ringB && inLight / inB < 0.75 * ( ringLight / ringB );
+						const bool wallRound = ringShare >= 0.4;
+						if ( !hole && !darker && !wallRound )
+						{
+							++openingsRejected;
+							if ( outlineDebug )
+								fprintf( stderr, "REJECTED building %d: a %s %.1f x %.1f m (%s): neither a hole nor darker, and the ring round it %.0f %% wall\n", record.id,
+								         o.door ? "door" : "window", o.width / scale, o.height / scale, qPrintable( facing ), 100.0 * ringShare );
+							continue;
+						}
+					}
 					std::vector<CCVector3d> local, global;
 					for ( const BuildingOutlines::Point& q : o.outline )
 					{
@@ -31061,6 +31115,15 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					if ( local.size() < 3 ) continue;
 					Found f;
 					f.door = o.door;
+					// (a door or an arch starts at the building's ground, not at a floor line or an arcade's roof the wall stands on
+					// above it: its bottom 0.6 m over the ground or less, "door_sill" - else, well above it, a window; St Peter's
+					// drone scan: the clerestory windows over the arcade roof were taken for doors)
+					if ( f.door && !o.behind )
+					{
+						double bottom = std::numeric_limits<double>::max();
+						for ( const BuildingOutlines::Point& q : o.outline ) bottom = std::min( bottom, q.y );
+						if ( bottom > ( std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ) + 0.6 ) * scale ) f.door = false;
+					}
 					f.behind = o.behind;
 					f.local = local;
 					f.global = global;
@@ -31101,7 +31164,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						// on one face they become one box round both, the larger's kind kept, a door when either reaches the ground)
 						const double du = std::min( a.u1, cu1 ) - std::max( a.u0, cu0 ), dz = std::min( a.z1, c.z1 ) - std::max( a.z0, c.z0 );
 						const double areaA = ( a.u1 - a.u0 ) * ( a.z1 - a.z0 ), areaC = ( cu1 - cu0 ) * ( c.z1 - c.z0 );
-						if ( du < 0.15 * scale || dz < 0.15 * scale ) continue;
+						// (or pieces of one window side by side or one over the other - a tracery window's lights, a tall window split at its
+						// transom: on one face, under 0.35 m apart across or 0.5 m up, sharing 70 % of the smaller one's height or width)
+						const bool sideBySide = !behind && du > -0.35 * scale && du <= 0.0 && dz >= 0.7 * std::min( a.z1 - a.z0, c.z1 - c.z0 );
+						const bool stacked = !behind && dz > -0.5 * scale && dz <= 0.0 && du >= 0.7 * std::min( a.u1 - a.u0, cu1 - cu0 );
+						if ( !sideBySide && !stacked && ( du < 0.15 * scale || dz < 0.15 * scale ) ) continue;
+						if ( ( sideBySide || stacked ) && ( a.arcade || c.arcade ) ) continue; // (an arcade's arches stay apart)
 						if ( behind ) { twice[a.arcade ? j : i] = 1; continue; }
 						const size_t keep = areaA >= areaC ? i : j, drop = keep == i ? j : i;
 						Found& k = found[keep];
@@ -32099,7 +32167,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                        : QString() )
 				          + ( openingsMerged ? QStringLiteral( " %1 opening%2 found twice (a wall and the next one's end, or the wall seen through an arch) drawn once." )
 				                                   .arg( openingsMerged ).arg( openingsMerged == 1 ? "" : "s" )
-				                             : QString() );
+				                             : QString() )
+				          + ( openingsRejected ? QStringLiteral( " %1 proposal%2 rejected (neither a hole nor darker than the wall, and no wall round %3): not drawn." )
+				                                     .arg( openingsRejected ).arg( openingsRejected == 1 ? "" : "s" ).arg( openingsRejected == 1 ? "it" : "them" )
+				                               : QString() );
 			}
 			if ( allSides )
 			{
