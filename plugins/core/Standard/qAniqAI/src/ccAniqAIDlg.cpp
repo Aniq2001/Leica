@@ -31354,7 +31354,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			bool aroundDone = false;
 			// (each face's pier cells - Openings' light wall standing in upright runs -, its grid's size and where it starts along it: the joins
 			// below look for a pier between two boxes)
-			struct FaceWall { std::vector<unsigned char> wall, points; int cols = 0, rows = 0; double uOff = 0.0; };
+			struct FaceWall { std::vector<unsigned char> wall, points; std::vector<float> depth, bright; int cols = 0, rows = 0; double uOff = 0.0; };
+			// (on trial, off: "join_test_c": true - PostTerra's joining test (c) of 25 Nov 2026 in place of the light-wall test, here and in
+			// the openings finder: the any-point test, and side by side the gap more like the wall round the pair than its insides)
+			const bool joinTestC = action.value( "join_test_c" ).toBool( false );
 			std::vector<FaceWall> faceWall( faces.size() );
 			for ( size_t e = 0; e < faces.size(); ++e )
 			{
@@ -31415,6 +31418,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				faceWall[e].cols = grid.cols;
 				faceWall[e].rows = grid.rows;
 				faceWall[e].uOff = A.x * ex + A.y * ey;
+				if ( joinTestC ) { faceWall[e].depth = grid.depth; faceWall[e].bright = grid.bright; }
 				const std::vector<BuildingOutlines::Opening> openings =
 				    BuildingOutlines::Openings( grid.wall, grid.depth, grid.bright, grid.front, grid.cols, grid.rows, cw, scale, 0.35, 8.0, 5.0,
 				                                std::max( 0.4, action.value( "door_sill" ).toDouble( 0.6 ) ),
@@ -31427,7 +31431,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                                // patch or one window joined across it; "pier_guard": true. It parts the synthetic ribbon of panes between
 				                                // 0.22 m piers, but on St Peter's drone and clean scans it leaves 10-20 pieces apart that were inside found
 				                                // windows' boxes: by kind precision 0.67 -> 0.59 and 0.68 -> 0.55)
-				                                action.value( "pier_guard" ).toBool( false ), action.value( "join_guard" ).toBool( true ) ? &faceWall[e].wall : nullptr );
+				                                action.value( "pier_guard" ).toBool( false ), action.value( "join_guard" ).toBool( true ) ? &faceWall[e].wall : nullptr, joinTestC );
 #ifdef RT_FULL
 				fprintf( stderr, "WALLGRID Building %d edge %zu (%s, %.1f m, %zu points, grid %d x %d) -> %zu openings\n", record.id, e + 1,
 				         qPrintable( compassName( nx, ny ) ), L / scale, wallPoints.size(), grid.cols, grid.rows, openings.size() );
@@ -31822,7 +31826,20 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 									++steps;
 									for ( int y = gy0; y <= gy1; ++y ) if ( wm[static_cast<size_t>( y ) * fw.cols + x] ) { ++walled; break; }
 								}
-							const bool pier = steps >= 3 && walled * 5 >= steps * 4;
+							bool pier = steps >= 3 && walled * 5 >= steps * 4;
+							// ("join_test_c": PostTerra's test (c) instead - the any-point test, and beside each other the gap more like the wall
+							// round the pair, 0.1-0.6 m over their heads and under their sills, than like their insides, in depth or brightness)
+							// (the developer's measure of the trial, LCM_JOINC_STAGES: 8 beside, 16 one over the other; both when not set)
+							const int stagesC = qEnvironmentVariableIsSet( "LCM_JOINC_STAGES" ) ? qEnvironmentVariableIntValue( "LCM_JOINC_STAGES" ) : 31;
+							if ( joinTestC && ( stagesC & ( stacked && !sideBySide ? 16 : 8 ) ) )
+							{
+								const double off = fw.uOff - 0.25 * scale; // (the grid's u from the face's local u)
+								char why[256] = "";
+								pier = BuildingOutlines::PiecesApart( fw.points, fw.depth, fw.bright, fw.cols, fw.rows, cw, scale,
+								                                      a.u0 - off, a.u1 - off, a.z0 - baseOf[k], a.z1 - baseOf[k], cu0 - off, cu1 - off, c.z0 - baseOf[k], c.z1 - baseOf[k],
+								                                      stacked && !sideBySide, why, sizeof( why ) );
+								if ( outlineDebug ) fprintf( stderr, "JOINC building %d face %d: %s\n", record.id, a.face + 1, why );
+							}
 							if ( pier ) { ++joinsGuarded; continue; }
 						}
 						if ( behind ) { twice[a.arcade ? j : i] = 1; continue; }

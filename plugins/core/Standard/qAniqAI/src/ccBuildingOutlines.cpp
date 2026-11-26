@@ -2264,11 +2264,135 @@ static const double kSlotWidth = 1.1;
 //! a closed shutter or a door flush with the wall is darker than this share of the wall's light tone
 static const float kShutterDark = 0.6f;
 
+bool PiecesApart( const std::vector<unsigned char>& wall, const std::vector<float>& depth, const std::vector<float>& bright,
+                  int cols, int rows, double cellSize, double unit,
+                  double ax0, double ax1, double ay0, double ay1, double bx0, double bx1, double by0, double by1,
+                  bool stacked, char* why, size_t whySize )
+{
+	const size_t n = static_cast<size_t>( cols ) * rows;
+	if ( why && whySize ) why[0] = '\0';
+	if ( cols <= 0 || rows <= 0 || wall.size() != n || cellSize <= 0.0 ) return false;
+	const double metre = ( unit > 0.0 ) ? unit : 1.0;
+	const double step = 0.2 * metre;
+	auto colOf = [&]( double u ) { return std::min( cols - 1, std::max( 0, static_cast<int>( std::floor( u / cellSize + 1e-6 ) ) ) ); };
+	auto rowOf = [&]( double v ) { return std::min( rows - 1, std::max( 0, static_cast<int>( std::floor( v / cellSize + 1e-6 ) ) ) ); };
+	// (the cells a span covers: from the cell its start falls in to the cell just before its end - a box's edges lie on cell edges)
+	auto lastOf = [&]( double s ) { return static_cast<int>( std::ceil( s / cellSize - 1e-6 ) ) - 1; };
+	if ( !stacked )
+	{
+		if ( bx0 < ax0 ) { std::swap( ax0, bx0 ); std::swap( ax1, bx1 ); std::swap( ay0, by0 ); std::swap( ay1, by1 ); }
+		const int c0 = std::max( 0, static_cast<int>( std::floor( ax1 / cellSize + 1e-6 ) ) ), c1 = std::min( cols - 1, lastOf( bx0 ) );
+		const double y0 = std::max( ay0, by0 ), y1 = std::min( ay1, by1 );
+		if ( c1 < c0 || y1 - y0 < cellSize ) return false;
+		// 1. the any-point test: per 0.2 m step of the shared height, wall when one of the gap's cells there has a point near the face
+		const int steps = std::max( 1, static_cast<int>( std::lround( ( y1 - y0 ) / step ) ) );
+		const double h = ( y1 - y0 ) / steps;
+		int walled = 0;
+		for ( int s = 0; s < steps; ++s )
+		{
+			const int r0 = rowOf( y0 + s * h ), r1 = std::max( r0, std::min( rows - 1, lastOf( y0 + ( s + 1 ) * h ) ) );
+			bool w = false;
+			for ( int r = r0; r <= r1 && !w; ++r )
+				for ( int c = c0; c <= c1 && !w; ++c ) w = wall[static_cast<size_t>( r ) * cols + c] != 0;
+			walled += w ? 1 : 0;
+		}
+		const bool anyPoint = steps >= 2 && walled * 5 >= steps * 4;
+		// 2. the gap against the wall round the pair and against the pair's insides, in depth and in brightness (medians). The gap at the
+		// grid's cells: per row, its cell nearest the wall round (a 0.22 m pier fills one 0.125 m cell in some rows, its neighbour's
+		// in others - the any-point test's "a point there" read per row)
+		std::vector<float> gD, gB, wD, wB, iD, iB;
+		const bool haveDepth = depth.size() == n, haveBright = bright.size() == n;
+		auto take = [&]( int c, int r, std::vector<float>& D, std::vector<float>& B, bool inside )
+		{
+			const size_t i = static_cast<size_t>( r ) * cols + c;
+			if ( haveDepth )
+			{
+				if ( !isNaN( depth[i] ) ) D.push_back( depth[i] );
+				else if ( inside ) D.push_back( static_cast<float>( -2.5 * metre ) ); // (no points inside an opening: seen through)
+			}
+			if ( haveBright && !isNaN( bright[i] ) ) B.push_back( bright[i] );
+		};
+		for ( int box = 0; box < 2; ++box )
+		{
+			const double x0 = box ? bx0 : ax0, x1 = box ? bx1 : ax1, yb0 = box ? by0 : ay0, yb1 = box ? by1 : ay1;
+			for ( int r = rowOf( yb0 ); r <= std::min( rows - 1, lastOf( yb1 ) ); ++r )
+				for ( int c = colOf( x0 ); c <= std::min( cols - 1, lastOf( x1 ) ); ++c ) take( c, r, iD, iB, true );
+		}
+		const double head = std::max( ay1, by1 ), sill = std::min( ay0, by0 );
+		for ( int band = 0; band < 2; ++band )
+		{
+			const double v0 = band ? head + 0.1 * metre : sill - 0.6 * metre, v1 = band ? head + 0.6 * metre : sill - 0.1 * metre;
+			if ( v1 <= 0.0 || v0 >= rows * cellSize ) continue;
+			for ( int r = rowOf( std::max( 0.0, v0 ) ); r <= std::min( rows - 1, lastOf( v1 ) ); ++r )
+				for ( int c = colOf( ax0 ); c <= std::min( cols - 1, lastOf( bx1 ) ); ++c ) take( c, r, wD, wB, false );
+		}
+		auto median = []( std::vector<float> v ) { std::nth_element( v.begin(), v.begin() + static_cast<std::ptrdiff_t>( v.size() / 2 ), v.end() ); return static_cast<double>( v[v.size() / 2] ); };
+		const double mw = wD.size() >= 3 ? median( wD ) : 0.0, bw = wB.size() >= 3 ? median( wB ) : 0.0;
+		for ( int r = rowOf( y0 ); r <= std::min( rows - 1, lastOf( y1 ) ); ++r )
+		{
+			float pd = std::numeric_limits<float>::quiet_NaN(), pb = pd;
+			for ( int c = c0; c <= c1; ++c )
+			{
+				const size_t i = static_cast<size_t>( r ) * cols + c;
+				if ( haveDepth && !isNaN( depth[i] ) && ( isNaN( pd ) || std::fabs( depth[i] - mw ) < std::fabs( pd - mw ) ) ) pd = depth[i];
+				if ( haveBright && !isNaN( bright[i] ) && ( isNaN( pb ) || std::fabs( bright[i] - bw ) < std::fabs( pb - bw ) ) ) pb = bright[i];
+			}
+			if ( !isNaN( pd ) ) gD.push_back( pd );
+			if ( !isNaN( pb ) ) gB.push_back( pb );
+		}
+		bool likeDepth = false, likeBright = false;
+		double mg = 0.0, mi = 0.0, bg = 0.0, bi = 0.0;
+		if ( !gD.empty() && wD.size() >= 3 && iD.size() >= 3 )
+		{
+			mg = median( gD ); mi = median( iD );
+			likeDepth = std::fabs( mg - mw ) < std::fabs( mg - mi );
+		}
+		if ( !gB.empty() && wB.size() >= 3 && iB.size() >= 3 )
+		{
+			bg = median( gB ); bi = median( iB );
+			likeBright = std::fabs( bg - bw ) < std::fabs( bg - bi );
+		}
+		const bool apart = anyPoint && ( likeDepth || likeBright );
+		if ( why && whySize )
+			std::snprintf( why, whySize, "beside, gap %.2f m, wall at %d of %d steps; depth gap %.2f wall %.2f inside %.2f m%s; light gap %.0f wall %.0f inside %.0f%s -> %s",
+			               ( bx0 - ax1 ) / metre, walled, steps, mg / metre, mw / metre, mi / metre, likeDepth ? " (like the wall)" : "", bg, bw, bi,
+			               likeBright ? " (like the wall)" : "", apart ? "apart" : "joined" );
+		return apart;
+	}
+	// one over the other: the any-point test across their shared width
+	if ( by0 < ay0 ) { std::swap( ax0, bx0 ); std::swap( ax1, bx1 ); std::swap( ay0, by0 ); std::swap( ay1, by1 ); }
+	const int r0 = std::max( 0, static_cast<int>( std::floor( ay1 / cellSize + 1e-6 ) ) ), r1 = std::min( rows - 1, lastOf( by0 ) );
+	const double x0 = std::max( ax0, bx0 ), x1 = std::min( ax1, bx1 );
+	if ( r1 < r0 || x1 - x0 < cellSize ) return false;
+	const int steps = std::max( 1, static_cast<int>( std::lround( ( x1 - x0 ) / step ) ) );
+	const double w = ( x1 - x0 ) / steps;
+	int walled = 0;
+	for ( int s = 0; s < steps; ++s )
+	{
+		const int c0 = colOf( x0 + s * w ), c1 = std::max( c0, std::min( cols - 1, lastOf( x0 + ( s + 1 ) * w ) ) );
+		bool on = false;
+		for ( int r = r0; r <= r1 && !on; ++r )
+			for ( int c = c0; c <= c1 && !on; ++c ) on = wall[static_cast<size_t>( r ) * cols + c] != 0;
+		walled += on ? 1 : 0;
+	}
+	const bool apart = steps >= 2 && walled * 5 >= steps * 4;
+	if ( why && whySize )
+		std::snprintf( why, whySize, "stacked, gap %.2f m, wall at %d of %d steps -> %s", ( by0 - ay1 ) / metre, walled, steps, apart ? "apart" : "joined" );
+	return apart;
+}
+
 std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depth,
                                const std::vector<float>& bright, const std::vector<unsigned char>& front,
                                int cols, int rows, double cellSize, double unit,
-                               double minSize, double maxWidth, double maxHeight , double tallDoorSill, bool speckleFilled, double slenderMaxHeight, bool pierGuard, std::vector<unsigned char>* pierCells )
+                               double minSize, double maxWidth, double maxHeight , double tallDoorSill, bool speckleFilled, double slenderMaxHeight, bool pierGuard, std::vector<unsigned char>* pierCells,
+                               bool joinTestC )
 {
+	// (joinTestC: the joining test (c) - PiecesApart - takes the light-wall pier guard's place at its three joins)
+	const char* joinDebug = joinTestC ? std::getenv( "LCM_JOINC_DEBUG" ) : nullptr;
+	// (the developer's measure of the trial, LCM_JOINC_STAGES: which of its joins take the test - 1 the fill's piers, 2 the column
+	// splits, 4 the panes; all three when not set)
+	const int stagesC = !joinTestC ? 0 : std::getenv( "LCM_JOINC_STAGES" ) ? std::atoi( std::getenv( "LCM_JOINC_STAGES" ) ) : 7;
+	if ( joinTestC ) pierGuard = false;
 	std::vector<Opening> result;
 	const size_t n = static_cast<size_t>( cols ) * rows;
 	if ( cols < 5 || rows < 5 || wall.size() != n || cellSize <= 0.0 )
@@ -2480,6 +2604,44 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 				y = y1 + 1;
 			}
 	}
+	// (joinTestC: a strip one or two cells wide of cells with points on the face, an opening's cells either side of it, is a pier the fill
+	// leaves alone when the joining test (c) keeps the two sides apart over the rows it runs: the cells 0.3 m either side its insides,
+	// the wall 0.1 to 0.6 m over and under it the wall round them; at 0.125 m cells a 0.22 m pier takes one cell in some rows, two in
+	// others)
+	std::vector<unsigned char> pierC;
+	if ( speckleFilled && ( stagesC & 1 ) )
+	{
+		pierC.assign( n, 0 );
+		const int endCells = cellsOf( 1.0 ), side = cellsOf( 0.3 );
+		auto open = [&]( int x, int y ) { const size_t i = static_cast<size_t>( y ) * cols + x; return candidate[i] && ( dark[i] || recessed[i] ); };
+		auto stone = [&]( int x, int y ) { const size_t i = static_cast<size_t>( y ) * cols + x; return !candidate[i] && inside[i] && wall[i] && ( front.empty() || !front[i] ); };
+		for ( int w = 1; w <= 2; ++w )
+			for ( int x = std::max( 1 + side, endCells ); x + w + side < cols && x + w - 1 < cols - endCells; ++x )
+			{
+				// (a row of the strip: an opening's cell just left and just right of it, and in it a cell with points that is no opening's)
+				auto strip = [&]( int y )
+				{
+					if ( !open( x - 1, y ) || !open( x + w, y ) ) return false;
+					bool any = false;
+					for ( int c = x; c < x + w; ++c ) any = any || stone( c, y );
+					return any;
+				};
+				for ( int y = 1; y + 1 < rows; )
+				{
+					if ( !strip( y ) ) { ++y; continue; }
+					int y1 = y;
+					while ( y1 + 2 < rows && strip( y1 + 1 ) ) ++y1;
+					char why[256] = "";
+					const bool apart = y1 >= y + 2 && PiecesApart( wall, depth, bright, cols, rows, cellSize, unit, ( x - side ) * cellSize, x * cellSize, y * cellSize, ( y1 + 1.0 ) * cellSize,
+					                                               ( x + w ) * cellSize, ( x + w + side ) * cellSize, y * cellSize, ( y1 + 1.0 ) * cellSize, false, why, sizeof( why ) );
+					if ( joinDebug && y1 >= y + 2 ) std::fprintf( stderr, "JOINC fill strip %d-%d rows %d-%d: %s\n", x, x + w - 1, y, y1, why );
+					if ( apart )
+						for ( int yy = y; yy <= y1; ++yy )
+							for ( int c = x; c < x + w; ++c ) pierC[static_cast<size_t>( yy ) * cols + c] = 1;
+					y = y1 + 1;
+				}
+			}
+	}
 	if ( speckleFilled )
 	{
 		std::vector<unsigned char> filled = candidate;
@@ -2488,7 +2650,7 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 			for ( int x = std::max( 1, endCells ); x + 1 < cols && x < cols - endCells; ++x )
 			{
 				const size_t i = static_cast<size_t>( y ) * cols + x;
-				if ( candidate[i] || !inside[i] || ( !front.empty() && front[i] && !wall[i] ) || ( pierGuard && pierCell[i] ) ) continue;
+				if ( candidate[i] || !inside[i] || ( !front.empty() && front[i] && !wall[i] ) || ( pierGuard && pierCell[i] ) || ( !pierC.empty() && pierC[i] ) ) continue;
 				// (dark or set back round it - glass, a doorway's shadow - not merely unseen)
 				int around = 0;
 				for ( const size_t j : { i - 1, i + 1, i - cols, i + cols, i - cols - 1, i - cols + 1, i + cols - 1, i + cols + 1 } )
@@ -2774,10 +2936,20 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 			std::vector<std::pair<int, int>> ranges; // column ranges
 			const int fullest = *std::max_element( profile.begin(), profile.end() );
 			if ( fullest <= 0 ) return ranges;
+			// (joinTestC: a column the joining test (c) found a pier in - its strip kept apart - over half of the patch's rows is a cut too: at
+			// 0.125 m cells a 0.22 m pier's cells read dark in a few rows and join the panes there)
+			std::vector<unsigned char> cut( profile.size(), 0 );
+			if ( !pierC.empty() )
+				for ( size_t k = 0; k < profile.size(); ++k )
+				{
+					int marked = 0;
+					for ( int y = minY; y <= maxY; ++y ) marked += pierC[static_cast<size_t>( y ) * cols + minX + static_cast<int>( k )] ? 1 : 0;
+					cut[k] = marked * 2 >= maxY - minY + 1 ? 1 : 0;
+				}
 			int startX = -1;
 			for ( size_t k = 0; k <= profile.size(); ++k )
 			{
-				const bool on = ( k < profile.size() ) && ( profile[k] * 3 >= fullest );
+				const bool on = ( k < profile.size() ) && ( profile[k] * 3 >= fullest ) && !cut[k];
 				if ( on && startX < 0 ) startX = static_cast<int>( k );
 				if ( !on && startX >= 0 ) { ranges.push_back( { minX + startX, minX + static_cast<int>( k ) - 1 } ); startX = -1; }
 			}
@@ -2802,6 +2974,22 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 						for ( int x = ranges[k - 1].second + 1; x < ranges[k].first; ++x ) if ( lightWall[static_cast<size_t>( y ) * cols + x] ) { ++walled; break; }
 					}
 					pier = steps > 0 && walled * 5 >= steps * 4;
+				}
+				// (joinTestC: the joining test (c) on the two ranges, each over the rows its own cells take)
+				if ( ( stagesC & 2 ) && gap >= 1 && gap <= barMax )
+				{
+					int y0a = rows, y1a = -1, y0b = rows, y1b = -1;
+					for ( size_t i : members )
+					{
+						const int x = static_cast<int>( i % cols ), y = static_cast<int>( i / cols );
+						if ( x >= ranges[k - 1].first && x <= ranges[k - 1].second ) { y0a = std::min( y0a, y ); y1a = std::max( y1a, y ); }
+						if ( x >= ranges[k].first && x <= ranges[k].second ) { y0b = std::min( y0b, y ); y1b = std::max( y1b, y ); }
+					}
+					char why[256];
+					if ( y1a >= y0a && y1b >= y0b )
+						pier = PiecesApart( wall, depth, bright, cols, rows, cellSize, unit, ranges[k - 1].first * cellSize, ( ranges[k - 1].second + 1.0 ) * cellSize, y0a * cellSize, ( y1a + 1.0 ) * cellSize,
+						                    ranges[k].first * cellSize, ( ranges[k].second + 1.0 ) * cellSize, y0b * cellSize, ( y1b + 1.0 ) * cellSize, false, why, sizeof( why ) );
+					if ( joinDebug ) std::fprintf( stderr, "JOINC columns %d-%d | %d-%d: %s\n", ranges[k - 1].first, ranges[k - 1].second, ranges[k].first, ranges[k].second, why );
 				}
 				if ( gap <= barMax && !pier && static_cast<size_t>( ranges[k].second - ranges[k - 1].first + 1 ) <= wideMax )
 				{
@@ -3329,6 +3517,14 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 							for ( int x = c0; x <= c1; ++x ) if ( lightWall[static_cast<size_t>( y ) * cols + x] ) { ++walled; break; }
 						}
 						if ( steps > 0 && walled * 5 >= steps * 4 ) continue;
+					}
+					// (joinTestC: the joining test (c) keeps them two)
+					if ( stagesC & 4 )
+					{
+						char why[256];
+						const bool apart = PiecesApart( wall, depth, bright, cols, rows, cellSize, unit, ax0, ax1, ay0, ay1, bx0, bx1, by0, by1, false, why, sizeof( why ) );
+						if ( joinDebug ) std::fprintf( stderr, "JOINC panes %.2f-%.2f | %.2f-%.2f: %s\n", ax0 / metre, ax1 / metre, bx0 / metre, bx1 / metre, why );
+						if ( apart ) continue;
 					}
 					// what lies between them has to be darker than the wall around: a pier between two
 					// windows is as light as the wall, a glazing bar is not. Without colours nothing is joined

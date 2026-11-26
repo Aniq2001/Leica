@@ -256,7 +256,20 @@ namespace BuildingOutlines
 	                                                           //!< a tracery's thin stone: one patch, not fragments)
 	                               double slenderMaxHeight = 0.0, //!< (25 Nov 2026) a slender opening (width 0.6 of its height or less) may be this tall (metres)
 	                               bool pierGuard = false, //!< (25 Nov 2026) panes with a pier of light wall standing between them (0.15 m or more) stay two windows
-	                               std::vector<unsigned char>* pierCells = nullptr ); //!< (with pierGuard) out: the grid's pier cells (light wall in upright runs of 0.6 m or more)
+	                               std::vector<unsigned char>* pierCells = nullptr, //!< (with pierGuard) out: the grid's pier cells (light wall in upright runs of 0.6 m or more)
+	                               bool joinTestC = false ); //!< (26 Nov 2026) the joining test (c) instead (PiecesApart): panes stay two where it keeps them apart
+
+	//! (26 Nov 2026) PostTerra's joining test (c), proposed on 25 Nov 2026 to test in both apps: do two pieces of an opening stay
+	//! two? The boxes in a wall grid's (u, v) units, like an Opening's outline. Side by side: wall stands in their gap at 80 % or
+	//! more of the 0.2 m height steps of their shared height (a step is wall when one of the gap's cells there has a point within
+	//! 0.3 m of the face - 'wall': the any-point test), AND the gap looks more like the wall round the pair (0.1 to 0.6 m over their
+	//! heads and under their sills, along the pair) than like the pair's insides, in depth OR in brightness (medians of the cells;
+	//! the insides' cells with no points count as seen through, 2.5 m back). One over the other: the any-point test only, across
+	//! their shared width in 0.2 m steps. 'why' (optional) gets the figures for a log line.
+	bool PiecesApart( const std::vector<unsigned char>& wall, const std::vector<float>& depth, const std::vector<float>& bright,
+	                  int cols, int rows, double cellSize, double unit,
+	                  double ax0, double ax1, double ay0, double ay1, double bx0, double bx1, double by0, double by1,
+	                  bool stacked, char* why = nullptr, size_t whySize = 0 );
 
 	//! A building point for WallFaces(): position and height above the building's base (grid units)
 	struct FacePoint
