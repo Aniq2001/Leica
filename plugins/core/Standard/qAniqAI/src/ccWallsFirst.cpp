@@ -38,7 +38,7 @@ namespace WallsFirst
 
 	std::vector<Choice> Find( ccPointCloud* cloud, const std::vector<BuildingOutlines::Building>& buildings, const std::vector<size_t>& which,
 	                          const std::function<double( double, double )>& groundAt, double scale, bool colours, int forceWalls,
-	                          bool openFront, bool annexes )
+	                          bool openFront, bool annexes, int openFace )
 	{
 		std::vector<Choice> out( which.size() );
 		if ( !cloud || which.empty() || scale <= 0.0 ) return out;
@@ -98,6 +98,7 @@ namespace WallsFirst
 			if ( !owners ) continue;
 			double g = std::numeric_limits<double>::quiet_NaN();
 			bool   green = false, done = false;
+			float  light = -1.0f; // (26 Nov 2026: the open-face cue's darkness, 0-255; -1 without colours)
 			for ( unsigned s : *owners )
 			{
 				if ( !inBox( boxes[s], P->x, P->y ) || seen[s]++ % stride[s] != 0 ) continue;
@@ -108,6 +109,7 @@ namespace WallsFirst
 					{
 						const ccColor::Rgba& c = cloud->getPointColor( i );
 						green = ( 2.0f * c.g - c.r - c.b ) / ( c.r + c.g + c.b + 1.0f ) > 0.08f;
+						light = ( static_cast<float>( c.r ) + c.g + c.b ) / 3.0f;
 					}
 					done = true;
 				}
@@ -120,6 +122,7 @@ namespace WallsFirst
 				w.z = static_cast<float>( P->z - g );
 				w.h = h;
 				w.green = green;
+				w.bright = light;
 				pts[s].push_back( w );
 			}
 		}
@@ -166,6 +169,7 @@ namespace WallsFirst
 			p.originY = boxes[s].y0;
 			p.height  = ch.heightM;
 			p.openFront = openFront;
+			p.openFace = openFace;
 			std::vector<BuildingOutlines::Ring> others;
 			for ( size_t k = 0; k < buildings.size(); ++k ) if ( k != which[s] && buildings[k].outer.size() >= 3 ) others.push_back( buildings[k].outer );
 			// the others' heights, from this one's points (the 60th percentile of the tallest point a metre square inside each, 2.5 m
@@ -205,20 +209,21 @@ namespace WallsFirst
 			}
 			std::vector<WallPlanes::WallPoint>& mine = pts[s];
 			// (tests: LCM_WALLS_DUMP=<folder> writes each building's points and rings for docs/dev/walldrv.cpp, in its own frame,
-			// and the grids as pictures there)
+			// and the grids as pictures there; with LCM_WALLS_DUMP_BRIGHT each point's light too - walldrv's WALLDRV_BRIGHT)
 			if ( const char* dump = std::getenv( "LCM_WALLS_DUMP" ) )
 			{
 				const std::string stem = std::string( dump ) + "/walls_" + std::to_string( b.label );
 				p.debug = stem;
+				const size_t nv = std::getenv( "LCM_WALLS_DUMP_BRIGHT" ) ? 5 : 4;
 				if ( std::FILE* f = std::fopen( ( stem + "_points.bin" ).c_str(), "wb" ) )
 				{
 					const int n = static_cast<int>( mine.size() );
 					std::fwrite( &n, 4, 1, f );
 					for ( const WallPlanes::WallPoint& w : mine )
 					{
-						const float v[4] = { w.x, w.y, w.z, w.h };
+						const float v[5] = { w.x, w.y, w.z, w.h, w.bright };
 						const unsigned char gr = w.green ? 1 : 0;
-						std::fwrite( v, 4, 4, f );
+						std::fwrite( v, 4, nv, f );
 						std::fwrite( &gr, 1, 1, f );
 					}
 					std::fclose( f );

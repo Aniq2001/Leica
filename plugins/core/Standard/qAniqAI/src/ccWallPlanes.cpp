@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -773,6 +774,7 @@ namespace WallPlanes
 					const std::vector<float> toOutside = distanceTo( outsideM, W, H );
 					const std::vector<float> toMain = distanceTo( wallM, W, H ); // (the strip's front: its outer edge farthest from the main wall)
 					Mask keep( g.size(), 0 ), left = thinOpen;
+					std::vector<std::vector<size_t>> candidates; // (open_face: the strips its cue decides on, together)
 					for ( int guard = 0; guard < 512 && countOn( left ) > 0; ++guard )
 					{
 						Mask one( g.size(), 0 );
@@ -808,8 +810,8 @@ namespace WallPlanes
 								if ( toOutside[c] <= 0.3 * m1 ) ++nearOut;
 								if ( toOutside[c] <= 1.0 && toMain[c] >= deepest - 0.5 * m1 ) { front.push_back( c ); fx += static_cast<double>( c % W ); fy += static_cast<double>( c / W ); }
 							}
-						bool openFront = !p.openFront;
-						if ( !openFront && front.size() >= 5 )
+						bool openFront = !p.openFront && !p.openFace;
+						if ( !openFront && !p.openFace && front.size() >= 5 )
 						{
 							fx /= front.size(); fy /= front.size();
 							double sxx = 0.0, sxy = 0.0, syy = 0.0;
@@ -849,10 +851,122 @@ namespace WallPlanes
 							std::fprintf( stderr, "STRIP at %.1f %.1f: %zu cells, against %d, outer %zu tall %zu, near the outside %zu, edge %zu (solid %zu)\n", g.x0 + sx / cellsOne * g.cs + p.originX,
 							              g.y0 + sy / cellsOne * g.cs + p.originY, cellsOne, against ? 1 : 0, outer, outerTall, nearOut, edgeCells, nearOutSolid );
 						}
-						if ( against && outerTall < 0.5 * outer && nearOut >= 0.03 * cellsOne && nearOut >= 20 && openFront )
+						const bool strip = against && outerTall < 0.5 * outer && nearOut >= 0.03 * cellsOne && nearOut >= 20;
+						if ( strip && p.openFace )
+						{
+							// (the open-face cue looks at an arcade as a whole, below: its bays come as pieces parted by its buttresses)
+							std::vector<size_t> cells;
+							for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) cells.push_back( c );
+							candidates.push_back( std::move( cells ) );
+						}
+						else if ( strip && openFront )
 							for ( size_t c = 0; c < g.size(); ++c ) if ( one[c] ) keep[c] = 1;
 					}
+					// (26 Nov 2026, on trial "open_face": the open-face cue in place of the fill's) the strips standing out along one side - an arcade's
+					// bays between its buttresses, gaps up to 1.5 m bridged - seen square on along the line through their front (next to the outside,
+					// within a metre of their deepest from the main wall), as far as they reach: a regular row of openings between piers 0.5 to 2 m up,
+					// seen through or darker than the piers (OpenFaceRow) - an overhang; a solid front (a podium's shops, a lean-to's wall) shows
+					// none: kept in the footprint
+					if ( p.openFace && !candidates.empty() )
+					{
+						Mask cand( g.size(), 0 );
+						for ( const std::vector<size_t>& cs : candidates ) for ( size_t c : cs ) cand[c] = 1;
+						const Mask groups = closeMask( cand, W, H, 0.75 * m1 );
+						std::vector<int> groupOf( g.size(), -1 );
+						std::vector<char> groupOpen;
+						for ( size_t start = 0; start < g.size(); ++start )
+						{
+							if ( !cand[start] || groupOf[start] >= 0 ) continue;
+							Mask seedOne( g.size(), 0 );
+							seedOne[start] = 1;
+							const Mask grp = componentOf( groups, seedOne, W, H );
+							const int id = static_cast<int>( groupOpen.size() );
+							size_t n = 0;
+							double sx = 0.0, sy = 0.0;
+							float deepest = 0.0f;
+							for ( size_t c = 0; c < g.size(); ++c )
+								if ( grp[c] && cand[c] )
+								{
+									groupOf[c] = id;
+									++n;
+									sx += static_cast<double>( c % W ); sy += static_cast<double>( c / W );
+									if ( toMain[c] < 1e8f ) deepest = std::max( deepest, toMain[c] );
+								}
+							sx /= std::max<size_t>( 1, n ); sy /= std::max<size_t>( 1, n );
+							std::vector<size_t> front;
+							double cx = 0.0, cy = 0.0;
+							for ( size_t c = 0; c < g.size(); ++c )
+								if ( grp[c] && cand[c] && toOutside[c] <= 1.0 && toMain[c] >= deepest - 1.0 * m1 )
+								{
+									front.push_back( c );
+									cx += static_cast<double>( c % W ); cy += static_cast<double>( c / W );
+								}
+							bool open = false;
+							std::string why = "a front under 5 cells";
+							double L = 0.0;
+							size_t used = 0;
+							if ( front.size() >= 5 )
+							{
+								cx /= front.size(); cy /= front.size();
+								double sxx = 0.0, sxy = 0.0, syy = 0.0;
+								for ( size_t c : front )
+								{
+									const double ex = static_cast<double>( c % W ) - cx, ey = static_cast<double>( c / W ) - cy;
+									sxx += ex * ex; sxy += ex * ey; syy += ey * ey;
+								}
+								const double th = 0.5 * std::atan2( 2.0 * sxy, sxx - syy ), ux = std::cos( th ), uy = std::sin( th );
+								// (outward: from the strips' middle towards their front)
+								double nx = -uy, ny = ux;
+								if ( ( cx - sx ) * nx + ( cy - sy ) * ny < 0.0 ) { nx = -nx; ny = -ny; }
+								double u0 = 1e30, u1 = -1e30;
+								for ( size_t c = 0; c < g.size(); ++c )
+									if ( grp[c] && cand[c] )
+									{
+										const double u = ( static_cast<double>( c % W ) - cx ) * ux + ( static_cast<double>( c / W ) - cy ) * uy;
+										u0 = std::min( u0, u ); u1 = std::max( u1, u );
+									}
+								const double px = g.x0 + ( cx + 0.5 ) * g.cs, py = g.y0 + ( cy + 0.5 ) * g.cs; // (local units)
+								L = ( u1 - u0 + 1.0 ) * g.cs;
+								const double first = ( u0 - 0.5 ) * g.cs;
+								std::vector<BuildingOutlines::WallPoint> facePts;
+								for ( const WallPoint& q : points )
+								{
+									if ( q.green ) continue;
+									const double dx = q.x - px, dy = q.y - py;
+									const double u = dx * ux + dy * uy - first, d = dx * nx + dy * ny;
+									if ( std::fabs( d ) > 1.5 * unit || u < 0.0 || u > L ) continue;
+									BuildingOutlines::WallPoint w;
+									w.u = u;
+									w.d = d;
+									w.h = q.h * unit;
+									w.bright = q.bright >= 0.0f ? q.bright : std::numeric_limits<float>::quiet_NaN();
+									facePts.push_back( w );
+								}
+								used = facePts.size();
+								open = OpenFaceRow( facePts, L, unit, p.openFace, &why );
+							}
+							// (a group too small to be an arcade or a lean-to - under 10 m2, or its front under 4 m, no room for a row of three
+							// openings: a ragged bit of the edge, left out as before)
+							if ( n * cellM * cellM < 10.0 || L < 4.0 * unit )
+							{
+								open = true;
+								why = "too small to judge (under 10 m2 or a front under 4 m): left out as before";
+							}
+							groupOpen.push_back( open ? 1 : 0 );
+							if ( std::getenv( "LCM_OUTLINE_DEBUG" ) )
+								std::fprintf( stderr, "OPENFACE strips at %.1f %.1f, %.0f m2, front %.1f m, %zu points: %s\n", g.x0 + sx * g.cs + p.originX, g.y0 + sy * g.cs + p.originY,
+								              n * cellM * cellM, L / unit, used, why.c_str() );
+						}
+						for ( const std::vector<size_t>& cs : candidates )
+						{
+							const int id = cs.empty() ? -1 : groupOf[cs.front()];
+							if ( id >= 0 && groupOpen[static_cast<size_t>( id )] ) for ( size_t c : cs ) keep[c] = 1;
+							else res.solidFrontArea += cs.size() * cellM * cellM;
+						}
+					}
+					if ( !p.debug.empty() ) writePgm( p.debug + "_strips.pgm", thinOpen, W, H );
 					thinOpen.swap( keep );
+					if ( !p.debug.empty() ) writePgm( p.debug + "_overhangs.pgm", thinOpen, W, H );
 				}
 				size_t removed = 0;
 				for ( size_t c = 0; c < g.size(); ++c ) if ( thinOpen[c] ) { M[c] = 0; ++removed; }
@@ -1503,5 +1617,173 @@ namespace WallPlanes
 			x = e + 1;
 		}
 		return out;
+	}
+
+	bool OpenFaceRow( const std::vector<BuildingOutlines::WallPoint>& points, double length, double unit, int cue, std::string* why )
+	{
+		if ( why ) why->clear();
+		if ( points.size() < 100 || length <= 0.0 || unit <= 0.0 || cue <= 0 ) { if ( why ) *why = "too few points"; return false; }
+		// the face's surface: the median depth of its upper points (2.5 to 6 m: the piers and what they hold), else of its low band
+		std::vector<double> ds;
+		for ( const BuildingOutlines::WallPoint& q : points ) if ( q.h >= 2.5 * unit && q.h <= 6.0 * unit ) ds.push_back( q.d );
+		if ( ds.size() < 30 )
+		{
+			ds.clear();
+			for ( const BuildingOutlines::WallPoint& q : points ) if ( q.h >= 0.5 * unit && q.h <= 2.0 * unit ) ds.push_back( q.d );
+		}
+		if ( ds.size() < 30 ) { if ( why ) *why = "too few points on the face"; return false; }
+		const double surface = median( ds );
+		const double c = 0.25 * unit;
+		const int cols = static_cast<int>( std::ceil( length / c ) ), rows = 6; // (0.5 to 2 m up in 0.25 m rows)
+		if ( cols < 8 ) { if ( why ) *why = "a face under 2 m"; return false; }
+		std::vector<unsigned char> occ( static_cast<size_t>( cols ) * rows, 0 );
+		std::vector<std::vector<float>> light( static_cast<size_t>( cols ) ), lowLight( static_cast<size_t>( cols ) );
+		std::vector<int> lowCount( static_cast<size_t>( cols ), 0 );
+		for ( const BuildingOutlines::WallPoint& q : points )
+		{
+			if ( std::fabs( q.d - surface ) > 0.6 * unit || q.u < 0.0 || q.u >= length || q.h < 0.1 * unit || q.h >= 2.0 * unit ) continue;
+			const int x = std::min( cols - 1, static_cast<int>( q.u / c ) );
+			const bool lit = std::isfinite( q.bright ) && q.bright >= 0.0f;
+			// (its foot, 0.1 to 0.5 m up: an arch reaches the ground, a shop window has its stall riser)
+			if ( q.h < 0.5 * unit ) { ++lowCount[static_cast<size_t>( x )]; if ( lit ) lowLight[static_cast<size_t>( x )].push_back( q.bright ); continue; }
+			const int y = std::min( rows - 1, static_cast<int>( ( q.h - 0.5 * unit ) / c ) );
+			occ[static_cast<size_t>( y ) * cols + x] = 1;
+			if ( lit ) light[static_cast<size_t>( x )].push_back( q.bright );
+		}
+		// the openings along the face: runs of open columns (one column of another kind between two open ones goes with them - a pier is 0.5 m
+		// or more) 0.75 to 5 m wide, with a pier within 0.5 m on both sides, reaching the ground: at 0.1 to 0.5 m up 60 % of their columns
+		// seen through (under 2 points) or dark (lowOpen, below; a shop window's stall riser is neither)
+		std::vector<char> lowOpen( static_cast<size_t>( cols ), 0 );
+		auto openings = [&]( const std::vector<int>& kind )
+		{
+			std::vector<std::pair<double, double>> out;
+			for ( int x = 0; x < cols; )
+			{
+				if ( kind[static_cast<size_t>( x )] != -1 ) { ++x; continue; }
+				int e = x;
+				while ( e + 1 < cols && ( kind[static_cast<size_t>( e + 1 )] == -1 || ( e + 2 < cols && kind[static_cast<size_t>( e + 2 )] == -1 ) ) ) ++e;
+				const double w = ( e - x + 1 ) * c;
+				bool pierL = false, pierR = false;
+				for ( int k = 1; k <= 2; ++k )
+				{
+					pierL = pierL || ( x - k >= 0 && kind[static_cast<size_t>( x - k )] == 1 );
+					pierR = pierR || ( e + k < cols && kind[static_cast<size_t>( e + k )] == 1 );
+				}
+				int foot = 0;
+				for ( int k = x; k <= e; ++k ) foot += lowOpen[static_cast<size_t>( k )] ? 1 : 0;
+				if ( w >= 0.75 * unit && w <= 5.0 * unit && pierL && pierR && foot * 5 >= ( e - x + 1 ) * 3 ) out.emplace_back( x * c, ( e + 1 ) * c );
+				x = e + 1;
+			}
+			return out;
+		};
+		// the longest row of them: of those 0.6 to 1.6 times their median width (a narrow gap beside a buttress is no arch), one after the
+		// other, the next a step on or two or three (an arch missed between) - the step the lower quartile of their spacings, within 30 % of
+		// it -, filling a third of the row's length or more (an arcade's arches are about as wide as its piers or wider; a solid front's
+		// door and windows in a row are not)
+		auto rowOf = [&]( const std::vector<std::pair<double, double>>& all )
+		{
+			if ( all.size() < 2 ) return all.size();
+			std::vector<double> ws;
+			for ( const auto& q : all ) ws.push_back( q.second - q.first );
+			const double mw = median( ws );
+			std::vector<std::pair<double, double>> o;
+			for ( const auto& q : all ) if ( q.second - q.first >= 0.6 * mw && q.second - q.first <= 1.6 * mw ) o.push_back( q );
+			if ( o.size() < 2 ) return o.size();
+			std::vector<double> s;
+			for ( size_t i = 1; i < o.size(); ++i ) s.push_back( 0.5 * ( o[i].first + o[i].second ) - 0.5 * ( o[i - 1].first + o[i - 1].second ) );
+			std::vector<double> sq = s;
+			std::sort( sq.begin(), sq.end() );
+			const double step = sq[sq.size() / 4];
+			size_t best = 0, run = 0;
+			double width = 0.0;
+			for ( size_t i = 0; i < o.size(); ++i )
+			{
+				bool sOk = false;
+				for ( int k = 1; k <= 3 && i > 0; ++k ) sOk = sOk || std::fabs( s[i - 1] - k * step ) <= 0.3 * step;
+				run = ( run > 0 && sOk ) ? run + 1 : 1;
+				width = run == 1 ? o[i].second - o[i].first : width + o[i].second - o[i].first;
+				const double span = o[i].second - o[i + 1 - run].first;
+				if ( 3.0 * width >= span ) best = std::max( best, run );
+			}
+			return best;
+		};
+		bool open = false;
+		char buf[256];
+		std::string text;
+		// (for the log: each opening's start and end along the face, metres)
+		auto listOf = [&]( const std::vector<std::pair<double, double>>& o )
+		{
+			std::string t = " [";
+			char b[48];
+			for ( const auto& q : o ) { std::snprintf( b, sizeof( b ), "%s%.1f-%.1f", t.size() > 2 ? " " : "", q.first / unit, q.second / unit ); t += b; }
+			return t + "]";
+		};
+		// each column seen through or not (its points 0.5 to 2 m up), and dark or light (the scan's colours: against the face's light, the
+		// 85th percentile of the columns' medians)
+		std::vector<int> kindSeen( static_cast<size_t>( cols ), 0 ), kindDark( static_cast<size_t>( cols ), 0 );
+		for ( int x = 0; x < cols; ++x )
+		{
+			int f = 0;
+			for ( int y = 0; y < rows; ++y ) f += occ[static_cast<size_t>( y ) * cols + x];
+			kindSeen[static_cast<size_t>( x )] = f * 2 >= rows ? 1 : f * 5 <= rows ? -1 : 0;
+		}
+		std::vector<float> med( static_cast<size_t>( cols ), -1.0f ), have;
+		for ( int x = 0; x < cols; ++x )
+		{
+			std::vector<float>& v = light[static_cast<size_t>( x )];
+			if ( v.size() < 3 ) continue;
+			std::nth_element( v.begin(), v.begin() + static_cast<std::ptrdiff_t>( v.size() / 2 ), v.end() );
+			med[static_cast<size_t>( x )] = v[v.size() / 2];
+			have.push_back( med[static_cast<size_t>( x )] );
+		}
+		double ref = 0.0;
+		if ( have.size() >= 8 )
+		{
+			const size_t k = static_cast<size_t>( 0.85 * ( have.size() - 1 ) );
+			std::nth_element( have.begin(), have.begin() + static_cast<std::ptrdiff_t>( k ), have.end() );
+			ref = have[k];
+			for ( int x = 0; x < cols; ++x )
+			{
+				const float m = med[static_cast<size_t>( x )];
+				if ( m < 0.0f || ref <= 0.0 ) continue;
+				kindDark[static_cast<size_t>( x )] = m < 0.66 * ref ? -1 : m >= 0.8 * ref ? 1 : 0;
+			}
+		}
+		for ( int x = 0; x < cols; ++x )
+		{
+			std::vector<float>& v = lowLight[static_cast<size_t>( x )];
+			bool dark = false;
+			if ( v.size() >= 3 && ref > 0.0 )
+			{
+				std::nth_element( v.begin(), v.begin() + static_cast<std::ptrdiff_t>( v.size() / 2 ), v.end() );
+				dark = v[v.size() / 2] < 0.66 * ref;
+			}
+			lowOpen[static_cast<size_t>( x )] = lowCount[static_cast<size_t>( x )] < 2 || dark ? 1 : 0;
+		}
+		auto judge = [&]( const std::vector<int>& kind, const char* name )
+		{
+			const std::vector<std::pair<double, double>> o = openings( kind );
+			const size_t row = rowOf( o );
+			open = open || row >= 3;
+			std::snprintf( buf, sizeof( buf ), "%s%s: %zu openings, %zu in a row", text.empty() ? "" : "; ", name, o.size(), row );
+			text += buf + listOf( o );
+		};
+		if ( cue & 1 ) judge( kindSeen, "seen through" );
+		if ( ( cue & 2 ) && have.size() >= 8 ) judge( kindDark, "dark" );
+		if ( ( cue & 4 ) )
+		{
+			// (both read together, column by column: open when seen through or dark, a pier when filled and not dark)
+			std::vector<int> kind( static_cast<size_t>( cols ), 0 );
+			for ( size_t x = 0; x < kind.size(); ++x )
+				kind[x] = ( kindSeen[x] == -1 || kindDark[x] == -1 ) ? -1 : ( kindSeen[x] == 1 && kindDark[x] != -1 ) ? 1 : 0;
+			judge( kind, "seen through or dark" );
+		}
+		if ( cue & 6 )
+		{
+			std::snprintf( buf, sizeof( buf ), " (the face's light %.0f, %zu columns with colours)", ref, have.size() );
+			text += buf;
+		}
+		if ( why ) *why = text + ( open ? " -> open" : " -> solid" );
+		return open;
 	}
 }

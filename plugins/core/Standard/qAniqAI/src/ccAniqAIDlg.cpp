@@ -29244,11 +29244,21 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				which.push_back( i );
 		const QJsonValue askedFirst = action.value( "walls_first" );
 		const int force = askedFirst.isBool() ? ( askedFirst.toBool() ? 1 : 0 ) : -1;
+		// (26 Nov 2026, on trial, off: "open_face" - an arcade strip is an overhang only when its outer face is OPEN: a regular row of openings
+		// between piers 0.5 to 2 m up reaching the ground, "seen" through, "dark" (darker than the piers, from the scan's colours), "together"
+		// (each column either way) or any of the three - true or "either". A solid-fronted podium shop or lean-to stays in the footprint. In
+		// place of "open_front"'s fill; WallPlanes::OpenFaceRow)
+		int openFace = 0;
+		{
+			const QJsonValue of = action.value( "open_face" );
+			const QString ofs = of.toString().toLower();
+			openFace = of.isBool() ? ( of.toBool() ? 7 : 0 ) : ofs == "seen" ? 1 : ofs == "dark" ? 2 : ofs == "together" ? 4 : ( ofs == "either" || ofs == "both" ) ? 7 : 0;
+		}
 		const std::vector<WallsFirst::Choice> found = WallsFirst::Find(
 		    cloud, buildings, which,
 		    [&]( double x, double y ) { const double g = groundAt( x, y ); return g == DTM_NODATA ? std::numeric_limits<double>::quiet_NaN() : g; }, scale,
 		    excludeGreen && hasScanColours( cloud ), force, action.value( "open_front" ).toBool( false ),
-		    action.value( "annexes_apart" ).toBool( false ) );
+		    action.value( "annexes_apart" ).toBool( false ), openFace );
 		auto inRing = []( const BuildingOutlines::Ring& ring, double x, double y )
 		{
 			bool in = false;
@@ -30768,9 +30778,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						bottomGroundSeen[k] = perimeter > 0.0 ? 1.0 - reconstructed / perimeter : 1.0;
 						footLines << QStringLiteral( "Building %1 %2 % (%3 m of its %4 m drawn down from the wall seen higher up: reconstructed%5)" )
 						                 .arg( record.id ).arg( std::lround( 100.0 * bottomGroundSeen[k] ) ).arg( std::lround( reconstructed ) ).arg( std::lround( perimeter ) )
-						                 .arg( planes->second.walls.overhangArea > 0.0 ? QStringLiteral( "; %1 m%2 of open arcade in front of its walls left out as an overhang" )
-						                                                                     .arg( std::lround( planes->second.walls.overhangArea ) ).arg( QChar( 0x00B2 ) )
-						                                                               : QString() );
+						                 .arg( ( planes->second.walls.overhangArea > 0.0 ? QStringLiteral( "; %1 m%2 of open arcade in front of its walls left out as an overhang" )
+						                                                                       .arg( std::lround( planes->second.walls.overhangArea ) ).arg( QChar( 0x00B2 ) )
+						                                                                 : QString() )
+						                       + ( planes->second.walls.solidFrontArea > 0.0 ? QStringLiteral( "; %1 m%2 standing out in front of its walls kept in: its front is solid, no open arcade" )
+						                                                                         .arg( std::lround( planes->second.walls.solidFrontArea ) ).arg( QChar( 0x00B2 ) )
+						                                                                   : QString() ) );
 					}
 					// the top of each wall's own points along it (its faces' tops: heights over the ground under them)
 					const bool wallTopsOnGround = action.value( "wall_tops_ground" ).toBool( true );

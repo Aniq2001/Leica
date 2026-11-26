@@ -43,6 +43,7 @@ namespace WallPlanes
 	{
 		float x = 0.0f, y = 0.0f, z = 0.0f, h = 0.0f;
 		bool  green = false;
+		float bright = -1.0f; //!< (26 Nov 2026) its light, 0-255 from the scan's colours (the mean of R, G, B); -1 unknown
 	};
 
 	struct Params
@@ -57,6 +58,12 @@ namespace WallPlanes
 		std::string debug;            //!< a path start: the grids written as PGM pictures there (tests only)
 		std::vector<double> othersHeight; //!< the other buildings' heights (metres, as 'others'; 0: unknown; empty: no annexes left out)
 		bool   openFront = false; //!< an overhang strip's front must be open (an arcade's arches, a walkway's columns), not a solid wall (on trial: off)
+		//! (26 Nov 2026, on trial: 0 off) the open-face cue instead of openFront's fill: an overhang strip is left out only when its outer face
+		//! shows a regular row of openings between piers, 0.5 to 2 m up and reaching the ground - bits: 1 openings seen through (empty), 2
+		//! openings darker than the piers (the scan's colours), 4 both read together column by column; 7 any (see OpenFaceRow). The strips
+		//! along one side (an arcade's bays parted by its buttresses, gaps up to 1.5 m) are judged together; under 10 m2 or with a front
+		//! under 4 m they are left out as before (ragged bits of the edge)
+		int    openFace = 0;
 	};
 
 	//! one wall: a vertical plane along one edge of the footprint
@@ -88,6 +95,7 @@ namespace WallPlanes
 		double annexesLeftOut = 0.0; //!< m2 of lower buildings against it left out (annexes: buildings of their own)
 		size_t annexes = 0;
 		double overhangArea = 0.0; //!< m2 of overhang strips left out
+		double solidFrontArea = 0.0; //!< (26 Nov 2026, the open-face cue) m2 of strips kept in: their front is solid, no open arcade
 		double mainDirection = 0.0; //!< radians (mod 90 degrees)
 		size_t wallCellsLow = 0, wallCellsMid = 0;
 		std::string why; //!< what happened (or why there is no footprint)
@@ -144,6 +152,22 @@ namespace WallPlanes
 	//! more of the face above it): from the ground to that row. 'points': u, d, h of WallPoint (u along the face, d out of it,
 	//! h over the ground), 'unit' = units a metre
 	std::vector<Arch> ArcadeArches( const std::vector<BuildingOutlines::WallPoint>& points, double length, double unit );
+
+	//! (26 Nov 2026, the open-face cue chosen with PostTerra after 27 Nov: "a regular row of arch openings found on the strip's outer
+	//! face" and "darkness in the arches where the scan has colour") Is a face open - an arcade's arches between its piers - or solid?
+	//! On a grid of 0.25 m along the face: its surface the median depth of its points 2.5 to 6 m up (else 0.5 to 2 m), the points within
+	//! 0.6 m of it. Each 0.25 m column, from 0.5 to 2 m up: 'cue' 1 - a pier when its points fill half of that height, open when they
+	//! fill a fifth or less (seen through); 'cue' 2 - by its points' median light (WallPoint bright, 0-255; NaN unknown): dark under 0.66
+	//! of the face's light (the 85th percentile of the columns' medians), a pier at 0.8 of it or more ('cue' is a set of bits: open when
+	//! any of those asked finds a row). An opening: a run of
+	//! open (dark) columns 0.75 to 5 m wide with a pier within 0.5 m on both sides, reaching the ground (at 0.1 to 0.5 m up 60 % of their
+	//! columns seen through or dark: a shop window's stall riser is neither). Open: three or more openings in a row along it - of those 0.6
+	//! to 1.6 times their median width, each the next a step on or two or three (one missed between; the step the lower quartile of
+	//! their spacings, within 30 %) - filling a third of the row's length or more (an arcade's arches are about as wide as its piers or
+	//! wider; a solid front's door and windows in a row are not). 'cue' 4 reads both together, column by column (open when seen through
+	//! or dark, a pier when filled and not dark); 7 all three. 'points': u, d, h (units; h over the
+	//! ground) and bright of WallPoint, 'unit' = units a metre. 'why' (optional) gets the figures
+	bool OpenFaceRow( const std::vector<BuildingOutlines::WallPoint>& points, double length, double unit, int cue, std::string* why = nullptr );
 }
 
 #endif

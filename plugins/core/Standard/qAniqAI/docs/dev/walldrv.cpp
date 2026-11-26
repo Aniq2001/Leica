@@ -2,7 +2,8 @@
 // without the application (23 Nov 2026).
 //   cl /O2 /std:c++17 /EHsc /I include docs\dev\walldrv.cpp src\ccWallPlanes.cpp src\ccBuildingOutlines.cpp
 //   walldrv.exe <points.bin> <rings.txt> <out.txt> [height_m] [unit] [no_arcade]
-// points.bin: int32 n, then n records of float x, y, z, h and uint8 green (x y z relative to the rings' frame).
+// points.bin: int32 n, then n records of float x, y, z, h and uint8 green (x y z relative to the rings' frame); with WALLDRV_BRIGHT
+// set, float x, y, z, h, bright (0-255, -1 unknown) and uint8 green. WALLDRV_OPENFACE=1/2/3: the open-face cue (Params::openFace).
 // rings.txt: "seed" then x y lines, then "other" blocks of x y lines (one ring each), blank lines between.
 // out.txt: the footprint, the overhang strips and each wall (its ends, fit, seen share, runs), and the summary line.
 #include "ccWallPlanes.h"
@@ -29,10 +30,11 @@ int main( int argc, char** argv )
 	std::vector<WallPlanes::WallPoint> pts( static_cast<size_t>( n ) );
 	for ( int i = 0; i < n; ++i )
 	{
-		float v[4];
+		float v[5] = { 0.0f, 0.0f, 0.0f, 0.0f, -1.0f };
 		unsigned char gr = 0;
-		if ( std::fread( v, 4, 4, f ) != 4 || std::fread( &gr, 1, 1, f ) != 1 ) return 4;
-		pts[static_cast<size_t>( i )] = { v[0], v[1], v[2], v[3], gr != 0 };
+		const size_t nv = std::getenv( "WALLDRV_BRIGHT" ) ? 5 : 4;
+		if ( std::fread( v, 4, nv, f ) != nv || std::fread( &gr, 1, 1, f ) != 1 ) return 4;
+		pts[static_cast<size_t>( i )] = { v[0], v[1], v[2], v[3], gr != 0, v[4] };
 	}
 	std::fclose( f );
 	BuildingOutlines::Ring seed;
@@ -55,6 +57,7 @@ int main( int argc, char** argv )
 	p.unit   = argc > 5 ? std::atof( argv[5] ) : 1.0;
 	if ( argc > 6 && std::strcmp( argv[6], "no_arcade" ) == 0 ) p.arcadeDepth = 0.0;
 	if ( std::getenv( "WALLDRV_DEBUG" ) ) p.debug = std::getenv( "WALLDRV_DEBUG" );
+	if ( std::getenv( "WALLDRV_OPENFACE" ) ) p.openFace = std::atoi( std::getenv( "WALLDRV_OPENFACE" ) );
 	const WallPlanes::Result r = WallPlanes::Find( pts, seed, others, p );
 	std::FILE* o = std::fopen( argv[3], "w" );
 	std::fprintf( o, "summary %s\n", r.why.c_str() );
@@ -74,6 +77,7 @@ int main( int argc, char** argv )
 	std::vector<WallPlanes::MainSide> sides = WallPlanes::MainSides( r.footprint, p.unit );
 	for ( const auto& s : sides ) std::fprintf( o, "side %zu %zu %.4f %.4f %.4f %.4f %.2f\n", s.first, s.last, s.ax, s.ay, s.bx, s.by, s.length );
 	std::fclose( o );
-	std::printf( "%s\narea %.1f m2 (outline %.1f), %zu corners, support %.2f, %zu main sides\n", r.why.c_str(), r.area, r.seedArea, r.footprint.size(), r.support, sides.size() );
+	std::printf( "%s\narea %.1f m2 (outline %.1f), %zu corners, support %.2f, %zu main sides, overhang strips %.1f m2, kept in as solid fronts %.1f m2\n", r.why.c_str(), r.area,
+	             r.seedArea, r.footprint.size(), r.support, sides.size(), r.overhangArea, r.solidFrontArea );
 	return 0;
 }
