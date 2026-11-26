@@ -10,6 +10,7 @@
 #include "ccTowerFit.h"
 #include "ccLineSeen.h"
 #include "ccRoofCheck.h"
+#include "ccStraightSides.h"
 #if LCM_WITH_VISION
 #include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
 #endif
@@ -30022,6 +30023,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	size_t roofRidges = 0, roofHips = 0, roofValleys = 0, roofSteps = 0, roofLineBuildings = 0, roofPointsUsed = 0;
 	size_t roofLinesLeftOut = 0;       // (the second look: lines with no crease or step under them)
 	double roofLinesLeftOutLength = 0.0; // m
+	size_t sideCornersBefore = 0, sideCornersAfter = 0; // (the side views straightened, "straight_sides": their corners)
+	size_t bumpsRedrawn = 0; // (pinnacles and gablets on the side views' tops redrawn from their points)
 	size_t reviewLines = 0;            // (the second look: lines drawn 0.4-1.4 m off their crease, NEEDS_REVIEW)
 	double reviewLinesLength = 0.0;    // m
 	// the roof lines come with all sides, or alone ("the roof truss", "roof lines": the outlines and the roofs' lines, no
@@ -30876,6 +30879,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				// corners - where they cover half of it. The faces' points reach behind the wall (0.6 to 3 m), and on St Peter's steep
 				// nave roof they took in the roof 1.2-1.3 m behind the wall: the nave sides' tops stood a median 2.3 m over the wall's
 				// own top (15.6 against 13.3 m), in bumps where the cross gables rise. "side_tops_own": false as before)
+				std::vector<std::vector<BuildingOutlines::Point>> topSamples( faces.size() ); // (each face's own wall tops: along, up)
+				std::vector<std::vector<BuildingOutlines::Point>> topRaw( faces.size() );     // (and its own points near its top: along, up)
 				if ( record.bottomFromWalls && !record.sidesOnTop && !record.wallTops.empty() && action.value( "side_tops_own" ).toBool( true ) )
 				{
 					std::vector<CCVector3d> tops;
@@ -30890,12 +30895,14 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
 						const int bins = std::max( 1, static_cast<int>( std::ceil( L / ( 0.5 * scale ) ) ) );
 						std::vector<double> high( static_cast<size_t>( bins ), -std::numeric_limits<double>::max() );
+						std::vector<BuildingOutlines::Point> samples;
 						for ( const CCVector3d& t : tops )
 						{
 							const double u = ( t.x - A.x ) * ex + ( t.y - A.y ) * ey, d = ( t.x - A.x ) * ey - ( t.y - A.y ) * ex;
 							if ( std::fabs( d ) > 0.6 * scale || u < 0.2 * scale || u > L - 0.2 * scale ) continue;
 							double& hb = high[static_cast<size_t>( std::min( bins - 1, static_cast<int>( u / ( 0.5 * scale ) ) ) )];
 							hb = std::max( hb, t.z - baseOf[k] );
+							samples.push_back( { u, t.z - baseOf[k] } );
 						}
 						size_t have = 0;
 						for ( double h : high ) have += h > -std::numeric_limits<double>::max() ? 1 : 0;
@@ -30929,15 +30936,42 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 							}
 						}
 						faces[e] = face;
+						topSamples[e].swap( samples );
+						{
+							double low = std::numeric_limits<double>::max();
+							for ( double h : high ) if ( h > -std::numeric_limits<double>::max() ) low = std::min( low, h );
+							for ( const BuildingOutlines::FacePoint& q : facePoints )
+							{
+								if ( q.h < low - 0.5 * scale ) continue;
+								const double u = ( q.x - A.x ) * ex + ( q.y - A.y ) * ey, d = ( q.x - A.x ) * ey - ( q.y - A.y ) * ex;
+								if ( std::fabs( d ) <= 0.6 * scale && u >= 0.2 * scale && u <= L - 0.2 * scale ) topRaw[e].push_back( { u, q.h } );
+							}
+						}
 					}
 				}
 				// (a porch's roof has no walls: what stands behind it is the house's - the porch house's side view
 				// stood 2 m over its corner column, R11)
 				if ( k < porchRoofOf.size() && porchRoofOf[k] ) faces.clear();
 				int faceNumber = 0;
+				// (each side view drawn straight, the way a draughtsman would - ccStraightSides.h: its outline simplified in its own
+				// plane at 0.3 m, pieces under 0.5 m merged, pieces within 6 degrees of level or upright squared; a gablet or a
+				// pinnacle standing 0.3 m or more out stays, as straight pieces. Aniq, 25 Nov 2026: "some of the line arent straight
+				// like the building itself" - the tops followed every bump of the scan. "straight_sides": false as before)
+				const bool straightSides = action.value( "straight_sides" ).toBool( true );
 				for ( size_t e = 0; e < faces.size() && e < walls.size(); ++e )
 				{
-					const BuildingOutlines::Ring& face = faces[e];
+					if ( faces[e].size() < 3 ) continue;
+					BuildingOutlines::Ring straight;
+					if ( straightSides )
+					{
+						straight = StraightSides::Straighten( faces[e], 0.3 * scale, 0.5 * scale, 6.0 );
+						// (a pinnacle or a gablet on a level wall top redrawn from the wall top's own points: its width and its point)
+						if ( e < topSamples.size() && !topSamples[e].empty() && action.value( "redraw_bumps" ).toBool( true ) )
+							straight = StraightSides::RedrawBumps( straight, topSamples[e], topRaw[e], 0.4 * scale, 2.5 * scale, 0.2 * scale, 5.0 * scale, &bumpsRedrawn );
+						sideCornersBefore += faces[e].size();
+						sideCornersAfter += straight.size();
+					}
+					const BuildingOutlines::Ring& face = straightSides ? straight : faces[e];
 					if ( face.size() < 3 ) continue;
 					const BuildingOutlines::Point& A = walls[e];
 					const BuildingOutlines::Point& B = walls[( e + 1 ) % walls.size()];
@@ -32418,6 +32452,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// as its own block from the ground to its top, with the edges of its spire up to the tip (PostTerra's tower rule, 21 Nov
 	// 2026: St Peter's two west towers were merged into the nave and drawn as nothing). "towers": false leaves them out ----
 	size_t      towerCount = 0, towersFitted = 0, spiresFitted = 0;
+	std::vector<std::pair<BuildingOutlines::Ring, double>> towerTops; // (each tower drawn: its box and its body's top, local)
 	QStringList towerLines;
 	if ( wantFrame && action.value( "towers" ).toBool( true ) && !records.empty() )
 	{
@@ -32476,6 +32511,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				}
 				std::vector<size_t> corners = ringCorners( fit.box );
 				const BuildingOutlines::Ring ring = startAtCorner( fit.box, corners );
+				towerTops.emplace_back( fit.box, tower.bodyTop );
 				const std::vector<CCVector3d> body = prismPath( ring, tower.bodyFoot, tower.bodyTop, corners );
 				ccPolyline* line = polyline3d( body, cloud,
 				                               upper ? QStringLiteral( "Building %1 tower %2 (on the roof at %3 m, up to %4 m from the ground, %5 m%6)" )
@@ -32551,6 +32587,56 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				towerLines << QStringLiteral( "    Building %1: %2 tower%3 over its main roof, %4 from the ground" )
 				                  .arg( record.id ).arg( t ).arg( t == 1 ? "" : "s" ).arg( heights.join( ", " ) );
 		}
+	}
+
+	// (a tower's sides stop at its body's top: the side views along a tower's walls took in its spire, which stands back from
+	// the wall - St Peter's west towers' side views rose to 25-26.5 m, into the spires' outline, 6-8 m over the towers' tops; the
+	// spire is drawn on BUILDINGS_TOWERS. "sides_under_towers": false as before)
+	size_t sidesUnderTowers = 0;
+	if ( !towerTops.empty() && action.value( "sides_under_towers" ).toBool( true ) )
+	{
+		const bool straightAgain = action.value( "straight_sides" ).toBool( true );
+		for ( size_t k = 0; k < facesOf.size() && k < records.size(); ++k )
+			for ( DrawnFace& f : facesOf[k] )
+			{
+				if ( !f.line || !lineOf[k] || f.side >= records[k].sides.size() || records[k].sides[f.side].empty() ) continue;
+				BuildingOutlines::Ring uv = f.uv;
+				bool clipped = false;
+				for ( const auto& tower : towerTops )
+				{
+					double u0 = std::numeric_limits<double>::max(), u1 = -u0, d0 = u0, d1 = -u0;
+					for ( const BuildingOutlines::Point& q : tower.first )
+					{
+						const double u = ( q.x - f.ax ) * f.ex + ( q.y - f.ay ) * f.ey, d = ( q.x - f.ax ) * f.ey - ( q.y - f.ay ) * f.ex;
+						u0 = std::min( u0, u ); u1 = std::max( u1, u ); d0 = std::min( d0, d ); d1 = std::max( d1, d );
+					}
+					if ( d0 > 1.0 * scale || d1 < -1.0 * scale ) continue; // (the wall does not run along this tower)
+					u0 = std::max( 0.0, u0 ); u1 = std::min( f.length, u1 );
+					if ( u1 - u0 < 0.5 * scale ) continue;
+					const BuildingOutlines::Ring under = StraightSides::ClipTop( uv, u0, u1, tower.second - f.base );
+					if ( under.size() != uv.size() || !std::equal( under.begin(), under.end(), uv.begin(), []( const BuildingOutlines::Point& a, const BuildingOutlines::Point& b ) { return a.x == b.x && a.y == b.y; } ) )
+					{
+						uv = under;
+						clipped = true;
+					}
+				}
+				if ( !clipped ) continue;
+				if ( straightAgain ) uv = StraightSides::Straighten( uv, 0.3 * scale, 0.5 * scale, 6.0 );
+				std::vector<CCVector3d> local, global;
+				for ( const BuildingOutlines::Point& p : uv )
+				{
+					local.emplace_back( f.ax + p.x * f.ex, f.ay + p.x * f.ey, f.base + p.y );
+					global.push_back( cloud->toGlobal3d( local.back() ) );
+				}
+				ccPolyline* line = polyline3d( local, cloud, f.name, ccColor::Rgb( 255, 220, 0 ), lineWidth ); // (the side views' yellow)
+				if ( !line ) continue;
+				lineOf[k]->removeChild( f.line ); // (deleted with its vertices)
+				lineOf[k]->addChild( line );
+				f.line = line;
+				f.uv   = uv;
+				records[k].sides[f.side] = global;
+				++sidesUnderTowers;
+			}
 	}
 
 	// ---- 8h. the lines with no scan under them: every 3D line (the frame, the side views, the towers, the roof's lines and steps,
@@ -33221,6 +33307,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( framesFromWalls )
 				report << QStringLiteral( "%1 of them drawn from %2 walls: the walls' foot all round, each side up to its own walls' top." )
 				              .arg( framesFromWalls ).arg( framesFromWalls == 1 ? "its" : "their" );
+			if ( sideCornersBefore > sideCornersAfter )
+				report << QStringLiteral( "The side views drawn straight: %1 corners -> %2 (pieces within 0.3 m of a straight line made one, pieces "
+				                          "turning under 12 degrees one straight line, nearly level or upright ones squared; %3 pinnacle%4 or gablet%4 on "
+				                          "a level wall top redrawn from %5 own points). \"straight_sides\": false keeps every bump of the scan." )
+				              .arg( sideCornersBefore ).arg( sideCornersAfter ).arg( bumpsRedrawn ).arg( bumpsRedrawn == 1 ? "" : "s" )
+				              .arg( bumpsRedrawn == 1 ? "its" : "their" );
 		}
 		if ( towerCount )
 		{
@@ -33232,6 +33324,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				report << QStringLiteral( "    (drawn on their own points: %1 box%2 on %3 walls, %4 spire%5 on %6 own sides)" )
 				              .arg( towersFitted ).arg( towersFitted == 1 ? "" : "es" ).arg( towersFitted == 1 ? "its" : "their" )
 				              .arg( spiresFitted ).arg( spiresFitted == 1 ? "" : "s" ).arg( spiresFitted == 1 ? "its" : "their" );
+			if ( sidesUnderTowers )
+				report << QStringLiteral( "    (%1 side view%2 along a tower's walls stopped at its body's top: the spire stands back from the wall)" )
+				              .arg( sidesUnderTowers ).arg( sidesUnderTowers == 1 ? "" : "s" );
 		}
 		if ( reconstructedLength > 0.0 )
 		{
@@ -49359,7 +49454,9 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 		QJsonObject outline{ { "operation", "building_outlines" }, { "mode", "buildings" }, { "all_sides", true }, { "windows", openings }, { "columns", pillars } };
 		// (the 3D outline's own settings, when given: the smallest building, the grid, the storeys...)
 		for ( const char* key : { "min_area", "min_height", "cell_size", "storey", "floors", "towers", "building_class", "source", "scan_from", "keep_irregular",
-		                          "peer_split", "split_by_height", "fit_walls", "epsg", "wall_planes", "walls_first" } )
+		                          "peer_split", "split_by_height", "fit_walls", "epsg", "wall_planes", "walls_first",
+		                          // (the 3D outline's line keys of 25 Nov 2026, so the 2D drawings can be made with each off)
+		                          "frame_from_walls", "side_tops_own", "tower_fit", "roof_lines_check", "reconstructed_dashed", "straight_sides" } )
 			if ( action.contains( key ) ) outline[QString::fromLatin1( key )] = action.value( key );
 		const QString keptReport = m_lastReport;
 		QString       outlineError;

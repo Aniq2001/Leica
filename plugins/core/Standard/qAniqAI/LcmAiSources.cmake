@@ -39,6 +39,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/include/ccTowerFit.h
 			${LCM_AI_DIR}/include/ccLineSeen.h
 			${LCM_AI_DIR}/include/ccRoofCheck.h
+			${LCM_AI_DIR}/include/ccStraightSides.h
 			${LCM_AI_DIR}/include/ccTerrainTools.h
 			${LCM_AI_DIR}/include/ccModelTools.h
 			${LCM_AI_DIR}/include/ccSurveyTools.h
@@ -78,6 +79,7 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/src/ccTowerFit.cpp
 			${LCM_AI_DIR}/src/ccLineSeen.cpp
 			${LCM_AI_DIR}/src/ccRoofCheck.cpp
+			${LCM_AI_DIR}/src/ccStraightSides.cpp
 			${LCM_AI_DIR}/src/ccTerrainTools.cpp
 			${LCM_AI_DIR}/src/ccModelTools.cpp
 			${LCM_AI_DIR}/src/ccSurveyTools.cpp
