@@ -35398,6 +35398,9 @@ static bool classifyCloud( ccPointCloud* cloud, const QJsonObject& action, ccMai
 	prm.maxRoughness        = action.value( "max_roughness" ).toDouble( 0.3 );
 	prm.fillInsides         = std::max( 0.0, action.value( "fill_insides" ).toDouble( 4000.0 ) );
 	prm.useColour           = action.value( "use_colour" ).toBool( true ) && hasScanColours( cloud );
+	// (26 Nov 2026, on trial, off: "shell_guard" - a low thing on a thin smooth shell, a parked car even tinted green, is never a shrub or a
+	// tree; PostTerra's tinted-car scenes: Leica took 90 % of the tinted car, 15-28 % of the grey one)
+	prm.shellGuard          = action.value( "shell_guard" ).toBool( false );
 	const QString others    = action.value( "others" ).toString( "unclassified" ).toLower();
 	prm.othersUnclassified  = ( others != "vegetation" );
 	const QString saveAs    = action.value( "save_as" ).toString().toLower();

@@ -223,6 +223,11 @@ namespace PointClasses
 		//! cars, poles, wires): false = vegetation by height, like the usual lidar workflows;
 		//! true = unclassified (1), and only scattered, leafy points become vegetation.
 		bool   othersUnclassified  = false;
+		//! (26 Nov 2026, on trial: false) a low thing whose points lie on a thin smooth shell is never a shrub or a tree, whatever its
+		//! colour: a cube under 3 m whose 3 x 3 x 3 block holds half of its points or more in smooth cubes (their own points within about
+		//! 2.5 cm of a plane, 10 or more) - a parked car's panels, even tinted green - takes no part in the crowns, the shrubs or the
+		//! green points' test outside buildings. A clipped hedge's leafy faces and its inside are not smooth (PostTerra's tinted-car case)
+		bool   shellGuard          = false;
 	};
 
 	//! Excess green of a colour: (2G - R - B) / (R + G + B + 1)
@@ -349,6 +354,7 @@ namespace PointClasses
 			return !m_crownCols.empty() && gx >= 0 && gy >= 0 && gx < m_crownW && gy < m_crownH && m_crownCols[static_cast<size_t>( gy ) * m_crownW + gx];
 		}
 		std::unordered_map<uint64_t, unsigned char> m_flat;  //!< cubes whose points lie on a flat surface
+		std::unordered_map<uint64_t, unsigned char> m_shell; //!< (shellGuard) low cubes in a thin smooth shell: never vegetation
 		std::unordered_map<uint64_t, std::pair<unsigned, unsigned>> m_returns; //!< metre cubes: points, not-last returns
 		uint64_t metreKey( double x, double y, double z ) const;
 		//! the first pass in bands (addBands): whether each band had colours, put together by finish() (each band on a cache

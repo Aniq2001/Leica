@@ -1170,6 +1170,45 @@ namespace PointClasses
 				else m_flat[kv.first] = 1;
 			}
 		std::vector<std::vector<std::pair<uint64_t, unsigned char>>>().swap( found );
+		// (shellGuard, on trial) the low cubes in a thin smooth shell - a car's panels, a box, a low wall - whatever their colour: their own
+		// points lie within about 2.5 cm of a plane (the smallest spread of 10 points or more), and half of the points of the 3 x 3 x 3 block
+		// round a cube under 3 m are in such cubes (a car's edges and corners go with its panels); they seed no crown and no shrub, and
+		// their green points are no leaves (outside buildings, in classify)
+		m_shell.clear();
+		if ( m_params.shellGuard )
+		{
+			std::unordered_map<uint64_t, unsigned char> smooth;
+			const double thin = 0.025 * m_params.unit;
+			for ( const auto& entry : m_moments )
+			{
+				const Moments& a = entry.second;
+				if ( a.n < 10.0f ) continue;
+				const double n = a.n, mx = a.sx / n, my = a.sy / n, mz = a.sz / n;
+				double l1 = 0, l2 = 0, l3 = 0;
+				eigenvalues( a.sxx / n - mx * mx, a.sxy / n - mx * my, a.sxz / n - mx * mz, a.syy / n - my * my, a.syz / n - my * mz, a.szz / n - mz * mz, l1, l2, l3 );
+				if ( l1 > 1e-12 && std::max( 0.0, l3 ) < thin * thin ) smooth[entry.first] = 1;
+			}
+			for ( const auto& entry : m_moments )
+			{
+				if ( entry.second.above > 3.0f * static_cast<float>( m_params.unit ) ) continue;
+				const long long ix = static_cast<long long>( entry.first >> 42 ) & mask;
+				const long long iy = static_cast<long long>( entry.first >> 21 ) & mask;
+				const long long iz = static_cast<long long>( entry.first ) & mask;
+				double all = 0.0, onShell = 0.0;
+				for ( long long dz = -1; dz <= 1; ++dz )
+					for ( long long dy = -1; dy <= 1; ++dy )
+						for ( long long dx = -1; dx <= 1; ++dx )
+						{
+							const uint64_t k = keyOf( ix + dx, iy + dy, iz + dz );
+							const auto it = m_moments.find( k );
+							if ( it == m_moments.end() ) continue;
+							all += it->second.n;
+							if ( smooth.count( k ) ) onShell += it->second.n;
+						}
+				if ( all >= 20.0 && onShell * 2.0 >= all ) m_shell[entry.first] = 1;
+			}
+			for ( const auto& entry : m_shell ) scattered.erase( entry.first );
+		}
 		std::vector<uint64_t>().swap( momentKeys );
 		// in a colour scan, which scattered cubes are green (a crown seed) and at least a little green (part of a crown)
 		std::unordered_map<uint64_t, unsigned char> crownColour; // 2 = green, 1 = a little green, absent = grey
@@ -1550,6 +1589,14 @@ namespace PointClasses
 		}
 		// green, not yellow: yellow paint has as much excess green as leaves, but more red than green
 		bool green = m_params.useColour && rgb && ExcessGreen( rgb ) > m_params.greenLimit && rgb[1] > rgb[0];
+		// (shellGuard: a low thin smooth shell - a parked car - outside the buildings is no plant, whatever its colour)
+		bool shell = false;
+		if ( !m_shell.empty() )
+		{
+			long long ix, iy, iz;
+			shell = m_shell.count( cubeKey( x, y, z, ix, iy, iz ) ) > 0 && !( !m_building.empty() && m_building[cellOf( x, y )] );
+			if ( shell ) green = false;
+		}
 		if ( green && !m_flat.empty() )
 		{
 			// green paint on a wall is not a tree
@@ -1564,8 +1611,9 @@ namespace PointClasses
 		}
 		const size_t cell = cellOf( x, y );
 		const bool inBuilding = !m_building.empty() && m_building[cell];
+		if ( shell ) leafy = false;
 		bool shrub = false;
-		if ( !m_shrub.empty() )
+		if ( !m_shrub.empty() && !shell )
 		{
 			long long ix, iy, iz;
 			shrub = m_shrub.count( cubeKey( x, y, z, ix, iy, iz ) ) > 0;
