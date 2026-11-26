@@ -32371,7 +32371,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			const BuildingOutlines::Ring ring = startAtCorner( b.outer, corners );
 			std::vector<CCVector3d> local = prismPath( ring, z0, z1, corners );
 			// (a building drawn from its walls (6w): its frame stands on its bottom - the walls' ring - each side up to its walls'
-			// own tops at its ends, so it agrees with the side views; on the roof's edge at one height it floated over St Peter's
+			// own top, level, stepping at a corner between sides of two heights; on the roof's edge at one height it floated over St Peter's
 			// arcades and stood in front of its walls, its lines a median 0.64 m off the scan. "frame_from_walls": false as before)
 			if ( record.bottomFromWalls && !record.sidesOnTop && !record.wallTops.empty() && record.bottom.size() >= 3
 			     && action.value( "frame_from_walls" ).toBool( true ) )
@@ -32387,34 +32387,89 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				std::vector<CCVector3d> tops;
 				tops.reserve( record.wallTops.size() );
 				for ( const CCVector3d& t : record.wallTops ) tops.push_back( cloud->toLocal3d( t ) );
-				// each side's own top at its two ends: the highest of its walls' tops within 0.6 m of its line, 0.2 to 2 m in from
-				// that end (not the next wall's - a tower's or a gable's beside a low wall's corner); the corner's edge goes up to the
-				// higher of its two sides' ends. A side with no tops there: the highest top within 0.6 m of the corner, else the roof's edge
-				const double none = -std::numeric_limits<double>::max();
-				std::vector<double> atStart( nb, none ), atEnd( nb, none ), corner( nb, none );
+				// each side's own top: its walls' tops along it (the highest in each half metre within 0.6 m of its line, 0.2 m in from
+				// its ends), level at their 20th percentile - a pinnacle, a gable's rise or a tower standing along part of it does not lift
+				// it - unless the walls under it slope: a straight line fits their tops within 0.3 m (RMS) along 60 % of the side and rises
+				// 0.5 m or more along it, then along that line. Where two sides' tops differ the frame steps at their corner, upright. A
+				// side with under three half metres of tops: below. (fac072b6 took each end's highest top within 2 m of it: a nave
+				// side ending at a tower rose 11-13 m along its 23-51 m, St Peter every 5th and drone - found 26 Nov 2026)
+				std::vector<double> atStart( nb, z1 ), atEnd( nb, z1 );
+				std::vector<char> ownTop( nb, 0 );
 				for ( size_t i = 0; i < nb; ++i )
 				{
 					const BuildingOutlines::Point& A = bottom[i];
 					const BuildingOutlines::Point& B = bottom[( i + 1 ) % nb];
 					const double L = std::hypot( B.x - A.x, B.y - A.y );
+					if ( L < 0.5 * scale ) continue;
+					const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
+					const int bins = std::max( 1, static_cast<int>( std::ceil( L / ( 0.5 * scale ) ) ) );
+					std::vector<double> high( static_cast<size_t>( bins ), -std::numeric_limits<double>::max() );
 					for ( const CCVector3d& t : tops )
 					{
-						if ( std::hypot( t.x - A.x, t.y - A.y ) <= 0.6 * scale ) corner[i] = std::max( corner[i], t.z );
-						if ( L < 0.5 * scale ) continue;
-						const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
 						const double u = ( t.x - A.x ) * ex + ( t.y - A.y ) * ey, d = ( t.x - A.x ) * ey - ( t.y - A.y ) * ex;
-						if ( std::fabs( d ) > 0.6 * scale ) continue;
-						const double reach = std::min( 2.0 * scale, 0.5 * L );
-						if ( u >= 0.2 * scale && u <= reach ) atStart[i] = std::max( atStart[i], t.z );
-						if ( u <= L - 0.2 * scale && u >= L - reach ) atEnd[i] = std::max( atEnd[i], t.z );
+						if ( std::fabs( d ) > 0.6 * scale || u < 0.2 * scale || u > L - 0.2 * scale ) continue;
+						double& h = high[static_cast<size_t>( std::min( bins - 1, static_cast<int>( u / ( 0.5 * scale ) ) ) )];
+						h = std::max( h, t.z );
+					}
+					std::vector<double> us, zs;
+					for ( int b2 = 0; b2 < bins; ++b2 )
+						if ( high[static_cast<size_t>( b2 )] > -std::numeric_limits<double>::max() ) { us.push_back( ( b2 + 0.5 ) * 0.5 * scale ); zs.push_back( high[static_cast<size_t>( b2 )] ); }
+					if ( zs.size() < 3 ) continue;
+					ownTop[i] = 1;
+					// (a straight line through them, least squares)
+					const double n = static_cast<double>( zs.size() );
+					double su = 0.0, sz = 0.0, suu = 0.0, suz = 0.0;
+					for ( size_t q = 0; q < zs.size(); ++q ) { su += us[q]; sz += zs[q]; suu += us[q] * us[q]; suz += us[q] * zs[q]; }
+					const double det = n * suu - su * su;
+					const double slope = det > 0.0 ? ( n * suz - su * sz ) / det : 0.0, at0 = ( sz - slope * su ) / n;
+					double rss = 0.0;
+					for ( size_t q = 0; q < zs.size(); ++q ) rss += ( zs[q] - at0 - slope * us[q] ) * ( zs[q] - at0 - slope * us[q] );
+					if ( zs.size() * 10 >= static_cast<size_t>( bins ) * 6 && std::fabs( slope ) * L >= 0.5 * scale && std::sqrt( rss / n ) <= 0.3 * scale )
+					{
+						atStart[i] = at0;
+						atEnd[i]   = at0 + slope * L;
+					}
+					else
+					{
+						std::vector<double> sorted = zs;
+						std::sort( sorted.begin(), sorted.end() );
+						atStart[i] = atEnd[i] = sorted[static_cast<size_t>( 0.2 * ( sorted.size() - 1 ) + 0.5 )];
+					}
+				}
+				// (a side with too few tops of its own - a short facet of an apse: the tops within 1 m of it and of its ends, their 20th
+				// percentile; else the lower of its nearest neighbours' own; the roof's edge only when no side has a top - it stood 4-7 m
+				// over St Peter every 5th's apse facets)
+				for ( size_t i = 0; i < nb; ++i )
+				{
+					if ( ownTop[i] ) continue;
+					const BuildingOutlines::Point& A = bottom[i];
+					const BuildingOutlines::Point& B = bottom[( i + 1 ) % nb];
+					const double L = std::max( 1e-9, std::hypot( B.x - A.x, B.y - A.y ) );
+					const double ex = ( B.x - A.x ) / L, ey = ( B.y - A.y ) / L;
+					std::vector<double> near;
+					for ( const CCVector3d& t : tops )
+					{
+						const double u = ( t.x - A.x ) * ex + ( t.y - A.y ) * ey, d = ( t.x - A.x ) * ey - ( t.y - A.y ) * ex;
+						if ( std::fabs( d ) <= 1.0 * scale && u >= -1.0 * scale && u <= L + 1.0 * scale ) near.push_back( t.z );
+					}
+					if ( near.size() >= 3 )
+					{
+						std::sort( near.begin(), near.end() );
+						atStart[i] = atEnd[i] = near[static_cast<size_t>( 0.2 * ( near.size() - 1 ) + 0.5 )];
+						ownTop[i] = 2;
 					}
 				}
 				for ( size_t i = 0; i < nb; ++i )
-					if ( corner[i] == none ) corner[i] = z1;
-				for ( size_t i = 0; i < nb; ++i )
 				{
-					if ( atStart[i] == none ) atStart[i] = corner[i];
-					if ( atEnd[i] == none ) atEnd[i] = corner[( i + 1 ) % nb];
+					if ( ownTop[i] ) continue;
+					double best = std::numeric_limits<double>::max();
+					for ( size_t step = 1; step < nb && best == std::numeric_limits<double>::max(); ++step )
+					{
+						const size_t before = ( i + nb - step ) % nb, after = ( i + step ) % nb;
+						if ( ownTop[before] ) best = std::min( best, atStart[before] );
+						if ( ownTop[after] ) best = std::min( best, atStart[after] );
+					}
+					if ( best < std::numeric_limits<double>::max() ) atStart[i] = atEnd[i] = best;
 				}
 				std::vector<double> upTo( nb );
 				for ( size_t i = 0; i < nb; ++i ) upTo[i] = std::max( atStart[i], atEnd[( i + nb - 1 ) % nb] );
