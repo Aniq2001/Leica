@@ -34,7 +34,8 @@ foreach( p GL_QEDL GL_QSSAO IO_QADDITIONAL IO_QCORE IO_QCSV_MATRIX IO_QE57 IO_QL
            STANDARD_QMPLANE STANDARD_QPOISSON_RECON STANDARD_QTREEISO STANDARD_QVOXFALL )
 	set( PLUGIN_${p} ON CACHE BOOL "" )
 endforeach()
-# (switched off at the boss's request, as in build\)
+# (switched off at the boss's request, as in build\ - except STANDARD_QM3C2, which build\ (the developer edition, never given to
+# anyone) has ON since 27 Nov 2026 on Aniq's choice; the user edition keeps it off as the boss asked)
 foreach( p EXAMPLE_GL EXAMPLE_IO EXAMPLE_STANDARD IO_QDRACO IO_QFBX IO_QLAS_FWF IO_QPDAL IO_QPHOTOSCAN IO_QRDB IO_QSTEP
            STANDARD_QANIMATION STANDARD_QBROOM STANDARD_QCOMPASS STANDARD_QCORK STANDARD_QDTM STANDARD_QFACETS
            STANDARD_QHOUGH_NORMALS STANDARD_QHPR STANDARD_QJSONRPC STANDARD_QMESH_BOOLEAN STANDARD_QPCL STANDARD_QPCV
