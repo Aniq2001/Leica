@@ -24,8 +24,16 @@ namespace AiProvider
 	QString Company( const QString& provider );
 	//! where its keys are made ("aistudio.google.com")
 	QString KeyPage( const QString& provider );
-	//! the settings (group qAniqAI) of its key and of its model: Gemini's are "apiKey" and "model", as before
+	//! the settings (group qAniqAI) of its key and of its model: Gemini's are "apiKey" and "model", as before - the key's in the
+	//! user edition "user/apiKey" (and "user/openaiKey", "user/claudeKey"): never the developer edition's key (27 Nov 2026)
 	QString KeySetting( const QString& provider );
+	//! (the developer edition only, 27 Nov 2026) the environment variable a key may come from instead of Settings - on the
+	//! developer's own PC, never saved anywhere: LCM_GEMINI_API_KEY, LCM_OPENAI_API_KEY, LCM_CLAUDE_API_KEY
+	QString EnvName( const QString& provider );
+	//! that variable's key (trimmed); always empty in the user edition, which never reads it
+	QString EnvKey( const QString& provider );
+	//! the key in use: the environment's when it is set (developer edition), else the one saved in Settings
+	QString EffectiveKey( const QString& provider, const QString& savedKey );
 	QString ModelSetting( const QString& provider );
 	//! the model asked when none was chosen
 	QString DefaultModel( const QString& provider );

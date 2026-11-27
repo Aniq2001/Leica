@@ -492,7 +492,9 @@ protected:
 	bool              m_viewsNewer = false;    //!< ... and they are the newest pictures
 
 	QString m_provider = QStringLiteral( "gemini" ); //!< the AI that answers: "gemini", "openai", "claude" (AiProvider)
-	QString m_apiKey;    //!< ... its key
+	QString m_apiKey;    //!< ... its key in use (the developer edition: the environment's when set - AiProvider::EffectiveKey)
+	QString m_savedApiKey;    //!< ... its key as saved in Settings (never the environment's: only this one is written back)
+	QString m_savedGeminiKey; //!< the Gemini key as saved in Settings (m_geminiKey: the one in use)
 	QString m_model;     //!< ... its model
 	QString m_geminiKey; //!< the Gemini key: pictures are made by Google's models whichever AI answers
 #if LCM_WITH_TRIPO

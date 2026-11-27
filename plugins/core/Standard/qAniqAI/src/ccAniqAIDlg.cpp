@@ -1973,9 +1973,13 @@ void ccAniqAIDlg::loadSettings()
 	// the AI chosen in Settings, its key and model (each AI keeps its own); Gemini's key also makes the pictures
 	m_provider = settings.value( "provider", "gemini" ).toString();
 	if ( !AiProvider::All().contains( m_provider ) ) m_provider = QStringLiteral( "gemini" );
-	m_apiKey    = settings.value( AiProvider::KeySetting( m_provider ), QString() ).toString();
-	m_model     = settings.value( AiProvider::ModelSetting( m_provider ), AiProvider::DefaultModel( m_provider ) ).toString();
-	m_geminiKey = settings.value( AiProvider::KeySetting( "gemini" ), QString() ).toString();
+	// (the keys as saved, and the ones in use: in the developer edition an environment variable overrides - LCM_GEMINI_API_KEY ... -
+	// and is never written back; 27 Nov 2026)
+	m_savedApiKey    = settings.value( AiProvider::KeySetting( m_provider ), QString() ).toString();
+	m_model          = settings.value( AiProvider::ModelSetting( m_provider ), AiProvider::DefaultModel( m_provider ) ).toString();
+	m_savedGeminiKey = settings.value( AiProvider::KeySetting( "gemini" ), QString() ).toString();
+	m_apiKey         = AiProvider::EffectiveKey( m_provider, m_savedApiKey );
+	m_geminiKey      = AiProvider::EffectiveKey( "gemini", m_savedGeminiKey );
 #if LCM_WITH_TRIPO
 	// (read before the selection box is set: setting it saves the settings, the Tripo key with them)
 	m_tripoKey  = settings.value( "tripoKey", QString() ).toString();
@@ -2005,9 +2009,9 @@ void ccAniqAIDlg::saveSettings()
 	QSettings settings;
 	settings.beginGroup( "qAniqAI" );
 	settings.setValue( "provider", m_provider );
-	settings.setValue( AiProvider::KeySetting( m_provider ), m_apiKey );
+	settings.setValue( AiProvider::KeySetting( m_provider ), m_savedApiKey ); // (the saved key, never the environment's)
 	settings.setValue( AiProvider::ModelSetting( m_provider ), m_model );
-	if ( m_provider != QLatin1String( "gemini" ) ) settings.setValue( AiProvider::KeySetting( "gemini" ), m_geminiKey );
+	if ( m_provider != QLatin1String( "gemini" ) ) settings.setValue( AiProvider::KeySetting( "gemini" ), m_savedGeminiKey );
 	settings.setValue( "runAtOnce", m_runAtOnce );
 	settings.setValue( "includeScene", m_includeScene->isChecked() );
 	settings.setValue( "chatStyle", m_chatStyle );
@@ -2343,9 +2347,9 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 		}
 		settings.endGroup();
 	}
-	keys[m_provider]   = m_apiKey;
+	keys[m_provider]   = m_savedApiKey; // (the saved keys: an environment key is never shown here nor saved from here)
 	models[m_provider] = m_model;
-	keys["gemini"]     = m_provider == QLatin1String( "gemini" ) ? m_apiKey : m_geminiKey;
+	keys["gemini"]     = m_provider == QLatin1String( "gemini" ) ? m_savedApiKey : m_savedGeminiKey;
 	QString shown;      // the AI shown in the dialog
 	int     asked = 0;  // the list request in flight (an older answer is left)
 
@@ -2426,7 +2430,7 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	auto askModels = [&]()
 	{
 		const QString p = shown;
-		const QString k = key->text().trimmed();
+		const QString k = AiProvider::EffectiveKey( p, key->text().trimmed() );
 		if ( k.isEmpty() )
 		{
 			modelNote->setText( QStringLiteral( "Paste the key from %1: the list then shows the models it can use." ).arg( AiProvider::KeyPage( p ) ) );
@@ -2470,7 +2474,9 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 			QSignalBlocker quiet( key );
 			key->setText( keys[p] );
 		}
-		key->setPlaceholderText( QStringLiteral( "paste the key from %1" ).arg( AiProvider::KeyPage( p ) ) );
+		// (developer edition: a key in the environment is used whatever is here - said, never shown)
+		key->setPlaceholderText( AiProvider::EnvKey( p ).isEmpty() ? QStringLiteral( "paste the key from %1" ).arg( AiProvider::KeyPage( p ) )
+		                                                           : QStringLiteral( "the key from the environment (%1) is used" ).arg( AiProvider::EnvName( p ) ) );
 		fillModels( AiProvider::KnownModels( p ), false );
 		pictureKey->setText( keys["gemini"] );
 		form->setRowVisible( pictureKey, p != QLatin1String( "gemini" ) );
@@ -2572,9 +2578,11 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 		}
 		if ( shown != m_provider || models[shown] != m_model ) m_noFallbacks = false;
 		m_provider   = shown;
-		m_apiKey     = keys[shown];
-		m_model      = models[shown].isEmpty() ? AiProvider::DefaultModel( shown ) : models[shown];
-		m_geminiKey  = keys["gemini"];
+		m_savedApiKey    = keys[shown];
+		m_apiKey         = AiProvider::EffectiveKey( shown, m_savedApiKey );
+		m_model          = models[shown].isEmpty() ? AiProvider::DefaultModel( shown ) : models[shown];
+		m_savedGeminiKey = keys["gemini"];
+		m_geminiKey      = AiProvider::EffectiveKey( "gemini", m_savedGeminiKey );
 		m_runAtOnce  = runAtOnce->isChecked();
 		m_chatStyle  = style->currentData().toString();
 		m_reportName = name->text().trimmed();

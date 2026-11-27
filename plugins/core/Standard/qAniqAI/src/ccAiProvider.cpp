@@ -71,9 +71,43 @@ QString KeyPage( const QString& provider )
 
 QString KeySetting( const QString& provider )
 {
-	if ( provider == QLatin1String( "openai" ) ) return QStringLiteral( "openaiKey" );
-	if ( provider == QLatin1String( "claude" ) ) return QStringLiteral( "claudeKey" );
-	return QStringLiteral( "apiKey" );
+	// (the user edition keeps its keys apart - "user/apiKey" and so on, in the same group: both editions share one settings store
+	// on a PC, and the user edition must never take the developer's key; each user enters their own. Aniq, 27 Nov 2026: "the API
+	// can be use ONLY ON DEVELOPER SIDE" - "never use my key". A user edition that had a key saved before keeps it under the old
+	// name, unread: entered once again)
+#if defined( LCM_USER_KEYS ) && LCM_USER_KEYS
+	const QString prefix = QStringLiteral( "user/" );
+#else
+	const QString prefix;
+#endif
+	if ( provider == QLatin1String( "openai" ) ) return prefix + QStringLiteral( "openaiKey" );
+	if ( provider == QLatin1String( "claude" ) ) return prefix + QStringLiteral( "claudeKey" );
+	return prefix + QStringLiteral( "apiKey" );
+}
+
+QString EnvName( const QString& provider )
+{
+	if ( provider == QLatin1String( "openai" ) ) return QStringLiteral( "LCM_OPENAI_API_KEY" );
+	if ( provider == QLatin1String( "claude" ) ) return QStringLiteral( "LCM_CLAUDE_API_KEY" );
+	return QStringLiteral( "LCM_GEMINI_API_KEY" );
+}
+
+QString EnvKey( const QString& provider )
+{
+	// (the developer's key from his own Windows environment, Aniq 27 Nov 2026: "make it env just for developer (me) only" - it
+	// is read, never written to Settings, a file or a setup; the user edition has no such code at all)
+#if defined( LCM_USER_KEYS ) && LCM_USER_KEYS
+	Q_UNUSED( provider );
+	return QString();
+#else
+	return qEnvironmentVariable( EnvName( provider ).toLatin1().constData() ).trimmed();
+#endif
+}
+
+QString EffectiveKey( const QString& provider, const QString& savedKey )
+{
+	const QString env = EnvKey( provider );
+	return env.isEmpty() ? savedKey : env;
 }
 
 QString ModelSetting( const QString& provider )

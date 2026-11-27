@@ -14,8 +14,10 @@ include( ${CMAKE_CURRENT_LIST_DIR}/LcmSharedAi.cmake )
 function( lcm_add_ai_sources target )
 	# Tripo (3D models from photos by Tripo's AI) and Credits and tokens (the window, the token count): the developer
 	# edition only - the user edition has none of either (the user, 4 Nov)
+	# LCM_USER_KEYS: the user edition keeps its AI keys apart from the developer edition's (ccAiProvider.cpp, KeySetting) - on a
+	# PC with both, the user edition never takes the developer's key (Aniq, 27 Nov 2026)
 	if( LCM_EDITION STREQUAL "user" )
-		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=0 LCM_WITH_USAGE=0 LCM_WITH_VISION=0 )
+		target_compile_definitions( ${target} PRIVATE LCM_WITH_TRIPO=0 LCM_WITH_USAGE=0 LCM_WITH_VISION=0 LCM_USER_KEYS=1 )
 	else()
 		# (and the vision openings TRIAL - SAM 2 by the shared cmvision step, run on this PC: "vision_openings", off by default;
 		# 25 Nov 2026)
