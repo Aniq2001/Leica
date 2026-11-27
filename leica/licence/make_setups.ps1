@@ -1,13 +1,13 @@
 # Makes both Leica Cloud Mapper setups (4 Nov 2026):
 #   USER edition      - needs the ROCKEY4ND licence dongle, closes at once when it is unplugged, no Tripo in the AI
-#                       build_user -> C:\CloudCompare\UserEdition\CloudCompare -> LeicaCloudMapper-2.14-User-Setup.exe
+#                       build_user -> C:\CloudCompare\UserEdition\CloudCompare -> LeicaCloudMapper-<version>-User-Setup.exe
 #   DEVELOPER edition - no dongle, everything (Tripo too); the developer's own, never given to anyone
-#                       build -> C:\CloudCompare\CloudCompare -> LeicaCloudMapper-2.16-Developer-Setup.exe
-# The developer edition is 2.16 (19 Nov 2026; 2.15 from 17 Nov) and the user edition stays 2.14: the program shows the
-# version of its edition (LCM_VERSION in LcmLicence.cmake), and each setup's name comes from MyAppVersion in its .iss in
-# C:\Leica Installer.
-# Both land in C:\installer-output. The user setup that is there is kept first, as
-# "LeicaCloudMapper-2.14-User-Setup (<the day it was made>).exe": the new one has its name and would replace it.
+#                       build -> C:\CloudCompare\CloudCompare -> LeicaCloudMapper-<version>-Developer-Setup.exe
+# Both editions are 2.17 since 27 Nov 2026 (the user edition was 2.14 until then): the program shows the version of its
+# edition (LCM_VERSION in LcmLicence.cmake), and each setup's name comes from MyAppVersion in its .iss in C:\Leica Installer
+# (the user one is read from there below).
+# Both land in C:\installer-output. The user setup of the same version that is there is kept first, as
+# "LeicaCloudMapper-<version>-User-Setup (<the day it was made>).exe": the new one has its name and would replace it.
 # Close Leica Cloud Mapper first (the install replaces its files).
 #   powershell -ExecutionPolicy Bypass -File C:\cc-git\Leica\leica\licence\make_setups.ps1 [-SkipBuild]
 # The first time, build_user is made with:
@@ -70,21 +70,23 @@ foreach ( $dll in "$user\plugins\QANIQAI_PLUGIN.dll", "$user\plugins\QDSMTODTM_P
 	}
 }
 
-# the user setup made before is never lost: the new one gets the same name (the user edition stays 2.14), so the one
-# that is there is copied first to "LeicaCloudMapper-2.14-User-Setup (<the day it was made>).exe" - unless a dated copy
-# with the very same bytes is there already
+# the user setup made before is never lost: the new one gets the same name (same version), so the one that is there is
+# copied first to "LeicaCloudMapper-<version>-User-Setup (<the day it was made>).exe" - unless a dated copy with the very
+# same bytes is there already. The version: MyAppVersion in the user .iss
+$userVer  = ( Select-String -Path "$setup\LeicaCloudMapper-User.iss" -Pattern '^#define\s+MyAppVersion\s+"([^"]+)"' ).Matches[0].Groups[1].Value
+if ( -not $userVer ) { throw "no MyAppVersion in $setup\LeicaCloudMapper-User.iss" }
 $out      = 'C:\installer-output'
-$previous = "$out\LeicaCloudMapper-2.14-User-Setup.exe"
+$previous = "$out\LeicaCloudMapper-$userVer-User-Setup.exe"
 if ( Test-Path -LiteralPath $previous ) {
 	$old   = Get-Item -LiteralPath $previous
 	$hash  = ( Get-FileHash -LiteralPath $previous ).Hash
-	$dated = Get-ChildItem -Path $out -Filter 'LeicaCloudMapper-2.14-User-Setup (*).exe' |
+	$dated = Get-ChildItem -Path $out -Filter "LeicaCloudMapper-$userVer-User-Setup (*).exe" |
 		Where-Object { $_.Length -eq $old.Length -and ( Get-FileHash -LiteralPath $_.FullName ).Hash -eq $hash }
 	if ( -not $dated ) {
 		$english = [Globalization.CultureInfo]::InvariantCulture
-		$copy    = "$out\LeicaCloudMapper-2.14-User-Setup ($( $old.LastWriteTime.ToString( 'd MMM yyyy', $english ) )).exe"
+		$copy    = "$out\LeicaCloudMapper-$userVer-User-Setup ($( $old.LastWriteTime.ToString( 'd MMM yyyy', $english ) )).exe"
 		# (another setup of the same day is kept under that name already: the time added, nothing written over)
-		if ( Test-Path -LiteralPath $copy ) { $copy = "$out\LeicaCloudMapper-2.14-User-Setup ($( $old.LastWriteTime.ToString( 'd MMM yyyy HH.mm.ss', $english ) )).exe" }
+		if ( Test-Path -LiteralPath $copy ) { $copy = "$out\LeicaCloudMapper-$userVer-User-Setup ($( $old.LastWriteTime.ToString( 'd MMM yyyy HH.mm.ss', $english ) )).exe" }
 		if ( Test-Path -LiteralPath $copy ) { throw "$copy is there already and is not $previous - the previous user setup was not copied, nothing made" }
 		Copy-Item -LiteralPath $previous -Destination $copy
 		if ( ( Get-FileHash -LiteralPath $copy ).Hash -ne $hash ) { throw "$copy is not a whole copy of $previous" }

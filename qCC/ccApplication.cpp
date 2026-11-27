@@ -88,11 +88,11 @@ QString ccApplication::GetMinCCVersionForFileVersion(short fileVersion)
 	return s_fileVersionToCCVersion.getMinCCVersion(fileVersion);
 }
 
-// LCM_VERSION: the edition's version ("2.16" the developer edition, "2.14" the user edition), given to this file by
-// qCC/CMakeLists.txt from leica/licence/LcmLicence.cmake - shown in the window title and written in the "Created by"
-// line of the files the program saves (the About box shows no version)
+// LCM_VERSION: the edition's version ("2.17" both editions since 27 Nov 2026), given to this file by qCC/CMakeLists.txt
+// from leica/licence/LcmLicence.cmake - shown in the window title and written in the "Created by" line of the files the
+// program saves (the About box shows no version). Just the number: no ".beta (build date)" since 27 Nov 2026 (Aniq)
 ccApplication::ccApplication(int& argc, char** argv, bool isCommandLine)
-    : ccApplicationBase(argc, argv, isCommandLine, QString(LCM_VERSION ".beta (%1)").arg(__DATE__))
+    : ccApplicationBase(argc, argv, isCommandLine, QStringLiteral(LCM_VERSION))
 {
 	setApplicationName("Leica Cloud Mapper");
 

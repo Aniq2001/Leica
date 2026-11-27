@@ -7,13 +7,14 @@
 # (before the guard: each folder that includes this file needs it)
 set( LCM_LICENCE_DIR ${CMAKE_CURRENT_LIST_DIR} )
 # The version each edition shows (the owners: 2.15 on 17 Nov 2026, 2.16 on 19 Nov 2026, 2.17 preview on 21 Nov 2026 -
-# Aniq: "its still using 2.16 beta instead of 2.17 preview"): the developer edition 2.17, the user edition stays 2.14.
+# Aniq: "its still using 2.16 beta instead of 2.17 preview"): the developer edition 2.17; the user edition 2.17 too since
+# 27 Nov 2026 (it stayed 2.14 until then - Aniq: "change the name on the top of the application", a new version number).
 # The one place it is written: qCC's project() line, the window title and the "Created by" line of the files the
 # program writes (qCC/ccApplication.cpp), and the IFC files' header (the AI plugins' ccIfcWriter.cpp) take it from here
 # (the About box shows no version and the exe has no version resource; each setup's version is in its .iss). Before the
 # guard too; an edition not set yet (a new build folder's first configure without -C or -D) is the developer's, as below.
 if( LCM_EDITION STREQUAL "user" )
-	set( LCM_VERSION "2.14" )
+	set( LCM_VERSION "2.17" )
 else()
 	set( LCM_VERSION "2.17" )
 endif()

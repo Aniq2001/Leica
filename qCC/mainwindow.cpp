@@ -222,7 +222,7 @@ MainWindow::MainWindow()
 {
 	m_UI->setupUi(this);
 
-	setWindowTitle(QStringLiteral("Leica Cloud Mapper v") + ccApp->versionLongStr(false));
+	setWindowTitle(QStringLiteral("Leica Cloud Mapper ") + ccApp->versionStr()); // (just the number: no "v", no "[64-bit]" - Aniq, 27 Nov 2026)
 
 	m_pluginUIManager = new ccPluginUIManager(this, this);
 
