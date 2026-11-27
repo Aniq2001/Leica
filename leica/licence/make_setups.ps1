@@ -9,12 +9,12 @@
 # Both land in C:\installer-output. The user setup that is there is kept first, as
 # "LeicaCloudMapper-2.14-User-Setup (<the day it was made>).exe": the new one has its name and would replace it.
 # Close Leica Cloud Mapper first (the install replaces its files).
-#   powershell -ExecutionPolicy Bypass -File C:\cc-git\CloudCompare\leica\licence\make_setups.ps1 [-SkipBuild]
+#   powershell -ExecutionPolicy Bypass -File C:\cc-git\Leica\leica\licence\make_setups.ps1 [-SkipBuild]
 # The first time, build_user is made with:
 #   cmake -S . -B build_user -G "Visual Studio 17 2022" -A x64 -C leica/licence/user-edition.cmake
 param( [switch]$SkipBuild )
 $ErrorActionPreference = 'Stop'
-$src   = 'C:\cc-git\CloudCompare'
+$src   = 'C:\cc-git\Leica'
 $dev   = 'C:\CloudCompare\CloudCompare'
 $user  = 'C:\CloudCompare\UserEdition\CloudCompare'
 $iscc  = 'C:\Program Files\Inno Setup 7\ISCC.exe'

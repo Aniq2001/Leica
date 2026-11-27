@@ -14,7 +14,7 @@ log = os.path.join(os.path.expanduser("~"), "Documents", "Leica Cloud Mapper", "
 rows = [r for r in csv.DictReader(open(log, encoding="utf-8-sig", newline="")) if r["Date"] == day]
 app = [r for r in rows if r["Where"] == "app"]
 test = [r for r in rows if r["Where"] == "test"]
-counter = r"C:\cc-git\CloudCompare\plugins\core\Standard\qAniqAI\docs\dev\tools\prompt_count.py"
+counter = r"C:\cc-git\Leica\plugins\core\Standard\qAniqAI\docs\dev\tools\prompt_count.py"
 text = subprocess.run(["py", "-I", counter, day], capture_output=True, text=True, encoding="utf-8").stdout
 d = dt.date.fromisoformat(day)
 claude = next((l.split("Claude ")[1].split()[0] for l in text.splitlines() if l.startswith(d.strftime("%a %d %b %Y"))), "0")
