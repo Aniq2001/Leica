@@ -38,7 +38,7 @@ namespace WallsFirst
 
 	std::vector<Choice> Find( ccPointCloud* cloud, const std::vector<BuildingOutlines::Building>& buildings, const std::vector<size_t>& which,
 	                          const std::function<double( double, double )>& groundAt, double scale, bool colours, int forceWalls,
-	                          bool openFront, bool annexes, int openFace )
+	                          bool openFront, bool annexes, int openFace, bool faceNear )
 	{
 		std::vector<Choice> out( which.size() );
 		if ( !cloud || which.empty() || scale <= 0.0 ) return out;
@@ -170,6 +170,7 @@ namespace WallsFirst
 			p.height  = ch.heightM;
 			p.openFront = openFront;
 			p.openFace = openFace;
+			p.faceNear = faceNear;
 			std::vector<BuildingOutlines::Ring> others;
 			for ( size_t k = 0; k < buildings.size(); ++k ) if ( k != which[s] && buildings[k].outer.size() >= 3 ) others.push_back( buildings[k].outer );
 			// the others' heights, from this one's points (the 60th percentile of the tallest point a metre square inside each, 2.5 m

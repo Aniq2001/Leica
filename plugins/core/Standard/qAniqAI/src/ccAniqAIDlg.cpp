@@ -22301,6 +22301,7 @@ namespace
 		std::vector<std::vector<CCVector3d>> windows, doors; // openings on the walls, 3D
 		std::vector<std::vector<CCVector3d>> arches;         // an open arcade's arches (on its face, reaching the ground), 3D: on the doors' layer
 		std::vector<CCVector3d> wallTops;                    // (walls first, 6w) the top of each wall's own points along it, every 0.25 m (real X Y Z)
+		std::vector<CCVector3d> towerFaces;                  // ("wall_face_near") the middle of each wall the tower rule found on a tower's face (real X Y)
 		std::vector<BuildingOutlines::Ring> columns;     // the columns and posts in front of it, at its base (baseZ)
 		std::vector<std::vector<CCVector3d>> columns3d;  // the same in 3D: ground ring, top ring and the edges between (real X Y Z)
 		std::vector<CCVector3d> frame;                   // the building in 3D: its outline from the ground up to the roof edge, with
@@ -29258,7 +29259,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		    cloud, buildings, which,
 		    [&]( double x, double y ) { const double g = groundAt( x, y ); return g == DTM_NODATA ? std::numeric_limits<double>::quiet_NaN() : g; }, scale,
 		    excludeGreen && hasScanColours( cloud ), force, action.value( "open_front" ).toBool( false ),
-		    action.value( "annexes_apart" ).toBool( false ), openFace );
+		    action.value( "annexes_apart" ).toBool( false ), openFace,
+		    // (26 Nov 2026, on trial, off: "wall_face_near" - a wall's tops from its nearest face within 1.5 m when that face stands over
+		    // 0.2 m off the footprint's edge; St Peter: the low wall north of the chancel and the south-west tower's south face)
+		    action.value( "wall_face_near" ).toBool( false ) );
 		auto inRing = []( const BuildingOutlines::Ring& ring, double x, double y )
 		{
 			bool in = false;
@@ -29276,6 +29280,21 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				fprintf( stderr, "WALLS label %d: height %.1f m, %s -> %s\n", b.label, ch.heightM, ch.why.toUtf8().constData(),
 				         ch.wallsFirst ? "walls first" : ch.usable ? "the bottom from the walls" : "not used" );
 			if ( !ch.usable ) continue;
+			if ( outlineDebug && action.value( "wall_face_near" ).toBool( false ) ) // ("wall_face_near": each wall's nearest face, and those used)
+				for ( size_t wi = 0; wi < ch.walls.walls.size(); ++wi )
+				{
+					const WallPlanes::Wall& w = ch.walls.walls[wi];
+					const double len = std::hypot( w.b.x - w.a.x, w.b.y - w.a.y ) / scale;
+					if ( w.faceShift != 0.0 )
+						fprintf( stderr, "WALLFACE label %d: wall %zu, %.2f m long, from (%.2f, %.2f), its tops from a face %.2f m %s its edge (%s), the face's highest top %.2f m, its own %.2f m\n", b.label, wi, len,
+						         cloud->toGlobal3d( CCVector3d( w.a.x, w.a.y, 0 ) ).x, cloud->toGlobal3d( CCVector3d( w.a.x, w.a.y, 0 ) ).y,
+						         std::fabs( w.faceShift ), w.faceShift > 0.0 ? "in front of" : "behind", w.faceRule == 2 ? "tower rule" : "empty-edge rule",
+						         w.faceTopMax, w.faceOwnTop );
+					if ( len >= 1.0 )
+						fprintf( stderr, "WALLFACE? label %d: wall %zu, %.2f m long, from (%.2f, %.2f): nearest face %+.2f m (%d cells), its edge %d cells, its own points up to %.2f m, tower layer %d cells\n",
+						         b.label, wi, len, cloud->toGlobal3d( CCVector3d( w.a.x, w.a.y, 0 ) ).x, cloud->toGlobal3d( CCVector3d( w.a.x, w.a.y, 0 ) ).y,
+						         w.faceBest, w.faceCells, w.faceEdgeCells, w.faceOwnTop, w.faceTowerCells );
+				}
 			wallChoiceOf[b.label] = ch;
 			// (a piece of an open arcade's roof left out in front of its walls - 60 % of it in the overhang strips - is no building
 			// of its own, whether the building is outlined from its walls or its roof: it goes, its cells no building's)
@@ -30792,6 +30811,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						const double L = std::hypot( w.b.x - w.a.x, w.b.y - w.a.y );
 						if ( L <= 0.0 ) continue;
 						const double tx = ( w.b.x - w.a.x ) / L, ty = ( w.b.y - w.a.y ) / L;
+						if ( w.faceRule == 2 ) record.towerFaces.push_back( cloud->toGlobal3d( CCVector3d( 0.5 * ( w.a.x + w.b.x ), 0.5 * ( w.a.y + w.b.y ), baseOf[k] ) ) );
 						for ( const auto& face : w.faces )
 							for ( size_t q = 2; q < face.size(); ++q ) // (after the foot's two corners: the top, right to left)
 							{
@@ -30803,7 +30823,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 								double foot = baseOf[k];
 								if ( wallTopsOnGround )
 								{
-									const double g = groundAt( px, py );
+									// ("wall_face_near": a wall whose tops came from a face off its edge - their heights are over the ground under
+									// THAT face: put them on it, not on the edge's ground; St Peter clean, the north-west tower's south face 0.5 m
+									// behind its edge, inside the tower's ground, was drawn 2 m low)
+									double gx = px, gy = py;
+									if ( w.faceShift != 0.0 )
+									{
+										const double depth = ( w.faceFitA + w.faceFitB * face[q].first ) * scale;
+										gx += ty * depth; gy -= tx * depth; // (outside: to the right of a -> b)
+									}
+									const double g = groundAt( gx, gy );
 									if ( g != DTM_NODATA && std::isfinite( g ) ) foot = g;
 								}
 								record.wallTops.push_back( cloud->toGlobal3d( CCVector3d( px, py, foot + face[q].second ) ) );
@@ -48940,6 +48969,14 @@ namespace
 			auto towerOnSide = [&]( double uMin, double uMax, double towerTop )
 			{
 				if ( !topsClean || r.wallTops.empty() ) return true;
+				// ("wall_face_near"'s tower rule: a wall it found on a tower's face, 0.2-0.5 m behind its edge, is the tower's face - the tower's
+				// top whatever the face's own points reach; Aniq, 27 Nov 2026: St Peter's north-west tower's 2.2 m south face is drawn to the
+				// tower's top, as its other faces - its belfry stage stands up to a metre further back on the clean scan)
+				for ( const CCVector3d& p : r.towerFaces )
+				{
+					const double u = s.u( p.x, p.y ), d = s.d( p.x, p.y );
+					if ( std::fabs( d ) <= 0.6 * metre && u >= std::max( 0.0, uMin ) - 0.05 * metre && u <= std::min( L, uMax ) + 0.05 * metre ) return true;
+				}
 				double best = -std::numeric_limits<double>::max();
 				for ( const CCVector3d& p : r.wallTops )
 				{
@@ -49544,7 +49581,8 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 		for ( const char* key : { "min_area", "min_height", "cell_size", "storey", "floors", "towers", "building_class", "source", "scan_from", "keep_irregular",
 		                          "peer_split", "split_by_height", "fit_walls", "epsg", "wall_planes", "walls_first",
 		                          // (the 3D outline's line keys of 25 Nov 2026, so the 2D drawings can be made with each off)
-		                          "frame_from_walls", "side_tops_own", "tower_fit", "roof_lines_check", "reconstructed_dashed", "straight_sides" } )
+		                          "frame_from_walls", "side_tops_own", "tower_fit", "roof_lines_check", "reconstructed_dashed", "straight_sides",
+			                          "wall_face_near" } ) // (26 Nov 2026, on trial: a wall's tops from its nearest face)
 			if ( action.contains( key ) ) outline[QString::fromLatin1( key )] = action.value( key );
 		const QString keptReport = m_lastReport;
 		QString       outlineError;

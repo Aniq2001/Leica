@@ -1437,7 +1437,9 @@ namespace WallPlanes
 					for ( size_t j = i + 2; j < nb; ++j )
 						if ( !( i == 0 && j + 1 == nb ) && segmentsCross( built[i], built[( i + 1 ) % nb], built[j], built[( j + 1 ) % nb] ) )
 							std::fprintf( f, "cross %zu %zu %.3f %.3f\n", i, j, built[i].x + p.originX, built[i].y + p.originY );
-				std::fclose( f );
+
+
+							std::fclose( f );
 			}
 		}
 		if ( built.size() < 3 || selfCrossing( built ) || builtArea < 0.85 * maskArea || builtArea > 1.15 * maskArea )
@@ -1526,6 +1528,169 @@ namespace WallPlanes
 				}
 				w.faces.push_back( face );
 				s = e + 1;
+			}
+			// (26 Nov 2026, on trial: "wall_face_near", Params::faceNear, off) the wall's face a little off its edge: its tops from its
+			// NEAREST face - the depth within 1.5 m whose 0.2 m layer fills the most 0.25 m cells (cells, not points: a taller face beside
+			// it does not win by its points), 2 m or more up and no higher than the edge's own points reach (above that a tower behind a
+			// low return shows, which is not the return's face) - when it is over 0.2 m off the edge and fills a quarter more cells than
+			// the edge's own layer. Only the faces (its tops) change: its fit, runs and seen shares stay the edge's. St Peter every-5th: the
+			// low wall north of the chancel, 0.77 m behind its edge, had no tops and was drawn at the church's eaves (13.09 m); drone and
+			// clean: the south-west tower's south face, 0.27-0.37 m behind, had the aisle's 18.7 m and lost the tower's top
+			if ( p.faceNear && Lm >= 1.0 )
+			{
+				double ownTop = -1e30; // (local units over the ground)
+				for ( int k = 0; k < bins; ++k )
+					if ( binCount[static_cast<size_t>( k )] >= 2 ) ownTop = std::max( ownTop, static_cast<double>( binTop[static_cast<size_t>( k )] ) );
+				std::vector<uint32_t> wide;
+				near( a, b, 1.5 * unit, wide );
+				float hMax = 0.0f;
+				for ( uint32_t k : wide ) hMax = std::max( hMax, points[k].h );
+				const int NZ = std::max( 1, std::min( 2000, static_cast<int>( std::ceil( hMax / 0.25f ) ) + 1 ) );
+				std::vector<std::pair<float, uint32_t>> layer; // (depth off the edge in metres, + = outside; its 0.25 m cell)
+				layer.reserve( wide.size() );
+				for ( uint32_t k : wide )
+				{
+					const WallPoint& q = points[k];
+					if ( q.green || q.h < 2.0f || ( ownTop > -1e29 && q.z > ownTop ) ) continue;
+					const double u = ( q.x - a.x ) * tx + ( q.y - a.y ) * ty, d = ( q.x - a.x ) * ty - ( q.y - a.y ) * tx;
+					const int ub = std::min( bins - 1, std::max( 0, static_cast<int>( u / unit / 0.25 ) ) );
+					const int zb = std::min( NZ - 1, static_cast<int>( q.h / 0.25f ) );
+					layer.emplace_back( static_cast<float>( d / unit ), static_cast<uint32_t>( ub ) * static_cast<uint32_t>( NZ ) + static_cast<uint32_t>( zb ) );
+				}
+				std::sort( layer.begin(), layer.end() );
+				std::vector<int> stamp( static_cast<size_t>( bins ) * static_cast<size_t>( NZ ), -1 );
+				int bestCells = 0, edgeCells = 0;
+				double bestDepth = 0.0;
+				for ( int c = 0; c <= 60; ++c ) // (every 0.05 m from 1.5 m behind to 1.5 m in front; c = 30 is the edge)
+				{
+					const double depth = -1.5 + 0.05 * c;
+					auto it = std::lower_bound( layer.begin(), layer.end(), std::make_pair( static_cast<float>( depth - 0.1 ), static_cast<uint32_t>( 0 ) ) );
+					int cells = 0;
+					for ( ; it != layer.end() && it->first <= depth + 0.1; ++it )
+						if ( stamp[it->second] != c ) { stamp[it->second] = c; ++cells; }
+					if ( c == 30 ) edgeCells = cells;
+					if ( cells > bestCells || ( cells == bestCells && std::fabs( depth ) < std::fabs( bestDepth ) ) ) { bestCells = cells; bestDepth = depth; }
+				}
+				w.faceBest = bestDepth; w.faceCells = bestCells; w.faceEdgeCells = edgeCells; w.faceOwnTop = ownTop > -1e29 ? ownTop / unit : -1.0;
+				// (A) the empty-edge rule: only a face BEHIND the edge, 0.2 to 1.0 m - one in front is a buttress, a pinnacle, a canopy; one
+				// further behind is another wall - and only when the edge's own layer is nearly empty: a quarter of the face's cells or fewer.
+				// St Peter: every-5th East side 1 took a face 1.35 m in front (+0.75 m too high), clean East side 1 one 1.30 m behind (-2.5 m))
+				const bool ruleA = bestDepth < -0.2 && bestDepth >= -1.0 && bestCells >= 20 && edgeCells * 4 < bestCells;
+				// (B) the tower rule: a face just behind the edge, 0.2 to 0.5 m, that rises 2 m or more over the edge's own points, its layer
+				// filling 20 cells or more over them - the tower the edge's band only grazes (St Peter drone / clean: the south-west tower's
+				// south face 0.27-0.37 m behind its edge; the edge's points reached the aisle's 18.7 m, the face the tower's ~26 m)
+				bool ruleB = false;
+				double depthB = 0.0;
+				if ( !ruleA && ownTop > -1e29 )
+				{
+					struct Above { float d; uint32_t cell; float z; };
+					std::vector<Above> above; // the points 0.5 m or more over the edge's own top, 0.05 to 0.65 m behind it
+					for ( uint32_t k : wide )
+					{
+						const WallPoint& q = points[k];
+						if ( q.green || q.z <= ownTop + 0.5 * unit ) continue;
+						const double u = ( q.x - a.x ) * tx + ( q.y - a.y ) * ty, d = ( q.x - a.x ) * ty - ( q.y - a.y ) * tx;
+						if ( d / unit < -0.65 || d / unit > -0.05 ) continue;
+						const int ub = std::min( bins - 1, std::max( 0, static_cast<int>( u / unit / 0.25 ) ) );
+						const int zb = std::min( NZ - 1, static_cast<int>( q.h / 0.25f ) );
+						above.push_back( { static_cast<float>( d / unit ), static_cast<uint32_t>( ub ) * static_cast<uint32_t>( NZ ) + static_cast<uint32_t>( zb ), q.z } );
+					}
+					std::sort( above.begin(), above.end(), []( const Above& x, const Above& y ) { return x.d < y.d; } );
+					int cellsB = 0;
+					float topB = -1e9f;
+					for ( int c = 20; c <= 26; ++c ) // (0.5 m to 0.2 m behind)
+					{
+						const double depth = -1.5 + 0.05 * c;
+						auto it = std::lower_bound( above.begin(), above.end(), static_cast<float>( depth - 0.1 ),
+						                            []( const Above& x, float v ) { return x.d < v; } );
+						int cells = 0;
+						float top = -1e9f;
+						for ( ; it != above.end() && it->d <= depth + 0.1; ++it )
+						{
+							if ( stamp[it->cell] != c + 100 ) { stamp[it->cell] = c + 100; ++cells; }
+							top = std::max( top, it->z );
+						}
+						if ( cells > cellsB ) { cellsB = cells; depthB = depth; topB = top; }
+					}
+					ruleB = cellsB >= 20 && topB >= ownTop + 2.0 * unit;
+					w.faceTowerCells = cellsB;
+				}
+				// (the tower rule's face as a line in plan, depth = fitA + fitB * along (metres): a least-squares line through the points 0.5 m
+				// or more over the edge's own top, 0.05 to 1.5 m behind it, then again through those within 0.4 m of the first line - the edge can
+				// stand askew to the tower: St Peter clean, the north-west tower's face 0.5 m behind one end of its 2.24 m edge, over 1 m behind
+				// the other; its tops along the edge from the points within 0.3 m of that line)
+				double fitA = depthB, fitB = 0.0;
+				if ( ruleB )
+					for ( int round = 0; round < 2; ++round )
+					{
+						double su = 0.0, sd = 0.0, suu = 0.0, sud = 0.0;
+						int nfit = 0;
+						for ( uint32_t k : wide )
+						{
+							const WallPoint& q = points[k];
+							if ( q.green || q.z <= ownTop + 0.5 * unit ) continue;
+							const double um = ( ( q.x - a.x ) * tx + ( q.y - a.y ) * ty ) / unit, dm = ( ( q.x - a.x ) * ty - ( q.y - a.y ) * tx ) / unit;
+							if ( dm < -1.5 || dm > -0.05 || ( round == 1 && std::fabs( dm - ( fitA + fitB * um ) ) > 0.4 ) ) continue;
+							su += um; sd += dm; suu += um * um; sud += um * dm; ++nfit;
+						}
+						if ( nfit < 20 ) break;
+						const double den = nfit * suu - su * su;
+						fitB = std::fabs( den ) > 1e-9 ? std::max( -0.6, std::min( 0.6, ( nfit * sud - su * sd ) / den ) ) : 0.0; // (under 31 degrees)
+						fitA = ( sd - fitB * su ) / nfit;
+					}
+				const double shiftDepth = ruleA ? bestDepth : fitA + fitB * 0.5 * Lm;
+				if ( ruleA || ruleB )
+				{
+					w.faceRule = ruleA ? 1 : 2;
+					// that face's points (0.25 m round it, as the edge's own were), bin by bin along the edge, all heights
+					std::vector<int> faceCount( static_cast<size_t>( bins ), 0 );
+					std::vector<float> faceTop( static_cast<size_t>( bins ), -1e9f ), faceLow( static_cast<size_t>( bins ), 1e9f );
+					for ( uint32_t k : wide )
+					{
+						const WallPoint& q = points[k];
+						const double u = ( q.x - a.x ) * tx + ( q.y - a.y ) * ty, d = ( q.x - a.x ) * ty - ( q.y - a.y ) * tx;
+						// (the empty-edge rule: 0.25 m round the face; the tower rule: 0.3 m round the tower's fitted face line - found within
+						// 0.5 m of the edge, it may run further back along it: St Peter clean, drawn 23.2 m against the tower's 25-26 m before)
+						if ( ruleA ? std::fabs( d / unit - shiftDepth ) > 0.25 : std::fabs( d / unit - ( fitA + fitB * u / unit ) ) > 0.3 ) continue;
+						const size_t bi = static_cast<size_t>( std::min( bins - 1, std::max( 0, static_cast<int>( u / unit / 0.25 ) ) ) );
+						++faceCount[bi];
+						faceTop[bi] = std::max( faceTop[bi], q.z );
+						faceLow[bi] = std::min( faceLow[bi], q.z );
+					}
+					w.faces.clear();
+					for ( int s = 0; s < bins; ) // (as the edge's faces above)
+					{
+						if ( faceCount[static_cast<size_t>( s )] < 2 ) { ++s; continue; }
+						int e = s;
+						while ( e + 1 < bins && ( faceCount[static_cast<size_t>( e + 1 )] >= 2 || ( e + 2 < bins && faceCount[static_cast<size_t>( e + 2 )] >= 2 ) ) ) ++e;
+						const double u0 = s * 0.25, u1 = std::min( Lm, ( e + 1 ) * 0.25 );
+						std::vector<std::pair<double, double>> face;
+						double foot = 1e30;
+						for ( int k = s; k <= e; ++k ) if ( faceCount[static_cast<size_t>( k )] >= 2 ) foot = std::min( foot, static_cast<double>( faceLow[static_cast<size_t>( k )] ) );
+						face.emplace_back( u0, foot );
+						face.emplace_back( u1, foot );
+						for ( int k = e; k >= s; --k )
+						{
+							if ( faceCount[static_cast<size_t>( k )] < 2 ) continue;
+							face.emplace_back( std::min( u1, ( k + 1 ) * 0.25 ), static_cast<double>( faceTop[static_cast<size_t>( k )] ) );
+							face.emplace_back( std::max( u0, k * 0.25 ), static_cast<double>( faceTop[static_cast<size_t>( k )] ) );
+						}
+						w.faces.push_back( face );
+						s = e + 1;
+					}
+					w.faceShift = shiftDepth;
+					w.faceFitA = ruleA ? shiftDepth : fitA;
+					w.faceFitB = ruleA ? 0.0 : fitB;
+					for ( int k = 0; k < bins; ++k )
+						if ( faceCount[static_cast<size_t>( k )] >= 2 ) w.faceTopMax = std::max( w.faceTopMax, static_cast<double>( faceTop[static_cast<size_t>( k )] ) / unit );
+					if ( std::getenv( "LCM_OUTLINE_DEBUG" ) ) // (the developer's view: the moved face's top every 0.25 m, its points' count)
+					{
+						std::fprintf( stderr, "WALLFACE bins (%.2f m long, rule %d, line %+.2f %+.3f/m):", Lm, w.faceRule, w.faceFitA, w.faceFitB );
+						for ( int k = 0; k < bins; ++k )
+							std::fprintf( stderr, " %.2f:%.2f(%d)", k * 0.25, faceCount[static_cast<size_t>( k )] ? faceTop[static_cast<size_t>( k )] / unit : -1.0, faceCount[static_cast<size_t>( k )] );
+						std::fprintf( stderr, "\n" );
+					}
+				}
 			}
 			res.walls.push_back( w );
 		}

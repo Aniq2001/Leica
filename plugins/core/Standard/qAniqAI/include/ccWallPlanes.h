@@ -64,6 +64,15 @@ namespace WallPlanes
 		//! along one side (an arcade's bays parted by its buttresses, gaps up to 1.5 m) are judged together; under 10 m2 or with a front
 		//! under 4 m they are left out as before (ragged bits of the edge)
 		int    openFace = 0;
+		//! (26-27 Nov 2026, on trial: off) a wall's face may stand a little behind its edge: its tops (Wall::faces) from that face's
+		//! points instead of the edge's. (A) the empty-edge rule: the depth within 1.5 m whose 0.2 m layer fills the most 0.25 m cells
+		//! (2 m or more up, no higher than the edge's own points reach) is 0.2 to 1.0 m BEHIND the edge, and the edge's own layer holds a
+		//! quarter of its cells or fewer; tops from 0.25 m round it. (B) the tower rule: a layer 0.2 to 0.5 m behind fills 20 cells or more
+		//! over the edge's own top and rises 2 m or more over it; tops from 0.3 m round a line fitted through those points (it may run
+		//! askew to the edge) - Wall::faceRule 2, and the 2D drawings then give that side its tower's top. St Peter: the low wall north
+		//! of the chancel, 0.75 m behind its edge, drawn at the eaves (13.09 m against 9.55 m); the north-west tower's 2.2 m south face,
+		//! 0.4-0.5 m behind, drawn at the aisle's 18.7 m against the tower's 26 m
+		bool   faceNear = false;
 	};
 
 	//! one wall: a vertical plane along one edge of the footprint
@@ -79,6 +88,14 @@ namespace WallPlanes
 		bool   fitted = false; //!< fitted to its points (false: kept from the traced edge - too few points)
 		std::vector<std::pair<double, double>> runs; //!< the stretches the scan saw (metres from a)
 		std::vector<std::vector<std::pair<double, double>>> faces; //!< each stretch's face: (metres from a, z local) closed
+		double faceShift = 0.0; //!< (Params::faceNear) how far its faces were taken off its edge (metres, + = outside); 0: on the edge
+		double faceBest = 0.0;  //!< (Params::faceNear, for the debug lines) the nearest face's depth found (metres, + = outside)
+		int    faceCells = 0, faceEdgeCells = 0; //!< (Params::faceNear) the cells its layer and the edge's own layer fill
+		double faceOwnTop = -1.0; //!< (Params::faceNear) how high the edge's own points reach (metres over the ground; -1 none)
+		int    faceRule = 0;      //!< (Params::faceNear) 0 not moved, 1 the empty-edge rule, 2 the tower rule
+		int    faceTowerCells = 0; //!< (Params::faceNear) the tower rule's cells over the edge's own top, 0.2-0.5 m behind
+		double faceTopMax = -1.0;  //!< (Params::faceNear) the moved face's highest bin top (metres over the ground under its points)
+		double faceFitA = 0.0, faceFitB = 0.0; //!< (Params::faceNear) the moved face's line: depth = A + B * metres from a (metres, + = outside)
 	};
 
 	struct Result

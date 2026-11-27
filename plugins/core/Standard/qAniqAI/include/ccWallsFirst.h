@@ -40,7 +40,8 @@ namespace WallsFirst
 	std::vector<Choice> Find( ccPointCloud* cloud, const std::vector<BuildingOutlines::Building>& buildings, const std::vector<size_t>& which,
 	                          const std::function<double( double, double )>& groundAt, double scale, bool colours, int forceWalls,
 	                          bool openFront = false, bool annexes = false,
-	                          int openFace = 0 ); //!< (26 Nov 2026, on trial) the open-face cue (WallPlanes::Params::openFace)
+	                          int openFace = 0,   //!< (26 Nov 2026, on trial) the open-face cue (WallPlanes::Params::openFace)
+	                          bool faceNear = false ); //!< (26 Nov 2026, on trial) a wall's tops from its nearest face (WallPlanes::Params::faceNear)
 }
 
 #endif
