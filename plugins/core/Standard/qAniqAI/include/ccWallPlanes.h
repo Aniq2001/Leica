@@ -64,7 +64,7 @@ namespace WallPlanes
 		//! along one side (an arcade's bays parted by its buttresses, gaps up to 1.5 m) are judged together; under 10 m2 or with a front
 		//! under 4 m they are left out as before (ragged bits of the edge)
 		int    openFace = 0;
-		//! (26-27 Nov 2026, on trial: off) a wall's face may stand a little behind its edge: its tops (Wall::faces) from that face's
+		//! (26-27 Nov 2026; the dialog's "wall_face_near", on since 27 Nov) a wall's face may stand a little behind its edge: its tops (Wall::faces) from that face's
 		//! points instead of the edge's. (A) the empty-edge rule: the depth within 1.5 m whose 0.2 m layer fills the most 0.25 m cells
 		//! (2 m or more up, no higher than the edge's own points reach) is 0.2 to 1.0 m BEHIND the edge, and the edge's own layer holds a
 		//! quarter of its cells or fewer; tops from 0.25 m round it. (B) the tower rule: a layer 0.2 to 0.5 m behind fills 20 cells or more

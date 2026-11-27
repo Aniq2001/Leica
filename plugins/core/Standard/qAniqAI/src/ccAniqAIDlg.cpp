@@ -29260,9 +29260,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		    [&]( double x, double y ) { const double g = groundAt( x, y ); return g == DTM_NODATA ? std::numeric_limits<double>::quiet_NaN() : g; }, scale,
 		    excludeGreen && hasScanColours( cloud ), force, action.value( "open_front" ).toBool( false ),
 		    action.value( "annexes_apart" ).toBool( false ), openFace,
-		    // (26 Nov 2026, on trial, off: "wall_face_near" - a wall's tops from its nearest face within 1.5 m when that face stands over
-		    // 0.2 m off the footprint's edge; St Peter: the low wall north of the chancel and the south-west tower's south face)
-		    action.value( "wall_face_near" ).toBool( false ) );
+		    // ("wall_face_near", on since 27 Nov 2026 - Aniq: "do everything"; false as before: a wall's tops from its own face just behind
+		    // its edge - an empty edge's face 0.2-1.0 m behind, a tower's face 0.2-0.5 m behind; St Peter: the low wall north of the chancel
+		    // and the north-west tower's south face)
+		    action.value( "wall_face_near" ).toBool( true ) );
 		auto inRing = []( const BuildingOutlines::Ring& ring, double x, double y )
 		{
 			bool in = false;
@@ -29280,7 +29281,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				fprintf( stderr, "WALLS label %d: height %.1f m, %s -> %s\n", b.label, ch.heightM, ch.why.toUtf8().constData(),
 				         ch.wallsFirst ? "walls first" : ch.usable ? "the bottom from the walls" : "not used" );
 			if ( !ch.usable ) continue;
-			if ( outlineDebug && action.value( "wall_face_near" ).toBool( false ) ) // ("wall_face_near": each wall's nearest face, and those used)
+			if ( outlineDebug && action.value( "wall_face_near" ).toBool( true ) ) // ("wall_face_near": each wall's nearest face, and those used)
 				for ( size_t wi = 0; wi < ch.walls.walls.size(); ++wi )
 				{
 					const WallPlanes::Wall& w = ch.walls.walls[wi];
