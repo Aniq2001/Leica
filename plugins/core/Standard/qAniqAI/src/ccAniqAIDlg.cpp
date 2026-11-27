@@ -2091,7 +2091,9 @@ void ccAniqAIDlg::updateStatus( const QString& text )
 	                              : QStringLiteral( "Ready%1%2 (%3)%1%4%5" ).arg( dot, who, AiProvider::Company( m_provider ), AiProvider::ModelLabel( m_provider, m_model ),
 	                                                                              AiProvider::Effort() == QLatin1String( "auto" ) ? QString()
 	                                                                              : dot + QStringLiteral( "effort %1" ).arg( AiProvider::EffortName( AiProvider::Effort() ) ) ) )
-	                        + dot + sharedAiStatus() );
+	                        + ( AiProvider::EnvKey( m_provider ).isEmpty() ? QString() // (developer edition: said when the key in use is the environment's - 27 Nov 2026)
+		                                                                    : dot + QStringLiteral( "key from the environment (%1)" ).arg( AiProvider::EnvName( m_provider ) ) )
+		                        + dot + sharedAiStatus() );
 }
 
 QString ccAniqAIDlg::sharedAiStatus()
@@ -2364,6 +2366,11 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 	QLineEdit* key = new QLineEdit( &dialog );
 	key->setEchoMode( QLineEdit::Password );
 	form->addRow( "API key", key );
+	// (developer edition: when the AI shown has a key in the environment, a line under the field says it is the one used - the
+	// field may hold an older saved key, shown as dots, kept but not used; Aniq, 27 Nov 2026: "still the same")
+	QLabel* envNote = new QLabel( &dialog );
+	envNote->setWordWrap( true );
+	form->addRow( QString(), envNote );
 	QComboBox* model = new QComboBox( &dialog );
 	model->setObjectName( "aiModel" );
 	model->setSizeAdjustPolicy( QComboBox::AdjustToMinimumContentsLengthWithIcon );
@@ -2477,6 +2484,9 @@ QString ccAniqAIDlg::settingsDialog( const QString& grabTo, const QString& provi
 		// (developer edition: a key in the environment is used whatever is here - said, never shown)
 		key->setPlaceholderText( AiProvider::EnvKey( p ).isEmpty() ? QStringLiteral( "paste the key from %1" ).arg( AiProvider::KeyPage( p ) )
 		                                                           : QStringLiteral( "the key from the environment (%1) is used" ).arg( AiProvider::EnvName( p ) ) );
+		envNote->setText( QStringLiteral( "In use: the key from your environment (%1)%2" )
+		                      .arg( AiProvider::EnvName( p ), keys[p].isEmpty() ? QString() : QStringLiteral( " - the key in this field is kept but not used" ) ) );
+		form->setRowVisible( envNote, !AiProvider::EnvKey( p ).isEmpty() );
 		fillModels( AiProvider::KnownModels( p ), false );
 		pictureKey->setText( keys["gemini"] );
 		form->setRowVisible( pictureKey, p != QLatin1String( "gemini" ) );
