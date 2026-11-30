@@ -30240,10 +30240,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const double roofCell = std::min( 1.0 * scale, std::max( 0.25 * scale, density > 0.0 ? std::sqrt( 4.0 / density ) : 1.0 * scale ) );
 				BuildingOutlines::RoofStats rs;
 				std::vector<BuildingOutlines::RoofLine> roofLines = BuildingOutlines::RoofWireframe( rp, b.outer, scale, roofCell, &rs );
-				// ("roof_from_faces", on trial, off: the roof's truss from its faces - ccRoofFaces.h: the faces found, the lines where two
+				// ("roof_from_faces", on trial - on by default since 30 Nov 2026 for Aniq to try; false: the crease way as before. The roof's truss from its faces - ccRoofFaces.h: the faces found, the lines where two
 				// meet, the corners joined on the meeting planes. Aniq, 30 Nov 2026: "how can i improve the line of outline 3D". The steps
 				// of the crease way are kept; when under two faces are found, the crease way's lines stay)
-				if ( action.value( "roof_from_faces" ).toBool( false ) )
+				if ( action.value( "roof_from_faces" ).toBool( true ) ) // (on since 30 Nov 2026 for Aniq's trial - "try first")
 				{
 					RoofFaces::Stats fs;
 					std::vector<BuildingOutlines::RoofLine> faceLines = RoofFaces::Lines( rp, b.outer, scale, &fs );
