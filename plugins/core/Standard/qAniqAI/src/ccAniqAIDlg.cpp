@@ -33083,6 +33083,35 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			group->setName( QString( group->getName() + QStringLiteral( " " ) + edgeStyle ) );
 		}
 	}
+	// ("clean_view", on: each wall edge drawn once in the view. The side views (yellow) and the bottom ring (cyan) lay on the
+	// green 3D frame - on St Peter's MERGE scan the bottom ring 100 % and the frame 89 % within 15 cm of another line, half the
+	// side views on another side view - so each edge showed as two to four lines side by side. Aniq, 30 Nov 2026: "too messy of
+	// line there can you fix it". They go into a group of their own under each building, unticked: "Building N side views and
+	// bottom (n lines - tick to show)". The DXF, the SHP and the 2D drawings are written from the records: unchanged.
+	// "clean_view": false shows them all as before)
+	if ( !footprints && action.value( "clean_view" ).toBool( true ) )
+		for ( size_t k = 0; k < lineOf.size() && k < records.size(); ++k )
+		{
+			ccPolyline* holder = lineOf[k];
+			if ( !holder ) continue;
+			std::vector<ccHObject*> moving;
+			for ( unsigned ch = 0; ch < holder->getChildrenNumber(); ++ch )
+			{
+				ccHObject* child = holder->getChild( ch );
+				const QString n = child->getName();
+				if ( n.contains( QStringLiteral( " side view (" ) ) || n.contains( QStringLiteral( " bottom (" ) ) ) moving.push_back( child );
+			}
+			if ( moving.empty() ) continue;
+			ccHObject* extra = new ccHObject( QStringLiteral( "Building %1 side views and bottom (%2 line%3 - tick to show)" )
+			                                      .arg( records[k].id ).arg( moving.size() ).arg( moving.size() == 1 ? "" : "s" ) );
+			for ( ccHObject* child : moving )
+			{
+				holder->detachChild( child );
+				extra->addChild( child );
+			}
+			extra->setEnabled( false );
+			holder->addChild( extra );
+		}
 	m_app->addToDB( group );
 	if ( topView )
 	{
