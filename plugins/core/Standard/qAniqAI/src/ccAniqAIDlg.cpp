@@ -21784,6 +21784,15 @@ bool ccAniqAIDlg::opSave( const QJsonObject& action, QString& error )
 					if ( !error.isEmpty() ) return false;
 				}
 	}
+	else if ( format == "glb" )
+	{
+		// groups as they are: the GLB writer takes the meshes, clouds and lines shown inside them. Through resolvedSelection the lines
+		// were dropped - a model saved with its 3D outline came back without it (30 Nov 2026, Aniq: "why I save the GLB with outline
+		// inside and when I open it again there is no outline anymore"). A model's own points selected ("vertices"): the model
+		entities = m_app->getSelectedEntities();
+		for ( ccHObject*& e : entities )
+			if ( e && e->isA( CC_TYPES::POINT_CLOUD ) && e->getParent() && e->getParent()->isKindOf( CC_TYPES::MESH ) ) e = e->getParent();
+	}
 	else if ( format == "ifc" )
 	{
 		entities = m_app->getSelectedEntities(); // (a footprint group as it is: its outlines are the buildings, its blocks left out)
