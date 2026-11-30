@@ -32434,7 +32434,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	const double minStoreyHeight = std::max( 1.0, action.value( "min_storey" ).toDouble( 2.2 ) );
 	const bool   wantFloors      = !footprints && action.value( "floors" ).toBool( action.value( "levels" ).toBool( true ) );
 	// looked for in the points from the ground (or when asked for: "floors": true), estimated from the height from above
-	const bool   lookForFloors   = wantFloors && ( fromStreet || action.value( "floors" ).toBool( false ) || action.value( "levels" ).toBool( false ) );
+	// ... but not on a 3D model's corners (a GLB, an OBJ: the cloud is a mesh's vertices) unless asked: its thick roofs and
+	// ledges, a top and an underside each, pass for floor slabs ("a ceiling seen from below with the floor on it") - Aniq's
+	// St Peter GLB got 7 storeys, a level outline at each lower roof (30 Nov 2026: "there a outline on it like it do 3 floor
+	// for that building"). Its storeys are estimated from its height, as from the air
+	const bool   modelPoints     = cloud->getParent() && cloud->getParent()->isKindOf( CC_TYPES::MESH );
+	const bool   lookForFloors   = wantFloors && ( ( fromStreet && !modelPoints ) || action.value( "floors" ).toBool( false ) || action.value( "levels" ).toBool( false ) );
 	// the level clouds are copies of the buildings' points: up to 30 million points in all
 	const bool   wantLevelClouds = action.value( "level_clouds" ).toBool( true );
 	const size_t levelCloudBudget = 30000000;
@@ -33543,7 +33548,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				report << QStringLiteral( "  Storeys:         %1 building%2 estimated from %3 height, about %4 m a storey (%5): %6%7" )
 				              .arg( floorsEstimatedCount ).arg( floorsEstimatedCount == 1 ? "" : "s" ).arg( floorsEstimatedCount == 1 ? "its" : "their" )
 				              .arg( storeyHeight )
-				              .arg( lookForFloors ? QStringLiteral( "no floors seen in the scan" ) : QStringLiteral( "from the air the floors inside are not seen" ) )
+				              .arg( lookForFloors ? QStringLiteral( "no floors seen in the scan" ) : modelPoints && fromStreet ? QStringLiteral( "a 3D model: its roofs and ledges would pass for floors, so none are looked for" ) : QStringLiteral( "from the air the floors inside are not seen" ) )
 				              .arg( estimatedFloors.mid( 0, 12 ).join( ", " ) )
 				              .arg( estimatedFloors.size() > 12 ? QStringLiteral( "..." ) : QString() );
 			}
