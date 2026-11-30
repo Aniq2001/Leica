@@ -64,8 +64,11 @@ namespace RoofCheck
 		double  supported = 0.0, offCrease = 0.0, unsupported = 0.0, unseen = 0.0; // m
 	};
 
-	//! the second look at one line (its path: x, y, z local, 2 points or more)
-	Result Check( const Points& points, const std::vector<P3>& line );
+	//! the second look at one line (its path: x, y, z local, 2 points or more). heightOffMax (metres, 0: off): a crease or step found
+	//! beside the line but standing more than this over or under it is not the line's - that place counts as unsupported, not as off
+	//! its crease (30 Nov 2026: a hip of St Peter's MERGE scan ran from the transept's ridge down to 3 m over the ground, kept as
+	//! NEEDS_REVIEW because its crease lay within 1.4 m in plan - 10 m over it)
+	Result Check( const Points& points, const std::vector<P3>& line, double heightOffMax = 0.0 );
 
 	//! the line moved 'by' (local units) square to its ends' direction (for the control)
 	std::vector<P3> Moved( const std::vector<P3>& line, double by );

@@ -80,7 +80,7 @@ namespace RoofCheck
 		enum class Piece { Supported, OffCrease, Unsupported, Unseen };
 
 		// one place on the line: c (x, y), its direction (tx, ty), the line's height zl
-		Piece look( const Points& points, double cx, double cy, double tx, double ty, double zl )
+		Piece look( const Points& points, double cx, double cy, double tx, double ty, double zl, double heightOffMax )
 		{
 			const double u = points.unit(), half = 2.0 * u, bin = 0.2 * u;
 			const int    bins = 20;
@@ -143,11 +143,13 @@ namespace RoofCheck
 				}
 			}
 			if ( bestScore < 0.0 ) return Piece::Unsupported;
+			// (a crease or step far over or under the line is not the line's: unsupported here - "roof_lines_height", 30 Nov 2026)
+			if ( heightOffMax > 0.0 && std::fabs( bestH - zl ) > heightOffMax * u ) return Piece::Unsupported;
 			return std::fabs( bestX0 ) <= 0.4 * u + 1e-9 && std::fabs( bestH - zl ) <= 0.6 * u ? Piece::Supported : Piece::OffCrease;
 		}
 	}
 
-	Result Check( const Points& points, const std::vector<P3>& line )
+	Result Check( const Points& points, const std::vector<P3>& line, double heightOffMax )
 	{
 		Result r;
 		const double u = points.unit();
@@ -162,7 +164,7 @@ namespace RoofCheck
 			for ( int i = 0; i < k; ++i )
 			{
 				const double t = ( i + 0.5 ) / k;
-				const Piece v = look( points, p[0] + ( q[0] - p[0] ) * t, p[1] + ( q[1] - p[1] ) * t, tx, ty, p[2] + ( q[2] - p[2] ) * t );
+				const Piece v = look( points, p[0] + ( q[0] - p[0] ) * t, p[1] + ( q[1] - p[1] ) * t, tx, ty, p[2] + ( q[2] - p[2] ) * t, heightOffMax );
 				( v == Piece::Supported ? r.supported : v == Piece::OffCrease ? r.offCrease : v == Piece::Unsupported ? r.unsupported : r.unseen ) += L / k / u;
 			}
 		}

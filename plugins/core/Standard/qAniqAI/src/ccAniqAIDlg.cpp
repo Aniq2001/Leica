@@ -30369,11 +30369,16 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					std::vector<BuildingOutlines::RoofLine> kept;
 					std::vector<unsigned char> keptReview;
 					int control[5] = { 0, 0, 0, 0, 0 }; // moved copies: supported, supported on another line, needs review, not in the scan, unseen
+					// ("roof_lines_height", on: a crease beside a line but over 4 m over or under it is not the line's - St Peter's MERGE scan, a
+					// hip running from the transept's ridge down to 3 m over the ground, was kept dashed and white; Aniq, 30 Nov 2026: "some of the
+					// roof outline went to the floor". 2 m also left out real cross-gable valleys over the nave (3.7 m from eaves
+					// to tip, their crease found a little over or under them): 4 m. false: as before)
+					const double heightOffMax = action.value( "roof_lines_height" ).toBool( true ) ? 4.0 : 0.0;
 					for ( size_t li = 0; li < roofLines.size(); ++li )
 					{
 						const BuildingOutlines::RoofLine& rl = roofLines[li];
 						const std::vector<RoofCheck::P3>& path = paths[li];
-						const RoofCheck::Result check = RoofCheck::Check( roofPts, path );
+						const RoofCheck::Result check = RoofCheck::Check( roofPts, path, heightOffMax );
 						const double length = check.supported + check.offCrease + check.unsupported + check.unseen;
 						if ( outlineDebug )
 						{
@@ -30390,7 +30395,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 								for ( double by : { -3.0, -2.0, -1.0, 1.0, 2.0, 3.0 } )
 								{
 									const std::vector<RoofCheck::P3> movedPath = RoofCheck::Moved( path, by * scale );
-									const RoofCheck::Verdict v = RoofCheck::Check( roofPts, movedPath ).verdict;
+									const RoofCheck::Verdict v = RoofCheck::Check( roofPts, movedPath, heightOffMax ).verdict;
 									++control[v == RoofCheck::Verdict::Real ? ( RoofCheck::Along( movedPath, others, 0.5 * scale ) ? 1 : 0 )
 									          : v == RoofCheck::Verdict::NeedsReview ? 2 : v == RoofCheck::Verdict::NotInScan ? 3 : 4];
 								}
