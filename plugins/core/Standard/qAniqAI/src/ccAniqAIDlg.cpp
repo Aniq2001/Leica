@@ -13025,6 +13025,7 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 				ccPointCloud*  sampled  = mesh->samplePoints( false, count, false, true, false, nullptr );
 				if ( !sampled ) { error = "Could not turn the selected model into points to trace."; return false; }
 				sampled->setName( candidate->getName() + QStringLiteral( " - points for outlines" ) );
+				sampled->setMetaData( QStringLiteral( "LCM.model_points" ), true ); // (a 3D model's: no floors looked for in it)
 				if ( mesh->getAssociatedCloud() && mesh->getAssociatedCloud()->isA( CC_TYPES::POINT_CLOUD ) )
 				{
 					sampled->copyGlobalShiftAndScale( *static_cast<ccPointCloud*>( mesh->getAssociatedCloud() ) );
@@ -32450,7 +32451,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// ledges, a top and an underside each, pass for floor slabs ("a ceiling seen from below with the floor on it") - Aniq's
 	// St Peter GLB got 7 storeys, a level outline at each lower roof (30 Nov 2026: "there a outline on it like it do 3 floor
 	// for that building"). Its storeys are estimated from its height, as from the air
-	const bool   modelPoints     = cloud->getParent() && cloud->getParent()->isKindOf( CC_TYPES::MESH );
+	// (or the points spread over a model selected for the outline - "<model> - points for outlines": 30 Nov 2026, Aniq, after the
+	// first fix: "it still has this floor tho" - he had selected the GLB itself, not its points)
+	const bool   modelPoints     = ( cloud->getParent() && cloud->getParent()->isKindOf( CC_TYPES::MESH ) ) || cloud->getMetaData( QStringLiteral( "LCM.model_points" ) ).toBool()
+	                               || cloud->getName().endsWith( QLatin1String( " - points for outlines" ) );
 	const bool   lookForFloors   = wantFloors && ( ( fromStreet && !modelPoints ) || action.value( "floors" ).toBool( false ) || action.value( "levels" ).toBool( false ) );
 	// the level clouds are copies of the buildings' points: up to 30 million points in all
 	const bool   wantLevelClouds = action.value( "level_clouds" ).toBool( true );
