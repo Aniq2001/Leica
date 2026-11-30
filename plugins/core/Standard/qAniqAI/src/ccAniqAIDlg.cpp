@@ -30478,7 +30478,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					}
 					if ( !reviewDots.empty() )
 					{
-						ccPointCloud* dots = new ccPointCloud( QStringLiteral( "Building %1 roof lines NEEDS REVIEW (their crease 0.4-1.4 m off, dotted)" ).arg( record.id ) );
+						ccPointCloud* dots = new ccPointCloud( QStringLiteral( "Building %1 roof lines NEEDS REVIEW (their crease 0.4-1.4 m off, dotted - tick to show)" ).arg( record.id ) );
 						if ( dots->reserve( static_cast<unsigned>( reviewDots.size() ) ) )
 						{
 							for ( const CCVector3d& p : reviewDots )
@@ -30487,6 +30487,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 							dots->setColor( ccColor::Rgb( 240, 240, 240 ) );
 							dots->showColors( true );
 							dots->setPointSize( 4 );
+							// (hidden at first: at a whole-building zoom the dots read as thick white lines over the green and yellow ones - Aniq,
+							// 30 Nov 2026: "some of the outline are white colour no green colour". Ticked in the tree, or "show_unseen_dots": true,
+							// they show. The DXF keeps these lines dashed either way)
+							dots->setEnabled( action.value( "show_unseen_dots" ).toBool( false ) );
 							dots->setMetaData( "AR.status", QStringLiteral( "NEEDS_REVIEW" ) );
 							lineOf[k]->addChild( dots );
 						}
@@ -32850,7 +32854,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		for ( size_t k = 0; k < records.size(); ++k )
 		{
 			if ( dotsOf[k].empty() || !lineOf[k] ) continue;
-			ccPointCloud* dots = new ccPointCloud( QStringLiteral( "Building %1 lines RECONSTRUCTED (no scan point within 0.3 m: %2 m, dotted)" )
+			ccPointCloud* dots = new ccPointCloud( QStringLiteral( "Building %1 lines RECONSTRUCTED (no scan point within 0.3 m: %2 m, dotted - tick to show)" )
 			                                           .arg( records[k].id ).arg( dottedOf[k], 0, 'f', 0 ) );
 			if ( !dots->reserve( static_cast<unsigned>( dotsOf[k].size() ) ) )
 			{
@@ -32863,6 +32867,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			dots->setColor( ccColor::Rgb( 240, 240, 240 ) );
 			dots->showColors( true );
 			dots->setPointSize( 4 );
+			// (hidden at first, as the NEEDS_REVIEW dots: they covered the lines' own colours in white - Aniq, 30 Nov 2026.
+			// Ticked in the tree, or "show_unseen_dots": true, they show; the DXF keeps these pieces dashed either way)
+			dots->setEnabled( action.value( "show_unseen_dots" ).toBool( false ) );
 			dots->setMetaData( "AR.status", QStringLiteral( "RECONSTRUCTED" ) );
 			lineOf[k]->addChild( dots );
 		}
