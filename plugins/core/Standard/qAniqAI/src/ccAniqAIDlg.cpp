@@ -11,6 +11,7 @@
 #include "ccLineSeen.h"
 #include "ccRoofCheck.h"
 #include "ccRoofFaces.h"
+#include "ccOverlay.h"
 #include "ccStraightSides.h"
 #if LCM_WITH_VISION
 #include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
@@ -32,6 +33,7 @@
 #include "ccMeasure.h"
 #include "ccModelPreview.h"
 
+#include <random>
 #include <QSplitter>
 #include "ccAiTheme.h"
 #include "ccSpellCheck.h"
@@ -5432,6 +5434,31 @@ static QJsonObject localSectionsAction( const QString& prompt )
 }
 
 //! Recognises "what changed between these two scans", "compare the two scans", "change detection", "apa yang berubah"
+//! "overlap the glb with the scan", "overlay the model on the point cloud", "make the glb the same size as the las", "fit the
+//! model onto the scan", "tindihkan model dengan scan" (30 Nov 2026): a 3D model (or a scan) laid over a scan - made its size,
+//! turned and moved onto it (opOverlay). Not a question ("how do I overlap..."), not the overlap of tiles or sections
+static QJsonObject localOverlayAction( const QString& prompt )
+{
+	static const QRegularExpression verb( "\\b(overlap|overlapping|overlay|overlaid|superimpose|lay (?:it |them |the [\\w.()-]+ )?(?:over|onto|on)|"
+	                                      "fit (?:it |them |the [\\w.()-]+ )?(?:onto|on|over|into)|put (?:it |them |the [\\w.()-]+ )?(?:onto|on top of|over)|"
+	                                      "align\\w* (?:it|them|the [\\w.()-]+|[\\w.()-]+) (?:to|with|onto|on)|line (?:it |them |the [\\w.()-]+ )?up with|"
+	                                      "(?:match|matching|same) (?:the )?sizes?|tindih\\w*|bertindih|tindan\\w*)\\b",
+	                                      QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression thing( "\\b(glb|gltf|obj|fbx|ply|stl|ifc|mesh|meshes|models?|3d|files?|buildings?|bangunan|scans?|las|laz|e57|"
+	                                       "point ?clouds?|clouds?|church|gereja|house|rumah)\\b",
+	                                       QRegularExpression::CaseInsensitiveOption );
+	static const QRegularExpression notThis( "\\b(tiles?|split|sections?|slices?|percent|how (?:do|to|can|does)|what is|apa itu)\\b|%|"
+	                                         "\\d+(?:\\.\\d+)?\\s*m\\s+overlap|overlap(?:ping)? (?:of|by) \\d",
+	                                         QRegularExpression::CaseInsensitiveOption );
+	if ( !verb.match( prompt ).hasMatch() || !thing.match( prompt ).hasMatch() || notThis.match( prompt ).hasMatch() ) return QJsonObject();
+	QJsonObject action;
+	action["operation"] = "overlay";
+	static const QRegularExpression keepSize( "\\b(keep (?:its|the|their) (?:own )?size|(?:don'?t|do not|without) (?:resiz|scal)\\w*|real size|already in metres|already in meters)\\b",
+	                                          QRegularExpression::CaseInsensitiveOption );
+	if ( keepSize.match( prompt ).hasMatch() ) action["resize"] = false;
+	return action;
+}
+
 static QJsonObject localCompareAction( const QString& prompt )
 {
 	static const QRegularExpression compare( "\\b(what(?:'s| has| have| is)? changed|changes? (?:between|from|since)|change detection|detect (?:the )?changes?|"
@@ -10077,6 +10104,7 @@ QJsonObject ccAniqAIDlg::recogniseRequest( const QString& typed )
 	if ( local.isEmpty() ) local = localDsmFilterAction( request ); // before "save as tif" and the rasterize ("dsm geotiff")
 	if ( local.isEmpty() ) local = localBatchAction( request );
 	if ( local.isEmpty() ) local = localCompareAction( request );
+	if ( local.isEmpty() ) local = localOverlayAction( request ); // after the comparison: "compare the scans without aligning them"
 	if ( local.isEmpty() ) local = localFloorPlanAction( request );
 	if ( local.isEmpty() ) local = localFootprintColourAction( request ); // "make the slice green": the footprint already made
 	if ( local.isEmpty() ) local = localPolylinesToPolygonsAction( request ); // "polyline to polygon": before the footprint matchers
@@ -11961,6 +11989,12 @@ QString ccAniqAIDlg::describeAction( const QJsonObject& action )
 		    .arg( action.value( "cut_height" ).toDouble( 1.2 ) )
 		    .arg( save );
 	}
+	if ( op == "overlay" || op == "overlap" || op == "align_model" || op == "fit_model" || op == "match_size" )
+	{
+		return action.value( "resize" ).toBool( true )
+		           ? QStringLiteral( "About to lay the 3D model over the scan: made the size of the building in the scan, turned and moved onto it." )
+		           : QStringLiteral( "About to lay the 3D model over the scan: turned and moved onto it, its size kept." );
+	}
 	if ( op == "compare" || op == "compare_scans" || op == "change_detection" || op == "changes" )
 	{
 		return QStringLiteral( "About to compare the two selected scans on a %1 m grid: what rose or sank between them (new or removed buildings, "
@@ -13215,6 +13249,11 @@ bool ccAniqAIDlg::runAction( const QJsonObject& action, QString& error )
 	{
 		try { return opCompareScans( action, error ); }
 		catch ( const std::bad_alloc& ) { error = "Not enough memory to compare the scans. Ask with bigger cells (\"what changed between the two scans, 1 m grid\")."; return false; }
+	}
+	if ( op == "overlay" || op == "overlap" || op == "align_model" || op == "fit_model" || op == "match_size" )
+	{
+		try { return opOverlay( action, error ); }
+		catch ( const std::bad_alloc& ) { error = "Not enough memory to lay the model over the scan - close other clouds and ask again."; return false; }
 	}
 	if ( op == "split_tiles" || op == "tiles" || op == "tile" )
 	{
@@ -45123,6 +45162,281 @@ static qlonglong dateInName( const QString& name )
 	const QRegularExpressionMatch m = date.match( name );
 	if ( !m.hasMatch() ) return 0;
 	return m.captured( 1 ).toLongLong() * 10000 + m.captured( 2 ).toLongLong() * 100 + m.captured( 3 ).toLongLong();
+}
+
+//! A 3D model (a GLB, an OBJ, a mesh made from photos) or another scan laid over a scan: made the scan's size, turned and moved
+//! onto it (30 Nov 2026, Aniq: "can you make my AI can do overlap the size of GLB or any file" - his St Peter church GLB from
+//! Leica City Builder came in 1 m wide at 0,0; the church's scan is 75 m long at its map coordinates). The fit itself is
+//! Overlay::Fit (ccOverlay.cpp). What moves: the 3D model(s) selected (else the newest in the tree); onto: the scan(s)
+//! selected (else every scan shown). Two scans and no model: the last one selected moves. "move" / "onto": names.
+//! "resize": false keeps the model's size (already in metres). The model takes the scan's map coordinates (global shift).
+bool ccAniqAIDlg::opOverlay( const QJsonObject& action, QString& error )
+{
+	if ( !m_app || !m_app->dbRootObject() )
+	{
+		error = QStringLiteral( "Nothing is open." );
+		return false;
+	}
+	ccHObject* root = m_app->dbRootObject();
+	ccHObject::Container all;
+	root->filterChildren( all, true, CC_TYPES::HIERARCHY_OBJECT, false );
+	auto isData = [&]( ccHObject* o ) {
+		if ( o->isA( CC_TYPES::POINT_CLOUD ) )
+			return !( o->getParent() && ( o->getParent()->isKindOf( CC_TYPES::MESH ) || o->getParent()->isKindOf( CC_TYPES::POLY_LINE ) ) );
+		return o->isKindOf( CC_TYPES::MESH ) && !o->isA( CC_TYPES::SUB_MESH );
+	};
+	auto named = [&]( const QString& name ) {
+		ccHObject::Container found;
+		if ( name.trimmed().isEmpty() ) return found;
+		for ( ccHObject* o : all )
+		{
+			if ( !isData( o ) ) continue;
+			// the data itself or its file's group ("St Peter Church (2).glb (D:/...)")
+			bool hit = o->getName().contains( name, Qt::CaseInsensitive );
+			for ( const ccHObject* p = o->getParent(); !hit && p && p != root; p = p->getParent() ) hit = p->getName().contains( name, Qt::CaseInsensitive );
+			if ( hit ) found.push_back( o );
+		}
+		return found;
+	};
+	ccHObject::Container moving = named( action.value( "move" ).toString() );
+	ccHObject::Container onto   = named( action.value( "onto" ).toString( action.value( "reference" ).toString() ) );
+	const ccHObject::Container selection = resolvedSelection();
+	ccHObject::Container selMeshes, selClouds;
+	for ( ccHObject* o : selection ) ( o->isKindOf( CC_TYPES::MESH ) ? selMeshes : selClouds ).push_back( o );
+	QString how = QStringLiteral( "named" );
+	if ( moving.empty() )
+	{
+		if ( !selMeshes.empty() )
+		{
+			moving = selMeshes;
+			how    = QStringLiteral( "the 3D model selected" );
+		}
+		else if ( selClouds.size() >= 2 && onto.empty() )
+		{
+			moving.push_back( selClouds.back() );
+			how = QStringLiteral( "the last scan selected" );
+		}
+		else
+		{
+			// the newest 3D model in the tree (the last one opened), every mesh of its file
+			for ( auto it = all.rbegin(); it != all.rend() && moving.empty(); ++it )
+			{
+				if ( !( *it )->isKindOf( CC_TYPES::MESH ) || !isData( *it ) ) continue;
+				const ccHObject* top = *it;
+				while ( top->getParent() && top->getParent() != root ) top = top->getParent();
+				for ( ccHObject* o : all )
+				{
+					if ( !o->isKindOf( CC_TYPES::MESH ) || !isData( o ) ) continue;
+					const ccHObject* t = o;
+					while ( t->getParent() && t->getParent() != root ) t = t->getParent();
+					if ( t == top ) moving.push_back( o );
+				}
+				how = QStringLiteral( "the newest 3D model in the tree" );
+			}
+		}
+	}
+	if ( onto.empty() )
+	{
+		for ( ccHObject* o : selClouds )
+			if ( std::find( moving.begin(), moving.end(), o ) == moving.end() ) onto.push_back( o );
+		if ( onto.empty() )
+			for ( ccHObject* o : all )
+				if ( o->isA( CC_TYPES::POINT_CLOUD ) && isData( o ) && o->isEnabled() && std::find( moving.begin(), moving.end(), o ) == moving.end() )
+					onto.push_back( o );
+	}
+	std::vector<ccPointCloud*> scans;
+	for ( ccHObject* o : onto )
+		if ( o->isA( CC_TYPES::POINT_CLOUD ) && std::find( moving.begin(), moving.end(), o ) == moving.end() ) scans.push_back( static_cast<ccPointCloud*>( o ) );
+	if ( moving.empty() )
+	{
+		error = QStringLiteral( "Open or select the 3D model (GLB, OBJ...) to lay over the scan - none is in the tree." );
+		return false;
+	}
+	if ( scans.empty() )
+	{
+		error = QStringLiteral( "Open or select the scan to lay the model over - no point cloud is shown." );
+		return false;
+	}
+	QElapsedTimer timer;
+	timer.start();
+	StepProgress progress( this, QStringLiteral( "Laying the model over the scan" ) );
+
+	// ---- the model's points: its corners and points spread over its faces (about 150,000), in its own coordinates ----
+	progress.step( QStringLiteral( "Reading the model..." ) );
+	std::vector<Overlay::P3> model;
+	for ( ccHObject* o : moving )
+	{
+		if ( o->isKindOf( CC_TYPES::MESH ) )
+		{
+			ccGenericMesh*       mesh  = static_cast<ccGenericMesh*>( o );
+			ccGenericPointCloud* verts = mesh->getAssociatedCloud();
+			if ( !verts ) continue;
+			const unsigned vstep = std::max( 1u, verts->size() / 100000u );
+			for ( unsigned i = 0; i < verts->size(); i += vstep )
+			{
+				const CCVector3* P = verts->getPoint( i );
+				model.push_back( { P->x, P->y, P->z } );
+			}
+			double area = 0.0;
+			for ( unsigned t = 0; t < mesh->size(); ++t )
+			{
+				CCVector3 A, B, C;
+				mesh->getTriangleVertices( t, A, B, C );
+				area += ( B - A ).cross( C - A ).normd() / 2.0;
+			}
+			std::mt19937                           rng( 7 );
+			std::uniform_real_distribution<double> uni( 0.0, 1.0 );
+			double                                 carry = 0.0;
+			for ( unsigned t = 0; area > 0.0 && t < mesh->size(); ++t )
+			{
+				CCVector3 A, B, C;
+				mesh->getTriangleVertices( t, A, B, C );
+				carry += ( B - A ).cross( C - A ).normd() / 2.0 / area * 150000.0;
+				for ( ; carry >= 1.0; carry -= 1.0 )
+				{
+					double a = uni( rng ), b = uni( rng );
+					if ( a + b > 1.0 )
+					{
+						a = 1.0 - a;
+						b = 1.0 - b;
+					}
+					model.push_back( { A.x + a * ( B.x - A.x ) + b * ( C.x - A.x ), A.y + a * ( B.y - A.y ) + b * ( C.y - A.y ),
+					                   A.z + a * ( B.z - A.z ) + b * ( C.z - A.z ) } );
+				}
+			}
+		}
+		else if ( o->isA( CC_TYPES::POINT_CLOUD ) )
+		{
+			ccPointCloud*  c     = static_cast<ccPointCloud*>( o );
+			const unsigned cstep = std::max( 1u, c->size() / 300000u );
+			for ( unsigned i = 0; i < c->size(); i += cstep )
+			{
+				const CCVector3* P = c->getPoint( i );
+				model.push_back( { P->x, P->y, P->z } );
+			}
+		}
+	}
+	// ---- the scan's points, in the first scan's coordinates (at most 3 million) ----
+	progress.step( QStringLiteral( "Reading the scan..." ) );
+	ccPointCloud*            ref = scans.front();
+	std::vector<Overlay::P3> scan;
+	{
+		size_t total = 0;
+		for ( ccPointCloud* c : scans ) total += c->size();
+		const unsigned sstep = static_cast<unsigned>( std::max<size_t>( 1, total / 3000000 ) );
+		for ( ccPointCloud* c : scans )
+		{
+			const bool same = ( c->getGlobalShift() - ref->getGlobalShift() ).norm() < 1.0e-9 && std::fabs( c->getGlobalScale() - ref->getGlobalScale() ) < 1.0e-12;
+			for ( unsigned i = 0; i < c->size(); i += sstep )
+			{
+				const CCVector3* P = c->getPoint( i );
+				const CCVector3d Q = same ? P->toDouble() : ref->toLocal3d( c->toGlobal3d( *P ) );
+				scan.push_back( { Q.x, Q.y, Q.z } );
+			}
+		}
+	}
+	Overlay::Options options;
+	options.resize = action.value( "resize" ).toBool( !action.value( "keep_size" ).toBool( false ) );
+	progress.step( QStringLiteral( "Fitting it: size, turn, place..." ) );
+	const Overlay::Result fit = Overlay::Fit( model, scan, ref->getGlobalScale(), options );
+	if ( !fit.ok )
+	{
+		error = QStringLiteral( "Could not lay the model over \"%1\": %2." ).arg( ref->getName(), QString::fromStdString( fit.why ) );
+		return false;
+	}
+
+	// ---- moved, and given the scan's map coordinates ----
+	ccGLMatrix T;
+	float*     d = T.data();
+	d[0]  = static_cast<float>( fit.m[0] );
+	d[1]  = static_cast<float>( fit.m[4] );
+	d[2]  = static_cast<float>( fit.m[8] );
+	d[3]  = 0.0f;
+	d[4]  = static_cast<float>( fit.m[1] );
+	d[5]  = static_cast<float>( fit.m[5] );
+	d[6]  = static_cast<float>( fit.m[9] );
+	d[7]  = 0.0f;
+	d[8]  = static_cast<float>( fit.m[2] );
+	d[9]  = static_cast<float>( fit.m[6] );
+	d[10] = static_cast<float>( fit.m[10] );
+	d[11] = 0.0f;
+	d[12] = static_cast<float>( fit.m[3] );
+	d[13] = static_cast<float>( fit.m[7] );
+	d[14] = static_cast<float>( fit.m[11] );
+	d[15] = 1.0f;
+	QStringList names;
+	for ( ccHObject* o : moving )
+	{
+		withoutDisplayOffsets( o, [&]() { o->applyGLTransformation_recursive( &T ); } );
+		ccShiftedObject* frame = o->isKindOf( CC_TYPES::MESH ) ? static_cast<ccShiftedObject*>( static_cast<ccGenericMesh*>( o )->getAssociatedCloud() )
+		                                                       : dynamic_cast<ccShiftedObject*>( o );
+		if ( frame )
+		{
+			frame->setGlobalShift( ref->getGlobalShift() );
+			frame->setGlobalScale( ref->getGlobalScale() );
+		}
+		o->setEnabled( true );
+		names << o->getName();
+	}
+	for ( ccPointCloud* c : scans ) c->setEnabled( true );
+	names.removeDuplicates();
+
+	// ---- the report ----
+	ccBBox box;
+	for ( ccHObject* o : moving ) box += o->getBB_recursive();
+	const CCVector3d centre = ref->toGlobal3d( box.isValid() ? box.getCenter().toDouble() : CCVector3d( fit.m[3], fit.m[7], fit.m[11] ) );
+	const double     baseZ  = ref->toGlobal3d( CCVector3d( 0.0, 0.0, box.isValid() ? static_cast<double>( box.minCorner().z ) : fit.m[11] ) ).z;
+	QStringList report;
+	report << QStringLiteral( "Laid \"%1\" over \"%2\"%3 (%4 s)" )
+	              .arg( names.join( "\", \"" ), ref->getName() )
+	              .arg( scans.size() > 1 ? QStringLiteral( " and %1 more scan(s)" ).arg( scans.size() - 1 ) : QString() )
+	              .arg( timer.elapsed() / 1000.0, 0, 'f', 1 );
+	report << QStringLiteral( "  Moved:    %1" ).arg( how );
+	if ( options.resize )
+	{
+		const double f = fit.scale;
+		report << QStringLiteral( "  Size:     made %1 times %2 to match the building in the scan (now %3 m high; the building in the scan stands %4 m)" )
+		              .arg( f >= 1.0 ? f : 1.0 / f, 0, 'f', ( f >= 10.0 || f <= 0.1 ) ? 1 : 3 )
+		              .arg( f >= 1.0 ? QStringLiteral( "bigger" ) : QStringLiteral( "smaller" ) )
+		              .arg( fit.modelHeight, 0, 'f', 1 )
+		              .arg( fit.scanHeight, 0, 'f', 1 );
+	}
+	else
+	{
+		report << QStringLiteral( "  Size:     kept (%1 m high; the building in the scan stands %2 m)" ).arg( fit.modelHeight, 0, 'f', 1 ).arg( fit.scanHeight, 0, 'f', 1 );
+	}
+	report << QStringLiteral( "  Turned:   %1 degrees %2" )
+	              .arg( std::fabs( fit.turnDeg ), 0, 'f', 1 )
+	              .arg( fit.turnDeg >= 0.0 ? QStringLiteral( "anticlockwise" ) : QStringLiteral( "clockwise" ) );
+	report << QStringLiteral( "  Placed:   on the building in the scan, centre at X %1 Y %2, base at Z %3 (the scan's map coordinates)" )
+	              .arg( centre.x, 0, 'f', 2 )
+	              .arg( centre.y, 0, 'f', 2 )
+	              .arg( baseZ, 0, 'f', 2 );
+	report << QStringLiteral( "  Fit:      the footprints overlap %1% (seen from above); %2% of the model lies within 0.5 m of the scan; %3% of the "
+	                          "building's scan points lie within 0.5 m of the model; typical gap %4 m" )
+	              .arg( fit.footprintFit * 100.0, 0, 'f', 0 )
+	              .arg( fit.within05 * 100.0, 0, 'f', 0 )
+	              .arg( fit.scanCovered * 100.0, 0, 'f', 0 )
+	              .arg( fit.rms, 0, 'f', 2 );
+	if ( fit.footprintFit < 0.6 )
+	{
+		report << QStringLiteral( "  Check it: the footprints overlap under 60% - the model may not be this building, or its shape differs from the scan. "
+		                          "Select the model and the scan's building only (cut it out) and ask again." );
+	}
+	report << QStringLiteral( "The model keeps its colours and pictures. Undo puts it back. To keep it in place, save it (\"save the model as glb\"): "
+	                          "it is saved at the scan's map coordinates." );
+	for ( ccHObject* e : m_app->getSelectedEntities() ) m_app->setSelectedInDB( e, false );
+	for ( ccHObject* o : moving ) m_app->setSelectedInDB( o, true );
+	for ( ccPointCloud* c : scans ) m_app->setSelectedInDB( c, true );
+	{
+		QJsonObject view;
+		view["zoom"] = "selection";
+		QString viewError;
+		opDisplay( view, viewError );
+	}
+	m_app->refreshAll();
+	showReport( report.join( "\n" ) );
+	return true;
 }
 
 bool ccAniqAIDlg::opCompareScans( const QJsonObject& action, QString& error )

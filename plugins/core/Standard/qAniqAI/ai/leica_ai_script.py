@@ -279,6 +279,15 @@ SYSTEM_PROMPT = [
     "the last survey, progress monitoring, cut and fill between two scans or two dated surveys (also when only their ",
     "volumes are asked, or one is named the reference).\n",
     "{\"operation\": \"see_inside\"}\n",
+    "{\"operation\": \"overlay\"}\n",
+    "   Overlay: a 3D model (a GLB, glTF, OBJ, FBX, a mesh made from photos or by Leica City Builder) or another scan laid ",
+    "over a scan of the same building - made the size of the building in the scan, turned (round the vertical) and moved ",
+    "onto it, its base on the ground; it takes the scan's map coordinates. What moves: the model selected, else the newest ",
+    "3D model in the tree; onto: the scan(s) selected, else every scan shown. Other keys: resize (false keeps the model's ",
+    "size, when it is already in metres), move and onto (names, when the user names them). The answer box says how much ",
+    "bigger it was made, the turn, and how well it fits (the footprints' overlap). Use it for overlap / overlay / ",
+    "superimpose the glb (model, file) on the scan, fit or align the model to the point cloud, make the glb the same size ",
+    "as the las, put the model on top of the scan, tindih / tindihkan model dengan scan.\n",
     "   See inside: the points between from (0.3) and to (2.5) metres above the ground are kept - the roofs and the ",
     "ground cut off - coloured black and drawn from straight above on white as a picture (PNG, or save_as \"jpg\"; ",
     "zoom 1 to 10, 5 by default, sets its size) with a world file, saved in Documents\\Leica Cloud Mapper\\Pictures ",
@@ -993,6 +1002,11 @@ compare the two scans => {"operation": "compare", "align": true, "cell_size": 0.
 change detection => {"operation": "compare", "align": true, "cell_size": 0.5}
 before and after comparison, save as csv => {"operation": "compare", "align": true, "cell_size": 0.5, "save_as": "csv"}
 apa yang berubah => {"operation": "compare", "align": true, "cell_size": 0.5}
+overlap the glb with the scan => {"operation": "overlay"}
+overlay the model on the point cloud => {"operation": "overlay"}
+make the glb the same size as the las and put it on the building => {"operation": "overlay"}
+align the 3d model to the scan but keep its size => {"operation": "overlay", "resize": false}
+tindihkan model glb dengan scan => {"operation": "overlay"}
 split into 100 m tiles => {"operation": "split_tiles", "tile_size": 100}
 tile the cloud => {"operation": "split_tiles"}
 building outlines for every file in a folder => {"operation": "batch", "source": "folder", "steps": [{"operation": "building_outlines", "mode": "buildings"}]}

@@ -398,6 +398,8 @@ protected:
 	//! What changed between two scans of one place: the areas that rose or sank, each with its
 	//! area, volume and kind (new building, vegetation cut, stockpile...)
 	bool opCompareScans( const QJsonObject& action, QString& error );
+	//! A 3D model (GLB, OBJ...) or another scan laid over a scan: made its size, turned and moved onto it (Overlay::Fit)
+	bool opOverlay( const QJsonObject& action, QString& error );
 	//! Splits the selected cloud into square tiles saved as files in a folder
 	bool opSplitTiles( ccPointCloud* cloud, const QJsonObject& action, QString& error );
 	//! Runs steps (outlines, tree removal, classification...) on every file of a folder, or on the
