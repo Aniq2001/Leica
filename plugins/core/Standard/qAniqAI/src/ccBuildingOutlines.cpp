@@ -2381,8 +2381,8 @@ bool PiecesApart( const std::vector<unsigned char>& wall, const std::vector<floa
 	return apart;
 }
 
-std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depth,
-                               const std::vector<float>& bright, const std::vector<unsigned char>& front,
+std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std::vector<float>& depthIn,
+                               const std::vector<float>& brightIn, const std::vector<unsigned char>& front,
                                int cols, int rows, double cellSize, double unit,
                                double minSize, double maxWidth, double maxHeight , double tallDoorSill, bool speckleFilled, double slenderMaxHeight, bool pierGuard, std::vector<unsigned char>* pierCells,
                                bool joinTestC )
@@ -2401,8 +2401,14 @@ std::vector<Opening> Openings( const std::vector<unsigned char>& wall, const std
 	}
 	const double metre = ( unit > 0.0 ) ? unit : 1.0;
 	auto cellsOf = [&]( double metres ) { return std::max( 1, static_cast<int>( std::ceil( metres * metre / cellSize - 1e-9 ) ) ); };
-	const bool haveDepth  = ( depth.size() == n );
-	const bool haveBright = ( bright.size() == n );
+	const bool haveDepth  = ( depthIn.size() == n );
+	const bool haveBright = ( brightIn.size() == n );
+	// a scan with no colours and no intensity has no brightness grid (nor, seen from nowhere, a depth grid): every cell then
+	// unknown (NaN), so each read below stays in bounds - several read it without asking (30 Nov 2026: the 3D outline with
+	// windows of Aniq's St Peter GLB - a 3D model's corners, its colour a picture - crashed Leica reading the empty grid)
+	const std::vector<float> unknown( haveDepth && haveBright ? 0 : n, std::numeric_limits<float>::quiet_NaN() );
+	const std::vector<float>& depth  = haveDepth ? depthIn : unknown;
+	const std::vector<float>& bright = haveBright ? brightIn : unknown;
 
 	// ---- what was seen of the wall: its surface, or something behind it (the back of an arcade,
 	// the room behind a window) ----
