@@ -30075,6 +30075,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	size_t bumpsRedrawn = 0; // (pinnacles and gablets on the side views' tops redrawn from their points)
 	size_t reviewLines = 0;            // (the second look: lines drawn 0.4-1.4 m off their crease, NEEDS_REVIEW)
 	double reviewLinesLength = 0.0;    // m
+	size_t refitLines = 0;             // (the second look: NEEDS_REVIEW lines moved onto their crease, now supported - "roof_lines_refit")
+	double refitLinesLength = 0.0;     // m
 	// the roof lines come with all sides, or alone ("the roof truss", "roof lines": the outlines and the roofs' lines, no
 	// side views)
 	const bool wantRoofLines = !footprints && action.value( "roof_lines" ).toBool( allSides );
@@ -30368,6 +30370,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					}
 					std::vector<BuildingOutlines::RoofLine> kept;
 					std::vector<unsigned char> keptReview;
+					// ("roof_lines_refit", on: a NEEDS_REVIEW line moved onto the crease found beside it, its ends joined to its neighbours',
+					// then checked again - Aniq, 30 Nov 2026: "still the roof truss arent lining well make it better". false: as before)
+					const bool refitOn = action.value( "roof_lines_refit" ).toBool( true );
+					std::vector<std::vector<RoofCheck::P3>> keptOrig, keptNow;
+					std::vector<unsigned char> keptRefit;
+					std::vector<double> keptLength;
 					int control[5] = { 0, 0, 0, 0, 0 }; // moved copies: supported, supported on another line, needs review, not in the scan, unseen
 					// ("roof_lines_height", on: a crease beside a line but over 4 m over or under it is not the line's - St Peter's MERGE scan, a
 					// hip running from the transept's ridge down to 3 m over the ground, was kept dashed and white; Aniq, 30 Nov 2026: "some of the
@@ -30407,14 +30415,93 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 							roofLinesLeftOutLength += length;
 							continue;
 						}
-						if ( check.verdict == RoofCheck::Verdict::NeedsReview )
+						// (a NEEDS_REVIEW line moved onto the crease it was drawn beside, and kept only if it is then on it - SUPPORTED)
+						std::vector<RoofCheck::P3> moved;
+						const bool refitFound = refitOn && check.verdict == RoofCheck::Verdict::NeedsReview && RoofCheck::Refit( roofPts, path, heightOffMax, moved );
+						RoofCheck::Result after = refitFound ? RoofCheck::Check( roofPts, moved, heightOffMax ) : RoofCheck::Result();
+						// (moved, but not on it yet: moved again from there, twice at most - the crease read from closer by)
+						for ( int again = 0; refitFound && again < 2 && after.verdict != RoofCheck::Verdict::Real; ++again )
 						{
-							++reviewLines;
-							reviewLinesLength += length;
+							std::vector<RoofCheck::P3> closer;
+							if ( !RoofCheck::Refit( roofPts, moved, heightOffMax, closer ) ) break;
+							moved.swap( closer );
+							after = RoofCheck::Check( roofPts, moved, heightOffMax );
 						}
+						// (and no point of it moved over 1 m up or down: a crease that much over or under the line is a neighbouring part
+						// of the roof - St Peter's MERGE scan, hips of the gablets taken 3.7-4.3 m down onto the aisle roofs' creases)
+						bool heightKept = refitFound && moved.size() == path.size();
+						for ( size_t q = 0; heightKept && q < path.size(); ++q ) heightKept = std::fabs( moved[q][2] - path[q][2] ) <= 1.0 * scale;
+						const bool refit = refitFound && heightKept && after.verdict == RoofCheck::Verdict::Real;
+						if ( outlineDebug && refitOn && check.verdict == RoofCheck::Verdict::NeedsReview )
+							fprintf( stderr, "REFIT building %d kind %d %.1f m: %s; after: supported %.1f, off its crease %.1f, none %.1f, unseen %.1f m\n", record.id, rl.kind, length,
+							         !refitFound ? "no steady crease" : refit ? "MOVED" : "moved, not on it", after.supported, after.offCrease, after.unsupported, after.unseen );
 						kept.push_back( rl );
 						keptReview.push_back( check.verdict == RoofCheck::Verdict::NeedsReview ? 1 : 0 );
+						keptOrig.push_back( path );
+						keptNow.push_back( refit ? moved : path );
+						keptRefit.push_back( refit ? 1 : 0 );
+						keptLength.push_back( length );
 					}
+					// the moved lines' ends joined again: an end that met others' ends before (within 5 cm) goes to the end of a
+					// supported line among them, else to the mean of the moved ones' ends - if within 1 m. A moved line no longer on its
+					// crease after that goes back where it was drawn, NEEDS_REVIEW
+					if ( std::count( keptRefit.begin(), keptRefit.end(), 1 ) > 0 )
+					{
+						const double tol = 0.05 * scale, reach = 1.0 * scale;
+						auto dist = []( const RoofCheck::P3& a, const RoofCheck::P3& b ) { return std::sqrt( ( a[0] - b[0] ) * ( a[0] - b[0] ) + ( a[1] - b[1] ) * ( a[1] - b[1] ) + ( a[2] - b[2] ) * ( a[2] - b[2] ) ); };
+						for ( size_t a = 0; a < kept.size(); ++a )
+						{
+							if ( !keptRefit[a] ) continue;
+							for ( int e = 0; e < 2; ++e )
+							{
+								const RoofCheck::P3& o = e == 0 ? keptOrig[a].front() : keptOrig[a].back();
+								RoofCheck::P3 target = { 0.0, 0.0, 0.0 };
+								bool onSupported = false;
+								int n = 0;
+								for ( size_t b = 0; b < kept.size() && !onSupported; ++b )
+									for ( int f = 0; f < 2; ++f )
+									{
+										if ( dist( o, f == 0 ? keptOrig[b].front() : keptOrig[b].back() ) > tol ) continue;
+										const RoofCheck::P3& now = f == 0 ? keptNow[b].front() : keptNow[b].back();
+										if ( !keptRefit[b] && !keptReview[b] ) { target = now; onSupported = true; break; }
+										if ( !keptRefit[b] ) continue; // (a line still off its crease: not where the joint is)
+										for ( int c = 0; c < 3; ++c ) target[c] += now[c];
+										++n;
+									}
+								if ( !onSupported && n > 0 ) for ( int c = 0; c < 3; ++c ) target[c] /= n;
+								RoofCheck::P3& mine = e == 0 ? keptNow[a].front() : keptNow[a].back();
+								if ( ( onSupported || n > 1 ) && dist( mine, target ) <= reach ) mine = target;
+							}
+						}
+						for ( size_t a = 0; a < kept.size(); ++a )
+						{
+							if ( !keptRefit[a] ) continue;
+							if ( RoofCheck::Check( roofPts, keptNow[a], heightOffMax ).verdict != RoofCheck::Verdict::Real )
+							{
+								keptNow[a] = keptOrig[a];
+								keptRefit[a] = 0;
+								continue;
+							}
+							BuildingOutlines::RoofLine& rl = kept[a];
+							const std::vector<RoofCheck::P3>& np = keptNow[a];
+							rl.x0 = np.front()[0]; rl.y0 = np.front()[1]; rl.z0 = np.front()[2];
+							rl.x1 = np.back()[0];  rl.y1 = np.back()[1];  rl.z1 = np.back()[2];
+							if ( !rl.path.empty() )
+							{
+								rl.path.clear();
+								for ( const RoofCheck::P3& p : np ) rl.path.insert( rl.path.end(), { p[0], p[1], p[2] } );
+							}
+							keptReview[a] = 0;
+							++refitLines;
+							refitLinesLength += keptLength[a];
+						}
+					}
+					for ( size_t a = 0; a < kept.size(); ++a )
+						if ( keptReview[a] )
+						{
+							++reviewLines;
+							reviewLinesLength += keptLength[a];
+						}
 					if ( outlineDebug )
 						fprintf( stderr, "ROOFCHECK building %d: %zu of %zu lines kept (%d needs review); control, supported lines moved 1-3 m: %d SUPPORTED, "
 						         "%d supported on another line, %d needs review, %d not in the scan, %d unseen\n", record.id, kept.size(), roofLines.size(),
@@ -33297,6 +33384,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                      .arg( roofValleys ).arg( roofValleys == 1 ? "" : "s" ).arg( roofSteps ).arg( roofSteps == 1 ? "" : "s" )
 				                      .arg( roofColourName )
 				                : QStringLiteral( "  Roof lines:      none found (flat roofs at one height, or roofs not scanned from above)" ) );
+				if ( refitLines )
+					report << QStringLiteral( "  Second look:     %1 roof line%2 (%3 m) moved onto %4 crease or step, found in the scan 0.4-1.4 m from %5, and %6 ends joined to %7 "
+					                          "neighbours: now on the scan. \"roof_lines_refit\": false leaves them where they were drawn" )
+					              .arg( refitLines ).arg( refitLines == 1 ? "" : "s" ).arg( refitLinesLength, 0, 'f', 0 )
+					              .arg( refitLines == 1 ? "its" : "their" ).arg( refitLines == 1 ? "it" : "them" )
+					              .arg( refitLines == 1 ? "its" : "their" ).arg( refitLines == 1 ? "its" : "their" );
 				if ( reviewLines )
 					report << QStringLiteral( "  Second look:     %1 roof line%2 (%3 m) NEEDS REVIEW - %4 crease or step is in the scan 0.4-1.4 m from %5: drawn off it, "
 					                          "kept dashed (here dotted over), on the roof plan too" )

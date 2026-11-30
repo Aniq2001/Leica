@@ -70,6 +70,13 @@ namespace RoofCheck
 	//! NEEDS_REVIEW because its crease lay within 1.4 m in plan - 10 m over it)
 	Result Check( const Points& points, const std::vector<P3>& line, double heightOffMax = 0.0 );
 
+	//! a line drawn off its crease (NEEDS_REVIEW) moved onto it (30 Nov 2026, Aniq: "still the roof truss arent lining well"): along
+	//! each segment, where a crease or step is found (on the line or 0.4-1.4 m off it), its place across the line and its height are
+	//! fitted as straight lines; each point of the line goes onto them (between two segments: the mean of both). false - out not
+	//! set - when under half of the seen places find one, a segment has under 3, or the places scatter (over 0.25 m RMS across,
+	//! 0.4 m in height): no steady crease to move onto. The caller checks the moved line again
+	bool Refit( const Points& points, const std::vector<P3>& line, double heightOffMax, std::vector<P3>& out );
+
 	//! the line moved 'by' (local units) square to its ends' direction (for the control)
 	std::vector<P3> Moved( const std::vector<P3>& line, double by );
 
