@@ -5456,6 +5456,9 @@ static QJsonObject localOverlayAction( const QString& prompt )
 	static const QRegularExpression keepSize( "\\b(keep (?:its|the|their) (?:own )?size|(?:don'?t|do not|without) (?:resiz|scal)\\w*|real size|already in metres|already in meters)\\b",
 	                                          QRegularExpression::CaseInsensitiveOption );
 	if ( keepSize.match( prompt ).hasMatch() ) action["resize"] = false;
+	static const QRegularExpression keepShape( "\\b(keep (?:its|the|their) (?:own )?(?:shape|proportions?)|(?:don'?t|do not|without) stretch\\w*|one size for all)\\b",
+	                                           QRegularExpression::CaseInsensitiveOption );
+	if ( keepShape.match( prompt ).hasMatch() ) action["stretch"] = false;
 	return action;
 }
 
@@ -45351,6 +45354,7 @@ bool ccAniqAIDlg::opOverlay( const QJsonObject& action, QString& error )
 	}
 	Overlay::Options options;
 	options.resize = action.value( "resize" ).toBool( !action.value( "keep_size" ).toBool( false ) );
+	options.stretch = action.value( "stretch" ).toBool( !action.value( "keep_shape" ).toBool( false ) );
 	progress.step( QStringLiteral( "Fitting it: size, turn, place..." ) );
 	const Overlay::Result fit = Overlay::Fit( model, scan, ref->getGlobalScale(), options );
 	if ( !fit.ok )
@@ -45406,7 +45410,20 @@ bool ccAniqAIDlg::opOverlay( const QJsonObject& action, QString& error )
 	              .arg( scans.size() > 1 ? QStringLiteral( " and %1 more scan(s)" ).arg( scans.size() - 1 ) : QString() )
 	              .arg( timer.elapsed() / 1000.0, 0, 'f', 1 );
 	report << QStringLiteral( "  Moved:    %1" ).arg( how );
-	if ( options.resize )
+	if ( options.resize && fit.stretched )
+	{
+		report << QStringLiteral( "  Size:     made the size of the building in the scan, each way on its own: %1 times along its length, %2 across, %3 in height "
+		                          "(now %4 m high; the building in the scan stands %5 m) - one size for all fitted less well (footprints %6%, model within 0.5 m %7%). "
+		                          "Ask with \"keep its shape\" for one size for all." )
+		              .arg( fit.sizeLength, 0, 'f', fit.sizeLength >= 10.0 ? 1 : 3 )
+		              .arg( fit.sizeWidth, 0, 'f', fit.sizeWidth >= 10.0 ? 1 : 3 )
+		              .arg( fit.sizeHeight, 0, 'f', fit.sizeHeight >= 10.0 ? 1 : 3 )
+		              .arg( fit.modelHeight, 0, 'f', 1 )
+		              .arg( fit.scanHeight, 0, 'f', 1 )
+		              .arg( fit.oneSizeFootprint * 100.0, 0, 'f', 0 )
+		              .arg( fit.oneSizeWithin * 100.0, 0, 'f', 0 );
+	}
+	else if ( options.resize )
 	{
 		const double f = fit.scale;
 		report << QStringLiteral( "  Size:     made %1 times %2 to match the building in the scan (now %3 m high; the building in the scan stands %4 m)" )

@@ -33,6 +33,7 @@ namespace Overlay
 	struct Options
 	{
 		bool   resize   = true;  //!< false: the model keeps its size (it is already in metres), only turned and moved
+		bool   stretch  = true;  //!< the length, width and height each sized on their own (0.75-1.33 times), kept when it fits better
 		bool   onGround = true;  //!< its base on the scan's ground (else its height comes from the 3D fit alone)
 		double minHeight = 2.0;  //!< m: what stands this much over the ground is the building
 	};
@@ -51,6 +52,9 @@ namespace Overlay
 		double      buildingArea = 0.0;   //!< m2, the building's footprint in the scan
 		size_t      scanPoints = 0;       //!< the building's points in the scan used for the 3D fit
 		int         iterations = 0;
+		bool        stretched = false;                                    //!< sized on its own along each way (else one size for all)
+		double      sizeLength = 1.0, sizeWidth = 1.0, sizeHeight = 1.0; //!< the size factors along its long side, across it, up
+		double      oneSizeFootprint = 0.0, oneSizeWithin = 0.0, oneSizeCovered = 0.0; //!< the fit with one size for all, for the report
 	};
 
 	//! the model's points (vertices and points spread over its faces), the scan's points; both Z up

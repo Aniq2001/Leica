@@ -503,45 +503,252 @@ namespace Overlay
 			}
 		}
 
-		// ---- 5. how well it fits ----
-		std::vector<P3> moved;
-		moved.reserve( model.size() );
-		for ( const P3& p : model ) moved.push_back( move( p, s, th, t ) );
+		// ---- 5. stretched (Aniq, 30 Nov 2026: the overlap fit - his St Peter GLB, made by Leica City Builder, is not built to the
+		// church's proportions: one size for all left the footprints overlapping 77 %): the model's length, width (along its own
+		// long side) and height each sized on their own, 0.75 to 1.33 times the size found so far. First the footprint (every
+		// length and width 0.8-1.25 times, 2 degrees either side, 1.5 m round), then the 3D fit with the three sizes free. Kept
+		// only when it fits better than one size for all ----
+		// a pose: q = R(turn) D a + move, a = the model point in its own frame (round its centre, its long side along x)
+		struct Pose
 		{
-			const Hash3 near( target.empty() ? scan : target, 0.5 * u );
-			size_t      close = 0, n = 0;
-			const size_t step = std::max<size_t>( 1, moved.size() / 100000 );
-			for ( size_t i = 0; i < moved.size(); i += step, ++n ) close += near.nearest( moved[i] ) >= 0.0 ? 1 : 0;
-			r.within05 = n ? static_cast<double>( close ) / static_cast<double>( n ) : 0.0;
-		}
+			double turn = 0.0;
+			double d[3] = { 1.0, 1.0, 1.0 };
+			P3     mv   = { 0.0, 0.0, 0.0 };
+		};
+		const double ca = std::cos( -modPca.angle ), sa = std::sin( -modPca.angle );
+		auto ownFrame = [&]( const P3& p ) -> P3 {
+			const double x = p[0] - modPca.cx, y = p[1] - modPca.cy;
+			return { ca * x - sa * y, sa * x + ca * y, p[2] };
+		};
+		auto place = [&]( const Pose& q, const P3& a ) -> P3 {
+			const double x = q.d[0] * a[0], y = q.d[1] * a[1], c = std::cos( q.turn ), sn = std::sin( q.turn );
+			return { c * x - sn * y + q.mv[0], sn * x + c * y + q.mv[1], q.d[2] * a[2] + q.mv[2] };
+		};
+		Pose one;
+		one.turn = th + modPca.angle;
+		one.d[0] = one.d[1] = one.d[2] = s;
+		one.mv   = { t[0] + s * ( std::cos( th ) * modPca.cx - std::sin( th ) * modPca.cy ), t[1] + s * ( std::sin( th ) * modPca.cx + std::cos( th ) * modPca.cy ), t[2] };
+		std::vector<P3> own;
+		own.reserve( model.size() );
+		for ( const P3& p : model ) own.push_back( ownFrame( p ) );
+
+		// how well a pose fits: the footprints' overlap, the model within 0.5 m of the scan, the building's scan points within 0.5 m
+		// of the model, and the typical gap (the closest 70 %)
+		struct Score
 		{
-			const Hash3 near( moved, 0.5 * u );
-			size_t      close = 0, n = 0;
-			for ( const P3& p : target )
+			double footprint = 0.0, within = 0.0, covered = 0.0, rms = 0.0;
+			size_t scanPoints = 0;
+			double sum() const { return footprint + within + covered; }
+		};
+		const Hash3 nearScan( target.empty() ? scan : target, 0.5 * u );
+		auto score = [&]( const Pose& q ) -> Score {
+			Score           sc;
+			std::vector<P3> moved;
+			moved.reserve( own.size() );
+			for ( const P3& a : own ) moved.push_back( place( q, a ) );
 			{
-				if ( !fine.on[fineOf( p[0], p[1] )] || p[2] < ground[groundOf( p[0], p[1] )] + minH ) continue; // the building's own points
-				++n;
-				close += near.nearest( p ) >= 0.0 ? 1 : 0;
+				size_t              close = 0, n = 0;
+				std::vector<double> gaps;
+				const size_t        step = std::max<size_t>( 1, moved.size() / 100000 );
+				for ( size_t i = 0; i < moved.size(); i += step, ++n )
+				{
+					const double d2 = nearScan.nearest( moved[i] );
+					if ( d2 >= 0.0 )
+					{
+						++close;
+						gaps.push_back( std::sqrt( d2 ) );
+					}
+				}
+				sc.within = n ? static_cast<double>( close ) / static_cast<double>( n ) : 0.0;
+				sc.rms    = percentile( gaps, 0.5 ) / u;
 			}
-			r.scanPoints  = n;
-			r.scanCovered = n ? static_cast<double>( close ) / static_cast<double>( n ) : 0.0;
-		}
+			{
+				const Hash3 near( moved, 0.5 * u );
+				size_t      close = 0, n = 0;
+				for ( const P3& p : target )
+				{
+					if ( !fine.on[fineOf( p[0], p[1] )] || p[2] < ground[groundOf( p[0], p[1] )] + minH ) continue; // the building's own points
+					++n;
+					close += near.nearest( p ) >= 0.0 ? 1 : 0;
+				}
+				sc.scanPoints = n;
+				sc.covered    = n ? static_cast<double>( close ) / static_cast<double>( n ) : 0.0;
+			}
+			{
+				std::vector<P2> all;
+				const size_t    step = std::max<size_t>( 1, moved.size() / 100000 );
+				for ( size_t i = 0; i < moved.size(); i += step ) all.push_back( { moved[i][0], moved[i][1] } );
+				sc.footprint = overlap( modelCells( all, 1.0, 0.0, 0.0, 0.0, fine ), fine, 0, 0 );
+			}
+			return sc;
+		};
+		const Score oneScore = score( one );
+		Pose        bestPose      = one;
+		Score       bestScore = oneScore;
+		if ( options.resize && options.stretch && target.size() >= 200 )
 		{
-			std::vector<P2> all;
-			const size_t    step = std::max<size_t>( 1, model.size() / 100000 );
-			for ( size_t i = 0; i < moved.size(); i += step ) all.push_back( { moved[i][0], moved[i][1] } );
-			r.footprintFit = overlap( modelCells( all, 1.0, 0.0, 0.0, 0.0, fine ), fine, 0, 0 );
+			Pose q = one;
+			// (a) the footprint: length and width on their own
+			{
+				std::vector<P2> fewOwn;
+				const size_t    step = std::max<size_t>( 1, own.size() / 20000 );
+				for ( size_t i = 0; i < own.size(); i += step ) fewOwn.push_back( { own[i][0], own[i][1] } );
+				auto cellsOf = [&]( double dx, double dy, double turn, double mx, double my ) {
+					const double                        c = std::cos( turn ), sn = std::sin( turn );
+					std::vector<std::array<int64_t, 2>> cells;
+					cells.reserve( fewOwn.size() );
+					for ( const P2& a : fewOwn )
+					{
+						const double x = c * dx * a[0] - sn * dy * a[1] + mx, y = sn * dx * a[0] + c * dy * a[1] + my;
+						cells.push_back( { static_cast<int64_t>( std::floor( ( x - fine.ox ) / fine.cell ) ), static_cast<int64_t>( std::floor( ( y - fine.oy ) / fine.cell ) ) } );
+					}
+					std::sort( cells.begin(), cells.end() );
+					cells.erase( std::unique( cells.begin(), cells.end() ), cells.end() );
+					return cells;
+				};
+				double        bestFp = overlap( cellsOf( q.d[0], q.d[1], q.turn, q.mv[0], q.mv[1] ), fine, 0, 0 );
+				Pose          fp     = q;
+				const int64_t reach  = static_cast<int64_t>( std::ceil( 1.5 * u / cell ) );
+				for ( int fx = 0; fx < 10; ++fx )
+					for ( int fy = 0; fy < 10; ++fy )
+						for ( int dd = -2; dd <= 2; dd += 2 )
+						{
+							const double dx = one.d[0] * ( 0.8 + 0.05 * fx ), dy = one.d[1] * ( 0.8 + 0.05 * fy ), turn = q.turn + dd * kPi / 180.0;
+							const auto   cells = cellsOf( dx, dy, turn, q.mv[0], q.mv[1] );
+							for ( int64_t sy = -reach; sy <= reach; ++sy )
+								for ( int64_t sx = -reach; sx <= reach; ++sx )
+								{
+									const double f = overlap( cells, fine, sx, sy );
+									if ( f > bestFp + 1e-9 )
+									{
+										bestFp = f;
+										fp     = q;
+										fp.d[0] = dx, fp.d[1] = dy, fp.turn = turn;
+										fp.mv[0] = q.mv[0] + static_cast<double>( sx ) * cell, fp.mv[1] = q.mv[1] + static_cast<double>( sy ) * cell;
+									}
+								}
+						}
+				q = fp;
+			}
+			// (b) the 3D fit, the three sizes free: turn and move from the pairs, then each size from the pairs in the model's frame
+			{
+				std::vector<P3> src;
+				const size_t    step = std::max<size_t>( 1, own.size() / 30000 );
+				for ( size_t i = 0; i < own.size(); i += step ) src.push_back( own[i] );
+				double                 radius = 0.0;
+				std::unique_ptr<Hash3> hash;
+				for ( int it = 0; it < 30; ++it )
+				{
+					const double want = ( it < 8 ? 1.0 : 0.5 ) * u;
+					if ( want != radius )
+					{
+						radius = want;
+						hash.reset( new Hash3( target, radius ) );
+					}
+					std::vector<std::pair<double, size_t>> d;
+					std::vector<P3>                        b( src.size() );
+					for ( size_t i = 0; i < src.size(); ++i )
+					{
+						uint32_t     j  = 0;
+						const double d2 = hash->nearest( place( q, src[i] ), &j );
+						if ( d2 < 0.0 ) continue;
+						d.push_back( { d2, i } );
+						b[i] = target[j];
+					}
+					if ( d.size() < 100 ) break;
+					std::sort( d.begin(), d.end() );
+					const size_t    keep = d.size() * 7 / 10;
+					std::vector<P3> sa_, sb;
+					for ( size_t k = 0; k < keep; ++k )
+					{
+						const P3& a = src[d[k].second];
+						sa_.push_back( { q.d[0] * a[0], q.d[1] * a[1], q.d[2] * a[2] } );
+						sb.push_back( b[d[k].second] );
+					}
+					// turn and move (sizes held)
+					double ds = 1.0, turn = 0.0;
+					P3     mv = { 0, 0, 0 };
+					similarityZ( sa_, sb, false, ds, turn, mv );
+					Pose n = q;
+					n.turn = turn;
+					n.mv   = mv;
+					// each size (turn and move held): the pairs brought back into the model's frame
+					{
+						const double c = std::cos( -turn ), sn = std::sin( -turn );
+						double       ma[3] = { 0, 0, 0 }, mc[3] = { 0, 0, 0 };
+						std::vector<std::array<double, 6>> ac;
+						for ( size_t k = 0; k < keep; ++k )
+						{
+							const P3&    a  = src[d[k].second];
+							const P3&    bb = b[d[k].second];
+							const double x = bb[0] - mv[0], y = bb[1] - mv[1];
+							ac.push_back( { a[0], a[1], a[2], c * x - sn * y, sn * x + c * y, bb[2] - mv[2] } );
+							for ( int e = 0; e < 3; ++e )
+							{
+								ma[e] += a[e] / keep;
+								mc[e] += ac.back()[3 + e] / keep;
+							}
+						}
+						for ( int e = 0; e < 3; ++e )
+						{
+							double sxy = 0.0, sxx = 0.0;
+							for ( const auto& v : ac )
+							{
+								sxy += ( v[e] - ma[e] ) * ( v[3 + e] - mc[e] );
+								sxx += ( v[e] - ma[e] ) * ( v[e] - ma[e] );
+							}
+							if ( sxx <= 0.0 ) continue;
+							n.d[e] = std::max( one.d[e] * 0.75, std::min( one.d[e] * 1.33, sxy / sxx ) );
+						}
+						// the move for the new sizes: the pairs' middles brought together
+						const double cc = std::cos( turn ), ss = std::sin( turn );
+						double       mb[3] = { 0, 0, 0 };
+						for ( size_t k = 0; k < keep; ++k )
+							for ( int e = 0; e < 3; ++e ) mb[e] += b[d[k].second][e] / keep;
+						const double x = n.d[0] * ma[0], y = n.d[1] * ma[1];
+						n.mv = { mb[0] - ( cc * x - ss * y ), mb[1] - ( ss * x + cc * y ), mb[2] - n.d[2] * ma[2] };
+					}
+					const bool small = std::fabs( n.turn - q.turn ) < 1e-5 && std::fabs( n.d[0] - q.d[0] ) + std::fabs( n.d[1] - q.d[1] ) + std::fabs( n.d[2] - q.d[2] ) < 1e-6 * u;
+					q = n;
+					if ( small ) break;
+				}
+			}
+			const Score stretched = score( q );
+			if ( stretched.sum() > oneScore.sum() + 0.01 )
+			{
+				bestPose      = q;
+				bestScore = stretched;
+				r.stretched = true;
+			}
 		}
-		r.rms         = rms;
-		r.scale       = s / u;
-		double deg    = std::fmod( th * 180.0 / kPi, 360.0 );
+
+		// ---- 6. the result ----
+		r.oneSizeFootprint = oneScore.footprint;
+		r.oneSizeWithin    = oneScore.within;
+		r.oneSizeCovered   = oneScore.covered;
+		r.footprintFit     = bestScore.footprint;
+		r.within05         = bestScore.within;
+		r.scanCovered      = bestScore.covered;
+		r.scanPoints       = bestScore.scanPoints;
+		r.rms              = bestScore.rms;
+		(void)rms;
+		r.sizeLength = bestPose.d[0] / u, r.sizeWidth = bestPose.d[1] / u, r.sizeHeight = bestPose.d[2] / u;
+		r.scale      = std::cbrt( bestPose.d[0] * bestPose.d[1] * bestPose.d[2] ) / u;
+		double deg   = std::fmod( ( bestPose.turn - modPca.angle ) * 180.0 / kPi, 360.0 );
 		if ( deg > 180.0 ) deg -= 360.0;
 		if ( deg <= -180.0 ) deg += 360.0;
 		r.turnDeg     = deg;
-		r.modelHeight = s * ( zm1 - zm0 ) / u;
-		const double c = std::cos( th ) * s, sn = std::sin( th ) * s;
-		const double m[12] = { c, -sn, 0.0, t[0], sn, c, 0.0, t[1], 0.0, 0.0, s, t[2] };
-		std::copy( m, m + 12, r.m );
+		r.modelHeight = bestPose.d[2] * ( zm1 - zm0 ) / u;
+		// the matrix on the model's own coordinates: q = R(turn) D R(-own angle) (p - centre) + move
+		{
+			const double c = std::cos( bestPose.turn ), sn = std::sin( bestPose.turn );
+			// R(turn) D R(-angle): the plan block
+			const double a00 = c * bestPose.d[0] * ca - sn * bestPose.d[1] * sa, a01 = -c * bestPose.d[0] * sa - sn * bestPose.d[1] * ca;
+			const double a10 = sn * bestPose.d[0] * ca + c * bestPose.d[1] * sa, a11 = -sn * bestPose.d[0] * sa + c * bestPose.d[1] * ca;
+			const double tx = bestPose.mv[0] - ( a00 * modPca.cx + a01 * modPca.cy ), ty = bestPose.mv[1] - ( a10 * modPca.cx + a11 * modPca.cy );
+			const double m[12] = { a00, a01, 0.0, tx, a10, a11, 0.0, ty, 0.0, 0.0, bestPose.d[2], bestPose.mv[2] };
+			std::copy( m, m + 12, r.m );
+		}
 		r.ok = true;
 		return r;
 	}

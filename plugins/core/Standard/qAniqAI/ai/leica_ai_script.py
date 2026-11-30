@@ -284,7 +284,7 @@ SYSTEM_PROMPT = [
     "over a scan of the same building - made the size of the building in the scan, turned (round the vertical) and moved ",
     "onto it, its base on the ground; it takes the scan's map coordinates. What moves: the model selected, else the newest ",
     "3D model in the tree; onto: the scan(s) selected, else every scan shown. Other keys: resize (false keeps the model's ",
-    "size, when it is already in metres), move and onto (names, when the user names them). The answer box says how much ",
+    "size, when it is already in metres), move and onto (names, when the user names them), stretch (false keeps the model's proportions: one size for all - by default its length, width and height are each sized to the building, kept when that fits better). The answer box says how much ",
     "bigger it was made, the turn, and how well it fits (the footprints' overlap). Use it for overlap / overlay / ",
     "superimpose the glb (model, file) on the scan, fit or align the model to the point cloud, make the glb the same size ",
     "as the las, put the model on top of the scan, tindih / tindihkan model dengan scan.\n",
@@ -1006,6 +1006,7 @@ overlap the glb with the scan => {"operation": "overlay"}
 overlay the model on the point cloud => {"operation": "overlay"}
 make the glb the same size as the las and put it on the building => {"operation": "overlay"}
 align the 3d model to the scan but keep its size => {"operation": "overlay", "resize": false}
+overlap the glb on the scan but keep its shape => {"operation": "overlay", "stretch": false}
 tindihkan model glb dengan scan => {"operation": "overlay"}
 split into 100 m tiles => {"operation": "split_tiles", "tile_size": 100}
 tile the cloud => {"operation": "split_tiles"}
