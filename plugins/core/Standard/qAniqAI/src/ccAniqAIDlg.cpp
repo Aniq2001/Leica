@@ -5439,7 +5439,7 @@ static QJsonObject localSectionsAction( const QString& prompt )
 //! turned and moved onto it (opOverlay). Not a question ("how do I overlap..."), not the overlap of tiles or sections
 static QJsonObject localOverlayAction( const QString& prompt )
 {
-	static const QRegularExpression verb( "\\b(overlap|overlapping|overlay|overlaid|superimpose|lay (?:it |them |the [\\w.()-]+ )?(?:over|onto|on)|"
+	static const QRegularExpression verb( "\\b(overlap|overlapping|overlay|overlaid|superimpose|compare (?:the |this |my |both )?(?:3d )?(?:glb|gltf|obj|fbx|dae|3ds|3mf|ifc|ply|stl|models?|mesh)|lay (?:it |them |the [\\w.()-]+ )?(?:over|onto|on)|"
 	                                      "fit (?:it |them |the [\\w.()-]+ )?(?:onto|on|over|into)|put (?:it |them |the [\\w.()-]+ )?(?:onto|on top of|over)|"
 	                                      "align\\w* (?:it|them|the [\\w.()-]+|[\\w.()-]+) (?:to|with|onto|on)|line (?:it |them |the [\\w.()-]+ )?up with|"
 	                                      "(?:match|matching|same) (?:the )?sizes?|tindih\\w*|bertindih|tindan\\w*)\\b",
@@ -45280,6 +45280,18 @@ bool ccAniqAIDlg::opOverlay( const QJsonObject& action, QString& error )
 
 	// ---- the model's points: its corners and points spread over its faces (about 150,000), in its own coordinates ----
 	progress.step( QStringLiteral( "Reading the model..." ) );
+	// a placement the file keeps as a display transformation (a COLLADA / FBX node's move, turn and scale: MeshIO) put into the
+	// model's points first, so the points read are where the model is shown
+	{
+		std::vector<ccHObject*> tops;
+		for ( ccHObject* o : moving )
+		{
+			ccHObject* top = o;
+			while ( top->getParent() && top->getParent() != root ) top = top->getParent();
+			if ( std::find( tops.begin(), tops.end(), top ) == tops.end() ) tops.push_back( top );
+		}
+		for ( ccHObject* top : tops ) withoutDisplayOffsets( top, [&]() { top->applyGLTransformation_recursive(); } );
+	}
 	std::vector<Overlay::P3> model;
 	for ( ccHObject* o : moving )
 	{
@@ -45355,6 +45367,7 @@ bool ccAniqAIDlg::opOverlay( const QJsonObject& action, QString& error )
 	Overlay::Options options;
 	options.resize = action.value( "resize" ).toBool( !action.value( "keep_size" ).toBool( false ) );
 	options.stretch = action.value( "stretch" ).toBool( !action.value( "keep_shape" ).toBool( false ) );
+	options.upright = action.value( "upright" ).toBool( true );
 	progress.step( QStringLiteral( "Fitting it: size, turn, place..." ) );
 	const Overlay::Result fit = Overlay::Fit( model, scan, ref->getGlobalScale(), options );
 	if ( !fit.ok )
@@ -45453,6 +45466,49 @@ bool ccAniqAIDlg::opOverlay( const QJsonObject& action, QString& error )
 	{
 		report << QStringLiteral( "  Check it: the footprints overlap under 60% - the model may not be this building, or its shape differs from the scan. "
 		                          "Select the model and the scan's building only (cut it out) and ask again." );
+	}
+	if ( fit.stoodUp )
+		report << QStringLiteral( "  Stood up: it came lying on its side (made with Y up, as glTF, FBX, COLLADA and Blender save models) and was stood upright" );
+	// ---- the comparison: the building's scan points coloured by their distance to the model ----
+	if ( action.value( "compare" ).toBool( true ) && !fit.comparePoints.empty() )
+	{
+		const unsigned n    = static_cast<unsigned>( fit.comparePoints.size() );
+		ccPointCloud*  diff = new ccPointCloud( QStringLiteral( "Model vs scan - differences (green within 0.3 m, yellow 0.3-1 m, red over 1 m)" ) );
+		ccScalarField* sf   = new ccScalarField( "Distance to the model (m)" );
+		if ( diff->reserve( n ) && diff->reserveTheRGBTable() && sf->reserveSafe( n ) )
+		{
+			for ( unsigned i = 0; i < n; ++i )
+			{
+				const Overlay::P3& p = fit.comparePoints[i];
+				const float        dd = fit.compareDist[i];
+				diff->addPoint( CCVector3( static_cast<PointCoordinateType>( p[0] ), static_cast<PointCoordinateType>( p[1] ), static_cast<PointCoordinateType>( p[2] ) ) );
+				// green -> yellow (0.3 m) -> red (1 m and more)
+				const double  t = dd <= 0.3f ? 0.0 : std::min( 1.0, ( dd - 0.3 ) / 0.7 );
+				const ColorCompType red = static_cast<ColorCompType>( dd <= 0.3f ? 40 : t < 0.5 ? 230 : 230 );
+				const ColorCompType grn = static_cast<ColorCompType>( dd <= 0.3f ? 200 : std::lround( 210 * ( 1.0 - t ) ) );
+				diff->addColor( ccColor::Rgb( red, grn, static_cast<ColorCompType>( 40 ) ) );
+				sf->addElement( static_cast<ScalarType>( dd ) );
+			}
+			sf->computeMinAndMax();
+			diff->addScalarField( sf );
+			diff->setGlobalShift( ref->getGlobalShift() );
+			diff->setGlobalScale( ref->getGlobalScale() );
+			diff->showColors( true );
+			diff->setPointSize( 2 );
+			m_app->addToDB( diff, false, true, false, false );
+			report << QStringLiteral( "  Compared: %1 points of the building in the scan, each by its distance to the model: %2% within 0.3 m (green), %3% 0.3-1 m "
+			                          "(yellow), %4% over 1 m (red - where the model and the building differ). In the tree: \"%5\" (hide the model to see it)" )
+			              .arg( QLocale( QLocale::English ).toString( static_cast<qlonglong>( n ) ) )
+			              .arg( fit.compareClose * 100.0, 0, 'f', 0 )
+			              .arg( fit.compareNear * 100.0, 0, 'f', 0 )
+			              .arg( fit.compareFar * 100.0, 0, 'f', 0 )
+			              .arg( diff->getName() );
+		}
+		else
+		{
+			sf->release();
+			delete diff;
+		}
 	}
 	report << QStringLiteral( "The model keeps its colours and pictures. Undo puts it back. To keep it in place, save it (\"save the model as glb\"): "
 	                          "it is saved at the scan's map coordinates." );

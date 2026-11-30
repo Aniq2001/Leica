@@ -181,7 +181,7 @@ namespace Overlay
 		}
 	}
 
-	Result Fit( const std::vector<P3>& model, const std::vector<P3>& scan, double unit, const Options& options )
+	static Result FitUpright( const std::vector<P3>& model, const std::vector<P3>& scan, double unit, const Options& options )
 	{
 		Result r;
 		if ( model.size() < 50 )
@@ -749,7 +749,87 @@ namespace Overlay
 			const double m[12] = { a00, a01, 0.0, tx, a10, a11, 0.0, ty, 0.0, 0.0, bestPose.d[2], bestPose.mv[2] };
 			std::copy( m, m + 12, r.m );
 		}
+		// ---- 7. the comparison: each scan point of the building, its distance to the model laid on it (up to 3 m) ----
+		{
+			std::vector<P3> moved;
+			moved.reserve( own.size() );
+			for ( const P3& a : own ) moved.push_back( place( bestPose, a ) );
+			std::vector<P3> sparse;
+			const size_t    step = std::max<size_t>( 1, moved.size() / 60000 );
+			for ( size_t i = 0; i < moved.size(); i += step ) sparse.push_back( moved[i] );
+			const Hash3 nearFine( moved, 0.3 * u ), nearFar( sparse, 3.0 * u );
+			size_t      n03 = 0, n1 = 0, n = 0;
+			for ( const P3& p : target )
+			{
+				if ( !fine.on[fineOf( p[0], p[1] )] || p[2] < ground[groundOf( p[0], p[1] )] + 0.5 * u ) continue; // the building, not the ground round it
+				double d2 = nearFine.nearest( p );
+				double d  = d2 >= 0.0 ? std::sqrt( d2 ) / u : -1.0;
+				if ( d < 0.0 )
+				{
+					d2 = nearFar.nearest( p );
+					d  = d2 >= 0.0 ? std::max( 0.3, std::sqrt( d2 ) / u ) : 3.0;
+				}
+				r.comparePoints.push_back( p );
+				r.compareDist.push_back( static_cast<float>( d ) );
+				++n;
+				if ( d <= 0.3 ) ++n03;
+				else if ( d <= 1.0 ) ++n1;
+			}
+			if ( n )
+			{
+				r.compareClose = static_cast<double>( n03 ) / n;
+				r.compareNear  = static_cast<double>( n1 ) / n;
+				r.compareFar   = 1.0 - r.compareClose - r.compareNear;
+			}
+		}
 		r.ok = true;
 		return r;
+	}
+
+	Result Fit( const std::vector<P3>& model, const std::vector<P3>& scan, double unit, const Options& options )
+	{
+		// the model as it is (Z up), and stood up from Y up (glTF, FBX, COLLADA, Blender's OBJ: x, y, z -> x, -z, y) - the one
+		// that fits the scan better is kept (30 Nov 2026, Aniq: "i want every model format can be overlap like want to compare")
+		const int ways = options.upright ? 2 : 1;
+		Result    best;
+		double    bestSum = -1.0;
+		for ( int way = 0; way < ways; ++way )
+		{
+			std::vector<P3> turned;
+			const std::vector<P3>* use = &model;
+			if ( way == 1 )
+			{
+				turned.reserve( model.size() );
+				for ( const P3& p : model ) turned.push_back( { p[0], -p[2], p[1] } );
+				use = &turned;
+			}
+			Result r = FitUpright( *use, scan, unit, options );
+			if ( !r.ok )
+			{
+				if ( bestSum < 0.0 && best.why.empty() ) best.why = r.why;
+				continue;
+			}
+			if ( way == 1 )
+			{
+				// the matrix on the model as it came: M * U, U = (x, y, z) -> (x, -z, y)
+				double m[12];
+				std::copy( r.m, r.m + 12, m );
+				for ( int row = 0; row < 3; ++row )
+				{
+					r.m[row * 4 + 0] = m[row * 4 + 0];
+					r.m[row * 4 + 1] = m[row * 4 + 2];
+					r.m[row * 4 + 2] = -m[row * 4 + 1];
+				}
+				r.stoodUp = true;
+			}
+			const double sum = r.footprintFit + r.within05 + r.scanCovered;
+			if ( sum > bestSum )
+			{
+				bestSum = sum;
+				best    = std::move( r );
+			}
+		}
+		if ( bestSum < 0.0 ) best.ok = false;
+		return best;
 	}
 }

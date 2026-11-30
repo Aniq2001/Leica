@@ -282,7 +282,7 @@ SYSTEM_PROMPT = [
     "{\"operation\": \"overlay\"}\n",
     "   Overlay: a 3D model (a GLB, glTF, OBJ, FBX, a mesh made from photos or by Leica City Builder) or another scan laid ",
     "over a scan of the same building - made the size of the building in the scan, turned (round the vertical) and moved ",
-    "onto it, its base on the ground; it takes the scan's map coordinates. What moves: the model selected, else the newest ",
+    "onto it, its base on the ground (a model saved lying on its side, Y up, is stood up); it takes the scan's map coordinates; and it is compared with the scan - the building's scan points coloured by their distance to the model (green within 0.3 m, yellow to 1 m, red over 1 m: where they differ). Any model Leica opens: GLB / glTF, OBJ, PLY, STL, OFF, DXF, SLPK, and in the developer edition FBX, DAE, 3DS, 3MF and IFC. What moves: the model selected, else the newest ",
     "3D model in the tree; onto: the scan(s) selected, else every scan shown. Other keys: resize (false keeps the model's ",
     "size, when it is already in metres), move and onto (names, when the user names them), stretch (false keeps the model's proportions: one size for all - by default its length, width and height are each sized to the building, kept when that fits better). The answer box says how much ",
     "bigger it was made, the turn, and how well it fits (the footprints' overlap). Use it for overlap / overlay / ",
@@ -1007,6 +1007,8 @@ overlay the model on the point cloud => {"operation": "overlay"}
 make the glb the same size as the las and put it on the building => {"operation": "overlay"}
 align the 3d model to the scan but keep its size => {"operation": "overlay", "resize": false}
 overlap the glb on the scan but keep its shape => {"operation": "overlay", "stretch": false}
+compare the model with the scan => {"operation": "overlay"}
+compare the fbx and the las => {"operation": "overlay"}
 tindihkan model glb dengan scan => {"operation": "overlay"}
 split into 100 m tiles => {"operation": "split_tiles", "tile_size": 100}
 tile the cloud => {"operation": "split_tiles"}

@@ -34,6 +34,7 @@ namespace Overlay
 	{
 		bool   resize   = true;  //!< false: the model keeps its size (it is already in metres), only turned and moved
 		bool   stretch  = true;  //!< the length, width and height each sized on their own (0.75-1.33 times), kept when it fits better
+		bool   upright  = true;  //!< tried also stood up from Y up (glTF, FBX, COLLADA, Blender) - the better fit kept
 		bool   onGround = true;  //!< its base on the scan's ground (else its height comes from the 3D fit alone)
 		double minHeight = 2.0;  //!< m: what stands this much over the ground is the building
 	};
@@ -52,6 +53,10 @@ namespace Overlay
 		double      buildingArea = 0.0;   //!< m2, the building's footprint in the scan
 		size_t      scanPoints = 0;       //!< the building's points in the scan used for the 3D fit
 		int         iterations = 0;
+		bool        stoodUp = false;   //!< it came lying on its side (Y up) and was stood up
+		std::vector<P3>    comparePoints; //!< the building's scan points round the model (scan coordinates)...
+		std::vector<float> compareDist;   //!< ... and each one's distance to the model (m, 3 = 3 m or more)
+		double      compareClose = 0.0, compareNear = 0.0, compareFar = 0.0; //!< shares within 0.3 m, 0.3-1 m, over 1 m
 		bool        stretched = false;                                    //!< sized on its own along each way (else one size for all)
 		double      sizeLength = 1.0, sizeWidth = 1.0, sizeHeight = 1.0; //!< the size factors along its long side, across it, up
 		double      oneSizeFootprint = 0.0, oneSizeWithin = 0.0, oneSizeCovered = 0.0; //!< the fit with one size for all, for the report
