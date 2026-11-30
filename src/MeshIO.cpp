@@ -5,7 +5,9 @@
 
 #include "COLLADA.h"
 #include "IFC.h"
-#include "glTF.h"
+#include "FBX.h"
+#include "ThreeDS.h"
+#include "ThreeMF.h"
 
 // Must be positioned last, otherwise it conflicts with a Qt header
 #include "assimp/version.h"
@@ -29,8 +31,11 @@ ccIOPluginInterface::FilterList MeshIO::getFilters()
 {
    // clang-format off
    return {
+      // (Leica Cloud Mapper: no glTF here - Leica reads GLB / glTF itself, with the map offset it saves; FBX, 3DS and 3MF added)
       FileIOFilter::Shared( new COLLADAFilter ),
-      FileIOFilter::Shared( new glTFFilter ),
-      FileIOFilter::Shared( new IFCFilter ), 
+      FileIOFilter::Shared( new IFCFilter ),
+      FileIOFilter::Shared( new FBXFilter ),
+      FileIOFilter::Shared( new ThreeDSFilter ),
+      FileIOFilter::Shared( new ThreeMFFilter ),
    };
 }
