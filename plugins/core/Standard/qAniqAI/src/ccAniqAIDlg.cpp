@@ -10,6 +10,7 @@
 #include "ccTowerFit.h"
 #include "ccLineSeen.h"
 #include "ccRoofCheck.h"
+#include "ccRoofFaces.h"
 #include "ccStraightSides.h"
 #if LCM_WITH_VISION
 #include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
@@ -30075,6 +30076,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	size_t bumpsRedrawn = 0; // (pinnacles and gablets on the side views' tops redrawn from their points)
 	size_t reviewLines = 0;            // (the second look: lines drawn 0.4-1.4 m off their crease, NEEDS_REVIEW)
 	double reviewLinesLength = 0.0;    // m
+	size_t roofFromFacesBuildings = 0; // (buildings whose roof lines came from their faces - "roof_from_faces")
 	size_t refitLines = 0;             // (the second look: NEEDS_REVIEW lines moved onto their crease, now supported - "roof_lines_refit")
 	double refitLinesLength = 0.0;     // m
 	// the roof lines come with all sides, or alone ("the roof truss", "roof lines": the outlines and the roofs' lines, no
@@ -30238,6 +30240,27 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				const double roofCell = std::min( 1.0 * scale, std::max( 0.25 * scale, density > 0.0 ? std::sqrt( 4.0 / density ) : 1.0 * scale ) );
 				BuildingOutlines::RoofStats rs;
 				std::vector<BuildingOutlines::RoofLine> roofLines = BuildingOutlines::RoofWireframe( rp, b.outer, scale, roofCell, &rs );
+				// ("roof_from_faces", on trial, off: the roof's truss from its faces - ccRoofFaces.h: the faces found, the lines where two
+				// meet, the corners joined on the meeting planes. Aniq, 30 Nov 2026: "how can i improve the line of outline 3D". The steps
+				// of the crease way are kept; when under two faces are found, the crease way's lines stay)
+				if ( action.value( "roof_from_faces" ).toBool( false ) )
+				{
+					RoofFaces::Stats fs;
+					std::vector<BuildingOutlines::RoofLine> faceLines = RoofFaces::Lines( rp, b.outer, scale, &fs );
+					if ( !faceLines.empty() )
+					{
+						for ( const BuildingOutlines::RoofLine& rl : roofLines )
+							if ( rl.kind == BuildingOutlines::RoofLine::Step ) faceLines.push_back( rl );
+						roofLines.swap( faceLines );
+						rs.ridges = rs.hips = rs.valleys = rs.steps = 0;
+						for ( const BuildingOutlines::RoofLine& rl : roofLines )
+							( rl.kind == 1 ? rs.ridges : rl.kind == 2 ? rs.hips : rl.kind == 3 ? rs.valleys : rs.steps ) += 1;
+						rs.planes = fs.faces;
+						++roofFromFacesBuildings;
+						if ( outlineDebug )
+							fprintf( stderr, "ROOFFACES building %d: %zu faces, %zu lines, %zu corners joined\n", b.label, fs.faces, fs.lines, fs.corners );
+					}
+				}
 				// a level ridge where its two roof sides meet (the shared way, PostTerra's note 8a2): near each end of it (its
 				// first and last third), a straight line across it through the highest roof point of each 0.3 m square 0.3 to
 				// 3 m to either side, each side falling away by 0.15 or more within 12 cm; the end goes to where the two meet,
@@ -33384,6 +33407,10 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                      .arg( roofValleys ).arg( roofValleys == 1 ? "" : "s" ).arg( roofSteps ).arg( roofSteps == 1 ? "" : "s" )
 				                      .arg( roofColourName )
 				                : QStringLiteral( "  Roof lines:      none found (flat roofs at one height, or roofs not scanned from above)" ) );
+				if ( roofFromFacesBuildings )
+					report << QStringLiteral( "  Roof faces:      %1 building%2' roof lines drawn where %3 roof faces meet (each face a plane fitted to its points; "
+					                          "the corners joined on the meeting planes) - \"roof_from_faces\", on trial" )
+					              .arg( roofFromFacesBuildings ).arg( roofFromFacesBuildings == 1 ? "" : "s" ).arg( roofFromFacesBuildings == 1 ? "its" : "their" );
 				if ( refitLines )
 					report << QStringLiteral( "  Second look:     %1 roof line%2 (%3 m) moved onto %4 crease or step, found in the scan 0.4-1.4 m from %5, and %6 ends joined to %7 "
 					                          "neighbours: now on the scan. \"roof_lines_refit\": false leaves them where they were drawn" )
