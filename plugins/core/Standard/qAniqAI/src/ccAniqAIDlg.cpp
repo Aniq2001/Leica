@@ -30435,6 +30435,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					                                          .arg( rs.valleys ).arg( rs.valleys == 1 ? "" : "s" ).arg( rs.steps ).arg( rs.steps == 1 ? "" : "s" ) );
 					int counter[5] = { 0, 0, 0, 0, 0 };
 					std::vector<CCVector3d> reviewDots; // (the NEEDS_REVIEW lines dotted over in the view, every 0.15 m)
+					// (the NEEDS_REVIEW lines in a group of their own, hidden at first: drawn 0.4-1.4 m off their crease, they made the
+					// view a tangle - on St Peter 56 of 93 roof lines, the zig-zags along the nave. Aniq, 30 Nov 2026: "some of the line
+					// too messy make it more BEAUTIFUL". Ticked in the tree, or "show_review_lines": true, they show; the DXF and the
+					// roof plan keep them dashed either way - those are written from the record, not from the view)
+					ccHObject* reviewGroup = nullptr;
+					size_t reviewCount = 0;
 					for ( size_t li = 0; li < roofLines.size(); ++li )
 					{
 						const BuildingOutlines::RoofLine& rl = roofLines[li];
@@ -30464,8 +30470,12 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 							{
 								l3->setMetaData( "AR.status", QStringLiteral( "NEEDS_REVIEW" ) );
 								l3->setMetaData( "AR.reason", QStringLiteral( "a crease 0.4-1.4 m from the line: drawn off its crease" ) );
+								if ( !reviewGroup ) reviewGroup = new ccHObject( QString() );
+								reviewGroup->addChild( l3 );
+								++reviewCount;
 							}
-							roofGroup->addChild( l3 );
+							else
+								roofGroup->addChild( l3 );
 						}
 						if ( review )
 							for ( size_t q = 0; q + 1 < local.size(); ++q )
@@ -30501,6 +30511,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						}
 						else
 							delete dots;
+					}
+					if ( reviewGroup )
+					{
+						reviewGroup->setName( QStringLiteral( "Building %1 roof lines NEEDS REVIEW (%2 line%3, 0.4-1.4 m off their crease - tick to show)" )
+						                          .arg( record.id ).arg( reviewCount ).arg( reviewCount == 1 ? "" : "s" ) );
+						reviewGroup->setEnabled( action.value( "show_review_lines" ).toBool( false ) );
+						roofGroup->addChild( reviewGroup );
 					}
 					lineOf[k]->addChild( roofGroup );
 					roofRidges += rs.ridges; roofHips += rs.hips; roofValleys += rs.valleys; roofSteps += rs.steps;
