@@ -23248,6 +23248,7 @@ static void writeDxfPicture( const QString& dxfPath, const QString& pngPath = QS
 			case 30: return QColor( 230, 120, 0 );
 			case 34: return QColor( 170, 80, 0 );
 			case 50: return QColor( 160, 150, 0 );
+			case 200: return QColor( 120, 50, 220 ); // (an open arcade's arches, violet: 1 Dec 2026)
 			case 221: return QColor( 170, 0, 120 );
 			default: return QColor( 25, 25, 25 ); // 7 (white or black: black on white) and the rest
 		}
@@ -23506,7 +23507,8 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 	}
 	std::vector<std::pair<QString, QString>> layers = { { mainLayer, "3" }, { "COURTYARDS", "30" }, { mainLayer + "_LABELS", "7" }, { secondLayer, "7" },
 	                                                    { mainLayer + "_ON_GROUND", "4" }, { mainLayer + "_SIDES", "2" }, { mainLayer + "_WINDOWS", "5" },
-	                                                    { mainLayer + "_DOORS", "1" }, { mainLayer + "_ROOF_LINES", trussAci }, { mainLayer + "_ROOF_STEPS", "3" },
+	                                                    { mainLayer + "_DOORS", "1" }, { mainLayer + "_ARCHES", "200" },
+	                                                    { mainLayer + "_ROOF_LINES", trussAci }, { mainLayer + "_ROOF_STEPS", "3" },
 	                                                    { mainLayer + "_COLUMNS", "30" }, { mainLayer + "_3D", "3" }, { mainLayer + "_TOWERS", "6" },
 	                                                    { "AR_NAMES", "8" } };
 	static const char* levelColours[10] = { "5", "30", "3", "1", "6", "34", "221", "8", "50", "4" };
@@ -23665,7 +23667,9 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		for ( size_t i = 0; i < record.sides.size(); ++i )     if ( record.sides[i].size() >= 2 ) putChecked( record.sides[i], true, mainLayer + "_SIDES", "sides", i );
 		for ( size_t i = 0; i < record.sidesOpen.size(); ++i ) putChecked( record.sidesOpen[i], false, mainLayer + "_SIDES", "sidesOpen", i );
 		// each opening named the shared way (the AR scheme, S0): a TEXT "<AR.id>|<AR.class>|<AR.status>|<name>" on AR_NAMES at its
-		// first corner, so the class survives the round trip (an arch is on the doors' layer). OBSERVED: measured on its own wall.
+		// first corner, so the class survives the round trip. OBSERVED: measured on its own wall. An open arcade's arches are on a
+		// layer of their own, <main>_ARCHES (ACI 200, violet), since 1 Dec 2026 - on the doors' layer before, they read as doors in
+		// AutoCAD and on the plans (the owner: "give arches their own layer")
 		// (Numbered in the order found, wall after wall round the building - not yet the scheme's north-first order)
 		auto named = [&]( const std::vector<std::vector<CCVector3d>>& set, const QString& layer, const char* letter, const char* cls, const char* title )
 		{
@@ -23688,7 +23692,7 @@ static bool writeOutlinesDxf( const QString& path, const std::vector<OutlineReco
 		};
 		named( record.windows, mainLayer + "_WINDOWS", "W", "window", "Window" );
 		named( record.doors, mainLayer + "_DOORS", "D", "door", "Door" );
-		named( record.arches, mainLayer + "_DOORS", "A", "arch", "Arch" );
+		named( record.arches, mainLayer + "_ARCHES", "A", "arch", "Arch" );
 		for ( int set = 0; set < 2; ++set )
 		{
 			// an open 3D line: a ridge, a hip or a valley of the roof truss; then the steps of a flat roof, on their own layer
@@ -31451,6 +31455,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 		const double cw = std::max( 0.1, std::min( 0.25, cellSize / 2.0 ) ) * scale; // the wall grid, local units
 		const ccColor::Rgb lightBlue( 90, 200, 255 );
 		const ccColor::Rgb orangeRgb( 255, 150, 40 );
+		const ccColor::Rgb archRgb( 170, 110, 255 ); // (an open arcade's arches: violet, apart from the doors - 1 Dec 2026)
 #if LCM_WITH_VISION
 		// (the vision openings TRIAL, developer edition only, "vision_openings": true - off by default: the shared cmvision finder (SAM 2 on
 		// wall pictures of the scan) run on this PC once for the scan; its boxes on a building's walls join Leica's below - one box per
@@ -32125,7 +32130,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                                   .arg( f.width / scale, 0, 'f', 1 ).arg( f.height / scale, 0, 'f', 1 ).arg( f.facing )
 				                                   .arg( f.arcade ? QStringLiteral( "arcade" ) : QStringLiteral( "wall" ) )
 				                                   .arg( f.behind ? QStringLiteral( ", seen above something in front" ) : f.vision ? QStringLiteral( ", vision finder (trial)" ) : QString() ),
-				                               f.door ? orangeRgb : lightBlue, std::max( 1, lineWidth - 1 ) );
+				                               arch ? archRgb : f.door ? orangeRgb : lightBlue, std::max( 1, lineWidth - 1 ) );
 				if ( !line ) continue;
 				if ( !openingsGroup ) openingsGroup = new ccHObject( "openings" );
 				openingsGroup->addChild( line );
@@ -33435,7 +33440,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				                                            "front\"): check them." )
 				                                .arg( behindCount ).arg( behindCount == 1 ? "was" : "were" )
 				                          : QString() )
-				          + ( archCount ? QStringLiteral( " And %1 arch%2 of an open arcade, on the arcade's face in front of the walls (on the doors' layer, named \"arch\")." )
+				          + ( archCount ? QStringLiteral( " And %1 arch%2 of an open arcade, on the arcade's face in front of the walls (violet, on a layer of their own, "
+				                                          "BUILDINGS_ARCHES, named \"arch\")." )
 				                              .arg( archCount ).arg( archCount == 1 ? "" : "es" )
 				                        : QString() )
 				          + ( openingsMerged ? QStringLiteral( " %1 opening%2 found twice (a wall and the next one's end, or the wall seen through an arch) drawn once." )
@@ -49892,7 +49898,7 @@ namespace
 			for ( int set = 0; set < 3; ++set )
 				for ( const auto& shape : set == 0 ? s.windows : set == 1 ? s.doors : s.arches )
 				{
-					closed( shape, x0, set == 0 ? "ELEVATION_WINDOWS" : "ELEVATION_DOORS" );
+					closed( shape, x0, set == 0 ? "ELEVATION_WINDOWS" : set == 1 ? "ELEVATION_DOORS" : "ELEVATION_ARCHES" );
 					double u0 = std::numeric_limits<double>::max(), u1 = -u0, z0 = u0, z1 = -u0;
 					for ( const auto& p : shape ) { u0 = std::min( u0, p.first ); u1 = std::max( u1, p.first ); z0 = std::min( z0, p.second ); z1 = std::max( z1, p.second ); }
 					const QString size = QStringLiteral( "%1 x %2" ).arg( metres( u1 - u0 ), metres( z1 - z0 ) );
@@ -49947,8 +49953,8 @@ namespace
 
 	const std::map<QString, int>& elevationLayers()
 	{
-		static const std::map<QString, int> layers = { { "ELEVATION", 7 }, { "ELEVATION_WINDOWS", 5 }, { "ELEVATION_DOORS", 30 }, { "ELEVATION_LEVELS", 1 },
-		                                               { "ELEVATION_TEXT", 7 }, { "ELEVATION_DIMENSIONS", 8 }, { "ELEVATION_PILLARS", 9 } };
+		static const std::map<QString, int> layers = { { "ELEVATION", 7 }, { "ELEVATION_WINDOWS", 5 }, { "ELEVATION_DOORS", 30 }, { "ELEVATION_ARCHES", 200 },
+		                                               { "ELEVATION_LEVELS", 1 }, { "ELEVATION_TEXT", 7 }, { "ELEVATION_DIMENSIONS", 8 }, { "ELEVATION_PILLARS", 9 } };
 		return layers;
 	}
 
@@ -50421,7 +50427,7 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 		                      : QStringLiteral( "Floors: none were seen in the scan (the 3D outline finds a floor only where its slab is seen - from inside, or a "
 		                                        "walkway's ceiling from the street; from the air never), so the sides have no floor lines - each has its "
 		                                        "ground and its height. Storeys are never guessed on a drawing." ) );
-		report << QStringLiteral( "Windows and doors: the 3D outline's own (layers ELEVATION_WINDOWS and ELEVATION_DOORS, each with its size), on the side whose wall "
+		report << QStringLiteral( "Windows and doors: the 3D outline's own (layers ELEVATION_WINDOWS and ELEVATION_DOORS, an open arcade's arches on ELEVATION_ARCHES, each with its size), on the side whose wall "
 		                          "they are on%1." ).arg( openings ? QString() : QStringLiteral( " - left out, as asked" ) );
 		report << ( !pillars ? QStringLiteral( "Pillars: left out, as asked." )
 		            : pillarsDrawn ? QStringLiteral( "Pillars: %1 column%2 of the 3D outline drawn on the side %3 stand%4 in front of (ELEVATION_PILLARS), foot to top." )
@@ -50442,7 +50448,7 @@ bool ccAniqAIDlg::opBuilding2dDrawings( ccPointCloud* cloud, const QJsonObject& 
 		report << QStringLiteral( "Saved in %1:" ).arg( QDir::toNativeSeparators( folder ) );
 		for ( const QString& f : savedFiles ) report << QStringLiteral( "  " ) + f;
 		report << QStringLiteral( "The plans are in the scan's own coordinates; the elevations side by side (AutoCAD R12, layers ELEVATION, ELEVATION_WINDOWS, "
-		                          "ELEVATION_DOORS, ELEVATION_LEVELS, ELEVATION_TEXT, ELEVATION_DIMENSIONS, ELEVATION_PILLARS)." );
+		                          "ELEVATION_DOORS, ELEVATION_ARCHES, ELEVATION_LEVELS, ELEVATION_TEXT, ELEVATION_DIMENSIONS, ELEVATION_PILLARS)." );
 	}
 	if ( !failed.isEmpty() ) report << QStringLiteral( "Not done: %1" ).arg( failed.mid( 0, 5 ).join( "; " ) );
 	if ( elevations && sidesDrawn == 0 && !footprintPlan && !roofPlan )
