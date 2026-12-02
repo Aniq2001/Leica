@@ -65,6 +65,8 @@ function( lcm_add_ai_sources target )
 			${LCM_AI_DIR}/include/ccMapCheck.h
 			${LCM_AI_DIR}/include/ccAiProvider.h
 			${LCM_AI_DIR}/include/ccMeasure.h
+			${LCM_AI_DIR}/include/ccLineReview.h
+			${LCM_AI_DIR}/src/ccLineReview.cpp
 			# how a request's words are read without the AI: the word lists the recognisers share (AI plan step 2)
 			${LCM_AI_DIR}/include/ccUnderstand.h
 			${LCM_AI_DIR}/src/ccUnderstand.cpp

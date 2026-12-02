@@ -34,6 +34,7 @@ class ccGLWindowInterface;
 class ccMainAppInterface;
 class ccMapCheckPanel;
 class ccMeasurePanel;
+class ccReviewPanel;
 class QAction;
 class ccModelPreview;
 class ccPointCloud;
@@ -162,6 +163,11 @@ public:
 	void openMeasure();
 	//! Its button (the plugin's toolbar, Leica's everyday toolbar, the 3D view's right-click menu)
 	QAction* measureAction();
+	//! The Review tab (the roof lines the 3D outline is unsure of, one at a time: Keep or Drop - what is decided reaches the DXF)
+	void openReview();
+	QAction* reviewAction();
+	//! (test harness) the Review tab's lines; JSON {"show":row} {"keep":row} {"drop":row} {"png":path}; the rows and counts back
+	Q_INVOKABLE QString testReview( const QString& json );
 	//! (test harness, --grab-dialogs) pictures in 'folder' of Settings with each AI chosen and of "Where on Earth is the
 	//! scan?" (shown, not answered); what they offer, as text
 	Q_INVOKABLE QString testGrabDialogs( const QString& folder );
@@ -555,6 +561,9 @@ private:
 	ccMeasurePanel*        m_measurePanel  = nullptr;
 	QDockWidget*           m_measureDock   = nullptr;
 	QAction*               m_measureAction = nullptr;
+	ccReviewPanel*         m_reviewPanel   = nullptr;
+	QDockWidget*           m_reviewDock    = nullptr;
+	QAction*               m_reviewAction  = nullptr;
 	ccMapCheckPanel*       m_mapPanel    = nullptr;
 	QDockWidget*           m_mapDock     = nullptr;
 	QNetworkAccessManager* m_mapNet      = nullptr;

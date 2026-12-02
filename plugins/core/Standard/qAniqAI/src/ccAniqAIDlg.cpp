@@ -12,6 +12,7 @@
 #include "ccRoofCheck.h"
 #include "ccRoofFaces.h"
 #include "ccOverlay.h"
+#include "ccLineReview.h"
 #include "ccStraightSides.h"
 #if LCM_WITH_VISION
 #include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
@@ -26758,6 +26759,121 @@ namespace
 static void forgetKeptOutlines( const QList<unsigned>& newest )
 {
 	if ( s_keptOutlines.group != 0 && !newest.contains( s_keptOutlines.group ) ) s_keptOutlines = KeptOutlines();
+}
+
+// ---------------------------------------------------------------------------
+// The Review tab (2 Dec 2026): the roof lines the 3D outline's second look is unsure of, one at a time. A line decided here is
+// decided in the outline kept for saving too (s_keptOutlines: what "save as dxf" and the 2D drawings write), found by its corners
+// ---------------------------------------------------------------------------
+static bool sameLine( const std::vector<CCVector3d>& a, const std::vector<CCVector3d>& b )
+{
+	if ( a.size() != b.size() || a.empty() ) return false;
+	for ( size_t i = 0; i < a.size(); ++i )
+		if ( ( a[i] - b[i] ).norm() > 0.02 ) return false;
+	return true;
+}
+
+//! The line with those corners kept (its NEEDS_REVIEW taken off) or dropped, in every building kept; true when it was found
+static bool reviewKeptLine( const std::vector<CCVector3d>& global, bool keep )
+{
+	bool found = false;
+	for ( std::vector<OutlineRecord>* records : { &s_keptOutlines.records, &s_keptOutlines.truss } )
+		for ( OutlineRecord& r : *records )
+			for ( int set = 0; set < 2; ++set )
+			{
+				std::vector<std::vector<CCVector3d>>& lines  = set == 0 ? r.roofLines : r.roofSteps;
+				std::vector<unsigned char>&           review = set == 0 ? r.roofLinesReview : r.roofStepsReview;
+				review.resize( lines.size(), 0 );
+				for ( size_t i = 0; i < lines.size(); ++i )
+					if ( review[i] && sameLine( lines[i], global ) )
+					{
+						found = true;
+						if ( keep ) review[i] = 0;
+						else { lines.erase( lines.begin() + static_cast<long>( i ) ); review.erase( review.begin() + static_cast<long>( i ) ); }
+						break;
+					}
+			}
+	return found;
+}
+
+QAction* ccAniqAIDlg::reviewAction()
+{
+	if ( !m_reviewAction )
+	{
+		QPixmap tick( 32, 32 );
+		tick.fill( Qt::transparent );
+		{
+			QPainter p( &tick );
+			p.setRenderHint( QPainter::Antialiasing );
+			p.setPen( QPen( QColor( 120, 10, 30 ), 1.5 ) );
+			p.setBrush( QColor( 236, 29, 66 ) );
+			p.drawEllipse( QRectF( 3, 3, 26, 26 ) );
+			p.setPen( QPen( Qt::white, 3.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin ) );
+			p.drawPolyline( QPolygonF( { QPointF( 9, 17 ), QPointF( 14, 22 ), QPointF( 23, 10 ) } ) );
+		}
+		m_reviewAction = new QAction( QIcon( tick ), QStringLiteral( "Review" ), this );
+		m_reviewAction->setToolTip( QStringLiteral( "<b>Review</b> - the roof lines the 3D outline is unsure of, one at a time: see each in the 3D view, then Keep or Drop it" ) );
+		m_reviewAction->setStatusTip( QStringLiteral( "Keep or drop the roof lines the 3D outline is unsure of" ) );
+		connect( m_reviewAction, &QAction::triggered, this, &ccAniqAIDlg::openReview );
+	}
+	return m_reviewAction;
+}
+
+void ccAniqAIDlg::openReview()
+{
+	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
+	if ( !window ) return;
+	if ( !m_reviewDock )
+	{
+		m_reviewPanel = new ccReviewPanel( m_app );
+		m_reviewPanel->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_reviewPanel->setDecided( []( const std::vector<CCVector3d>& global, bool keep ) { reviewKeptLine( global, keep ); } );
+		m_reviewDock = new QDockWidget( QStringLiteral( "Review" ), window );
+		m_reviewDock->setObjectName( QStringLiteral( "LeicaReviewDock" ) );
+		QScrollArea* scroll = new QScrollArea( m_reviewDock );
+		scroll->setWidgetResizable( true );
+		scroll->setFrameShape( QFrame::NoFrame );
+		scroll->setHorizontalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
+		scroll->setWidget( m_reviewPanel );
+		scroll->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_reviewDock->setWidget( scroll );
+		window->addDockWidget( Qt::RightDockWidgetArea, m_reviewDock );
+		if ( QDockWidget* assistant = window->findChild<QDockWidget*>( QStringLiteral( "LeicaAIDock" ) ) ) window->tabifyDockWidget( assistant, m_reviewDock );
+	}
+	m_reviewDock->show();
+	m_reviewDock->raise();
+	m_reviewPanel->refresh();
+}
+
+QString ccAniqAIDlg::testReview( const QString& json )
+{
+	openReview();
+	if ( !m_reviewPanel ) return QStringLiteral( "the Review tab did not open (no main window?)" );
+	const QJsonObject asked = QJsonDocument::fromJson( json.toUtf8() ).object();
+	m_reviewPanel->refresh();
+	QStringList lines;
+	lines << QStringLiteral( "to review at the start: %1" ).arg( m_reviewPanel->count() );
+	if ( asked.contains( "show" ) ) lines << QStringLiteral( "show %1: %2" ).arg( asked.value( "show" ).toInt() ).arg( m_reviewPanel->showRow( asked.value( "show" ).toInt() ) ? "ok" : "no such row" );
+	if ( asked.contains( "png" ) )
+	{
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		lines << ( m_reviewPanel->grab().save( asked.value( "png" ).toString() ) ? QStringLiteral( "picture written" ) : QStringLiteral( "no picture" ) );
+	}
+	for ( const QJsonValue& v : asked.value( "keep" ).toArray() ) lines << QStringLiteral( "keep %1: %2" ).arg( v.toInt() ).arg( m_reviewPanel->decideRow( v.toInt(), true ) ? "ok" : "no such row" );
+	for ( const QJsonValue& v : asked.value( "drop" ).toArray() ) lines << QStringLiteral( "drop %1: %2" ).arg( v.toInt() ).arg( m_reviewPanel->decideRow( v.toInt(), false ) ? "ok" : "no such row" );
+	if ( asked.value( "keep_all" ).toBool( false ) ) while ( m_reviewPanel->count() > 0 && m_reviewPanel->decideRow( 0, true ) ) {}
+	if ( asked.value( "drop_all" ).toBool( false ) ) while ( m_reviewPanel->count() > 0 && m_reviewPanel->decideRow( 0, false ) ) {}
+	lines << QStringLiteral( "left to review: %1, kept %2, dropped %3" ).arg( m_reviewPanel->count() ).arg( m_reviewPanel->kept() ).arg( m_reviewPanel->dropped() );
+	if ( asked.value( "save_dxf" ).toBool( false ) )
+	{
+		// (what "save as dxf" does right after the outline: the kept outline written again with what was decided)
+		bool        handled = false;
+		QString     report, error;
+		QJsonObject save{ { "overwrite", true } };
+		const bool  ok = saveKeptOutlines( this, m_app, m_newestResults, QStringLiteral( "dxf" ), save, handled, report, error );
+		lines << QStringLiteral( "save dxf: handled %1, ok %2 %3" ).arg( handled ).arg( ok ).arg( error );
+	}
+	return lines.join( '\n' );
 }
 
 static bool saveKeptOutlines( QWidget* parent, ccMainAppInterface* app, const QList<unsigned>& newest, const QString& format, const QJsonObject& action,

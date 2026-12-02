@@ -1176,6 +1176,16 @@ int main( int argc, char** argv )
 			say( QStringLiteral( "MEASURE\n%1" ).arg( result ) );
 			continue;
 		}
+		if ( arg == "--test-review" )
+		{
+			// the Review tab (the roof lines the 3D outline is unsure of): --test-review {"show":0,"png":"panel.png","keep":[0],"drop":[0],"keep_all":true}
+			const QString value = next();
+			if ( !ensurePlugin() ) return 5;
+			QString result;
+			QMetaObject::invokeMethod( dialog, "testReview", Qt::DirectConnection, Q_RETURN_ARG( QString, result ), Q_ARG( QString, value ) );
+			say( QStringLiteral( "REVIEW\n%1" ).arg( result ) );
+			continue;
+		}
 		if ( arg == "--test-map-check" )
 		{
 			// the Map check tab of the last model saved as KMZ / GDB (needs --window and LCM_TEST_MAPCHECK):

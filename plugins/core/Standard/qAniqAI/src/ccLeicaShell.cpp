@@ -397,7 +397,7 @@ QToolBar* LeicaShell::buildEssentials()
 	bar->addSeparator();
 	add( "actionSegment" );
 	// measuring: the Measure tab (Leica's point picking stays in Expert)
-	if ( m_ai ) bar->addAction( m_ai->measureAction() );
+	if ( m_ai ) { bar->addAction( m_ai->measureAction() ); bar->addAction( m_ai->reviewAction() ); }
 	else add( "actionPointPicking" );
 	bar->addSeparator();
 	if ( m_aiAction ) bar->addAction( m_aiAction );
