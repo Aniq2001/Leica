@@ -128,6 +128,8 @@
     <property name="title">
      <string>&amp;Help</string>
     </property>
+    <addaction name="actionHelp"/>
+    <addaction name="actionManualPdf"/>
     <addaction name="actionAbout"/>
     <addaction name="separator"/>
     <addaction name="actionEnableQtWarnings"/>
@@ -903,13 +905,21 @@ QTreeView::branch:open:has-children:has-siblings  {
   </action>
   <action name="actionHelp">
    <property name="text">
-    <string>&amp;Help</string>
+    <string>&amp;Manual ...</string>
    </property>
    <property name="statusTip">
-    <string>Help</string>
+    <string>Leica Cloud Mapper User Manual</string>
    </property>
    <property name="shortcut">
     <string>F1</string>
+   </property>
+  </action>
+  <action name="actionManualPdf">
+   <property name="text">
+    <string>User &amp;Manual (PDF) ...</string>
+   </property>
+   <property name="statusTip">
+    <string>Open printable Leica Cloud Mapper User Manual PDF</string>
    </property>
   </action>
   <action name="actionAbout">

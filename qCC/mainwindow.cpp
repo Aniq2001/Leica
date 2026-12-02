@@ -83,6 +83,11 @@
 
 // dialogs
 #include "ccAboutDialog.h"
+#include "ccManualDialog.h"
+#include <QDesktopServices>
+#include <QUrl>
+#include <QStandardPaths>
+#include <QFile>
 #include "ccAdjustZoomDlg.h"
 #include "ccAlignDlg.h"
 #include "ccApplication.h"
@@ -767,6 +772,23 @@ void MainWindow::connectActions()
 
 	//"About" menu entry
 	connect(m_UI->actionHelp, &QAction::triggered, this, &MainWindow::doActionShowHelpDialog);
+	connect(m_UI->actionManualPdf, &QAction::triggered, this, [this]()
+	{
+		QString appDir = QCoreApplication::applicationDirPath();
+		QString pdfPath = appDir + "/Leica_Cloud_Mapper_User_Manual.pdf";
+		if (!QFile::exists(pdfPath))
+		{
+			pdfPath = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/Leica Cloud Mapper/Leica_Cloud_Mapper_User_Manual.pdf";
+		}
+		if (QFile::exists(pdfPath))
+		{
+			QDesktopServices::openUrl(QUrl::fromLocalFile(pdfPath));
+		}
+		else
+		{
+			QMessageBox::warning(this, "Manual PDF", "User manual PDF not found at:\n" + pdfPath);
+		}
+	});
 	connect(m_UI->actionAboutPlugins, &QAction::triggered, m_pluginUIManager, &ccPluginUIManager::showAboutDialog);
 	connect(m_UI->actionEnableQtWarnings, &QAction::toggled, this, &MainWindow::doEnableQtWarnings);
 
@@ -6873,12 +6895,8 @@ void MainWindow::toggleExclusiveFullScreen(bool state)
 
 void MainWindow::doActionShowHelpDialog()
 {
-	QMessageBox messageBox;
-	messageBox.setTextFormat(Qt::RichText);
-	messageBox.setWindowTitle("Documentation");
-	messageBox.setText("Please look at the <a href='http://www.cloudcompare.org/doc/wiki'>wiki</a>");
-	messageBox.setStandardButtons(QMessageBox::Ok);
-	messageBox.exec();
+	ccManualDialog manualDlg(this);
+	manualDlg.exec();
 }
 
 void MainWindow::freezeUI(bool state)
@@ -12425,6 +12443,7 @@ void MainWindow::populateActionList()
 	m_actions.push_back(m_UI->actionFullScreen);
 	m_actions.push_back(m_UI->actionDisplaySettings);
 	m_actions.push_back(m_UI->actionHelp);
+	m_actions.push_back(m_UI->actionManualPdf);
 	m_actions.push_back(m_UI->actionAbout);
 	m_actions.push_back(m_UI->actionSetUniqueColor);
 	m_actions.push_back(m_UI->actionSetColorGradient);

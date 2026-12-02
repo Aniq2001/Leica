@@ -75,6 +75,10 @@ if( WIN32 AND TARGET hidapi::hidapi )
 	install( FILES $<TARGET_FILE:hidapi::hidapi> DESTINATION ${CLOUDCOMPARE_DEST_FOLDER} )
 endif()
 
+if( EXISTS "${CMAKE_SOURCE_DIR}/doc/leica/Leica_Cloud_Mapper_User_Manual.pdf" )
+	install( FILES ${CMAKE_SOURCE_DIR}/doc/leica/Leica_Cloud_Mapper_User_Manual.pdf DESTINATION ${CLOUDCOMPARE_DEST_FOLDER} )
+endif()
+
 if( CCCORELIB_USE_QT_CONCURRENT )
 	# We want *deployqt to handle this dependency, so instead of just copying the file
 	# link to the target.
