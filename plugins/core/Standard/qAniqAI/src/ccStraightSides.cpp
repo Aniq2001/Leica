@@ -226,7 +226,7 @@ namespace StraightSides
 	}
 
 	BuildingOutlines::Ring RedrawBumps( const BuildingOutlines::Ring& face, std::vector<Point> samples, const std::vector<Point>& raw, double minRise,
-	                                    double maxWidth, double edgeRise, double window, size_t* redrawn )
+	                                    double maxWidth, double edgeRise, double window, size_t* redrawn, bool levelSides )
 	{
 		if ( face.size() < 4 || samples.size() < 8 ) return face;
 		std::sort( samples.begin(), samples.end(), []( const Point& a, const Point& b ) { return a.x < b.x; } );
@@ -295,6 +295,14 @@ namespace StraightSides
 			// (on a level wall top: the wall top 2 m either side within 0.25 m)
 			const double l0 = levelAt( u0 - 2.0 * metre ), l1 = levelAt( u1 + 2.0 * metre );
 			if ( std::fabs( l0 - l1 ) > 0.25 * metre ) continue;
+			// (and level on each side on its own, from 1 to 3 m out: a gable's peak has the same height 2 m either side, on its two
+			// slopes - St Peter MERGE's transept ends, gables rising 8.5 m over 9 m, were redrawn as a 2 m spike on a level top
+			// 8 m under the gable, 2 Dec 2026. 'levelSides' false as before)
+			if ( levelSides )
+			{
+				const double s0 = levelAt( u0 - 1.0 * metre ) - levelAt( u0 - 3.0 * metre ), s1 = levelAt( u1 + 1.0 * metre ) - levelAt( u1 + 3.0 * metre );
+				if ( std::fabs( s0 ) > 0.25 * metre || std::fabs( s1 ) > 0.25 * metre ) continue;
+			}
 			// pointed when its points narrow to a tip: under half its base wide at 80 % of its height
 			// (its width there where the points cross that height, between the last one under and the first one over)
 			const double z80 = lvl + 0.8 * ( top - lvl );

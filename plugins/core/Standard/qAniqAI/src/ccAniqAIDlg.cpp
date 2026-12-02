@@ -31220,7 +31220,8 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 						straight = StraightSides::Straighten( faces[e], 0.3 * scale, 0.5 * scale, 6.0 );
 						// (a pinnacle or a gablet on a level wall top redrawn from the wall top's own points: its width and its point)
 						if ( e < topSamples.size() && !topSamples[e].empty() && action.value( "redraw_bumps" ).toBool( true ) )
-							straight = StraightSides::RedrawBumps( straight, topSamples[e], topRaw[e], 0.4 * scale, 2.5 * scale, 0.2 * scale, 5.0 * scale, &bumpsRedrawn );
+							straight = StraightSides::RedrawBumps( straight, topSamples[e], topRaw[e], 0.4 * scale, 2.5 * scale, 0.2 * scale, 5.0 * scale, &bumpsRedrawn,
+							                                       action.value( "bump_gable_guard" ).toBool( true ) );
 						sideCornersBefore += faces[e].size();
 						sideCornersAfter += straight.size();
 					}
@@ -32630,7 +32631,7 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 	// ---- 8f. each building in 3D: its outline stood up from the ground to the height it is drawn at (the roof edge),
 	// with an edge up each corner - with the floors' outlines (8e) and the columns (8d), the building's 3D outline.
 	// ("frame": false leaves it out) ----
-	size_t frameCount = 0, framesFromWalls = 0;
+	size_t frameCount = 0, framesFromWalls = 0, framesGabled = 0;
 	const bool wantFrame = !footprints && action.value( "frame" ).toBool( true );
 	if ( wantFrame )
 	{
@@ -32750,6 +32751,63 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 					}
 					if ( best < std::numeric_limits<double>::max() ) atStart[i] = atEnd[i] = best;
 				}
+				// (a side whose side view is a gable: the frame's top up its two slopes to the ridge, from the side view's top - level at
+				// the walls' 20th percentile it ran 6-7 m under St Peter MERGE's transept gables, 1.5 m over their eaves, and the gables
+				// were seen only in the side views, hidden by "clean_view". A gable: the side view's top rises 2 m or more over the
+				// side's level top and stands 1 m over it along 40 % of the side or more, the side 6 m long or more, under half its rises
+				// upright - not a pinnacle, a tower or a gablet.
+				// "frame_gables": false as before, 2 Dec 2026)
+				std::vector<std::vector<CCVector3d>> gableTop( nb ); // (each side's top from its start to its end, when a gable)
+				size_t gablesHere = 0;
+				if ( k < facesOf.size() && action.value( "frame_gables" ).toBool( true ) )
+					for ( size_t i = 0; i < nb; ++i )
+					{
+						if ( !ownTop[i] || atStart[i] != atEnd[i] ) continue; // (a level side only)
+						const BuildingOutlines::Point& A = bottom[i];
+						const BuildingOutlines::Point& B = bottom[( i + 1 ) % nb];
+						const double L = std::hypot( B.x - A.x, B.y - A.y );
+						if ( L < 6.0 * scale ) continue; // (a tower's 5 m sides are not gables)
+						for ( const DrawnFace& f : facesOf[k] )
+						{
+							if ( f.uv.size() < 4 || std::fabs( f.length - L ) > 0.3 * scale || std::hypot( f.ax - A.x, f.ay - A.y ) > 0.3 * scale
+							     || ( B.x - A.x ) * f.ex + ( B.y - A.y ) * f.ey < 0.99 * L )
+								continue;
+							// its top: vertex 2 (over the bottom's far end) round to the last (over its near end), turned to run from A to B
+							std::vector<BuildingOutlines::Point> top( f.uv.begin() + 2, f.uv.end() );
+							std::reverse( top.begin(), top.end() );
+							const double level = atStart[i] - f.base;
+							double high = -std::numeric_limits<double>::max(), over = 0.0, rise = 0.0, upright = 0.0;
+							for ( size_t q = 0; q < top.size(); ++q )
+							{
+								high = std::max( high, top[q].y );
+								if ( q + 1 < top.size() )
+								{
+									// (its rises and falls, and those steeper than 70 degrees: a gable's are its slopes, a tower's its sides)
+									const double dz = std::fabs( top[q + 1].y - top[q].y ), du0 = std::fabs( top[q + 1].x - top[q].x );
+									rise += dz;
+									if ( dz > 2.75 * du0 ) upright += dz;
+									// (the length along the wall of this piece standing 1 m over the level top)
+									const BuildingOutlines::Point& a = top[q];
+									const BuildingOutlines::Point& c = top[q + 1];
+									const double t1 = level + 1.0 * scale;
+									const double du = std::fabs( c.x - a.x );
+									if ( a.y >= t1 && c.y >= t1 ) over += du;
+									else if ( ( a.y - t1 ) * ( c.y - t1 ) < 0.0 ) over += du * std::fabs( ( a.y >= t1 ? a.y - t1 : c.y - t1 ) / ( c.y - a.y ) );
+								}
+							}
+							// (half of its rises upright or more: a tower or a block standing on it, drawn on their own - St Peter's west towers)
+							if ( high - level < 2.0 * scale || over < 0.4 * L || upright >= 0.5 * rise ) break;
+							for ( const BuildingOutlines::Point& p : top )
+								gableTop[i].emplace_back( f.ax + p.x * f.ex, f.ay + p.x * f.ey, f.base + p.y );
+							gableTop[i].front().x = A.x; gableTop[i].front().y = A.y; // (on the frame's own corners)
+							gableTop[i].back().x = B.x; gableTop[i].back().y = B.y;
+							atStart[i] = gableTop[i].front().z;
+							atEnd[i] = gableTop[i].back().z;
+							++gablesHere;
+							break;
+						}
+					}
+				framesGabled += gablesHere;
 				std::vector<double> upTo( nb );
 				for ( size_t i = 0; i < nb; ++i ) upTo[i] = std::max( atStart[i], atEnd[( i + nb - 1 ) % nb] );
 				// round the bottom, up the first corner, then each side along its own top and down and up the corner at its end
@@ -32758,8 +32816,13 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 				for ( size_t i = 0; i < nb; ++i )
 				{
 					const size_t j = ( i + 1 ) % nb;
-					path.emplace_back( bottom[i].x, bottom[i].y, atStart[i] );
-					path.emplace_back( bottom[j].x, bottom[j].y, atEnd[i] );
+					if ( !gableTop[i].empty() )
+						path.insert( path.end(), gableTop[i].begin(), gableTop[i].end() );
+					else
+					{
+						path.emplace_back( bottom[i].x, bottom[i].y, atStart[i] );
+						path.emplace_back( bottom[j].x, bottom[j].y, atEnd[i] );
+					}
 					if ( j != 0 )
 					{
 						path.emplace_back( bottom[j].x, bottom[j].y, z0 );
@@ -33684,6 +33747,9 @@ bool ccAniqAIDlg::opBuildingOutlines( ccPointCloud* cloud, const QJsonObject& ac
 			if ( framesFromWalls )
 				report << QStringLiteral( "%1 of them drawn from %2 walls: the walls' foot all round, each side up to its own walls' top." )
 				              .arg( framesFromWalls ).arg( framesFromWalls == 1 ? "its" : "their" );
+			if ( framesGabled )
+				report << QStringLiteral( "%1 gable%2 drawn up to %3 ridge in 3D, as in the side views (\"frame_gables\": false keeps every top level)." )
+				              .arg( framesGabled ).arg( framesGabled == 1 ? "" : "s" ).arg( framesGabled == 1 ? "its" : "their" );
 			if ( sideCornersBefore > sideCornersAfter )
 				report << QStringLiteral( "The side views drawn straight: %1 corners -> %2 (pieces within 0.3 m of a straight line made one, pieces "
 				                          "turning under 12 degrees one straight line, nearly level or upright ones squared; %3 pinnacle%4 or gablet%4 on "

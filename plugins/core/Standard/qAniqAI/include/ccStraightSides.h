@@ -38,8 +38,10 @@ namespace StraightSides
 	//! percentile over the bump's centre, else a flat top at that height between upright sides. St Peter's nave pinnacles,
 	//! 0.8 m wide, were drawn as humps 1.6-1.7 m wide. 'redrawn': how many
 	//! ('raw': the face's own points near its top - along, up - for the bumps' heights; may be empty)
+	//! ('levelSides': a bump only where the wall top is level on each side of it, 1 to 3 m out - not a gable's peak, 2 Dec 2026)
 	BuildingOutlines::Ring RedrawBumps( const BuildingOutlines::Ring& face, std::vector<BuildingOutlines::Point> samples, const std::vector<BuildingOutlines::Point>& raw,
-	                                    double minRise, double maxWidth, double edgeRise, double window, size_t* redrawn = nullptr );
+	                                    double minRise, double maxWidth, double edgeRise, double window, size_t* redrawn = nullptr,
+	                                    bool levelSides = true );
 
 	//! the corners of 'line' that turn more than 'deg' (the bends, for the report)
 	size_t Bends( const BuildingOutlines::Ring& line, bool closed, double deg = 10.0 );
