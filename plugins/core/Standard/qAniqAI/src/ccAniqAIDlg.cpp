@@ -14,6 +14,7 @@
 #include "ccOverlay.h"
 #include "ccLineReview.h"
 #include "ccCadEngine.h"
+#include "ccCadEdit.h"
 #include "ccStraightSides.h"
 #if LCM_WITH_VISION
 #include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
@@ -26904,6 +26905,163 @@ static void cadExport( const Cad::Drawing& drawing, std::vector<OutlineRecord>& 
 			if ( any ) r.seenAlong[m.first] = std::move( m.second );
 		}
 	}
+}
+
+QAction* ccAniqAIDlg::editAction()
+{
+	if ( !m_editAction )
+	{
+		QPixmap icon( 32, 32 );
+		icon.fill( Qt::transparent );
+		{
+			QPainter p( &icon );
+			p.setRenderHint( QPainter::Antialiasing );
+			p.setPen( QPen( QColor( 236, 29, 66 ), 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin ) );
+			p.drawPolyline( QPolygonF( { QPointF( 5, 26 ), QPointF( 5, 8 ), QPointF( 16, 8 ), QPointF( 16, 20 ), QPointF( 27, 20 ) } ) );
+			p.setPen( QPen( QColor( 120, 10, 30 ), 1.2 ) );
+			p.setBrush( Qt::white );
+			for ( const QPointF& c : { QPointF( 5, 8 ), QPointF( 16, 8 ), QPointF( 16, 20 ), QPointF( 27, 20 ) } ) p.drawRect( QRectF( c.x() - 3, c.y() - 3, 6, 6 ) );
+		}
+		m_editAction = new QAction( QIcon( icon ), QStringLiteral( "Edit outline" ), this );
+		m_editAction->setToolTip( QStringLiteral( "<b>Edit outline</b> - CAD tools for the 3D outline's lines: pick, move, draw, move a corner, split, join, parallel, trim, erase, with snapping and undo" ) );
+		m_editAction->setStatusTip( QStringLiteral( "Edit the 3D outline's lines like a CAD drawing" ) );
+		connect( m_editAction, &QAction::triggered, this, &ccAniqAIDlg::openEdit );
+	}
+	return m_editAction;
+}
+
+void ccAniqAIDlg::openEdit()
+{
+	QMainWindow* window = m_app ? m_app->getMainWindow() : nullptr;
+	if ( !window ) return;
+	if ( !m_editDock )
+	{
+		m_editPanel = new ccCadPanel( m_app );
+		m_editPanel->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_editPanel->setCallbacks(
+		    [this]( Cad::Drawing& drawing )
+		    {
+			    ccCadPanel::Source src;
+			    if ( s_keptOutlines.group == 0 ) { src.why = QStringLiteral( "No outline to edit: run a 3D outline with all sides first." ); return src; }
+			    ccHObject*          root  = m_app ? m_app->dbRootObject() : nullptr;
+			    const ccPointCloud* cloud = root ? dynamic_cast<const ccPointCloud*>( root->find( s_keptOutlines.cloud ) ) : nullptr;
+			    if ( !cloud || !root->find( s_keptOutlines.group ) ) { src.why = QStringLiteral( "The scan or the outline is gone from the tree: run the 3D outline again." ); return src; }
+			    const std::vector<OutlineRecord>& saved = s_keptOutlines.saved();
+			    cadImport( drawing, saved );
+			    src.shift = cloud->getGlobalShift();
+			    src.scale = cloud->getGlobalScale() > 0.0 ? cloud->getGlobalScale() : 1.0;
+			    for ( unsigned id : s_keptOutlines.lines )
+				    if ( id ) src.hide.push_back( id );
+			    src.ok = true;
+			    return src;
+		    },
+		    []( const Cad::Drawing& drawing )
+		    {
+			    std::vector<OutlineRecord>& saved = s_keptOutlines.trussOnly ? s_keptOutlines.truss : s_keptOutlines.records;
+			    size_t skipped = 0;
+			    cadExport( drawing, saved, &skipped );
+			    return QStringLiteral( "Applied: %1 lines in the outline. Ask for it as a DXF (or SHP, GDB, KMZ) to save it.%2" ).arg( drawing.size() )
+			        .arg( skipped ? QStringLiteral( " (%1 lines of no known layer were left out.)" ).arg( skipped ) : QString() );
+		    } );
+		m_editDock = new QDockWidget( QStringLiteral( "Edit" ), window );
+		m_editDock->setObjectName( QStringLiteral( "LeicaEditDock" ) );
+		QScrollArea* scroll = new QScrollArea( m_editDock );
+		scroll->setWidgetResizable( true );
+		scroll->setFrameShape( QFrame::NoFrame );
+		scroll->setHorizontalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
+		scroll->setWidget( m_editPanel );
+		scroll->setStyleSheet( AiTheme::PanelStyleSheet() );
+		m_editDock->setWidget( scroll );
+		window->addDockWidget( Qt::RightDockWidgetArea, m_editDock );
+		if ( QDockWidget* assistant = window->findChild<QDockWidget*>( QStringLiteral( "LeicaAIDock" ) ) ) window->tabifyDockWidget( assistant, m_editDock );
+		// clicking in the 3D view edits only while the tab is shown
+		connect( m_editDock, &QDockWidget::visibilityChanged, this, [this]( bool shown ) { if ( m_editPanel ) m_editPanel->setActive( shown ); } );
+	}
+	m_editDock->show();
+	m_editDock->raise();
+	m_editPanel->setActive( true );
+}
+
+QString ccAniqAIDlg::testEdit( const QString& json )
+{
+	openEdit();
+	if ( !m_editPanel ) return QStringLiteral( "the Edit tab did not open (no main window?)" );
+	const QJsonObject asked = QJsonDocument::fromJson( json.toUtf8() ).object();
+	QStringList lines;
+	if ( asked.value( "load" ).toBool( true ) ) lines << QStringLiteral( "load: %1, %2" ).arg( m_editPanel->loadOutline() ? "ok" : "FAILED" ).arg( m_editPanel->status() );
+	auto layerLine = [&]( const QString& layer, int n ) -> const Cad::Entity*
+	{
+		int k = 0;
+		for ( const Cad::Entity& e : m_editPanel->drawing().entities() )
+			if ( e.layer == layer && k++ == n ) return &e;
+		return nullptr;
+	};
+	for ( const QJsonValue& v : asked.value( "ops" ).toArray() )
+	{
+		const QJsonObject op = v.toObject();
+		QString what;
+		bool    ok = true;
+		if ( op.contains( "tool" ) ) { what = "tool " + op.value( "tool" ).toString(); ok = m_editPanel->setToolByName( op.value( "tool" ).toString() ); }
+		else if ( op.contains( "pick" ) )
+		{
+			const QJsonArray a = op.value( "pick" ).toArray();
+			what = QStringLiteral( "pick %1 %2" ).arg( a.at( 0 ).toString() ).arg( a.at( 1 ).toInt() );
+			ok = m_editPanel->pickLine( a.at( 0 ).toString(), a.at( 1 ).toInt() );
+		}
+		else if ( op.contains( "click_on" ) )
+		{
+			// a click on a line's middle, moved by dx dy: ["LAYER", n, dx, dy]
+			const QJsonArray a = op.value( "click_on" ).toArray();
+			what = QStringLiteral( "click on %1 %2" ).arg( a.at( 0 ).toString() ).arg( a.at( 1 ).toInt() );
+			const Cad::Entity* e = layerLine( a.at( 0 ).toString(), a.at( 1 ).toInt() );
+			ok = e != nullptr;
+			if ( e )
+			{
+				const size_t s = ( e->pts.size() - 1 ) / 2;
+				const Cad::P3 mid = ( e->pts[s] + e->pts[s + 1] ) * 0.5;
+				m_editPanel->pickGlobal( Cad::P3( mid.x + a.at( 2 ).toDouble(), mid.y + a.at( 3 ).toDouble(), mid.z ) );
+			}
+		}
+		else if ( op.contains( "click_end" ) )
+		{
+			// a click on the first (0) or last (1) corner of a line, moved by dx dy: ["LAYER", n, end, dx, dy]
+			const QJsonArray a = op.value( "click_end" ).toArray();
+			what = QStringLiteral( "click on an end of %1 %2" ).arg( a.at( 0 ).toString() ).arg( a.at( 1 ).toInt() );
+			const Cad::Entity* e = layerLine( a.at( 0 ).toString(), a.at( 1 ).toInt() );
+			ok = e != nullptr;
+			if ( e )
+			{
+				const Cad::P3 p = a.at( 2 ).toInt() == 0 ? e->pts.front() : e->pts.back();
+				m_editPanel->pickGlobal( Cad::P3( p.x + a.at( 3 ).toDouble(), p.y + a.at( 4 ).toDouble(), p.z ) );
+			}
+		}
+		else if ( op.contains( "click" ) )
+		{
+			const QJsonArray a = op.value( "click" ).toArray();
+			what = QStringLiteral( "click" );
+			m_editPanel->pickGlobal( Cad::P3( a.at( 0 ).toDouble(), a.at( 1 ).toDouble(), a.at( 2 ).toDouble() ) );
+		}
+		else if ( op.value( "finish" ).toBool( false ) ) { what = "finish"; m_editPanel->finishLine(); }
+		else if ( op.value( "erase_selected" ).toBool( false ) ) { what = "erase picked"; m_editPanel->eraseSelected(); }
+		else if ( op.contains( "undo" ) ) { what = "undo"; for ( int k = 0; k < op.value( "undo" ).toInt( 1 ); ++k ) ok = m_editPanel->undo() && ok; }
+		else if ( op.contains( "redo" ) ) { what = "redo"; for ( int k = 0; k < op.value( "redo" ).toInt( 1 ); ++k ) ok = m_editPanel->redo() && ok; }
+		lines << QStringLiteral( "%1 %2 -> %3" ).arg( ok ? "ok    " : "FAILED", what, m_editPanel->status() );
+	}
+	if ( asked.contains( "png" ) )
+	{
+		for ( int k = 0; k < 5; ++k ) QCoreApplication::processEvents();
+		lines << ( m_editPanel->grab().save( asked.value( "png" ).toString() ) ? QStringLiteral( "picture written" ) : QStringLiteral( "no picture" ) );
+	}
+	if ( asked.value( "apply" ).toBool( false ) ) lines << m_editPanel->apply();
+	if ( asked.value( "save_dxf" ).toBool( false ) )
+	{
+		bool        handled = false;
+		QString     report, error;
+		QJsonObject save{ { "overwrite", true } };
+		const bool  ok = saveKeptOutlines( this, m_app, m_newestResults, QStringLiteral( "dxf" ), save, handled, report, error );
+		lines << QStringLiteral( "save dxf: handled %1, ok %2 %3" ).arg( handled ).arg( ok ).arg( error );
+	}
+	return lines.join( '\n' );
 }
 
 QString ccAniqAIDlg::testCad( const QString& json )

@@ -95,7 +95,7 @@ QList<QAction*> qAniqAI::getActions()
 	}
 
 	// ... and the Measure tab's button beside it (distances, heights, areas - no AI)
-	if ( m_dialog ) return QList<QAction*>{ m_action, m_dialog->measureAction(), m_dialog->reviewAction() };
+	if ( m_dialog ) return QList<QAction*>{ m_action, m_dialog->measureAction(), m_dialog->reviewAction(), m_dialog->editAction() };
 	return QList<QAction*>{ m_action };
 }
 

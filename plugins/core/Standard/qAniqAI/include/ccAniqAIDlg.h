@@ -35,6 +35,7 @@ class ccMainAppInterface;
 class ccMapCheckPanel;
 class ccMeasurePanel;
 class ccReviewPanel;
+class ccCadPanel;
 class QAction;
 class ccModelPreview;
 class ccPointCloud;
@@ -166,6 +167,11 @@ public:
 	//! The Review tab (the roof lines the 3D outline is unsure of, one at a time: Keep or Drop - what is decided reaches the DXF)
 	void openReview();
 	QAction* reviewAction();
+	//! The Edit tab (the outline's lines as a CAD drawing, edited by clicking in the 3D view; Apply puts it back into the outline kept for saving)
+	void openEdit();
+	QAction* editAction();
+	//! (test harness) the Edit tab: {"load":true,"ops":[{"tool":"draw"},{"click_on":["ROOF_LINES",3,dx,dy]},{"pick":["ROOF_LINES",3]},{"finish":true},{"undo":2}...],"apply":true,"save_dxf":true,"png":path}
+	Q_INVOKABLE QString testEdit( const QString& json );
 	//! (test harness) the Review tab's lines; JSON {"show":row} {"keep":row} {"drop":row} {"png":path}; the rows and counts back
 	Q_INVOKABLE QString testReview( const QString& json );
 	//! (test harness) the CAD engine's own check, then {"ops":[...]} on the kept outline - see cadEditKept
@@ -566,6 +572,9 @@ private:
 	ccReviewPanel*         m_reviewPanel   = nullptr;
 	QDockWidget*           m_reviewDock    = nullptr;
 	QAction*               m_reviewAction  = nullptr;
+	ccCadPanel*            m_editPanel     = nullptr;
+	QDockWidget*           m_editDock      = nullptr;
+	QAction*               m_editAction    = nullptr;
 	ccMapCheckPanel*       m_mapPanel    = nullptr;
 	QDockWidget*           m_mapDock     = nullptr;
 	QNetworkAccessManager* m_mapNet      = nullptr;

@@ -1176,6 +1176,16 @@ int main( int argc, char** argv )
 			say( QStringLiteral( "MEASURE\n%1" ).arg( result ) );
 			continue;
 		}
+		if ( arg == "--test-edit" )
+		{
+			// the Edit tab (needs --window and LCM_TEST_MAPCHECK): --test-edit {"load":true,"ops":[...],"apply":true,"save_dxf":true}
+			const QString value = next();
+			if ( !ensurePlugin() ) return 5;
+			QString result;
+			QMetaObject::invokeMethod( dialog, "testEdit", Qt::DirectConnection, Q_RETURN_ARG( QString, result ), Q_ARG( QString, value ) );
+			say( QStringLiteral( "EDIT" ) + QLatin1Char( 10 ) + result );
+			continue;
+		}
 		if ( arg == "--test-cad" )
 		{
 			// the CAD engine: its own check, then commands on the outline just made: --test-cad {"ops":[{"op":"drop","n":3},...],"save_dxf":true}
