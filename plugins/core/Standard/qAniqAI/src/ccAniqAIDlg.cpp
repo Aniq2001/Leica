@@ -13,6 +13,7 @@
 #include "ccRoofFaces.h"
 #include "ccOverlay.h"
 #include "ccLineReview.h"
+#include "ccCadEngine.h"
 #include "ccStraightSides.h"
 #if LCM_WITH_VISION
 #include "ccVisionOpenings.h" // (the vision openings trial: the developer edition only)
@@ -26789,11 +26790,198 @@ static bool reviewKeptLine( const std::vector<CCVector3d>& global, bool keep )
 					{
 						found = true;
 						if ( keep ) review[i] = 0;
-						else { lines.erase( lines.begin() + static_cast<long>( i ) ); review.erase( review.begin() + static_cast<long>( i ) ); }
+						else
+						{
+							lines.erase( lines.begin() + static_cast<long>( i ) );
+							review.erase( review.begin() + static_cast<long>( i ) );
+							// (the marks of which pieces the scan shows go with their lines: the ones after it must not slip by one)
+							const auto marks = r.seenAlong.find( set == 0 ? QStringLiteral( "roofLines" ) : QStringLiteral( "roofSteps" ) );
+							if ( marks != r.seenAlong.end() && i < marks->second.size() ) marks->second.erase( marks->second.begin() + static_cast<long>( i ) );
+						}
 						break;
 					}
 			}
 	return found;
+}
+
+// ---------------------------------------------------------------------------
+// The CAD engine's drawing and the outline kept for saving (2 Dec 2026): every 3D line of a building is one entity of the drawing,
+// by its set (the layer); what is edited goes back into the buildings' sets - the marks of which pieces the scan shows go with the
+// line, and are dropped for a line whose corners were edited (a line made or moved by the user is solid)
+// ---------------------------------------------------------------------------
+namespace
+{
+	struct CadSet
+	{
+		const char*                                       layer;
+		const char*                                       seenKey; //!< the key in OutlineRecord::seenAlong ("" none)
+		std::vector<std::vector<CCVector3d>> OutlineRecord::* lines;
+		std::vector<unsigned char> OutlineRecord::*       review;  //!< nullptr: no review marks
+		bool                                              closed;
+	};
+	const CadSet kCadSets[] = {
+		{ "ROOF_LINES", "roofLines", &OutlineRecord::roofLines, &OutlineRecord::roofLinesReview, false },
+		{ "ROOF_STEPS", "roofSteps", &OutlineRecord::roofSteps, &OutlineRecord::roofStepsReview, false },
+		{ "SIDES", "sides", &OutlineRecord::sides, nullptr, true },
+		{ "SIDES_OPEN", "sidesOpen", &OutlineRecord::sidesOpen, nullptr, false },
+		{ "TOWERS", "towers", &OutlineRecord::towers, nullptr, false },
+		{ "WINDOWS", "", &OutlineRecord::windows, nullptr, true },
+		{ "DOORS", "", &OutlineRecord::doors, nullptr, true },
+		{ "ARCHES", "", &OutlineRecord::arches, nullptr, true },
+		{ "COLUMNS", "columns3d", &OutlineRecord::columns3d, nullptr, false } };
+}
+
+static void cadImport( Cad::Drawing& drawing, const std::vector<OutlineRecord>& records )
+{
+	for ( const OutlineRecord& r : records )
+	{
+		for ( const CadSet& set : kCadSets )
+		{
+			const std::vector<std::vector<CCVector3d>>& lines = r.*( set.lines );
+			const auto marks = *set.seenKey ? r.seenAlong.find( QLatin1String( set.seenKey ) ) : r.seenAlong.end();
+			for ( size_t i = 0; i < lines.size(); ++i )
+			{
+				if ( lines[i].size() < 2 ) continue;
+				Cad::Entity e;
+				e.layer  = QLatin1String( set.layer );
+				e.group  = r.id;
+				e.pts    = lines[i];
+				e.closed = set.closed;
+				if ( set.review && i < ( r.*( set.review ) ).size() ) e.review = ( r.*( set.review ) )[i] != 0;
+				if ( marks != r.seenAlong.end() && i < marks->second.size() ) e.seen = marks->second[i];
+				drawing.load( std::move( e ) );
+			}
+		}
+		if ( r.frame.size() >= 2 )
+		{
+			Cad::Entity e;
+			e.layer = QStringLiteral( "FRAME" );
+			e.group = r.id;
+			e.pts   = r.frame;
+			const auto marks = r.seenAlong.find( QStringLiteral( "frame" ) );
+			if ( marks != r.seenAlong.end() && !marks->second.empty() ) e.seen = marks->second.front();
+			drawing.load( std::move( e ) );
+		}
+	}
+}
+
+//! The drawing's lines back into the buildings, in the drawing's order; the lines of a layer the buildings have no set for are counted in 'skipped'
+static void cadExport( const Cad::Drawing& drawing, std::vector<OutlineRecord>& records, size_t* skipped = nullptr )
+{
+	for ( OutlineRecord& r : records )
+	{
+		for ( const CadSet& set : kCadSets )
+		{
+			( r.*( set.lines ) ).clear();
+			if ( set.review ) ( r.*( set.review ) ).clear();
+			if ( *set.seenKey ) r.seenAlong.erase( QLatin1String( set.seenKey ) );
+		}
+		r.frame.clear();
+		r.seenAlong.erase( QStringLiteral( "frame" ) );
+		std::map<QString, std::vector<std::vector<unsigned char>>> marks;
+		for ( const Cad::Entity& e : drawing.entities() )
+		{
+			if ( e.group != r.id ) continue;
+			if ( e.layer == QLatin1String( "FRAME" ) )
+			{
+				r.frame = e.pts;
+				if ( !e.seen.empty() ) marks[QStringLiteral( "frame" )].push_back( e.seen );
+				continue;
+			}
+			const CadSet* found = nullptr;
+			for ( const CadSet& set : kCadSets )
+				if ( e.layer == QLatin1String( set.layer ) ) found = &set;
+			if ( !found ) { if ( skipped ) ++*skipped; continue; }
+			( r.*( found->lines ) ).push_back( e.pts );
+			if ( found->review ) ( r.*( found->review ) ).push_back( e.review ? 1 : 0 );
+			if ( *found->seenKey ) marks[QLatin1String( found->seenKey )].push_back( e.seen );
+		}
+		// (a set with no mark at all is "not checked": left out, as the job leaves it)
+		for ( auto& m : marks )
+		{
+			bool any = false;
+			for ( const auto& v : m.second ) any = any || !v.empty();
+			if ( any ) r.seenAlong[m.first] = std::move( m.second );
+		}
+	}
+}
+
+QString ccAniqAIDlg::testCad( const QString& json )
+{
+	const QJsonObject asked = QJsonDocument::fromJson( json.toUtf8() ).object();
+	QStringList lines;
+	for ( const QString& l : Cad::selfTest() ) lines << l;
+	if ( s_keptOutlines.group == 0 )
+	{
+		lines << QStringLiteral( "no outline kept (run a 3D outline first): the engine's own check only" );
+		return lines.join( '\n' );
+	}
+	std::vector<OutlineRecord>& saved = s_keptOutlines.trussOnly ? s_keptOutlines.truss : s_keptOutlines.records;
+	Cad::Drawing drawing;
+	cadImport( drawing, saved );
+	auto count = [&]( const Cad::Drawing& d, const QString& layer ) { size_t n = 0; for ( const Cad::Entity& e : d.entities() ) n += e.layer == layer ? 1 : 0; return n; };
+	lines << QStringLiteral( "the outline as a drawing: %1 lines (roof lines %2, steps %3, sides %4)" ).arg( drawing.size() ).arg( count( drawing, "ROOF_LINES" ) ).arg( count( drawing, "ROOF_STEPS" ) ).arg( count( drawing, "SIDES" ) );
+	// the round trip: in and out again with nothing done must give the buildings back as they were
+	{
+		std::vector<OutlineRecord> copy = saved;
+		cadExport( drawing, copy );
+		bool same = copy.size() == saved.size();
+		for ( size_t k = 0; same && k < copy.size(); ++k )
+			for ( const CadSet& set : kCadSets )
+			{
+				const auto& a = copy[k].*( set.lines );
+				const auto& b = saved[k].*( set.lines );
+				same = same && a.size() == b.size();
+				for ( size_t i = 0; same && i < a.size(); ++i ) same = a[i].size() == b[i].size();
+			}
+		lines << QStringLiteral( "%1 in and out again gives the buildings back as they were" ).arg( same ? "ok    " : "FAILED" );
+	}
+	// the commands asked for, on the first n lines of a layer
+	for ( const QJsonValue& v : asked.value( "ops" ).toArray() )
+	{
+		const QJsonObject op = v.toObject();
+		const QString     what = op.value( "op" ).toString(), layer = op.value( "layer" ).toString( "ROOF_LINES" );
+		std::vector<unsigned> ids;
+		const int n = op.value( "n" ).toInt( 1 ), skip = op.value( "skip" ).toInt( 0 );
+		int seen = 0;
+		for ( const Cad::Entity& e : drawing.entities() )
+			if ( e.layer == layer && ( !op.contains( "review" ) || e.review == op.value( "review" ).toBool() ) && seen++ >= skip && static_cast<int>( ids.size() ) < n ) ids.push_back( e.id );
+		bool ok = false;
+		if ( what == "drop" ) ok = drawing.erase( ids );
+		else if ( what == "move" ) ok = drawing.move( ids, Cad::P3( op.value( "dx" ).toDouble(), op.value( "dy" ).toDouble(), op.value( "dz" ).toDouble() ) );
+		else if ( what == "rotate" ) ok = !ids.empty() && drawing.find( ids.front() ) && drawing.rotate( ids, drawing.find( ids.front() )->pts.front(), op.value( "deg" ).toDouble() * 3.14159265358979 / 180.0 );
+		else if ( what == "offset" ) { ok = !ids.empty(); for ( unsigned id : ids ) ok = drawing.offset( id, op.value( "d" ).toDouble( 1.0 ) ) != 0 && ok; }
+		else if ( what == "split" )
+		{
+			ok = !ids.empty();
+			for ( unsigned id : ids )
+				if ( const Cad::Entity* e = drawing.find( id ) )
+				{
+					const Cad::P3 mid = ( e->pts.front() + e->pts.back() ) * 0.5;
+					ok = drawing.split( id, mid ) != 0 && ok;
+				}
+		}
+		else if ( what == "height" ) ok = drawing.setHeight( ids, op.value( "z" ).toDouble() );
+		else if ( what == "undo" ) { ok = false; for ( int k = 0; k < n; ++k ) ok = drawing.undo() || ok; }
+		else if ( what == "redo" ) { ok = false; for ( int k = 0; k < n; ++k ) ok = drawing.redo() || ok; }
+		lines << QStringLiteral( "%1 %2 on %3 line(s) of %4" ).arg( ok ? "ok    " : "FAILED", what ).arg( ids.size() ).arg( layer );
+	}
+	lines << QStringLiteral( "the drawing now: %1 lines (roof lines %2, steps %3, sides %4), %5 undo step(s)" ).arg( drawing.size() ).arg( count( drawing, "ROOF_LINES" ) ).arg( count( drawing, "ROOF_STEPS" ) ).arg( count( drawing, "SIDES" ) ).arg( drawing.undoSteps() );
+	if ( asked.value( "apply" ).toBool( false ) )
+	{
+		size_t skipped = 0;
+		cadExport( drawing, saved, &skipped );
+		lines << QStringLiteral( "put back into the outline kept for saving%1" ).arg( skipped ? QStringLiteral( " (%1 lines of no known layer left out)" ).arg( skipped ) : QString() );
+	}
+	if ( asked.value( "save_dxf" ).toBool( false ) )
+	{
+		bool        handled = false;
+		QString     report, error;
+		QJsonObject save{ { "overwrite", true } };
+		const bool  ok = saveKeptOutlines( this, m_app, m_newestResults, QStringLiteral( "dxf" ), save, handled, report, error );
+		lines << QStringLiteral( "save dxf: handled %1, ok %2 %3" ).arg( handled ).arg( ok ).arg( error );
+	}
+	return lines.join( '\n' );
 }
 
 QAction* ccAniqAIDlg::reviewAction()

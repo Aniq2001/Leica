@@ -168,6 +168,8 @@ public:
 	QAction* reviewAction();
 	//! (test harness) the Review tab's lines; JSON {"show":row} {"keep":row} {"drop":row} {"png":path}; the rows and counts back
 	Q_INVOKABLE QString testReview( const QString& json );
+	//! (test harness) the CAD engine's own check, then {"ops":[...]} on the kept outline - see cadEditKept
+	Q_INVOKABLE QString testCad( const QString& json );
 	//! (test harness, --grab-dialogs) pictures in 'folder' of Settings with each AI chosen and of "Where on Earth is the
 	//! scan?" (shown, not answered); what they offer, as text
 	Q_INVOKABLE QString testGrabDialogs( const QString& folder );
