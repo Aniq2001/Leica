@@ -19849,22 +19849,171 @@ namespace
 		return CC_FERR_CANCELED_BY_USER;
 	}
 
+	//! A 3D model with no place on Earth - a GLB made in a modelling program: its middle within 1 km of the coordinate
+	//! system's 0, 0, often shrunk to about 1 unit - put where it really stands (3 Dec 2026: six of Aniq's eight test
+	//! GLBs went into an SLPK 1 m big, at the equator off Sumatra, 20 m under the sea, so ArcGIS Earth showed nothing).
+	//! The user gives its latitude / longitude (pasted from Google Maps), its real height and its ground's height above
+	//! sea level; the model's global shift and scale are set so its real-world X Y Z land there (its look in the 3D view
+	//! does not change, and the next save finds it placed). False when the user cancels the save
+	bool placeIfNowhere( ccHObject* entity, const ScanCrs& crs, const QString& forWhat, QWidget* parent )
+	{
+		if ( !entity || !parent ) return true;
+		if ( crs.epsg >= 4000 && crs.epsg < 5000 ) return true; // (a longitude / latitude system: small numbers are real)
+		std::set<ccGenericPointCloud*> clouds;
+		ccHObject::Container found;
+		if ( entity->isKindOf( CC_TYPES::MESH ) ) found.push_back( entity );
+		entity->filterChildren( found, true, CC_TYPES::MESH );
+		for ( ccHObject* o : found )
+			if ( ccGenericPointCloud* c = static_cast<ccGenericMesh*>( o )->getAssociatedCloud() ) clouds.insert( c );
+		found.clear();
+		if ( entity->isKindOf( CC_TYPES::POINT_CLOUD ) ) found.push_back( entity );
+		entity->filterChildren( found, true, CC_TYPES::POINT_CLOUD );
+		for ( ccHObject* o : found ) clouds.insert( static_cast<ccGenericPointCloud*>( o ) );
+		CCVector3d lo( std::numeric_limits<double>::max(), std::numeric_limits<double>::max(), std::numeric_limits<double>::max() );
+		CCVector3d hi = -lo;
+		for ( ccGenericPointCloud* c : clouds )
+			for ( unsigned i = 0; i < c->size(); ++i )
+			{
+				const CCVector3d g = c->toGlobal3d( *c->getPoint( i ) );
+				lo = CCVector3d( std::min( lo.x, g.x ), std::min( lo.y, g.y ), std::min( lo.z, g.z ) );
+				hi = CCVector3d( std::max( hi.x, g.x ), std::max( hi.y, g.y ), std::max( hi.z, g.z ) );
+			}
+		if ( lo.x > hi.x ) return true;
+		const double cx = ( lo.x + hi.x ) / 2.0, cy = ( lo.y + hi.y ) / 2.0, tall = hi.z - lo.z;
+		if ( std::abs( cx ) >= 1000.0 || std::abs( cy ) >= 1000.0 ) return true; // (real-world X Y: already placed)
+
+		QSettings settings;
+		settings.beginGroup( "qAniqAI" );
+		QDialog dialog( parent );
+		dialog.setWindowTitle( QStringLiteral( "Where does this model stand?" ) );
+		QVBoxLayout* layout = new QVBoxLayout( &dialog );
+		QLabel* text = new QLabel( QStringLiteral( "\"%1\" has no place on Earth: it sits at 0, 0 and is %2 m high, so %3 would show it as a dot in the sea near "
+		                                           "the equator.\nSay where it really stands (copy the latitude, longitude from Google Maps: right-click the "
+		                                           "building there) and how high it really is:" )
+		                               .arg( entity->getName() )
+		                               .arg( tall, 0, 'f', tall < 10.0 ? 2 : 1 )
+		                               .arg( forWhat ),
+		                           &dialog );
+		text->setWordWrap( true );
+		layout->addWidget( text );
+		QFormLayout* form = new QFormLayout;
+		QLineEdit* where = new QLineEdit( settings.value( "placeLatLon", QStringLiteral( "1.5535, 110.3593" ) ).toString(), &dialog );
+		where->setObjectName( "placeLatLon" );
+		where->setPlaceholderText( QStringLiteral( "1.5535, 110.3593" ) );
+		form->addRow( QStringLiteral( "Latitude, longitude:" ), where );
+		QDoubleSpinBox* height = new QDoubleSpinBox( &dialog );
+		height->setObjectName( "placeHeight" );
+		height->setRange( 0.5, 1000.0 );
+		height->setDecimals( 1 );
+		height->setSuffix( QStringLiteral( " m" ) );
+		height->setValue( tall >= 3.0 && tall <= 1000.0 ? tall : settings.value( "placeHeight", 15.0 ).toDouble() );
+		form->addRow( QStringLiteral( "Real height of the model:" ), height );
+		QDoubleSpinBox* ground = new QDoubleSpinBox( &dialog );
+		ground->setObjectName( "placeGround" );
+		ground->setRange( -100.0, 5000.0 );
+		ground->setDecimals( 1 );
+		ground->setSuffix( QStringLiteral( " m" ) );
+		ground->setValue( settings.value( "placeGround", 10.0 ).toDouble() );
+		form->addRow( QStringLiteral( "Ground there, above sea level:" ), ground );
+		layout->addLayout( form );
+		QLabel* problem = new QLabel( &dialog );
+		problem->setStyleSheet( QStringLiteral( "color: #e05050;" ) );
+		layout->addWidget( problem );
+		QDialogButtonBox* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog );
+		QPushButton* asIs = buttons->addButton( QStringLiteral( "Save it where it is" ), QDialogButtonBox::ActionRole );
+		layout->addWidget( buttons );
+		QObject::connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
+		QObject::connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
+		QObject::connect( asIs, &QPushButton::clicked, &dialog, [&dialog]() { dialog.done( 2 ); } );
+		double lat = 0.0, lon = 0.0;
+		auto read = [&]()
+		{
+			// "1.5535, 110.3593" (Google Maps), "1.5535 110.3593", "1.5535N 110.3593E"
+			static const QRegularExpression two( "(-?\\d+(?:\\.\\d+)?)\\s*([NSns])?\\s*[,;\\s]\\s*(-?\\d+(?:\\.\\d+)?)\\s*([EWew])?" );
+			const QRegularExpressionMatch m = two.match( where->text().trimmed() );
+			bool ok = m.hasMatch();
+			if ( ok )
+			{
+				lat = m.captured( 1 ).toDouble() * ( m.captured( 2 ).compare( "S", Qt::CaseInsensitive ) == 0 ? -1.0 : 1.0 );
+				lon = m.captured( 3 ).toDouble() * ( m.captured( 4 ).compare( "W", Qt::CaseInsensitive ) == 0 ? -1.0 : 1.0 );
+				ok = std::abs( lat ) <= 90.0 && std::abs( lon ) <= 180.0;
+			}
+			problem->setText( ok ? QString() : QStringLiteral( "Type the latitude, then the longitude, e.g. 1.5535, 110.3593" ) );
+			buttons->button( QDialogButtonBox::Ok )->setEnabled( ok );
+		};
+		QObject::connect( where, &QLineEdit::textChanged, &dialog, read );
+		read();
+		const int answer = dialog.exec();
+		if ( answer == 2 ) return true;
+		if ( answer != QDialog::Accepted ) return false;
+		settings.setValue( "placeLatLon", where->text().trimmed() );
+		settings.setValue( "placeHeight", height->value() );
+		settings.setValue( "placeGround", ground->value() );
+
+		// latitude / longitude into the system's X Y; heights as the scans have them (above the ellipsoid: GNSS)
+		std::vector<double> X{ lon }, Y{ lat };
+		QString error;
+		if ( !LonLat::FromLonLat( X, Y, crs.epsg, crs.wkt, error ) )
+		{
+			QMessageBox::warning( parent, QStringLiteral( "Where does this model stand?" ), QStringLiteral( "Could not place it: %1" ).arg( error ) );
+			return false;
+		}
+		const double geoid = Tiles3D::GeoidHeight( lat, lon );
+		const CCVector3d target( X[0], Y[0], ground->value() + ( std::isfinite( geoid ) ? geoid : 0.0 ) );
+		const CCVector3d base( cx, cy, lo.z );
+		const double k = tall > 0.0 ? height->value() / tall : 1.0;
+		// the points made k times bigger (the model's real size: the global scale is not used for it - the writers read
+		// it as the file's units), then shifted: global = local / scale - shift, so with local k times bigger the new
+		// shift is (shift + base) * k - target
+		for ( ccGenericPointCloud* c : clouds )
+		{
+			const CCVector3d sh = c->getGlobalShift();
+			if ( std::abs( k - 1.0 ) > 1e-9 )
+			{
+				const PointCoordinateType f = static_cast<PointCoordinateType>( k );
+				c->scale( f, f, f );
+				c->notifyGeometryUpdate();
+			}
+			c->setGlobalShift( ( sh + base ) * k - target );
+		}
+		ccHObject::Container meshes;
+		if ( entity->isKindOf( CC_TYPES::MESH ) ) meshes.push_back( entity );
+		entity->filterChildren( meshes, true, CC_TYPES::MESH );
+		for ( ccHObject* o : meshes ) o->notifyGeometryUpdate();
+		if ( s_kmzApp ) s_kmzApp->refreshAll();
+		if ( crs.epsg > 0 ) entity->setMetaData( "LCM.epsg", crs.epsg );
+		ccLog::Print( QStringLiteral( "[Leica Cloud Mapper] \"%1\" placed at latitude %2, longitude %3 (X %4, Y %5 in EPSG %6), %7 m high on ground %8 m above sea level" )
+		                  .arg( entity->getName() )
+		                  .arg( lat, 0, 'f', 6 )
+		                  .arg( lon, 0, 'f', 6 )
+		                  .arg( X[0], 0, 'f', 2 )
+		                  .arg( Y[0], 0, 'f', 2 )
+		                  .arg( crs.epsg )
+		                  .arg( height->value(), 0, 'f', 1 )
+		                  .arg( ground->value(), 0, 'f', 1 ) );
+		return true;
+	}
+
 	//! Where on Earth 'entity' is: the EPSG code asked for, else the scan's coordinate system (crsOf), else the user is
-	//! asked for its EPSG code (the last one given is offered). False when the user cancels
+	//! asked for its EPSG code (the last one given is offered); a model with no place on Earth is then put where it
+	//! stands (placeIfNowhere). False when the user cancels
 	bool whereOnEarth( ccHObject* entity, int asked, const QString& forWhat, const FileIOFilter::SaveParameters& parameters, ScanCrs& crs )
 	{
 		crs = ScanCrs();
 		if ( asked > 0 ) crs.epsg = asked;
 		else crs = crsOf( entity, s_kmzApp );
-		if ( crs.known() || !parameters.parentWidget ) return true;
-		QSettings settings;
-		settings.beginGroup( "qAniqAI" );
-		// Malaysia's systems to choose from (the last one given first), or another EPSG code
-		const int code = askWhereOnEarth( parameters.parentWidget, forWhat, settings.value( "kmzEpsg", 32649 ).toInt() );
-		if ( code <= 0 ) return false;
-		crs.epsg = code;
-		settings.setValue( "kmzEpsg", code );
-		return true;
+		if ( !parameters.parentWidget ) return true;
+		if ( !crs.known() )
+		{
+			QSettings settings;
+			settings.beginGroup( "qAniqAI" );
+			// Malaysia's systems to choose from (the last one given first), or another EPSG code
+			const int code = askWhereOnEarth( parameters.parentWidget, forWhat, settings.value( "kmzEpsg", 32649 ).toInt() );
+			if ( code <= 0 ) return false;
+			crs.epsg = code;
+			settings.setValue( "kmzEpsg", code );
+		}
+		return placeIfNowhere( entity, crs, forWhat, parameters.parentWidget );
 	}
 
 	//! The building outlines among 'polylines' ("Building 3 (462 m², 6.3 m high)", closed), each a block with what the
