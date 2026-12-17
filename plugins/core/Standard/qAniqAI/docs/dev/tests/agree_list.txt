@@ -1,0 +1,173 @@
+segmented contour please
+segmented contour and save as dxf please
+building contour please
+get the building outlines please
+building outlines, buildings only please
+strata layout plan from this las please
+layout plan please
+footprint the ground too please
+building footprint on the ground please
+building outline on all sides please
+outline top bottom and every side of the building please
+3d outline of the building and save as dxf please
+elevations of the building please
+outline the windows on the building please
+building outline with windows and doors please
+windows and doors of the building, save as dxf please
+outline tingkap dan pintu bangunan please
+full building outline please
+all the outlines of the building please
+full building outline save as dxf please
+outline penuh bangunan please
+building outlines and save as gdb please
+building outlines for google earth please
+save the buildings as kmz, epsg 32649 please
+contours every 1 m as kmz please
+make a light 3d model for the web and save as glb please
+3d model for arcgis pro with 200000 triangles please
+make a 3d model and save as gdb please
+save the model as gdb with its texture, epsg 2154 please
+save the buildings as a file geodatabase for arcgis, epsg 3375 please
+filter all the trees please
+remove all the trees please
+trees only please
+buang semua pokok please
+rasterize please
+rasterize at 0.5 m please
+make an ortho image please
+ortho image as geotiff please
+dsm geotiff 0.5 m epsg 3376 please
+canopy height model please
+intensity image please
+point density map please
+classification map please
+rasterize every file in the folder to geotiff please
+dsm to dtm forest please
+open the dsm geotiff please
+separate ground and trees please
+do it like the tutorial: ground, dtm and vegetation by height please
+separate ground and vegetation and colour it by height please
+show the dtm coloured by height please
+building outlines with the floors please
+how many floors does each building have please
+building outlines without the floors please
+split the building into levels please
+split the building into levels and show the points in colour please
+divide the building by floor and save each level as las please
+remove this building from the dtm please
+put back the hill inside the polygon please
+flatten the pond in the dtm please
+dsm to dtm like pci geomatica please
+dsm to dtm filter object size 100 gradient 35 hilly please
+dsm to dtm flat terrain bump 7 5 pit 7 5 median 9 please
+dtm and dsm as geotiff please
+dsm to dtm building please
+dsm to dtm mobile lidar please
+filter the scalar field between 10 and 20 please
+filter intensity above 100 please
+get the footprints please
+footprint of everything with smooth lines please
+the lines are broken, join them please
+outline bangunan please
+outline semua sisi bangunan please
+buat segmented contour simpan dxf please
+make a dtm please
+dsm to dtm 1 m please
+dsm to dtm for forest please
+dsm2dtm building area please
+dtm with 1 m contours please
+contour 0.5 m please
+contour lines every 5 m and save as asc please
+height above ground please
+buat contour 1 m please
+buat dtm please
+classify the cloud please
+postterra classification please
+classify ground vegetation and buildings please
+classify this forest scan please
+classify and save as laz please
+remove the trees and save as laz please
+classify into layers please
+classify kan please
+reclassify class 1 to 6 please
+change class 3 and 4 to 5 please
+set the points above 2 m inside the selected outline to building please
+make everything inside the selected polyline ground please
+filter class 6 please
+keep only the ground points please
+remove class 7 please
+run csf please
+csf steep slope please
+clean the noise please
+noise cleaning please
+clean the noise for the surface please
+remove the stray points in the air please
+remove outliers with sor please
+mark the noise as class 7 please
+remove everything above 60 m please
+buang noise please
+hillshade please
+create contour & hill shade please
+contour hillshade 2 m please
+slope analysis please
+slope map in percent please
+aspect map please
+roughness map please
+shaded relief and save as png please
+hillshade for autocad please
+cut and fill volume please
+volume against base level 10 please
+volume between the two clouds, reference Before please
+remove everything above 2.5 m please
+keep a 10 cm slice at 1.2 m please
+see inside the building please
+cut off the roof and the ground and save a picture please
+see inside from 1 to 3 m zoom 8 please
+see inside level 2 please
+show me the inside of the ground floor please
+make a fly-around video please
+make a 20 second video going round the scan please
+generate me an image for kuching waterfront please
+draw a modern bungalow in 3d please
+make it 4 angle please
+image to 3d model please
+turn the picture into a las file please
+make a 3d house 12 by 10 m with 2 storeys and a gable roof please
+floor plan please
+make a floor plan of this scan please
+floor plan save as dxf please
+floor plan of level 2 please
+pelan lantai please
+as built plan with doors and windows please
+cut the building floor by floor and outline each floor inside including the chairs please
+outline the ground floor inside including the furniture please
+floor plan without furniture please
+what changed between these two scans please
+compare the two scans please
+change detection please
+before and after comparison, save as csv please
+apa yang berubah please
+split into 100 m tiles please
+tile the cloud please
+building outlines for every file in a folder please
+remove the trees from all the las files please
+classify every file in the folder please
+the cloud is too big, do the outlines tile by tile please
+remove the trees tile by tile please
+save as las please
+save everything as a bin project please
+save as glb please
+save everything as glb please
+convert these files to glb please
+convert every file in the folder to glb please
+cross sections every 20 m 30 m wide please
+long section along the road please
+cross sections every 10 m, 15 m each side, save as dxf please
+keratan rentas setiap 25 m please
+change the background to black please
+top view please
+3d view please
+show it in 3d please
+show the classification please
+subsample to 1 million points please
+footprint by colour index please
