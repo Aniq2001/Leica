@@ -12,7 +12,7 @@ for p in plugins/core/IO/MeshIO plugins/core/Standard/qColorimetricSegmenter plu
   git submodule update --init "$p" || true
   git -C "$p" fetch https://github.com/Aniq2001/Leica.git extras
 done
-git submodule update --init --recursive      # now it finishes
+git submodule update --init --recursive --force      # now it finishes
 ```
 
 Then build it as BUILD.md says.
