@@ -1,0 +1,12 @@
+{
+	// Leica Cloud Mapper - VS Code settings for this source folder (27 Nov 2026; .vscode is in .gitignore - local only)
+	// The Qt extensions (The Qt Company): Qt 6.11.2 for MSVC 2022 x64, the one the build uses (CMAKE_PREFIX_PATH)
+	"qt-core.qtInstallationRoot": "C:\\Qt",
+	"qt-core.additionalQtPaths": [ "C:\\Qt\\6.11.2\\msvc2022_64" ],
+	// CMake Tools: the two build folders are made and configured already (build = developer, build_user = user edition);
+	// don't let CMake Tools configure on its own (it would pick its own folder and settings)
+	"cmake.configureOnOpen": false,
+	"cmake.buildDirectory": "${workspaceFolder}/build",
+	// Error Lens: errors and warnings on the line
+	"errorLens.enabledDiagnosticLevels": [ "error", "warning" ]
+}

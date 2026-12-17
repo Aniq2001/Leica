@@ -1,0 +1,68 @@
+{
+	// Leica Cloud Mapper - the debugger (F5), 28 Nov 2026. Uses the PRIVATE debug copies made by the task "Leica: build the debug
+	// version" (C:\cc-git\lcm-eval\debug_app and debug_harness, RelWithDebInfo with .pdb files) - never the installed Leica.
+	// Set a breakpoint (click left of a line number) in the plugin code, pick a configuration in Run and Debug, press F5.
+	// RelWithDebInfo is optimised: some values may show as "optimized away" and stepping can jump - breakpoints and the call stack work.
+	"version": "0.2.0",
+	"configurations": [
+		{
+			"name": "Debug Leica (developer, debug copy)",
+			"type": "cppvsdbg",
+			"request": "launch",
+			"program": "C:\\cc-git\\lcm-eval\\debug_app\\LeicaCloudMapper.exe",
+			"cwd": "C:\\cc-git\\lcm-eval\\debug_app",
+			"symbolSearchPath": "C:\\cc-git\\lcm-eval\\debug_app;C:\\cc-git\\lcm-eval\\debug_app\\plugins",
+			"console": "internalConsole",
+			"requireExactSource": false
+		},
+		{
+			"name": "Debug the test program: St Peter every-5th, 2D drawings",
+			"type": "cppvsdbg",
+			"request": "launch",
+			"program": "C:\\cc-git\\lcm-eval\\debug_harness\\QANIQAI_HARNESS.exe",
+			"args": [ "--dll", "C:\\cc-git\\lcm-eval\\debug_harness\\QANIQAI_PLUGIN.dll", "--io", "C:\\cc-git\\lcm-eval\\debug_harness\\io",
+			          "--open", "C:\\cc-git\\lcm-eval\\stpeter_keep\\st_peter_every5.las", "--save-dir", "C:\\cc-git\\lcm-eval\\debug_build\\run_stpeter",
+			          "--run", "@C:\\cc-git\\lcm-eval\\stpeter_tmp\\actions\\d2d.json" ],
+			"cwd": "C:\\cc-git\\lcm-eval\\debug_harness",
+			"environment": [
+				{ "name": "PATH", "value": "C:\\cc-git\\lcm-eval\\debug_harness;C:\\Qt\\6.11.2\\msvc2022_64\\bin;C:\\Windows\\System32;C:\\Windows" },
+				{ "name": "QT_PLUGIN_PATH", "value": "C:\\Qt\\6.11.2\\msvc2022_64\\plugins" },
+				{ "name": "QT_QPA_PLATFORM", "value": "offscreen" },
+				{ "name": "LCM_HARNESS_REQUEST_FILE", "value": "C:\\cc-git\\lcm-eval\\debug_harness\\requests\\request_never_sent.*.json" },
+				{ "name": "LCM_OUTLINE_DEBUG", "value": "1" },
+				{ "name": "LCM_PROMPT_LOG", "value": "off" }
+			],
+			"symbolSearchPath": "C:\\cc-git\\lcm-eval\\debug_harness",
+			"console": "internalConsole",
+			"requireExactSource": false
+		},
+		{
+			"name": "Debug the test program: small stand-in scan (fast)",
+			"type": "cppvsdbg",
+			"request": "launch",
+			"program": "C:\\cc-git\\lcm-eval\\debug_harness\\QANIQAI_HARNESS.exe",
+			"args": [ "--dll", "C:\\cc-git\\lcm-eval\\debug_harness\\QANIQAI_PLUGIN.dll", "--io", "C:\\cc-git\\lcm-eval\\debug_harness\\io",
+			          "--open", "C:\\cc-git\\lcm-eval\\stpeter_keep\\synth\\synth_arcade.las", "--save-dir", "C:\\cc-git\\lcm-eval\\debug_build\\run_synth",
+			          "--run", "@C:\\cc-git\\lcm-eval\\stpeter_tmp\\actions\\d2d.json" ],
+			"cwd": "C:\\cc-git\\lcm-eval\\debug_harness",
+			"environment": [
+				{ "name": "PATH", "value": "C:\\cc-git\\lcm-eval\\debug_harness;C:\\Qt\\6.11.2\\msvc2022_64\\bin;C:\\Windows\\System32;C:\\Windows" },
+				{ "name": "QT_PLUGIN_PATH", "value": "C:\\Qt\\6.11.2\\msvc2022_64\\plugins" },
+				{ "name": "QT_QPA_PLATFORM", "value": "offscreen" },
+				{ "name": "LCM_HARNESS_REQUEST_FILE", "value": "C:\\cc-git\\lcm-eval\\debug_harness\\requests\\request_never_sent.*.json" },
+				{ "name": "LCM_OUTLINE_DEBUG", "value": "1" },
+				{ "name": "LCM_PROMPT_LOG", "value": "off" }
+			],
+			"symbolSearchPath": "C:\\cc-git\\lcm-eval\\debug_harness",
+			"console": "internalConsole",
+			"requireExactSource": false
+		},
+		{
+			"name": "Attach to a running Leica",
+			"type": "cppvsdbg",
+			"request": "attach",
+			"processId": "${command:pickProcess}",
+			"symbolSearchPath": "C:\\cc-git\\lcm-eval\\debug_app;C:\\cc-git\\lcm-eval\\debug_app\\plugins"
+		}
+	]
+}

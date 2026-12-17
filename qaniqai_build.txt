@@ -1,0 +1,245 @@
+MSBuild version 17.14.23+b0019275e for .NET Framework
+
+  1>Checking Build System
+  shapelib.vcxproj -> C:\cc-git\CloudCompare\build\libs\qCC_io\extern\shapelib\Release\shapelib.lib
+  hidapi_winapi.vcxproj -> C:\cc-git\CloudCompare\build\libs\CCAppCommon\devices\3dConnexion\extern\hidapi\src\windows\Release\hidapi.dll
+  dxflib.vcxproj -> C:\cc-git\CloudCompare\build\libs\qCC_io\extern\dxflib\Release\dxflib.lib
+  CCCoreLib.vcxproj -> C:\cc-git\CloudCompare\build\libs\qCC_db\extern\CCCoreLib\Release\CCCoreLib.dll
+  CC_FBO_LIB.vcxproj -> C:\cc-git\CloudCompare\build\libs\CCFbo\Release\CC_FBO_LIB.dll
+  QCustomPlot.vcxproj -> C:\cc-git\CloudCompare\build\qCC\extern\QCustomPlot\Release\QCustomPlot.lib
+  dlib.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qCanupo\contrib\dlib\dlib\Release\dlib20.0.0_release_64bit_msvc1944.lib
+  QCC_DB_LIB.vcxproj -> C:\cc-git\CloudCompare\build\libs\qCC_db\Release\QCC_DB_LIB.dll
+  CCPluginStub.vcxproj -> C:\cc-git\CloudCompare\build\libs\CCPluginStub\Release\CCPluginStub.lib
+  QCC_GL_LIB.vcxproj -> C:\cc-git\CloudCompare\build\libs\qCC_glWindow\Release\QCC_GL_LIB.dll
+  QCC_IO_LIB.vcxproj -> C:\cc-git\CloudCompare\build\libs\qCC_io\Release\QCC_IO_LIB.dll
+  CCPluginAPI.vcxproj -> C:\cc-git\CloudCompare\build\libs\CCPluginAPI\Release\CCPluginAPI.dll
+  1>Automatic MOC and UIC for target QDSMTODTM_PLUGIN
+  QCANUPO_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qCanupo\Release\QCANUPO_PLUGIN.dll
+  CCAppCommon.vcxproj -> C:\cc-git\CloudCompare\build\libs\CCAppCommon\Release\CCAppCommon.dll
+  QSSAO_GL_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\GL\qSSAO\Release\QSSAO_GL_PLUGIN.dll
+  QCOLORIMETRIC_SEGMENTER_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qColorimetricSegmenter\Release\QCOLORIMETRIC_SEGMENTER_PLUGIN.dll
+  QMPLANE_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qMPlane\Release\QMPLANE_PLUGIN.dll
+  QCORE_IO_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\IO\qCoreIO\Release\QCORE_IO_PLUGIN.dll
+  QLAS_IO_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\IO\qLASIO\Release\QLAS_IO_PLUGIN.dll
+  QCSV_MATRIX_IO_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\IO\qCSVMatrixIO\Release\QCSV_MATRIX_IO_PLUGIN.dll
+  QEDL_GL_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\GL\qEDL\Release\QEDL_GL_PLUGIN.dll
+  QLAYOUT_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qLayout\Release\QLAYOUT_PLUGIN.dll
+  QVOXFALL_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qVoxFall\Release\QVOXFALL_PLUGIN.dll
+  QCSF_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qCSF\Release\QCSF_PLUGIN.dll
+  1>Automatic MOC and UIC for target QANIQAI_PLUGIN
+  QBATCH_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qBatch\Release\QBATCH_PLUGIN.dll
+  Generating qrc_qDsmToDtm.cpp
+  Building Custom Rule C:/cc-git/CloudCompare/plugins/core/Standard/qDsmToDtm/CMakeLists.txt
+  QTREEISO_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qTreeIso\Release\QTREEISO_PLUGIN.dll
+  qrc_qDsmToDtm.cpp
+  qDsmToDtm.cpp
+  ccAniqAIDlg.cpp
+  ccBuildingOutlines.cpp
+  CSF.cpp
+  Cloth.cpp
+  Cloud2CloudDist.cpp
+  Particle.cpp
+  Rasterization.cpp
+  mocs_compilation_Release.cpp
+C:\cc-git\CloudCompare\plugins\core\Standard\qCSF\src\Particle.cpp(1,1): warning C4828: The file contains a character starting at offset 0x698 that is illegal in the current source character set (codepage 65001). [C:\cc-git\CloudCompare\build\plugins\core\Standard\qDsmToDtm\QDSMTODTM_PLUGIN.vcxproj]
+C:\cc-git\CloudCompare\plugins\core\Standard\qCSF\src\Cloud2CloudDist.cpp(1,1): warning C4828: The file contains a character starting at offset 0x698 that is illegal in the current source character set (codepage 65001). [C:\cc-git\CloudCompare\build\plugins\core\Standard\qDsmToDtm\QDSMTODTM_PLUGIN.vcxproj]
+C:\cc-git\CloudCompare\plugins\core\Standard\qCSF\src\Rasterization.cpp(1,1): warning C4828: The file contains a character starting at offset 0x698 that is illegal in the current source character set (codepage 65001). [C:\cc-git\CloudCompare\build\plugins\core\Standard\qDsmToDtm\QDSMTODTM_PLUGIN.vcxproj]
+  Generating qrc_qAniqAI.cpp
+  Building Custom Rule C:/cc-git/CloudCompare/plugins/core/Standard/qAniqAI/CMakeLists.txt
+  QCLOUDLAYERS_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qCloudLayers\Release\QCLOUDLAYERS_PLUGIN.dll
+  QADDITIONAL_IO_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\IO\qAdditionalIO\Release\QADDITIONAL_IO_PLUGIN.dll
+  qrc_qAniqAI.cpp
+  qAniqAI.cpp
+  ccAniqAIDlg.cpp
+  ccBuildingOutlines.cpp
+  CSF.cpp
+  Cloth.cpp
+  Cloud2CloudDist.cpp
+  Particle.cpp
+  Rasterization.cpp
+  mocs_compilation_Release.cpp
+C:\cc-git\CloudCompare\plugins\core\Standard\qCSF\src\Particle.cpp(1,1): warning C4828: The file contains a character starting at offset 0x698 that is illegal in the current source character set (codepage 65001). [C:\cc-git\CloudCompare\build\plugins\core\Standard\qAniqAI\QANIQAI_PLUGIN.vcxproj]
+C:\cc-git\CloudCompare\plugins\core\Standard\qCSF\src\Cloud2CloudDist.cpp(1,1): warning C4828: The file contains a character starting at offset 0x698 that is illegal in the current source character set (codepage 65001). [C:\cc-git\CloudCompare\build\plugins\core\Standard\qAniqAI\QANIQAI_PLUGIN.vcxproj]
+C:\cc-git\CloudCompare\plugins\core\Standard\qCSF\src\Rasterization.cpp(1,1): warning C4828: The file contains a character starting at offset 0x698 that is illegal in the current source character set (codepage 65001). [C:\cc-git\CloudCompare\build\plugins\core\Standard\qAniqAI\QANIQAI_PLUGIN.vcxproj]
+     Creating library C:/cc-git/CloudCompare/build/plugins/core/Standard/qDsmToDtm/Release/QDSMTODTM_PLUGIN.lib and object C:/cc-git/CloudCompare/build/plugins/core/Standard/qDsmToDtm/Release/QDSMTODTM_PLUGIN.exp
+  QDSMTODTM_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qDsmToDtm\Release\QDSMTODTM_PLUGIN.dll
+     Creating library C:/cc-git/CloudCompare/build/plugins/core/Standard/qAniqAI/Release/QANIQAI_PLUGIN.lib and object C:/cc-git/CloudCompare/build/plugins/core/Standard/qAniqAI/Release/QANIQAI_PLUGIN.exp
+  QANIQAI_PLUGIN.vcxproj -> C:\cc-git\CloudCompare\build\plugins\core\Standard\qAniqAI\Release\QANIQAI_PLUGIN.dll
+  1>Automatic MOC for target ccViewer
+  1>Automatic MOC for target LeicaCloudMapper
+  ccViewerApplication.cpp
+  ccApplication.cpp
+  ccViewer.vcxproj -> C:\cc-git\CloudCompare\build\ccViewer\Release\ccViewer.exe
+  LeicaCloudMapper.vcxproj -> C:\cc-git\CloudCompare\build\qCC\Release\LeicaCloudMapper.exe
+  C:\cc-git\CloudCompare\build\ccViewer\Release\deployqt\ccViewer.exe 64 bit, release executable
+  Adding in plugin type generic for module: Qt6Gui
+  Adding Qt6Network for qtuiotouchplugin.dll from plugin type: generic
+  Adding in plugin type iconengines for module: Qt6Gui
+  Adding Qt6Svg for qsvgicon.dll from plugin type: iconengines
+  Adding in plugin type imageformats for module: Qt6Gui
+  Adding in plugin type networkinformation for module: Qt6Network
+  Adding in plugin type platforms for module: Qt6Gui
+  Adding in plugin type styles for module: Qt6Widgets
+  Adding in plugin type tls for module: Qt6Network
+  Skipping plugin qopensslbackend.dll. Use -force-openssl or specify -openssl-root if you want to use it.
+  Performing additional pass of finding Qt plugins due to updated Qt module list: Qt6Concurrent Qt6Core Qt6Gui Qt6Network Qt6OpenGL Qt6OpenGLWidgets Qt6Svg Qt6Widgets
+  Adding in plugin type generic for module: Qt6Gui
+  Adding in plugin type iconengines for module: Qt6Gui
+  Adding in plugin type imageformats for module: Qt6Gui
+  Adding in plugin type networkinformation for module: Qt6Network
+  Adding in plugin type platforms for module: Qt6Gui
+  Adding in plugin type styles for module: Qt6Widgets
+  Adding in plugin type tls for module: Qt6Network
+  Skipping plugin qopensslbackend.dll. Use -force-openssl or specify -openssl-root if you want to use it.
+  Direct dependencies: Qt6Core Qt6Gui Qt6OpenGL Qt6Widgets
+  All dependencies   : Qt6Core Qt6Gui Qt6OpenGL Qt6Widgets
+  To be deployed     : Qt6Concurrent Qt6Core Qt6Gui Qt6Network Qt6OpenGL Qt6OpenGLWidgets Qt6Svg Qt6Widgets
+  Skipping system library C:/WINDOWS/system32/icuuc.dll
+  Updating Qt6Concurrent.dll.
+  Updating Qt6Core.dll.
+  Updating Qt6Gui.dll.
+  Updating Qt6Network.dll.
+  Updating Qt6OpenGL.dll.
+  Updating Qt6OpenGLWidgets.dll.
+  Updating Qt6Svg.dll.
+  Updating Qt6Widgets.dll.
+  Updating opengl32sw.dll.
+  Updating dxcompiler.dll.
+  Updating dxil.dll.
+  Creating directory C:/cc-git/CloudCompare/build/ccViewer/Release/deployqt/generic.
+  Updating qtuiotouchplugin.dll.
+  Creating directory C:/cc-git/CloudCompare/build/ccViewer/Release/deployqt/iconengines.
+  Updating qsvgicon.dll.
+  Creating directory C:/cc-git/CloudCompare/build/ccViewer/Release/deployqt/imageformats.
+  Updating qgif.dll.
+  Updating qico.dll.
+  Updating qjpeg.dll.
+  Updating qsvg.dll.
+  Creating directory C:/cc-git/CloudCompare/build/ccViewer/Release/deployqt/networkinformation.
+  Updating qnetworklistmanager.dll.
+  Creating directory C:/cc-git/CloudCompare/build/ccViewer/Release/deployqt/platforms.
+  Updating qwindows.dll.
+  Creating directory C:/cc-git/CloudCompare/build/ccViewer/Release/deployqt/styles.
+  Updating qmodernwindowsstyle.dll.
+  Creating directory C:/cc-git/CloudCompare/build/ccViewer/Release/deployqt/tls.
+  Updating qcertonlybackend.dll.
+  Updating qschannelbackend.dll.
+  Creating C:\cc-git\CloudCompare\build\ccViewer\Release\deployqt\translations...
+  Creating qt_ar.qm...
+  Creating qt_bg.qm...
+  Creating qt_ca.qm...
+  Creating qt_cs.qm...
+  Creating qt_da.qm...
+  Creating qt_de.qm...
+  Creating qt_en.qm...
+  Creating qt_es.qm...
+  Creating qt_fa.qm...
+  Creating qt_fi.qm...
+  Creating qt_fr.qm...
+  Creating qt_gd.qm...
+  Creating qt_he.qm...
+  Creating qt_hr.qm...
+  Creating qt_hu.qm...
+  Creating qt_it.qm...
+  Creating qt_ja.qm...
+  Creating qt_ka.qm...
+  Creating qt_ko.qm...
+  Creating qt_lg.qm...
+  Creating qt_lv.qm...
+  Creating qt_nl.qm...
+  Creating qt_nn.qm...
+  Creating qt_pl.qm...
+  Creating qt_pt_BR.qm...
+  Creating qt_ru.qm...
+  Creating qt_sk.qm...
+  Creating qt_sv.qm...
+  Creating qt_tr.qm...
+  Creating qt_uk.qm...
+  Creating qt_zh_CN.qm...
+  Creating qt_zh_TW.qm...
+  C:\cc-git\CloudCompare\build\qCC\Release\deployqt\LeicaCloudMapper.exe 64 bit, release executable
+  Adding in plugin type generic for module: Qt6Gui
+  Adding Qt6Network for qtuiotouchplugin.dll from plugin type: generic
+  Adding in plugin type iconengines for module: Qt6Gui
+  Adding Qt6Svg for qsvgicon.dll from plugin type: iconengines
+  Adding in plugin type imageformats for module: Qt6Gui
+  Adding in plugin type networkinformation for module: Qt6Network
+  Adding in plugin type platforms for module: Qt6Gui
+  Adding in plugin type styles for module: Qt6Widgets
+  Adding in plugin type tls for module: Qt6Network
+  Skipping plugin qopensslbackend.dll. Use -force-openssl or specify -openssl-root if you want to use it.
+  Performing additional pass of finding Qt plugins due to updated Qt module list: Qt6Concurrent Qt6Core Qt6Gui Qt6Network Qt6OpenGL Qt6OpenGLWidgets Qt6Svg Qt6Widgets
+  Adding in plugin type generic for module: Qt6Gui
+  Adding in plugin type iconengines for module: Qt6Gui
+  Adding in plugin type imageformats for module: Qt6Gui
+  Adding in plugin type networkinformation for module: Qt6Network
+  Adding in plugin type platforms for module: Qt6Gui
+  Adding in plugin type styles for module: Qt6Widgets
+  Adding in plugin type tls for module: Qt6Network
+  Skipping plugin qopensslbackend.dll. Use -force-openssl or specify -openssl-root if you want to use it.
+  Direct dependencies: Qt6Core Qt6Gui Qt6OpenGL Qt6Widgets
+  All dependencies   : Qt6Core Qt6Gui Qt6OpenGL Qt6Widgets
+  To be deployed     : Qt6Concurrent Qt6Core Qt6Gui Qt6Network Qt6OpenGL Qt6OpenGLWidgets Qt6Svg Qt6Widgets
+  Skipping system library C:/WINDOWS/system32/icuuc.dll
+  Updating Qt6Concurrent.dll.
+  Updating Qt6Core.dll.
+  Updating Qt6Gui.dll.
+  Updating Qt6Network.dll.
+  Updating Qt6OpenGL.dll.
+  Updating Qt6OpenGLWidgets.dll.
+  Updating Qt6Svg.dll.
+  Updating Qt6Widgets.dll.
+  Updating opengl32sw.dll.
+  Updating dxcompiler.dll.
+  Updating dxil.dll.
+  Creating directory C:/cc-git/CloudCompare/build/qCC/Release/deployqt/generic.
+  Updating qtuiotouchplugin.dll.
+  Creating directory C:/cc-git/CloudCompare/build/qCC/Release/deployqt/iconengines.
+  Updating qsvgicon.dll.
+  Creating directory C:/cc-git/CloudCompare/build/qCC/Release/deployqt/imageformats.
+  Updating qgif.dll.
+  Updating qico.dll.
+  Updating qjpeg.dll.
+  Updating qsvg.dll.
+  Creating directory C:/cc-git/CloudCompare/build/qCC/Release/deployqt/networkinformation.
+  Updating qnetworklistmanager.dll.
+  Creating directory C:/cc-git/CloudCompare/build/qCC/Release/deployqt/platforms.
+  Updating qwindows.dll.
+  Creating directory C:/cc-git/CloudCompare/build/qCC/Release/deployqt/styles.
+  Updating qmodernwindowsstyle.dll.
+  Creating directory C:/cc-git/CloudCompare/build/qCC/Release/deployqt/tls.
+  Updating qcertonlybackend.dll.
+  Updating qschannelbackend.dll.
+  Creating C:\cc-git\CloudCompare\build\qCC\Release\deployqt\translations...
+  Creating qt_ar.qm...
+  Creating qt_bg.qm...
+  Creating qt_ca.qm...
+  Creating qt_cs.qm...
+  Creating qt_da.qm...
+  Creating qt_de.qm...
+  Creating qt_en.qm...
+  Creating qt_es.qm...
+  Creating qt_fa.qm...
+  Creating qt_fi.qm...
+  Creating qt_fr.qm...
+  Creating qt_gd.qm...
+  Creating qt_he.qm...
+  Creating qt_hr.qm...
+  Creating qt_hu.qm...
+  Creating qt_it.qm...
+  Creating qt_ja.qm...
+  Creating qt_ka.qm...
+  Creating qt_ko.qm...
+  Creating qt_lg.qm...
+  Creating qt_lv.qm...
+  Creating qt_nl.qm...
+  Creating qt_nn.qm...
+  Creating qt_pl.qm...
+  Creating qt_pt_BR.qm...
+  Creating qt_ru.qm...
+  Creating qt_sk.qm...
+  Creating qt_sv.qm...
+  Creating qt_tr.qm...
+  Creating qt_uk.qm...
+  Creating qt_zh_CN.qm...
+  Creating qt_zh_TW.qm...

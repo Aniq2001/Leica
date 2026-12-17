@@ -1,0 +1,83 @@
+{
+	// Leica Cloud Mapper - build and test buttons (27 Nov 2026). Terminal > Run Task..., or Ctrl+Shift+B for the default build.
+	// Builds only: nothing is installed (installing is leica\licence\make_setups.ps1, with Aniq's yes). Two jobs at a time: the PC
+	// has little free memory. Compile errors and warnings show in the code (Error Lens) and in the Problems panel.
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Leica: build the plugin + test program (developer)",
+			"detail": "The qAniqAI plugin and QANIQAI_HARNESS, Release, in build\\ - the quick one after a change to the plugin",
+			"type": "shell",
+			"command": "cmake",
+			"args": [ "--build", "build", "--config", "Release", "--target", "QANIQAI_HARNESS", "--parallel", "2" ],
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": [ "$msCompile" ],
+			"group": { "kind": "build", "isDefault": true }
+		},
+		{
+			"label": "Leica: build the developer edition (all)",
+			"detail": "Everything in build\\ (Release) - the developer edition",
+			"type": "shell",
+			"command": "cmake",
+			"args": [ "--build", "build", "--config", "Release", "--parallel", "2" ],
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": [ "$msCompile" ],
+			"group": "build"
+		},
+		{
+			"label": "Leica: build the user edition (all)",
+			"detail": "Everything in build_user\\ (Release) - the user edition (dongle, no Tripo)",
+			"type": "shell",
+			"command": "cmake",
+			"args": [ "--build", "build_user", "--config", "Release", "--parallel", "2" ],
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": [ "$msCompile" ],
+			"group": "build"
+		},
+		{
+			"label": "Leica: St Peter test (2D drawings, height judge, against the installed version)",
+			"detail": "Copies the current build to a private folder, runs St Peter's three scans, lists every side that changed",
+			"type": "process",
+			"command": "C:\\Program Files\\Git\\bin\\bash.exe",
+			"args": [ "/c/cc-git/lcm-eval/tools/stpeter_test.sh" ],
+			"problemMatcher": [],
+			"group": "test",
+			"presentation": { "reveal": "always", "panel": "dedicated" }
+		},
+		{
+			"label": "Leica: outline check (3D outline on 9 test scans, against the installed version)",
+			"detail": "Copies the current build to a private folder, runs the 3D outline on St Peter (MERGE, clean, drone, every 5th) and 5 test scenes, lists every DXF layer that changed with a picture - about 1 minute",
+			"type": "process",
+			"command": "python",
+			"args": [ "C:\\cc-git\\lcm-eval\\tools\\outline_check.py", "check", "installed" ],
+			"problemMatcher": [],
+			"group": "test",
+			"presentation": { "reveal": "always", "panel": "dedicated" }
+		},
+		{
+			"label": "Leica: build the plugin, then the outline check",
+			"detail": "Build, then the outline check: the usual check after a change to the 3D outline",
+			"dependsOrder": "sequence",
+			"dependsOn": [ "Leica: build the plugin + test program (developer)", "Leica: outline check (3D outline on 9 test scans, against the installed version)" ],
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Leica: build the debug version (for F5)",
+			"detail": "The plugin + test program with debug information (RelWithDebInfo), then the private debug copies refreshed (C:\\cc-git\\lcm-eval\\debug_app, debug_harness)",
+			"type": "shell",
+			"command": "cmake --build build --config RelWithDebInfo --target QANIQAI_HARNESS --parallel 2; if ($?) { powershell -NoProfile -ExecutionPolicy Bypass -File C:\\cc-git\\lcm-eval\\debug_build\\debug_app.ps1 }",
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": [ "$msCompile" ],
+			"group": "build"
+		},
+		{
+			"label": "Leica: build the plugin, then the St Peter test",
+			"detail": "The two above in a row: the usual check after a change",
+			"dependsOrder": "sequence",
+			"dependsOn": [ "Leica: build the plugin + test program (developer)", "Leica: St Peter test (2D drawings, height judge, against the installed version)" ],
+			"problemMatcher": [],
+			"group": "test"
+		}
+	]
+}
